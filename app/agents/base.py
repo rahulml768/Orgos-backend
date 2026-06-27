@@ -1,0 +1,680 @@
+"""
+Base agent runtime — makes a department_employees row actually WORK.
+
+A node in the agent graph runs with its own persona (system_prompt), field and
+scoped tools. If it has children it can delegate subtasks down the graph
+(children run their own agent recursively, results flow up). Everything is
+data-driven; department-specific agents subclass this and add their own tools via
+the `_extra_tools` / `_execute_extra` / `_role_brief` extension hooks.
+"""
+
+import json
+import uuid
+import time
+from typing import Callable
+from app.agents.ceo_agent import (
+    _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed,
+    GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
+)
+from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, LLM_PROVIDER
+from app.services.contextual_search import ContextualSearch
+from app.repositories.agent_repository import AgentRepository
+from app.repositories.memory_repository import MemoryRepository
+from app.repositories.news_repository import NewsRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+MAX_DELEGATION_DEPTH = 3
+MAX_ITERATIONS = 5
+MAX_ITERATIONS_DELEGATED = 3  # specialists — faster turnaround on subtasks
+
+# ── Memory token budget (keep injected context lean) ──
+MEM_COMPANY_K = 2       # most relevant company facts
+MEM_DEPT_K = 3          # recent team/department memory
+MEM_AGENT_K = 3         # this agent's own recent work
+MEM_SNIPPET_CHARS = 160 # truncate each memory line
+MEM_SAVE_OUTPUT_CHARS = 320  # how much of the deliverable to remember
+
+
+def tool(name: str, desc: str, props: dict, required: list | None = None) -> dict:
+    params: dict = {"type": "object", "properties": props}
+    if required:
+        params["required"] = required
+    return {"type": "function", "function": {
+        "name": name, "description": desc, "parameters": params}}
+
+
+def llm(messages: list, tools: list | None, temperature: float,
+        max_tokens: int | None = None, *, tool_choice: str = "auto"):
+    """Sync LLM call. Provider order follows LLM_PROVIDER:
+      - 'groq': Groq primary, Gemini fallback on rate-limit / malformed tool call.
+      - anything else (default 'gemini'): Gemini primary, Groq fallback.
+    Gemini-first skips Groq entirely so we don't burn its rate limit (no 10s wait).
+    Pass a larger max_tokens for structured-JSON / long deliverables so output
+    isn't truncated mid-string."""
+    kwargs = {"model": GROQ_MODEL, "messages": messages,
+              "temperature": temperature, "max_tokens": max_tokens or GROQ_MAX_TOKENS}
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = tool_choice
+
+    def _gemini():
+        gemini_kwargs = dict(kwargs)
+        gemini_kwargs["max_tokens"] = max(gemini_kwargs.get("max_tokens") or 0, 4096)
+        return _llm_call(True, **gemini_kwargs)
+
+    # Gemini-first (default): primary path, Groq only as a fallback.
+    if LLM_PROVIDER != "groq" and GEMINI_API_KEY:
+        try:
+            return _gemini()
+        except Exception as e:
+            if (_is_rate_limit(e) or _is_tool_malformed(e)) and GROQ_API_KEY:
+                log.info("Gemini unavailable — falling back to Groq")
+                return _llm_call(False, **kwargs)
+            raise
+
+    # Groq-first (LLM_PROVIDER=groq): primary path, Gemini fallback.
+    try:
+        return _llm_call(False, **kwargs)
+    except Exception as e:
+        if (_is_rate_limit(e) or _is_tool_malformed(e)) and GEMINI_API_KEY:
+            log.info("Groq unavailable — falling back to Gemini")
+            return _gemini()
+        raise
+
+
+def _tool_activity_label(name: str, args: dict) -> str:
+    """Human-readable label for live orchestration activity."""
+    if name == "web_search":
+        q = (args.get("query") or "")[:40]
+        return f'searching web for "{q}"' if q else "searching the web"
+    if name == "recall":
+        return "checking memory"
+    if name == "delegate_to":
+        target = args.get("target") or "specialist"
+        return f"delegating to {target}"
+    if name == "save_learning":
+        return "saving learnings"
+    if name == "get_news":
+        return "fetching industry news"
+    if name.startswith("write_") or "content" in name or "blog" in name:
+        return "writing content"
+    if "email" in name:
+        return "drafting email copy"
+    if "social" in name or "post" in name:
+        return "creating social post"
+    return name.replace("_", " ")
+
+
+class EmployeeAgent:
+    """Generic executable agent. Subclass and override the extension hooks."""
+
+    def __init__(self, company_id: str, node: dict, *, depth: int = 0):
+        self.company_id = company_id
+        self.node = node
+        self.depth = depth
+        self._agents = AgentRepository()
+        self._memory = MemoryRepository()
+        self._search = ContextualSearch()
+        self._news = NewsRepository()
+        self._children = self._agents.get_children(node["id"]) if depth < MAX_DELEGATION_DEPTH else []
+        self._orch_emit: Callable[[dict], None] | None = None
+        self._orch_node_id: str | None = None
+
+    def _emit_orch(self, **payload) -> None:
+        emit = self._orch_emit
+        if emit:
+            emit(**payload)
+
+    @property
+    def _agent_id(self) -> str:
+        return str(self.node.get("id"))
+
+    @property
+    def _dept_id(self):
+        return self.node.get("department_id")
+
+
+    # ── Extension hooks (override in department agents) ───────────────────────
+
+    def _role_brief(self) -> str:
+        """Extra role-specific guidance appended to the system prompt."""
+        return ""
+
+    def _extra_tools(self) -> list:
+        """Department/role-specific tools beyond the shared ones."""
+        return []
+
+    def _execute_extra(self, name: str, args: dict) -> tuple[dict, dict] | None:
+        """Handle a tool from _extra_tools. Return None if not handled here."""
+        return None
+
+    def _delegated_task_suffix(self) -> str:
+        """Extra instruction appended when this agent receives a delegated subtask."""
+        if self._children:
+            return (
+                "\n\nThis is a delegated subtask. You are a DIRECTOR with a team. "
+                "Do NOT write content yourself. Delegate to the right specialist immediately via delegate_to."
+            )
+        return (
+            "\n\nThis is a delegated subtask — produce the full deliverable in your response. "
+            "Write the content directly; only call tools if you need a live fact you cannot infer."
+        )
+
+    def _force_tool_on_delegate(self) -> bool:
+        """When True, first iteration MUST call a tool (e.g. creative designer generates images)."""
+        return False
+
+    # ── Public ────────────────────────────────────────────────────────────────
+
+    def run(self, task: str, context: str = "") -> dict:
+        actions: list[dict] = []
+        delegations: list[dict] = []
+        self._task = task
+        memory_block = self._load_memory(task)
+        tools = self._tools()
+        max_iters = MAX_ITERATIONS if self.depth == 0 else MAX_ITERATIONS_DELEGATED
+        agent_name = self.node.get("name") or "Agent"
+        agent_role = (self.node.get("role") or "specialist").replace("_", " ")
+        if self._orch_emit:
+            self._emit_orch(
+                event="activity",
+                message=f"{agent_name} ({agent_role}) started on the task…",
+            )
+
+        user_task = f"TASK:\n{task}\n\nDo the work now and produce the deliverable."
+        if self.depth >= 1:
+            user_task += self._delegated_task_suffix()
+        messages = [
+            {"role": "system", "content": self._system_prompt(context, memory_block)},
+            {"role": "user", "content": user_task},
+        ]
+
+        for iteration in range(max_iters):
+            # Force tool use on first iteration:
+            # - top-level leaf agents (no team, many tools) → must use a tool
+            # - directors with a team at depth >= 1 → must delegate immediately
+            force_tool = (iteration == 0 and (
+                (len(tools) > 5 and self.depth == 0 and not self._children) or
+                (self.depth >= 1 and self._children) or
+                (self.depth >= 1 and self._force_tool_on_delegate())
+            ))
+            try:
+                resp = llm(messages, tools, GROQ_TEMPERATURE_TOOL,
+                           tool_choice="required" if force_tool else "auto")
+            except Exception as e:
+                msg_txt = str(e)
+                # The model emitted a malformed tool call (e.g. number sent as string)
+                # → don't crash; fall back to a plain-text deliverable.
+                if "tool_use_failed" in msg_txt or "did not match schema" in msg_txt:
+                    log.warning(f"Agent[{self.node.get('role')}] bad tool call — writing text deliverable instead")
+                    try:
+                        resp = llm(messages, None, GROQ_TEMPERATURE_CHAT)
+                        final = (resp.choices[0].message.content or "").strip() or self._final_synthesis(messages)
+                        return self._result(final, actions, delegations)
+                    except Exception as e2:
+                        log.error(f"Agent[{self.node.get('role')}] recovery failed: {e2}")
+                        return self._result(self._final_synthesis(messages), actions, delegations)
+                log.error(f"Agent[{self.node.get('role')}] LLM error: {e}")
+                return self._result("I hit an error and couldn't complete the task.", actions, delegations)
+
+            msg = resp.choices[0].message
+            if not msg.tool_calls:
+                text = (msg.content or "").strip()
+                if not text and iteration < 2:
+                    log.warning(f"Agent[{self.node.get('role')}] empty response iter {iteration} — retrying")
+                    nudge = ("You have tools available. Use them NOW to complete the task. "
+                             "Start by calling the most relevant tool." if iteration == 0
+                             else "Produce your final deliverable now. Synthesise all work done so far.")
+                    messages.append({"role": "assistant", "content": ""})
+                    messages.append({"role": "user", "content": nudge})
+                    continue
+                final = text or self._final_synthesis(messages)
+                return self._result(final, actions, delegations)
+
+            messages.append(_msg_to_dict(msg))
+            # Parse all tool calls in this turn.
+            parsed = []
+            for tc in msg.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments)
+                except (json.JSONDecodeError, TypeError):
+                    args = {}
+                parsed.append((tc, tc.function.name, args if isinstance(args, dict) else {}))
+
+            if len(parsed) > 1:
+                # Multiple tool calls → run them concurrently (delegations to different
+                # specialists, parallel research, etc.). Safe: thread-local DB clients.
+                from concurrent.futures import ThreadPoolExecutor
+                def _run(item):
+                    tc, name, args = item
+                    return tc, self._execute(name, args, delegations)
+                with ThreadPoolExecutor(max_workers=min(len(parsed), 4)) as ex:
+                    done = list(ex.map(_run, parsed))
+            else:
+                done = [(tc, self._execute(name, args, delegations)) for tc, name, args in parsed]
+
+            for tc, (result, action) in done:
+                actions.append(action)
+                messages.append({"role": "tool", "tool_call_id": tc.id,
+                                 "content": json.dumps(result)[:4000]})
+
+        return self._result(self._final_synthesis(messages), actions, delegations)
+
+    # ── Prompt ────────────────────────────────────────────────────────────────
+
+    def _system_prompt(self, context: str, memory: str = "") -> str:
+        name = self.node.get("name", "Agent")
+        role = (self.node.get("role") or "specialist").replace("_", " ")
+        persona = self.node.get("system_prompt") or ""
+        field = self.node.get("field") or role
+        dept = self._agents.get_department(self.node.get("department_id")) or {}
+        dept_name = dept.get("name", "the team")
+
+        team_block = ""
+        if self._children:
+            roster = "\n".join(
+                f"  • {c.get('name')} — {(c.get('role') or '').replace('_',' ')}"
+                f"{(' (' + c.get('field') + ')') if c.get('field') else ''}"
+                for c in self._children
+            )
+            team_block = (
+                f"\n\nYOUR TEAM (delegate via delegate_to):\n{roster}\n"
+                "YOU ARE A COORDINATOR, NOT AN EXECUTOR. Your ONLY job is to:\n"
+                "1) Decide WHO does what from your team above.\n"
+                "2) Issue delegate_to calls for ALL subtasks together in ONE step (they run in parallel).\n"
+                "3) Synthesise their outputs into one coherent deliverable.\n"
+                "NEVER write content, posts, emails, or any deliverable yourself. "
+                "NEVER do research yourself when you have a researcher on the team. "
+                "ALWAYS delegate to the right specialist. If the task is simple (one blog, one set of posts), "
+                "delegate the entire thing to the one right person (e.g. Blake for content)."
+            )
+
+        brief = self._role_brief()
+        brief_block = f"\n\n{brief}" if brief else ""
+        mem_block = f"\n\n{memory}" if memory else ""
+        ctx = f"\n\nCONTEXT FROM ABOVE:\n{context}" if context else ""
+        return (
+            f"{persona}\n\n"
+            f"You are {name}, the {role} in the {dept_name} department. Your field: {field}.\n"
+            "You are an operator, not an advisor — actually DO the work and produce a concrete, "
+            "usable deliverable. Use web_search / research for any live facts or numbers — never "
+            "invent data. SEARCH WELL: make queries specific to our company, product and industry "
+            "(not generic terms) and say 'latest'/'2026' when you need fresh info — results are "
+            "scored for relevance and filtered, so a vague query wastes the search. recall past "
+            "work before redoing it; save_learning for anything the team should remember; "
+            "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
+            f"{brief_block}{mem_block}{team_block}{ctx}"
+        )
+
+    # ── Tools ─────────────────────────────────────────────────────────────────
+
+    def _tools(self) -> list:
+        if self._children:
+            # Directors with a team: minimal tools — only delegate + recall + save
+            tools = [
+                tool("recall", "Search your memory for context before delegating.",
+                     {"query": {"type": "string"}}, ["query"]),
+                tool("save_learning", "Save a decision or learning.",
+                     {"content": {"type": "string"}, "scope": {"type": "string", "enum": ["team", "personal"]}},
+                     ["content"]),
+                tool("request_approval", "Escalate risky/costly actions to human approval.",
+                     {"title": {"type": "string"}, "summary": {"type": "string"},
+                      "risk_level": {"type": "string", "enum": ["low", "medium", "high"]}},
+                     ["title", "summary"]),
+            ]
+            roles = ", ".join(sorted({(c.get("role") or "") for c in self._children}))
+            tools.append(tool(
+                "delegate_to",
+                f"Delegate a subtask to a team member. target = their role or name. Available: {roles}.",
+                {"target": {"type": "string"}, "subtask": {"type": "string"}},
+                ["target", "subtask"]))
+            tools.extend(self._extra_tools())
+            return tools
+
+        # Leaf agents (specialists): full toolset for execution
+        tools = [
+            tool("web_search", "Search the live web for facts, data, market/competitor info, trends.",
+                 {"query": {"type": "string"}}, ["query"]),
+            tool("recall", "Search your memory (company knowledge + team history + your own past work) "
+                 "for anything decided or learned before. Use before redoing work or to stay consistent.",
+                 {"query": {"type": "string"}}, ["query"]),
+            tool("save_learning", "Save an important finding, decision or learning so it persists. "
+                 "scope 'team' = shared with your department; 'personal' = only you.",
+                 {"content": {"type": "string"}, "scope": {"type": "string", "enum": ["team", "personal"]}},
+                 ["content"]),
+            tool("request_approval", "Escalate a risky, costly or sensitive action to a human for "
+                 "approval before doing it (e.g. spending money, sending external comms, anything "
+                 "irreversible). Does NOT execute — it creates a review request.",
+                 {"title": {"type": "string"}, "summary": {"type": "string"},
+                  "risk_level": {"type": "string", "enum": ["low", "medium", "high"]}},
+                 ["title", "summary"]),
+            tool("get_news", "Get recent, trusted, pre-verified industry news already gathered from "
+                 "the company's whitelisted sources. PREFER this over web_search for 'latest news / "
+                 "what's happening' — it's curated, dated and reliable (no random/fake results).",
+                 {"days": {"type": "integer"}}),
+        ]
+        tools.extend(self._extra_tools())
+        return tools
+
+    def _emit_tool_activity(self, name: str, args: dict) -> None:
+        if not self._orch_emit:
+            return
+        agent = self.node.get("name") or "Agent"
+        role = (self.node.get("role") or "specialist").replace("_", " ")
+        label = _tool_activity_label(name, args)
+        self._emit_orch(event="activity", message=f"{agent} ({role}): {label}")
+
+    def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
+        self._emit_tool_activity(name, args)
+        if name == "web_search":
+            return self._web_search(args)
+        if name == "recall":
+            return self._recall(args)
+        if name == "save_learning":
+            return self._save_learning(args)
+        if name == "request_approval":
+            return self._request_approval(args)
+        if name == "get_news":
+            return self._get_news(args)
+        if name == "delegate_to":
+            return self._delegate(args, delegations)
+        handled = self._execute_extra(name, args)
+        if handled is not None:
+            return handled
+        return {"error": f"unknown tool {name}"}, {"type": "error", "tool": name}
+
+    # ── Common tool implementations (available to every agent) ────────────────
+
+    def _recall(self, args: dict) -> tuple[dict, dict]:
+        query = (args.get("query") or "").strip()
+        if not query:
+            return {"error": "empty query"}, {"type": "error", "tool": "recall"}
+        try:
+            company = self._memory.search(self.company_id, query, limit=3)
+        except Exception:
+            company = []
+        dept = self._memory.get_department_memory(self.company_id, self._dept_id, 3)
+        mine = self._memory.get_agent_memory(self.company_id, self._agent_id, 3)
+        def snip(rows):
+            return [(r.get("content") or "")[:MEM_SNIPPET_CHARS] for r in rows if r.get("content")]
+        hits = {"company": snip(company), "team": snip(dept), "mine": snip(mine)}
+        total = sum(len(v) for v in hits.values())
+        return ({"query": query, "found": total, "memory": hits},
+                {"type": "memory_recalled", "query": query, "agent": self.node.get("role")})
+
+    def _save_learning(self, args: dict) -> tuple[dict, dict]:
+        content = (args.get("content") or "").strip()
+        if not content:
+            return {"error": "content required"}, {"type": "error", "tool": "save_learning"}
+        scope = args.get("scope") or "team"
+        dept_id = self._dept_id if scope == "team" else None
+        row = self._memory.save(
+            company_id=self.company_id,
+            memory_type="agent_learning",
+            title=f"{self.node.get('role')} learning",
+            content=content[:MEM_SAVE_OUTPUT_CHARS],
+            source=f"agent:{self.node.get('role')}",
+            department_id=dept_id,
+            agent_id=self._agent_id,
+        )
+        ok = row is not None
+        return ({"success": ok, "scope": scope},
+                {"type": "learning_saved", "scope": scope, "agent": self.node.get("role")})
+
+    def _request_approval(self, args: dict) -> tuple[dict, dict]:
+        from app.services.approval_service import ApprovalService
+        title = (args.get("title") or "").strip()
+        summary = (args.get("summary") or "").strip()
+        if not title:
+            return {"error": "title required"}, {"type": "error", "tool": "request_approval"}
+        risk = args.get("risk_level") or "medium"
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=title,
+            type="agent_review",
+            payload={"summary": summary, "requested_by": self.node.get("name"),
+                     "role": self.node.get("role")},
+            department_id=self._dept_id,
+            risk_level=risk,
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return ({"success": False, "error": "could not create approval"},
+                    {"type": "error", "tool": "request_approval"})
+        return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
+                 "message": "Sent to a human for approval — do not proceed until approved."},
+                {"type": "approval_requested", "approval_id": approval["id"],
+                 "title": title, "risk": risk, "agent": self.node.get("role")})
+
+    def _get_news(self, args: dict) -> tuple[dict, dict]:
+        days = int(args.get("days") or 7)
+        rows = self._news.get_fresh(self.company_id, days=days, min_score=30, limit=10)
+        items = [
+            {"title": r.get("title"), "summary": (r.get("summary") or "")[:300],
+             "source": r.get("source_name"), "url": r.get("url"),
+             "published_at": r.get("published_at"), "relevance": r.get("relevance_score")}
+            for r in rows
+        ]
+        return ({"count": len(items), "news": items,
+                 "instruction": "Use ONLY these curated items; cite the source for each claim. "
+                                "If empty, say no recent trusted news is available."},
+                {"type": "news_fetched", "count": len(items), "agent": self.node.get("role")})
+
+    def _web_search(self, args: dict) -> tuple[dict, dict]:
+        query = (args.get("query") or "").strip()
+        if not query:
+            return {"error": "empty query"}, {"type": "error", "tool": "web_search"}
+        try:
+            out = self._search.search(self.company_id, query, max_results=4)
+            return ({"results": out["results"], "query_used": out["query_used"],
+                     "recency": out["recency"]},
+                    {"type": "web_searched", "query": out["query_used"],
+                     "recency": out["recency"], "agent": self.node.get("role")})
+        except Exception as e:
+            log.warning(f"web_search failed: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": "web_search"}
+
+    def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
+        from app.agents.registry import agent_for
+        target = args.get("target") or ""
+        subtask = args.get("subtask") or ""
+        child = self._agents.find_in_department(self.node.get("department_id"), target)
+        if not child:
+            return ({"error": f"no team member matching '{target}'"},
+                    {"type": "error", "tool": "delegate_to", "message": "target not found"})
+        node_id = str(uuid.uuid4())
+        dept = self._agents.get_department(self.node.get("department_id")) or {}
+        self._emit_orch(
+            event="node_start",
+            id=node_id,
+            parent_id=getattr(self, "_orch_node_id", None),
+            agent=child.get("name") or target,
+            role=(child.get("role") or target).replace("_", " "),
+            department=dept.get("name"),
+            task=subtask[:160],
+            status="active",
+        )
+        child_name = child.get("name") or target
+        child_role = (child.get("role") or target).replace("_", " ")
+        log.info(f"[orch] Emitting node_start for {child_name} ({child_role}), node_id={node_id[:8]}, parent={getattr(self, '_orch_node_id', 'none')}")
+        self._emit_orch(
+            event="activity",
+            message=f"{child_name} ({child_role}) is creating the deliverable…",
+        )
+        t0 = time.time()
+        log.info(f"[{self.node.get('role')}] delegating to {child.get('role')}: {subtask[:60]}")
+        sub = agent_for(self.company_id, child, depth=self.depth + 1)
+        sub._orch_emit = self._orch_emit
+        sub._orch_node_id = node_id
+        out = sub.run(subtask)
+        elapsed = int((time.time() - t0) * 1000)
+        self._emit_orch(
+            event="node_done",
+            id=node_id,
+            duration_ms=elapsed,
+        )
+        self._emit_orch(
+            event="activity",
+            message=f"{child_name} finished ({elapsed / 1000:.1f}s) — passing back to the team lead…",
+        )
+        delegations.append({"to": child.get("role"), "name": child.get("name"),
+                            "subtask": subtask, "output": out["output"],
+                            "actions": out.get("actions") or [],
+                            "delegations": out.get("delegations") or [],
+                            "assets": out.get("assets") or [],
+                            "artifacts": out.get("artifacts") or []})
+        return ({"delegated_to": child.get("role"), "output": out["output"]},
+                {"type": "delegated", "to": child.get("role"), "subtask": subtask})
+
+    # ── Shared helpers for specialist agents ──────────────────────────────────
+
+    def llm_json(self, instruction: str, evidence: str = "", *, max_tokens: int = 1800) -> dict:
+        """Structured extraction shared by specialist agents. Returns a dict (or {}),
+        with a lenient salvage pass for truncated/garbled JSON."""
+        import json as _json, re as _re
+        msgs = [{"role": "system", "content":
+                 "You output ONLY valid JSON, no prose. Use [] / \"\" for unknown values."}]
+        user = instruction if not evidence else f"{instruction}\n\nEVIDENCE:\n{evidence[:7000]}"
+        msgs.append({"role": "user", "content": user})
+        try:
+            resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
+            raw = (resp.choices[0].message.content or "").strip()
+            raw = _re.sub(r"^```(json)?|```$", "", raw, flags=_re.MULTILINE).strip()
+            try:
+                data = _json.loads(raw)
+            except Exception:
+                s, e = raw.find("{"), raw.rfind("}")
+                candidate = raw[s:e + 1] if s != -1 and e > s else ""
+                if not candidate:
+                    return {}
+                try:
+                    data = _json.loads(candidate)
+                except Exception:
+                    # Models sometimes emit stray backslashes ("Invalid \escape").
+                    # Escape any backslash that isn't a valid JSON escape, then retry.
+                    fixed = _re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', candidate)
+                    data = _json.loads(fixed)
+            return data if isinstance(data, dict) else {}
+        except Exception as ex:
+            log.warning(f"llm_json failed [{self.node.get('role')}]: {ex}")
+            return {}
+
+    def provider_connected(self, provider: str) -> bool:
+        """True if a provider is connected for this company (integration-awareness)."""
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+            from app.utils.provider_utils import is_provider_connected
+            if not hasattr(self, "_integrations_repo"):
+                self._integrations_repo = IntegrationRepository()
+            return is_provider_connected(self._integrations_repo, self.company_id, provider)
+        except Exception:
+            return False
+
+    # ── 3-level memory (company > department > agent), token-bounded ──────────
+
+    def _load_memory(self, task: str) -> str:
+        """Build a compact, layered memory block for this task. Caps every level
+        and truncates each line so the injected context stays cheap."""
+        def lines(rows: list) -> list[str]:
+            out, seen = [], set()
+            for r in rows:
+                c = (r.get("content") or "").strip().replace("\n", " ")
+                if not c:
+                    continue
+                c = c[:MEM_SNIPPET_CHARS]
+                if c in seen:
+                    continue
+                seen.add(c)
+                out.append(f"  - {c}")
+            return out
+
+        try:
+            company = self._memory.search(self.company_id, task, limit=MEM_COMPANY_K)
+        except Exception:
+            company = []
+        dept = self._memory.get_department_memory(self.company_id, self._dept_id, MEM_DEPT_K)
+        mine = self._memory.get_agent_memory(self.company_id, self._agent_id, MEM_AGENT_K)
+
+        blocks = []
+        if company:
+            blocks.append("Company knowledge:\n" + "\n".join(lines(company)))
+        if dept:
+            blocks.append("Team / department memory (past campaigns & learnings):\n" + "\n".join(lines(dept)))
+        if mine:
+            blocks.append("Your own past work:\n" + "\n".join(lines(mine)))
+        if not blocks:
+            return ""
+        return ("MEMORY (use it — build on past work, don't repeat or contradict it):\n"
+                + "\n".join(blocks))
+
+    def _save_memory(self, task: str, output: str) -> None:
+        """Remember this task's outcome at agent + department scope (one compact
+        row serves both levels). Kept short to control future token load."""
+        if not output or len(output) < 40:
+            return
+        if output.startswith("I hit an error") or output.startswith("(could not"):
+            return
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type="agent_work",
+                title=f"{self.node.get('role')}: {task[:80]}",
+                content=f"Task: {task[:140]} | Result: {output[:MEM_SAVE_OUTPUT_CHARS]}",
+                source=f"agent:{self.node.get('role')}",
+                department_id=self._dept_id,
+                agent_id=self._agent_id,
+            )
+        except Exception as e:
+            log.warning(f"agent memory save failed: {e}")
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def web_research(self, queries: list[str]) -> str:
+        """Run several contextual searches CONCURRENTLY and concatenate — used by
+        richer research tools. Bounded pool so independent searches overlap (each
+        is ~1-2s) instead of running one after another."""
+        from concurrent.futures import ThreadPoolExecutor
+        qs = [q.strip() for q in queries[:5] if q and q.strip()]
+        if not qs:
+            return ""
+
+        def one(q: str) -> str:
+            try:
+                out = self._search.search(self.company_id, q, max_results=3)
+                return f"### {q}\n{out['results']}"
+            except Exception as e:
+                log.warning(f"web_research sub-query failed: {e}")
+                return ""
+
+        with ThreadPoolExecutor(max_workers=min(len(qs), 3)) as ex:
+            chunks = list(ex.map(one, qs))
+        return "\n\n".join(c for c in chunks if c)
+
+    def _final_synthesis(self, messages: list) -> str:
+        trimmed = []
+        for m in messages:
+            if m.get("role") == "tool":
+                content = (m.get("content") or "")[:1500]
+                trimmed.append({**m, "content": content})
+            else:
+                trimmed.append(m)
+        trimmed.append({"role": "user", "content":
+            "Now write your final deliverable based on the work above. "
+            "Synthesise all tool results and delegations into one concrete output."})
+        try:
+            resp = llm(trimmed, None, GROQ_TEMPERATURE_CHAT, max_tokens=4096)
+            return (resp.choices[0].message.content or "").strip() or "(no output produced)"
+        except Exception:
+            return "(could not produce final output)"
+
+    def _result(self, output: str, actions: list, delegations: list) -> dict:
+        self._save_memory(getattr(self, "_task", ""), output)
+        return {
+            "agent": self.node.get("name"),
+            "role": self.node.get("role"),
+            "output": output,
+            "actions": actions,
+            "delegations": delegations,
+        }

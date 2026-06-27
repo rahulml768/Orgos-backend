@@ -1,0 +1,92 @@
+from app.db.base_repository import BaseRepository
+from app.db.client import supabase
+
+
+class ChatSessionRepository(BaseRepository):
+
+    def __init__(self):
+        super().__init__("chat_sessions")
+
+    def get_by_company(self, company_id: str) -> list:
+        result = (
+            self._db.table(self._table)
+            .select("id, title, created_at, updated_at")
+            .eq("company_id", company_id)
+            .order("updated_at", desc=True)
+            .limit(50)
+            .execute()
+        )
+        return result.data or []
+
+    def create_session(self, company_id: str, title: str = "New Chat") -> dict:
+        result = self._db.table(self._table).insert({
+            "company_id": company_id,
+            "title": title,
+        }).execute()
+        return result.data[0]
+
+    def update_title(self, session_id: str, title: str) -> None:
+        self._db.table(self._table).update({
+            "title": title,
+            "updated_at": "now()",
+        }).eq("id", session_id).execute()
+
+    def touch(self, session_id: str) -> None:
+        self._db.table(self._table).update({
+            "updated_at": "now()",
+        }).eq("id", session_id).execute()
+
+    def belongs_to_company(self, session_id: str, company_id: str) -> bool:
+        result = (
+            self._db.table(self._table)
+            .select("id")
+            .eq("id", session_id)
+            .eq("company_id", company_id)
+            .maybe_single()
+            .execute()
+        )
+        return result.data is not None
+
+
+class ChatMessageRepository(BaseRepository):
+
+    def __init__(self):
+        super().__init__("chat_messages")
+
+    def get_by_session(self, session_id: str) -> list:
+        result = (
+            self._db.table(self._table)
+            .select("id, role, content, metadata, created_at")
+            .eq("session_id", session_id)
+            .order("created_at")
+            .execute()
+        )
+        return result.data or []
+
+    def add(self, session_id: str, role: str, content: str, metadata: dict | None = None) -> dict:
+        result = self._db.table(self._table).insert({
+            "session_id": session_id,
+            "role": role,
+            "content": content,
+            "metadata": metadata or {},
+        }).execute()
+        return result.data[0]
+
+    def update_metadata(self, message_id: str, patch: dict) -> dict | None:
+        row = (
+            self._db.table(self._table)
+            .select("metadata")
+            .eq("id", message_id)
+            .maybe_single()
+            .execute()
+        )
+        if not row.data:
+            return None
+        merged = {**(row.data.get("metadata") or {}), **patch}
+        result = (
+            self._db.table(self._table)
+            .update({"metadata": merged})
+            .eq("id", message_id)
+            .execute()
+        )
+        return result.data[0] if result.data else None

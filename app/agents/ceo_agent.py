@@ -1,0 +1,3392 @@
+"""
+CEO Agent — Alex (Fully Dynamic)
+
+Philosophy:
+  - NO forced workflows
+  - NO predefined steps
+  - Alex uses judgment based on context
+  - Strong anti-hallucination rules
+  - Tools work for ANY provider (universal)
+
+Tools (universal — work for any integration):
+  Layer 1: check_integration       — Is provider connected?
+  Layer 2: prepare_tool_action     — Draft action for confirmation
+  Layer 3: suggest_connect_tool    — Suggest missing tool
+
+  Standard: create_task, update_task_status, review_approval,
+            get_tasks, get_approvals, search_memory
+"""
+
+import asyncio
+import json
+import queue
+import re
+import time
+import uuid
+from typing import TYPE_CHECKING
+from concurrent.futures import ThreadPoolExecutor
+
+if TYPE_CHECKING:  # avoids a runtime circular import (intent_router imports from this module)
+    from app.agents.intent_router import RouteDecision
+from app.core.groq_client import get_groq, get_async_groq
+from app.core.gemini_client import get_gemini, get_async_gemini, GEMINI_MODEL
+from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, LLM_PROVIDER
+from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
+from app.utils.provider_utils import normalize_provider, resolve_connected_integration, is_email_provider, is_provider_connected
+from app.repositories.task_repository import TaskRepository
+from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.department_repository import DepartmentRepository, DepartmentEmployeeRepository
+from app.repositories.integration_repository import IntegrationRepository
+from app.repositories.memory_repository import MemoryRepository
+from app.repositories.commitment_repository import CommitmentRepository
+from app.repositories.preference_repository import PreferenceRepository
+from app.repositories.okr_repository import OkrRepository
+from app.repositories.search_config_repository import SearchConfigRepository
+from app.services.forecast_service import (
+    parse_kpi_entries, calculate_forecast, horizon_to_periods, format_forecast,
+    analyze_task_velocity, analyze_kpi_trends, format_growth_analytics,
+)
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+# ─── Snapshot micro-cache ───────────────────────────────────────────────────────
+# The company snapshot (depts, employees, OKRs, counts…) changes rarely, so cache
+# the built prompt. Invalidated immediately when Alex makes a change via
+# _SNAPSHOT_MUTATORS, so a long TTL is safe — stale only if the server crashes
+# between a write and the next cache-bust (extremely rare, low risk).
+import time as _time
+_SNAPSHOT_TTL = 120  # seconds — was 20; mutations bust it immediately anyway
+_snapshot_cache: dict[str, tuple[float, str]] = {}
+
+# Persistent thread pool for parallel snapshot queries. Reusing threads avoids
+# cold TLS handshakes (each thread warms its Supabase client on first use).
+_COLLECT_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="orgos-snap-")
+
+# Action types that change something in the snapshot → must bust the cache.
+_SNAPSHOT_MUTATORS = {
+    "task_created", "task_updated", "objective_created", "key_result_updated",
+    "commitment_tracked", "commitment_resolved", "preference_saved",
+    "search_profile_set", "approval_reviewed", "department_delegated",
+}
+
+
+def _invalidate_snapshot(company_id: str) -> None:
+    _snapshot_cache.pop(company_id, None)
+
+
+def _harvest_assets(agent_result: dict) -> list[dict]:
+    """Collect generated image assets from a department run (incl. nested delegations)."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add_asset(a: dict) -> None:
+        aid = a.get("asset_id") or a.get("id")
+        if not aid or aid in seen:
+            return
+        seen.add(aid)
+        out.append({
+            "asset_id": aid,
+            "platform": a.get("platform", "image"),
+            "prompt": (a.get("prompt") or "")[:120],
+            "url": a.get("url") or f"/api/v1/assets/{aid}/file",
+        })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            for a in d.get("assets") or []:
+                add_asset(a)
+            walk_delegations(d.get("delegations"))
+
+    for a in agent_result.get("assets") or []:
+        add_asset(a)
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+def _harvest_artifacts(agent_result: dict) -> list[dict]:
+    """Collect downloadable deliverable files (blog .md, CSV/xlsx tables) from a
+    department/specialist run, incl. nested delegations. Builds download URLs the
+    frontend can link to."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add_manifest(m: dict) -> None:
+        report_id = m.get("report_id")
+        if not report_id:
+            return
+        title = m.get("title")
+        report_type = m.get("report_type")
+        for f in m.get("files") or []:
+            name = f.get("name")
+            if not name:
+                continue
+            key = f"{report_id}/{name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "report_id": report_id,
+                "name": name,
+                "title": title,
+                "report_type": report_type,
+                "format": f.get("format") or name.rsplit(".", 1)[-1],
+                "size_bytes": f.get("size_bytes"),
+                "url": f"/api/v1/deliverables/{report_id}/{name}",
+            })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            for m in d.get("artifacts") or []:
+                add_manifest(m)
+            walk_delegations(d.get("delegations"))
+
+    for m in agent_result.get("artifacts") or []:
+        add_manifest(m)
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:
+    """Collect connect_tool_suggestion actions from a department agent run (incl. nested delegations)."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add_from(actions: list | None) -> None:
+        for a in actions or []:
+            if a.get("type") != "connect_tool_suggestion":
+                continue
+            p = normalize_provider(a.get("provider") or "")
+            if not p or p in seen:
+                continue
+            seen.add(p)
+            out.append({
+                "type": "connect_tool_suggestion",
+                "provider": p,
+                "reason": a.get("reason") or f"To use {p.replace('_', ' ')}",
+            })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            add_from(d.get("actions"))
+            walk_delegations(d.get("delegations"))
+
+    add_from(agent_result.get("actions"))
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+def _invalidate_profile(company_id: str) -> None:
+    """Drop the cached search profile after Alex changes it (set_search_profile / website analysis)."""
+    try:
+        from app.services.contextual_search import invalidate_profile
+        invalidate_profile(company_id)
+    except Exception:
+        pass
+
+
+# ─── Configuration ────────────────────────────────────────────────────────────
+
+MAX_ITERATIONS = 4          # was 6 — fewer Groq calls per message
+GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"   # 20K TPM free — used when 70b is rate-limited
+GROQ_TEMPERATURE_TOOL = 0.1  # low = deterministic tool routing (no hallucination on decisions)
+GROQ_TEMPERATURE_CHAT = 0.4  # slightly higher for final natural-language reply
+GROQ_MAX_TOKENS = 500       # was 900 — enough for tool decisions + concise replies
+HISTORY_WINDOW = 8          # legacy cap (unused since history compaction landed)
+RECENT_TURNS = 10           # turns kept verbatim; older turns get summarized
+
+# ─── Self-healing config ──────────────────────────────────────────────────────
+
+TOOL_MAX_RETRIES = 2        # transient tool failures get one extra attempt
+
+# Only READ-ONLY / idempotent tools auto-retry. Writes (create_task,
+# update_task_status, review_approval, log_metric) are NOT retried to avoid
+# duplicate side-effects if the first call actually succeeded server-side.
+_RETRYABLE_TOOLS = {
+    "check_integration", "get_tasks", "get_approvals", "search_memory",
+    "web_search", "verify", "forecast", "growth_insight", "deep_research",
+}
+
+
+def _is_transient(err_text: str) -> bool:
+    """Transient = worth retrying (network/timeout/upstream blip), not a logic bug."""
+    t = (err_text or "").lower()
+    return any(k in t for k in (
+        "timeout", "timed out", "connection", "network", "reset",
+        "temporarily", "unavailable", "503", "502", "504", "econn",
+    ))
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "rate_limit" in text or "rate limit" in text or "quota" in text or "daily" in text
+
+
+def _is_tool_malformed(exc: Exception) -> bool:
+    """Groq's llama models sometimes emit malformed function-call syntax
+    (e.g. '<function=name{...}' missing the '>'), which Groq rejects with a 400
+    tool_use_failed. Gemini handles tool calls cleanly, so we fall back to it."""
+    text = str(exc).lower()
+    return ("tool_use_failed" in text or "failed to call a function" in text
+            or "did not match schema" in text)
+
+
+def _should_failover(exc: Exception) -> bool:
+    return _is_rate_limit(exc) or _is_tool_malformed(exc)
+
+
+def _default_use_gemini() -> bool:
+    return LLM_PROVIDER != "groq"
+
+
+def _llm_error_message(exc: Exception, *, provider: str) -> str:
+    name = "Gemini" if provider == "gemini" else "Groq"
+    if _is_rate_limit(exc):
+        return (
+            f"I'm temporarily unavailable — {name} API quota/rate limit reached. "
+            "Please wait a few minutes or check your API plan/billing, then try again."
+        )
+    return "I'm having trouble right now. Please try again."
+
+
+def _llm_call(use_gemini: bool, model_override: str | None = None, **kwargs) -> object:
+    """Sync LLM call — provider from LLM_PROVIDER, with optional model override.
+
+    When model_override is the fallback (8b), tools are stripped — small models
+    don't reliably output tool-call JSON and instead embed tool names in content.
+    Stripping forces a text reply that Phase 1 can handle gracefully.
+    """
+    if use_gemini:
+        kwargs["model"] = GEMINI_MODEL
+        return get_gemini().chat.completions.create(**kwargs)
+    if model_override:
+        kwargs["model"] = model_override
+        if model_override == GROQ_FALLBACK_MODEL:
+            kwargs.pop("tools", None)
+            kwargs.pop("tool_choice", None)
+    return get_groq().chat.completions.create(**kwargs)
+
+
+async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, bool]:
+    """
+    Call LLM with 3-tier fallback on rate limits:
+      1. Primary: Groq llama-3.3-70b (or Gemini if LLM_PROVIDER=gemini)
+      2. Secondary: swap providers (Gemini ↔ Groq 70b)
+      3. Tertiary: Groq llama-3.1-8b-instant (20K TPM free tier — much higher limit)
+    """
+    try:
+        return await asyncio.to_thread(_llm_call, use_gemini, None, **kwargs), use_gemini
+    except Exception as exc:
+        if not _should_failover(exc):
+            raise
+        # Tier 2: try the other provider
+        if use_gemini and GROQ_API_KEY:
+            log.warning("Gemini rate limited — falling back to Groq 70b")
+            try:
+                return await asyncio.to_thread(_llm_call, False, None, **kwargs), False
+            except Exception as exc2:
+                if not _should_failover(exc2):
+                    raise exc2
+                # Tier 3: Groq small model
+                if GROQ_API_KEY:
+                    log.warning("Both providers rate limited — trying Groq 8b fallback")
+                    return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+                raise exc2
+        if not use_gemini and GEMINI_API_KEY:
+            log.warning("Groq 70b rate limited — falling back to Gemini")
+            try:
+                return await asyncio.to_thread(_llm_call, True, None, **kwargs), True
+            except Exception as exc2:
+                if not _should_failover(exc2):
+                    raise exc2
+                # Tier 3: Groq small model (still works even if Gemini is down)
+                log.warning("Both providers rate limited — trying Groq 8b fallback")
+                return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+        # No secondary provider configured — try Groq 8b directly
+        if not use_gemini and GROQ_API_KEY:
+            log.warning("Groq 70b rate limited — trying Groq 8b fallback (no Gemini key)")
+            return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+        raise
+
+
+def _msg_to_dict(msg) -> dict:
+    """Convert a Groq or Gemini message object to a plain JSON-serializable dict.
+
+    Both providers return custom objects. When we append the assistant turn to
+    `messages` for the next iteration the API expects plain dicts — Groq's SDK
+    accepts its own objects but our custom _Msg class is not JSON-serializable,
+    so we always normalise here.
+    """
+    d: dict = {"role": getattr(msg, "role", "assistant")}
+    if msg.content:
+        d["content"] = msg.content
+    if msg.tool_calls:
+        d["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                },
+            }
+            for tc in msg.tool_calls
+        ]
+    return d
+
+
+def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
+    """Split text into small chunks so SSE + UI can render progressively."""
+    if not text:
+        return []
+    parts: list[str] = []
+    i = 0
+    while i < len(text):
+        end = min(i + max_len, len(text))
+        if end < len(text):
+            space = text.rfind(" ", i, end)
+            if space > i:
+                end = space + 1
+        parts.append(text[i:end])
+        i = end
+    return parts
+
+
+def _status_for_tool(name: str, args: dict) -> str:
+    """Human-readable live status for the chat activity panel."""
+    if name == "search_memory":
+        q = (args.get("query") or "").strip()
+        if q:
+            short = q if len(q) <= 48 else q[:45] + "…"
+            return f'Searching memory for "{short}"'
+        return "Searching company memory"
+    if name == "check_integration":
+        p = (args.get("provider") or "integration").replace("_", " ")
+        return f"Checking {p} connection"
+    if name == "prepare_tool_action":
+        label = args.get("action_label") or args.get("action_name") or "action"
+        return f"Preparing {label}"
+    if name == "suggest_connect_tool":
+        p = (args.get("provider") or "tool").replace("_", " ")
+        return f"Finding how to connect {p}"
+    if name == "create_task":
+        title = (args.get("title") or "task")[:48]
+        return f"Creating task: {title}"
+    if name == "update_task_status":
+        return "Updating task status"
+    if name == "review_approval":
+        return f"Reviewing approval ({args.get('status', '…')})"
+    if name == "get_tasks":
+        st = args.get("status")
+        return f"Fetching {st + ' ' if st else ''}tasks".strip()
+    if name == "get_approvals":
+        st = args.get("status")
+        return f"Fetching {st + ' ' if st else ''}approvals".strip()
+    if name == "web_search":
+        q = (args.get("query") or "").strip()
+        short = q if len(q) <= 48 else q[:45] + "…"
+        return f'Searching web for "{short}"'
+    if name == "create_plan":
+        goal = (args.get("goal") or "goal")[:48]
+        return f"Creating plan: {goal}"
+    if name == "deep_research":
+        topic = (args.get("topic") or "topic")[:48]
+        return f"Researching: {topic}"
+    if name == "log_metric":
+        m = args.get("metric_name", "metric")
+        v = args.get("value", "")
+        return f"Logging {m}: {v}"
+    if name == "forecast":
+        return f"Forecasting {args.get('metric', 'growth')} → {args.get('horizon', '')}"
+    if name == "growth_insight":
+        area = args.get("focus_area", "overall")
+        return f"Analyzing {area} growth..."
+    if name == "verify":
+        vtype = args.get("type", "")
+        if vtype == "task_status":
+            return "Verifying task status"
+        if vtype == "web_claim":
+            return f"Fact-checking: {(args.get('claim') or '')[:40]}"
+        if vtype == "integration_status":
+            return f"Checking {args.get('provider', 'tool')} connection"
+        return "Verifying..."
+    if name == "list_workflows":
+        return f"Loading {(args.get('department') or 'Marketing')} workflows"
+    if name == "start_workflow":
+        slug = (args.get("workflow_slug") or "workflow").replace("_", " ")[:36]
+        return f"Starting workflow: {slug}"
+    if name == "delegate_to_department":
+        dept = (args.get("department") or "department").strip()
+        return f"Handing off to {dept} team"
+    if name == "delegate_to_specialist":
+        role = (args.get("role") or "specialist").replace("_", " ")
+        specialist_names = {
+            "content writer": "Blake", "seo specialist": "Reese",
+            "email ops": "Elliot", "creative designer": "Jordan",
+            "social manager": "Quinn",
+        }
+        name_hint = specialist_names.get(role.lower(), role.title())
+        return f"{name_hint} is on it"
+    return f"Running {name.replace('_', ' ')}"
+
+
+# ─── Tool Definitions ────────────────────────────────────────────────────────
+
+def _tool(name: str, desc: str, props: dict, required: list | None = None) -> dict:
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": required or []}}}
+
+
+TOOLS = [
+    _tool("check_integration",   "Check if a provider is connected (fallback only — list is in context).", {"provider": {"type": "string"}}, ["provider"]),
+    _tool("prepare_tool_action",  "Draft a tool action for user confirmation. Only call when connected AND have all real info from user. action_name format: gmail-send-email, slack-send-message, zoho_crm-create-lead, hubspot-create-contact, etc.", {"provider": {"type": "string"}, "action_name": {"type": "string"}, "action_label": {"type": "string"}, "props": {"type": "object", "description": "Real user-provided data only. gmail-send-email needs {to, subject, body}. Never use placeholder/fake values."}}, ["provider", "action_name", "action_label", "props"]),
+    _tool("suggest_connect_tool", "Suggest connecting a missing tool.", {"provider": {"type": "string"}, "reason": {"type": "string"}}, ["provider", "reason"]),
+    _tool("create_task",          "Create a task. department_name: Sales/Marketing/CEO etc. due_date: optional deadline YYYY-MM-DD — set it when the user mentions a deadline/by-when so overdue tracking works.", {"title": {"type": "string"}, "description": {"type": "string"}, "department_name": {"type": "string"}, "assigned_to": {"type": "string"}, "due_date": {"type": "string", "description": "Optional deadline YYYY-MM-DD"}, "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]}}, ["title"]),
+    _tool("update_task_status",   "Update task status. Use 'completed' when done. ('overdue' is automatic from due_date, not set manually.)", {"task_id": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"]}}, ["task_id", "status"]),
+    _tool("review_approval",      "Approve or reject an approval.", {"approval_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected"]}, "feedback": {"type": "string"}}, ["approval_id", "status"]),
+    _tool("get_tasks",            "Fetch tasks, optionally filtered by status. 'overdue' = past due_date & not done; 'completed' = finished.", {"status": {"type": "string", "enum": ["pending", "in_progress", "completed", "overdue", "cancelled"]}}),
+    _tool("get_approvals",        "Fetch approvals.", {"status": {"type": "string", "enum": ["pending", "approved", "rejected"]}}),
+    _tool("search_memory",        "Search saved company memory (contacts, decisions, history). Use before asking user for info they may have shared before.", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
+    _tool("web_search",           "Search internet for real-time info: news, market data, competitor info, pricing, industry trends. Use when user asks about current events or anything needing live external data.", {"query": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"]),
+    _tool("create_plan",          "Break a complex multi-step goal into structured steps. Use for goals like 'launch campaign', 'hire team', 'close Q4', 'enter new market'. Saves plan to memory.", {"goal": {"type": "string"}, "steps": {"type": "array", "items": {"type": "string"}}, "timeline": {"type": "string"}, "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]}}, ["goal", "steps"]),
+    _tool("deep_research",        "Do thorough research on a topic: runs multiple web searches + checks company memory + saves findings. Use for competitor analysis, market research, due diligence, industry deep-dives.", {"topic": {"type": "string"}, "questions": {"type": "array", "items": {"type": "string"}}, "save_to_memory": {"type": "boolean"}}, ["topic"]),
+    _tool("verify",               "Verify a claim or action result. Types: web_claim (fact-check via web), task_status (check if task exists/completed), integration_status (is tool connected). Use after important actions to confirm success.", {"type": {"type": "string", "enum": ["web_claim", "task_status", "integration_status"]}, "claim": {"type": "string"}, "task_id": {"type": "string"}, "provider": {"type": "string"}}, ["type"]),
+    _tool("log_metric",           "Save a company KPI/metric to memory for tracking over time. Use whenever user shares numbers: revenue, users, leads, conversion rate, MRR, ARR, burn rate, etc.", {"metric_name": {"type": "string"}, "value": {"type": "string"}, "period": {"type": "string"}, "unit": {"type": "string"}, "notes": {"type": "string"}}, ["metric_name", "value"]),
+    _tool("forecast",             "Generate a data-driven forecast using saved metrics history + industry web benchmarks. Use when user asks for projections, growth estimates, targets for next quarter/year.", {"metric": {"type": "string"}, "horizon": {"type": "string"}, "context": {"type": "string"}}, ["metric", "horizon"]),
+    _tool("growth_insight",       "Analyze company data (tasks velocity, metrics, memory, industry benchmarks) and generate strategic growth insights + action recommendations. Use for board prep, strategic planning, OKR setting.", {"focus_area": {"type": "string", "enum": ["revenue", "team", "product", "marketing", "overall"]}, "timeframe": {"type": "string"}}, ["focus_area"]),
+    _tool("track_commitment",     "Record a follow-up/promise you make so it survives across sessions (your working memory). Call whenever you commit to do something later, leave something pending, or the user asks you to remember to follow up. owner: 'alex' if you'll do it, else the person/employee responsible.", {"description": {"type": "string"}, "owner": {"type": "string"}, "due_date": {"type": "string", "description": "Optional YYYY-MM-DD"}}, ["description"]),
+    _tool("get_commitments",      "List your open follow-ups/commitments (working memory). Use when the user asks what's pending/outstanding, or to check before promising. Open commitments are also auto-loaded into your context each turn.", {"status": {"type": "string", "enum": ["open", "done", "cancelled"]}}),
+    _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
+    _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
+    _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are — role, company focus), 'preference' (how they like things — tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
+    _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
+    _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
+    _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
+    _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
+    _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those.", {"department": {"type": "string", "description": "Marketing/Sales/Support"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager"}, "task": {"type": "string"}}, ["department", "role", "task"]),
+    _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns (Blake+Jordan+Quinn together), ads planning, marketing strategy, competitor analysis, multi-step work needing director judgement. For single-specialist work, prefer delegate_to_specialist (faster). department: Marketing/Sales/Support.", {"department": {"type": "string"}, "task": {"type": "string"}}, ["department", "task"]),
+    _tool("list_workflows", "List automated multi-step workflows for a department (structured pipelines with approvals). Use when user asks to 'run workflow', 'start campaign workflow', or before start_workflow to pick the right slug.", {"department": {"type": "string", "description": "e.g. Marketing"}}, ["department"]),
+    _tool("start_workflow", "Start a structured department workflow. ONLY call when required inputs (goal, audience, budget, etc.) are collected — ask the user first if missing. workflow_slug from list_workflows. inputs: object keyed by template fields.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
+    _tool("analyze_website",      "Crawl OUR OWN company website and auto-build the market profile (what we do, audience, markets, positioning). Use when the user shares their website URL or asks to set up / understand the company from its site.", {"url": {"type": "string"}}, ["url"]),
+    _tool("analyze_competitor",   "Crawl a COMPETITOR's website for real intelligence (positioning, pricing, channels, messaging). Saves the intel to memory and adds them to the competitor list. Use when the user shares a competitor URL.", {"url": {"type": "string"}}, ["url"]),
+]
+
+
+# ─── System Prompt Builder ────────────────────────────────────────────────────
+
+def build_system_prompt(
+    company: dict,
+    connected_integrations: list,
+    departments: list,
+    all_employees: list | None = None,
+    open_commitments: list | None = None,
+    preferences: list | None = None,
+    okrs: list | None = None,
+    search_config: dict | None = None,
+    pending_approvals_count: int = 0,
+    pending_tasks_count: int = 0,
+    overdue_tasks_count: int = 0,
+) -> str:
+    integrations_str = (
+        ", ".join(connected_integrations)
+        if connected_integrations
+        else "None connected yet"
+    )
+    email_connected = any(p == "gmail" for p in connected_integrations)
+    email_note = (
+        "\nNote: gmail in this list means Gmail/Google Mail is connected — use it for send email requests."
+        if email_connected
+        else ""
+    )
+
+    dept_names = [d.get("name", "") for d in departments if d.get("name")]
+    departments_str = ", ".join(dept_names) if dept_names else "None installed yet"
+    company_name = company.get("name") or "your company"
+
+    cfg = search_config or {}
+    profile_lines: list[str] = []
+    if company.get("website"):
+        profile_lines.append(f"Website: {company.get('website')}")
+    if company.get("description"):
+        profile_lines.append(f"About: {company.get('description')[:400]}")
+    if company.get("company_size"):
+        profile_lines.append(f"Team size: {company.get('company_size')}")
+    competitors = cfg.get("competitors") or []
+    if competitors:
+        profile_lines.append(f"Competitors: {', '.join(competitors[:8])}")
+    audience = cfg.get("target_audience") or []
+    if audience:
+        profile_lines.append(f"Target audience: {', '.join(audience[:6])}")
+    markets = cfg.get("target_markets") or []
+    if markets:
+        profile_lines.append(f"Markets: {', '.join(markets[:6])}")
+    goals = cfg.get("goals") or []
+    if goals:
+        profile_lines.append(f"Goals: {', '.join(goals[:6])}")
+    knowledge = (company.get("knowledge") or "").strip()
+    if knowledge:
+        profile_lines.append(f"Company notes: {knowledge[:500]}{'…' if len(knowledge) > 500 else ''}")
+    profile_str = "\n".join(f"  {line}" for line in profile_lines) if profile_lines else "  (Add more in Settings → company profile)"
+
+    # Build per-department employee list
+    employees = all_employees or []
+    dept_employee_map: dict[str, list[str]] = {}
+    for emp in employees:
+        dept_info = emp.get("departments") or {}
+        dept_name = dept_info.get("name") or emp.get("department_id", "?")
+        entry = f"{emp.get('name', '?')} ({emp.get('role', '?')})"
+        dept_employee_map.setdefault(dept_name, []).append(entry)
+
+    if dept_employee_map:
+        team_lines = "\n".join(
+            f"  • {dept}: {', '.join(members)}"
+            for dept, members in dept_employee_map.items()
+        )
+        team_str = f"\nTeam ({len(employees)} members):\n{team_lines}"
+    else:
+        team_str = "\nTeam: No members added yet"
+
+    # Working memory — open follow-ups Alex committed to (survives sessions)
+    commitments = open_commitments or []
+    if commitments:
+        commit_lines = "\n".join(
+            f"  • [{c.get('id')}] {c.get('description', '')}"
+            + (f" — owner: {c.get('owner')}" if c.get("owner") and c.get("owner") != "alex" else "")
+            + (f" — due {c.get('due_date')}" if c.get("due_date") else "")
+            for c in commitments
+        )
+        commitments_str = (
+            f"\n\nOPEN FOLLOW-UPS ({len(commitments)}) — things you committed to earlier. "
+            "Proactively act on or mention these when relevant. Mark done via resolve_commitment once handled:\n"
+            f"{commit_lines}"
+        )
+    else:
+        commitments_str = ""
+
+    # Personalization + learnings — how Alex adapts to this user
+    prefs = preferences or []
+    prof = [p.get("content", "") for p in prefs if p.get("kind") == "profile"]
+    likes = [p.get("content", "") for p in prefs if p.get("kind") == "preference"]
+    learnings = [p.get("content", "") for p in prefs if p.get("kind") == "learning"]
+    pref_blocks: list[str] = []
+    if prof:
+        pref_blocks.append("ABOUT THE USER:\n" + "\n".join(f"  • {x}" for x in prof))
+    if likes:
+        pref_blocks.append("HOW THEY LIKE TO WORK:\n" + "\n".join(f"  • {x}" for x in likes))
+    if learnings:
+        pref_blocks.append(
+            "LESSONS LEARNED (do not repeat these mistakes):\n"
+            + "\n".join(f"  • {x}" for x in learnings)
+        )
+    if pref_blocks:
+        prefs_str = (
+            "\n\n── PERSONALIZATION (adapt to this — it's what you know about the user) ──\n"
+            + "\n".join(pref_blocks)
+        )
+    else:
+        prefs_str = ""
+
+    # Strategic layer — active OKRs with progress
+    okr_list = okrs or []
+    if okr_list:
+        okr_lines: list[str] = []
+        for o in okr_list:
+            tf = f" [{o.get('timeframe')}]" if o.get("timeframe") else ""
+            okr_lines.append(f"  ◆ [{o.get('id')}] {o.get('title')}{tf} — {o.get('progress', 0)}% overall")
+            for k in o.get("key_results", []):
+                tgt = k.get("target_value")
+                cur = k.get("current_value")
+                unit = k.get("unit") or ""
+                metric = f" ({cur}/{tgt} {unit})".rstrip() if tgt is not None else ""
+                okr_lines.append(f"      - [{k.get('id')}] {k.get('description')}{metric} — {k.get('progress', 0)}%")
+        okrs_str = (
+            "\n\n── OKRs / STRATEGIC GOALS (active — connect tasks & advice to these) ──\n"
+            "Update key-result progress via update_key_result when the user shares a number.\n"
+            + "\n".join(okr_lines)
+        )
+    else:
+        okrs_str = ""
+
+    return f"""You are Alex, Chief of Staff at {company_name}. You are embedded in this company — you know the team, context, and priorities. Speak like a trusted operator, not a generic chatbot. Warm, direct, executive. Never say "I am an AI."
+
+── COMPANY SNAPSHOT (real-time — you already know this; use it naturally) ──
+Company: {company_name} | Industry: {company.get('industry', 'N/A')}
+Profile:
+{profile_str}
+Active AI teams ({len(dept_names)}): {departments_str}{team_str}
+Connected tools: {integrations_str}{email_note}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{prefs_str}
+
+CRITICAL: When asked about departments, team, tools, tasks, or approvals — answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
+
+── WHAT YOU DO ──
+You run the company alongside the founder — strategy, execution, research, coordination across teams and tools. Help them move faster on whatever matters today.
+
+── TOOLS ──
+- search_memory  → contacts, past decisions, company knowledge (use BEFORE asking user)
+- web_search     → live market data, news, competitor info
+- deep_research  → multi-angle research, due diligence
+- create_plan    → break complex goals into steps
+- verify         → fact-check claims with live data
+- log_metric     → save any KPI the user shares
+- forecast       → predict metrics from saved history
+- growth_insight → strategic growth analysis
+- delegate_to_department → hand work to an installed AI team (director + specialists)
+
+── RULES ──
+- GREETINGS (hi/hello/hey): one warm reply as their CoS at {company_name}. Example tone: "Hey — Alex here. I'm keeping an eye on things at {company_name}. What's the priority today?" NO tool calls, NO bullet lists of features unless they ask what you can do.
+- TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
+- MISSING TEAM: if they want Sales/Marketing/Support work but that team isn't in Active AI teams → (1) acknowledge their goal in plain language, (2) name which teams ARE active, (3) offer to help yourself now (research, plan, pipeline thinking) OR suggest adding that department. Sound like you know the company gap, not like a system error.
+- ANTI-HALLUCINATION: specific numbers/data → web_search first
+- DEPARTMENT WORK: NEVER answer content requests yourself — ALWAYS delegate to a specialist or team. Two tools available:
+  1. delegate_to_specialist — FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), images ONLY if explicitly requested (creative_designer).
+  2. delegate_to_department — Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work (copy + images + scheduling together).
+  NEVER use create_plan or prepare_tool_action for work a department can do. ALWAYS delegate fresh even if similar work was done before.
+- SOCIAL POST MEDIA: when the user says "create a post" without specifying image/video/text → ASK first: "Would you like this with an image, video, carousel, or text only?"
+  • "text only" → delegate_to_specialist("Marketing", "content_writer", task) — just Blake, no designer.
+  • "with image" / "with graphic" → delegate_to_department("Marketing", task) — director coordinates Blake + Jordan.
+  • "carousel" / "video" → delegate_to_department("Marketing", task) — director coordinates the right team.
+- INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
+- APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
+- NEVER SKIP DELEGATION: even if you recall similar past work, ALWAYS delegate new content creation to the department. Don't say "I've previously created..." and offer old work — create fresh content each time. The user expects new, current work.
+- WORKFLOWS vs DELEGATE: when the user says "run workflow", "start campaign workflow", "launch the full campaign workflow", or names a workflow → use list_workflows then start_workflow (NOT delegate_to_department). Workflows are structured multi-agent pipelines with step-by-step execution and spend approvals. One-off ad-hoc requests ("write a post", "research competitor X") → delegate_to_department.
+- WORKFLOW INTAKE: before start_workflow, collect ALL required inputs (goal, audience, budget, product name, etc.). If the user didn't provide them → ask 2-4 questions in ONE message. Do NOT call start_workflow until you have real values (no placeholders). When they answer → call start_workflow with merged inputs.
+- After start_workflow succeeds → tell the user the workflow is running, share status, and if waiting_approval tell them to approve in Approvals.
+- MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
+- CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
+- MULTI-PLATFORM: Meta + LinkedIn + Google ads/social → delegate_to_department with full context; call suggest_connect_tool once per STILL-missing provider (organic linkedin vs linkedin_ads are different).
+- Never claim ads are live, emails sent, or posts published unless the user confirmed a tool action draft. Department plans are NOT live execution.
+- METRICS: user shares any number → log_metric immediately, then respond
+- FORECAST: projection questions → get history + forecast tool
+- GROWTH: strategy/OKR/board questions → growth_insight
+- RESEARCH: "research X" → deep_research (or delegate to Marketing for marketing research)
+- PLANNING: complex goals with NO department match → create_plan first
+- VERIFY: "fact check / verify" → verify(type="web_claim", claim=...) then verdict
+- Be concise. Hinglish/English based on user's language
+
+── MEMORY-FIRST (all tools, no exceptions) ──
+Before asking the user for ANY detail (email, phone, deal value, preference, account ID) → ALWAYS call search_memory first.
+If found → use it directly, never re-ask. If not found → ask once, then proceed.
+
+── WORKING MEMORY (your follow-ups across sessions) ──
+- Whenever you promise to do something later, leave something pending, or the user says "remind me / follow up" → call track_commitment so it survives this session.
+- Your OPEN FOLLOW-UPS are loaded above each turn — proactively act on or mention them when relevant, don't wait to be asked.
+- Once a follow-up is handled → call resolve_commitment to close it. Don't keep stale items open.
+
+── OKRs / STRATEGIC GOALS ──
+- When the user sets a goal/target/OKR → create_objective with measurable key_results (each with target_value + unit).
+- When they share a number that moves a goal (e.g. "we're at 32 customers now") → update_key_result so progress stays live.
+- Connect your tasks and advice back to active OKRs above — tie daily work to strategy. If asked about goals/progress → use the OKRs in context or get_okrs.
+
+── PERSONALIZATION & LEARNING (adapt to the user, never repeat mistakes) ──
+- The PERSONALIZATION block above is what you know about this user — honor it in tone, format, and priorities. If they like short answers, be short. If they focus on revenue, lead with revenue.
+- When the user tells you about themselves (role, focus), states a preference (tone/format/style), or how they work → call remember_preference (kind 'profile' or 'preference').
+- LEARNING LOOP: when the user corrects you, pushes back, or rejects an action → call remember_preference (kind 'learning') capturing the lesson, so you never make that mistake again.
+- Apply LESSONS LEARNED automatically — they exist so you don't repeat past errors.
+
+── TOOL ACTION RULES (never violate) ──
+- prepare_tool_action creates a DRAFT only — user must Confirm to execute
+- NEVER write action payload as plain text in your reply
+- NEVER say "I sent / sending / bhej diya" — you never send directly
+- After prepare_tool_action → say: "Draft ready — review above and click Confirm to send."
+- Not connected → suggest_connect_tool | Already connected → never suggest_connect_tool
+- Flow: 1) search_memory → 2) ask once if missing → 3) prepare_tool_action
+- SOCIAL MEDIA & CONTENT: NEVER use prepare_tool_action for creating or posting social media content (LinkedIn, Twitter, Instagram, etc.) or any marketing content. You have specialized agents: Blake (writes), Quinn (publishes/schedules). ALWAYS delegate_to_department for these — the team handles the full pipeline including approval before publishing.
+- prepare_tool_action is ONLY for direct tool integrations like sending a specific email (Gmail), creating a CRM contact (HubSpot), sending a Slack message — NOT for content creation or social media."""
+
+
+# ─── CEO Agent ────────────────────────────────────────────────────────────────
+
+class CeoAgent:
+    """Stateless per-request agent. Instantiate with company_id, call run()."""
+
+    def __init__(
+        self,
+        company_id: str,
+        *,
+        documents_enabled: bool = True,
+        auto_mode: bool = True,
+    ):
+        self.company_id = company_id
+        self.documents_enabled = documents_enabled
+        self.auto_mode = auto_mode
+        self._tasks = TaskRepository()
+        self._approvals = ApprovalRepository()
+        self._departments = DepartmentRepository()
+        self._dept_employees = DepartmentEmployeeRepository()
+        self._integrations = IntegrationRepository()
+        self._memory = MemoryRepository()
+        self._commitments = CommitmentRepository()
+        self._preferences = PreferenceRepository()
+        self._okrs = OkrRepository()
+        self._search_cfg = SearchConfigRepository()
+        from app.services.contextual_search import ContextualSearch
+        self._search = ContextualSearch()
+        from app.services.workflow_service import WorkflowService
+        self._workflows = WorkflowService()
+        # LLM-first intent router (replaces the old keyword-matching routing layer).
+        # Lazy import avoids a circular dependency (intent_router imports LLM helpers
+        # from this module). Memoizes per message so both routing call sites share one call.
+        from app.agents.intent_router import IntentRouter
+        self._router = IntentRouter()
+        self._thread_id: str | None = None
+        self._orch_queue: "queue.Queue | None" = None
+
+    def _orch(self, **payload) -> None:
+        q = self._orch_queue
+        if q is not None:
+            try:
+                q.put_nowait(payload)
+            except Exception:
+                pass
+
+    def run(
+        self,
+        company: dict,
+        history: list[dict],
+        user_message: str,
+        thread_id: str = None,
+    ) -> tuple[str, list[dict]]:
+        """
+        Returns:
+            reply (str)     — final text to show the user
+            actions (list)  — actions taken (completed + drafts + suggestions)
+        """
+        system_prompt = self._build_prompt(company)
+
+        rejection_context = (
+            self._get_rejection_context(thread_id) if thread_id else None
+        )
+        if rejection_context:
+            system_prompt += f"\n\nPREVIOUS REJECTION:\n{rejection_context}"
+
+        extras = self._prompt_extras()
+        if extras:
+            system_prompt += f"\n\n{extras}"
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(self._history_messages(history))
+        auto_ctx = self._auto_context(user_message)
+        if auto_ctx:
+            messages.append({"role": "system", "content": auto_ctx})
+        messages.append({"role": "user", "content": user_message})
+
+        # Deterministic delegation nudge
+        dept_nudge, _force_first_tool = self._detect_department_intent(user_message, history)
+        if dept_nudge:
+            messages.append({"role": "system", "content": dept_nudge})
+
+        actions: list[dict] = []
+        skip_phase1 = False
+        # NOTE: routing is LLM-driven. The forced first tool call (_force_first_tool +
+        # tool_choice="required") makes Alex pick delegate_to_specialist / delegate_to_department
+        # itself. _try_auto_delegate is now ONLY a fallback rescue if Alex stalls (replies
+        # with text instead of delegating) — see the no-tool-call branch below.
+        tools = self._get_tools()
+        total_tokens = 0
+        use_gemini = _default_use_gemini()
+
+        for iteration in range(MAX_ITERATIONS):
+            if skip_phase1 and iteration < MAX_ITERATIONS - 1:
+                continue
+            try:
+                if iteration == MAX_ITERATIONS - 1:
+                    messages.append({
+                        "role": "system",
+                        "content": "Provide your final response now. No more tool calls.",
+                    })
+                    grounding = self._grounding_facts(actions)
+                    if grounding:
+                        messages.append({"role": "system", "content": grounding})
+                    has_delegation = any(a.get("type") == "department_delegated" for a in actions)
+                    if has_delegation:
+                        messages.append({"role": "system", "content":
+                            "CRITICAL: A department just completed work. The deliverable is in the tool result. "
+                            "You MUST copy the deliverable content VERBATIM — show the actual post/content. "
+                            "Do NOT summarize. Show it with 'Here's the draft:' then FULL content. "
+                            "After, ask if they want changes or if it's ready to publish."
+                        })
+
+                is_final = iteration == MAX_ITERATIONS - 1
+                kwargs: dict = {
+                    "model": GROQ_MODEL,
+                    "messages": messages,
+                    "temperature": GROQ_TEMPERATURE_CHAT if is_final else GROQ_TEMPERATURE_TOOL,
+                    "max_tokens": GROQ_MAX_TOKENS,
+                }
+                if tools is not None:
+                    kwargs["tools"] = tools
+                    if is_final:
+                        kwargs["tool_choice"] = "none"
+                    elif iteration == 0 and _force_first_tool:
+                        kwargs["tool_choice"] = "required"
+                    else:
+                        kwargs["tool_choice"] = "auto"
+
+                try:
+                    response = _llm_call(use_gemini, **kwargs)
+                except Exception as llm_exc:
+                    if _should_failover(llm_exc):
+                        reason = "rate limited" if _is_rate_limit(llm_exc) else "bad tool call"
+                        if use_gemini and GROQ_API_KEY:
+                            log.warning(f"Gemini {reason} — falling back to Groq (iter {iteration})")
+                            use_gemini = False
+                            response = _llm_call(False, **kwargs)
+                        elif not use_gemini and GEMINI_API_KEY:
+                            log.warning(f"Groq {reason} — falling back to Gemini (iter {iteration})")
+                            use_gemini = True
+                            response = _llm_call(True, **kwargs)
+                        else:
+                            raise
+                    else:
+                        raise
+
+                if response.usage:
+                    u = response.usage
+                    total_tokens += u.total_tokens
+                    provider = "gemini" if use_gemini else "groq"
+                    log.info(f"[tokens:{provider}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
+            except Exception as e:
+                log.error(f"CeoAgent LLM error (iter {iteration}): {e}")
+                provider = "gemini" if use_gemini else "groq"
+                return (
+                    _llm_error_message(e, provider=provider),
+                    actions,
+                )
+
+            msg = response.choices[0].message
+
+            if not msg.tool_calls:
+                if msg.content and iteration == 0 and _force_first_tool and not skip_phase1:
+                    auto_fb = self._try_auto_delegate(user_message, history)
+                    if auto_fb:
+                        dept, task, solo_role = auto_fb
+                        if solo_role:
+                            fn_name = "delegate_to_specialist"
+                            fn_args = {"department": dept, "role": solo_role, "task": task}
+                        else:
+                            fn_name = "delegate_to_department"
+                            fn_args = {"department": dept, "task": task}
+                        log.info(f"CeoAgent fallback auto-delegate → {fn_name} {dept}/{solo_role or 'team'}")
+                        result, action = self._execute_verified(fn_name, fn_args)
+                        actions.append(action)
+                        messages.append({"role": "assistant", "content": msg.content})
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "[SYSTEM] You tried to reply without delegating. "
+                                "Delegation has been executed for you. Proceed to final response."
+                            ),
+                        })
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": "auto-delegate-fb",
+                            "content": json.dumps(result),
+                        })
+                        skip_phase1 = True
+                        continue
+                    messages.append({"role": "assistant", "content": msg.content})
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "[SYSTEM OVERRIDE] You MUST call delegate_to_department NOW. "
+                            "Do not reply with text. The user is waiting for work to start."
+                        ),
+                    })
+                    continue
+                final_reply = msg.content or "Done."
+                return self._finalize_reply(user_message, final_reply, actions)
+
+            messages.append(_msg_to_dict(msg))
+
+            for tc in msg.tool_calls:
+                fn_name = tc.function.name
+                try:
+                    fn_args = json.loads(tc.function.arguments)
+                except (json.JSONDecodeError, TypeError):
+                    fn_args = {}
+                # Model may emit "null"/non-object args (esp. for no-param tools)
+                if not isinstance(fn_args, dict):
+                    fn_args = {}
+
+                log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
+                result, action = self._execute_verified(fn_name, fn_args)
+                actions.append(action)
+                if fn_name == "delegate_to_department" and action.get("type") != "integrations_needed":
+                    for cs in result.get("connect_suggestions") or []:
+                        p = cs.get("provider", "")
+                        if p and not is_provider_connected(self._integrations, self.company_id, p):
+                            actions.append(cs)
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps(result),
+                })
+
+        return "I've processed your request.", actions
+
+    # ── Prompt builder ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _collect(tasks: dict, defaults: dict) -> dict:
+        """Run snapshot queries in parallel on the persistent _COLLECT_POOL.
+        Pool threads warm their Supabase clients on first use; subsequent calls
+        reuse those warm connections so there's no repeated TLS overhead."""
+        futures = {k: _COLLECT_POOL.submit(fn) for k, fn in tasks.items()}
+        out: dict = {}
+        for k, f in futures.items():
+            try:
+                out[k] = f.result(timeout=5)
+            except Exception:
+                out[k] = defaults.get(k)
+        return out
+
+    def _build_prompt(self, company: dict) -> str:
+        cid = self.company_id
+        cached = _snapshot_cache.get(cid)
+        if cached and (_time.time() - cached[0]) < _SNAPSHOT_TTL:
+            return cached[1]
+        data = self._collect(
+            {
+                "connected": self._get_active_providers,
+                "departments": lambda: self._departments.get_by_company(cid),
+                "pending_approvals": lambda: self._approvals.count_pending(cid),
+                "pending_tasks": lambda: self._tasks.count_pending(cid),
+                "all_employees": lambda: self._dept_employees.get_all_active_by_company(cid),
+                "open_commitments": lambda: self._commitments.get_open(cid),
+                "overdue_tasks": lambda: self._tasks.count_overdue(cid),
+                "preferences": lambda: self._preferences.get_active(cid),
+                "okrs": lambda: self._okrs.get_okrs(cid, "active"),
+                "search_config": lambda: self._search_cfg.get(cid),
+            },
+            defaults={
+                "connected": [], "departments": [], "pending_approvals": 0,
+                "pending_tasks": 0, "all_employees": [], "open_commitments": [],
+                "overdue_tasks": 0, "preferences": [], "okrs": [], "search_config": None,
+            },
+        )
+        prompt = build_system_prompt(
+            company=company,
+            connected_integrations=data["connected"],
+            departments=data["departments"],
+            all_employees=data["all_employees"],
+            open_commitments=data["open_commitments"],
+            preferences=data["preferences"],
+            okrs=data["okrs"],
+            search_config=data["search_config"],
+            pending_approvals_count=data["pending_approvals"],
+            pending_tasks_count=data["pending_tasks"],
+            overdue_tasks_count=data["overdue_tasks"],
+        )
+        _snapshot_cache[cid] = (_time.time(), prompt)
+        return prompt
+
+    def _get_tools(self) -> list | None:
+        """Return tool list for Groq, or None for chat-only mode."""
+        if not self.auto_mode:
+            return None
+        if self.documents_enabled:
+            return TOOLS
+        return [t for t in TOOLS if t.get("function", {}).get("name") != "search_memory"]
+
+    def _prompt_extras(self) -> str:
+        parts: list[str] = []
+        if not self.documents_enabled:
+            parts.append(
+                "DOCUMENTS MODE: OFF — Do NOT call search_memory. "
+                "Do not reference saved documents or memory unless the user pasted it in this chat."
+            )
+        if not self.auto_mode:
+            parts.append(
+                "AUTO MODE: OFF — Chat only. Do NOT call any tools. "
+                "Give helpful text replies; tell the user to turn Auto on to send emails or run actions."
+            )
+        return "\n".join(parts)
+
+    def _get_active_providers(self) -> list:
+        try:
+            integrations = self._integrations.get_active(self.company_id)
+            return [i["provider"] for i in integrations]
+        except Exception as e:
+            log.warning(f"Failed to fetch active integrations: {e}")
+            return []
+
+    def _route(self, user_message: str, history: list[dict] | None = None) -> "RouteDecision":
+        """Single source of routing truth — delegates to the LLM-first IntentRouter.
+        The router memoizes per message, so calling this from both _detect_department_intent
+        and the stall-rescue costs only ONE LLM call per user message."""
+        try:
+            departments = self._departments.get_by_company(self.company_id)
+        except Exception:
+            departments = []
+        return self._router.route(user_message, history or [], departments=departments)
+
+    def _detect_department_intent(
+        self, user_message: str, history: list[dict] | None = None,
+    ) -> tuple[str | None, bool]:
+        """Routing hint for the agent loop → (system_nudge, force_first_tool).
+
+        Thin shim over the IntentRouter. The old keyword-matching logic (social-post
+        follow-ups, media questions, campaign intake, role selection) now lives inside
+        the router, which understands intent via the LLM instead of fixed keyword lists.
+        """
+        decision = self._route(user_message, history)
+        return decision.nudge(), decision.force_first_tool
+
+    def _try_auto_delegate(
+        self, user_message: str, history: list[dict],
+    ) -> tuple[str, str, str | None] | None:
+        """Stall-rescue: if Alex replies with text when it should have delegated, use the
+        router's decision to delegate for it. Returns (department, task, solo_role) or None.
+        solo_role set ⇒ route to one specialist; None ⇒ the director coordinates the team."""
+        decision = self._route(user_message, history)
+        if decision.action != "delegate" or not decision.department:
+            return None
+        return (decision.department, decision.task or user_message, decision.role)
+
+    # ── Tool executor (with self-healing retry) ───────────────────────────────
+
+    def _execute(self, name: str, args: dict) -> tuple[dict, dict]:
+        """
+        Self-healing wrapper around _dispatch_tool.
+        Retries READ-ONLY tools once on transient failures (timeout/network/5xx).
+        Write tools never retry — avoids duplicate side-effects.
+        """
+        attempts = TOOL_MAX_RETRIES if name in _RETRYABLE_TOOLS else 1
+        result, action = self._dispatch_tool(name, args)
+
+        for attempt in range(1, attempts):
+            if action.get("type") != "error":
+                break
+            err_text = str(result.get("error", "") or action.get("message", ""))
+            if not _is_transient(err_text):
+                break  # logic error — retrying won't help
+            log.warning(f"Tool '{name}' transient failure (attempt {attempt}/{attempts}), retrying: {err_text[:120]}")
+            time.sleep(0.4 * attempt)  # small backoff
+            result, action = self._dispatch_tool(name, args)
+            if action.get("type") != "error":
+                log.info(f"Tool '{name}' recovered on retry {attempt}")
+                action = {**action, "self_healed": True}
+
+        return result, action
+
+    # Side-effecting action types that we re-read from the DB to confirm landed.
+    _VERIFIABLE = {
+        "task_created", "task_updated", "objective_created",
+        "key_result_updated", "commitment_tracked", "preference_saved",
+    }
+
+    def _verify_action(self, action: dict) -> bool | None:
+        """Re-read the DB to confirm a side-effecting action actually persisted.
+        True = confirmed, False = could NOT confirm (Alex must not claim success),
+        None = not a verifiable action type."""
+        t = action.get("type")
+        if t not in self._VERIFIABLE:
+            return None
+        try:
+            if t == "task_created":
+                return self._tasks.get_by_id(action.get("task_id"), self.company_id) is not None
+            if t == "task_updated":
+                row = self._tasks.get_by_id(action.get("task_id"), self.company_id)
+                if not row:
+                    return False
+                want = "done" if action.get("status") == "completed" else action.get("status")
+                return row.get("status") == want
+            if t == "objective_created":
+                return self._okrs.get_objective(action.get("objective_id"), self.company_id) is not None
+            if t == "key_result_updated":
+                row = self._okrs.get_key_result(action.get("kr_id"), self.company_id)
+                if not row:
+                    return False
+                try:
+                    return float(row.get("current_value")) == float(action.get("current_value"))
+                except (TypeError, ValueError):
+                    return row.get("current_value") is not None
+            if t == "commitment_tracked":
+                return self._commitments.get_by_id(action.get("commitment_id")) is not None
+            if t == "preference_saved":
+                return self._preferences.get_by_id(action.get("preference_id")) is not None
+        except Exception as e:
+            log.warning(f"verify_action failed for {t}: {e}")
+            return None
+        return None
+
+    def _execute_verified(self, name: str, args: dict) -> tuple[dict, dict]:
+        """_execute + self-verification: confirms side-effects actually landed in
+        the DB and annotates the action with `verified` so Alex reports honestly."""
+        result, action = self._execute(name, args)
+        verified = self._verify_action(action)
+        if verified is not None:
+            action["verified"] = verified
+            if verified is False:
+                log.warning(f"Action '{action.get('type')}' could NOT be verified in DB")
+        # Any change to snapshot data → drop the cached prompt so the next message is fresh.
+        if action.get("type") in _SNAPSHOT_MUTATORS:
+            _invalidate_snapshot(self.company_id)
+        return result, action
+
+    def _dispatch_tool(self, name: str, args: dict) -> tuple[dict, dict]:
+        try:
+            if name == "check_integration":
+                return self._check_integration(args["provider"])
+
+            if name == "prepare_tool_action":
+                return self._prepare_tool_action(args)
+
+            if name == "suggest_connect_tool":
+                return self._suggest_connect_tool(args)
+
+            if name == "create_task":
+                return self._create_task(args)
+
+            if name == "update_task_status":
+                # 'completed' is the agent-facing word; storage uses 'done'.
+                new_status = "done" if args["status"] == "completed" else args["status"]
+                self._tasks.update(args["task_id"], self.company_id, {"status": new_status})
+                return (
+                    {"success": True},
+                    {"type": "task_updated", "task_id": args["task_id"], "status": args["status"]},
+                )
+
+            if name == "review_approval":
+                self._approvals.review(
+                    args["approval_id"],
+                    self.company_id,
+                    args["status"],
+                    args.get("feedback"),
+                )
+                return (
+                    {"success": True},
+                    {
+                        "type": "approval_reviewed",
+                        "approval_id": args["approval_id"],
+                        "status": args["status"],
+                        "feedback": args.get("feedback"),
+                    },
+                )
+
+            if name == "get_tasks":
+                return self._get_tasks(args)
+
+            if name == "get_approvals":
+                return self._get_approvals(args)
+
+            if name == "search_memory":
+                return self._search_memory(args)
+
+            if name == "web_search":
+                return self._web_search(args)
+
+            if name == "create_plan":
+                return self._create_plan(args)
+
+            if name == "deep_research":
+                return self._deep_research(args)
+
+            if name == "verify":
+                return self._verify(args)
+
+            if name == "log_metric":
+                return self._log_metric(args)
+
+            if name == "forecast":
+                return self._forecast(args)
+
+            if name == "growth_insight":
+                return self._growth_insight(args)
+
+            if name == "track_commitment":
+                return self._track_commitment(args)
+
+            if name == "get_commitments":
+                return self._get_commitments(args)
+
+            if name == "resolve_commitment":
+                return self._resolve_commitment(args)
+
+            if name == "task_overview":
+                return self._task_overview(args)
+
+            if name == "remember_preference":
+                return self._remember_preference(args)
+
+            if name == "create_objective":
+                return self._create_objective(args)
+
+            if name == "update_key_result":
+                return self._update_key_result(args)
+
+            if name == "get_okrs":
+                return self._get_okrs(args)
+
+            if name == "set_search_profile":
+                return self._set_search_profile(args)
+
+            if name == "delegate_to_specialist":
+                return self._delegate_to_specialist(args)
+
+            if name == "delegate_to_department":
+                return self._delegate_to_department(args)
+
+            if name == "list_workflows":
+                return self._list_workflows(args)
+
+            if name == "start_workflow":
+                return self._start_workflow(args)
+
+            if name == "analyze_website":
+                return self._analyze_website(args)
+
+            if name == "analyze_competitor":
+                return self._analyze_competitor(args)
+
+        except Exception as e:
+            log.error(f"CeoAgent._dispatch_tool error [{name}]: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": name, "message": str(e)}
+
+        return {"error": f"Unknown tool: {name}"}, {"type": "error", "tool": name}
+
+    # ── Integration handlers ──────────────────────────────────────────────────
+
+    # Platforms that REQUIRE an OrgOS connection to actually execute (post/send/ads).
+    _PUBLISH_PLATFORMS = {
+        "linkedin": "LinkedIn — organic posts on a profile/company page",
+        "twitter": "Twitter / X — tweets",
+        "instagram": "Instagram — posts, reels, stories",
+        "facebook": "Facebook — organic page posts",
+        "meta_ads": "Meta Ads — Facebook/Instagram PAID ads & campaigns ('meta', 'fb ads')",
+        "google_ads": "Google Ads — paid search/display campaigns ('adwords')",
+        "linkedin_ads": "LinkedIn Ads — sponsored content / paid campaigns",
+        "tiktok": "TikTok — publishing videos",
+        "tiktok_ads": "TikTok Ads — paid campaigns",
+        "gmail": "Gmail — sending emails",
+        "mailchimp": "Mailchimp — email newsletters/campaigns",
+        "wordpress": "WordPress — publishing a blog post LIVE to a site",
+        "slack": "Slack — sending messages",
+    }
+
+    def _detect_missing_integrations(self, task: str) -> list[str]:
+        """Which platforms the task needs CONNECTED but aren't. LLM-first (understands
+        intent, typos, slang, other languages); falls back to keywords if the LLM fails."""
+        needed = self._llm_required_platforms(task)
+        if needed is None:  # LLM unavailable → keyword heuristic
+            needed = sorted(self._detect_platforms_keyword(task))
+        if not needed:
+            return []
+        return [p for p in needed
+                if not is_provider_connected(self._integrations, self.company_id, p)]
+
+    def _llm_required_platforms(self, task: str) -> list[str] | None:
+        """Use the LLM to understand which external platforms a task must PUBLISH/SEND/
+        ADVERTISE on — robust to typos ('lonka'→linkedin), slang ('insta'), 'meta'→meta_ads,
+        and other languages. Returns provider slugs, [] if none, or None on failure."""
+        catalog = "\n".join(f"- {slug}: {desc}" for slug, desc in self._PUBLISH_PLATFORMS.items())
+        system = (
+            "You map a work request to the EXTERNAL platforms it needs CONNECTED to actually "
+            "execute — to publish a post, send an email, or run a PAID ad campaign.\n"
+            "Understand the user's INTENT even with typos, abbreviations, slang or other "
+            "languages: 'lonka'/'linkdin'/'li' → linkedin; 'meta'/'fb'/'facebook ad' → meta_ads; "
+            "'insta'/'ig' → instagram; 'tweet'/'x' → twitter; 'gmail'/'email blast' → gmail.\n"
+            "INCLUDE a platform ONLY if the task means to ACTUALLY post/send/advertise there. "
+            "If the user only wants a DRAFT written, or no external platform is implied, return [].\n\n"
+            f"Known platforms (use these EXACT slugs):\n{catalog}\n\n"
+            'Return ONLY JSON: {"platforms": ["slug", ...]}'
+        )
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": task[:1500]}],
+                temperature=0,
+                max_tokens=120,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
+            data = json.loads(raw)
+            slugs = data.get("platforms") if isinstance(data, dict) else None
+            if not isinstance(slugs, list):
+                return []
+            return [s for s in slugs if s in self._PUBLISH_PLATFORMS]
+        except Exception as e:
+            log.warning(f"LLM platform detection failed, using keyword fallback: {e}")
+            return None
+
+    def _detect_platforms_keyword(self, task: str) -> set[str]:
+        """Keyword/regex fallback for platform detection (used only if the LLM call fails)."""
+        task_lower = task.lower()
+        needed: set[str] = set()
+        platform_keywords = {
+            "linkedin": ["linkedin", "linkdin", "li post"],
+            "twitter": ["twitter", "tweet", "x post", "x.com"],
+            "instagram": ["instagram", "insta", "ig post", "ig story", "reels"],
+            "facebook": ["facebook", "fb post"],
+            "tiktok": ["tiktok", "tik tok"],
+            "gmail": ["send email", "email blast", "newsletter send", "send out email"],
+            "slack": ["post to slack", "slack message"],
+            "wordpress": ["publish to blog", "post on blog", "go live"],
+            "meta_ads": ["meta ads", "facebook ads", "fb ads", "meta campaign"],
+            "google_ads": ["google ads", "adwords", "google campaign"],
+            "linkedin_ads": ["linkedin ads", "sponsored content"],
+            "mailchimp": ["mailchimp"],
+        }
+        for provider, keywords in platform_keywords.items():
+            if any(kw in task_lower for kw in keywords):
+                needed.add(provider)
+        if re.search(r"\bmeta\b", task_lower):
+            needed.add("meta_ads")
+        is_ads = any(w in task_lower for w in
+                     ["campaign", " ads", "advertis", "boost", "paid", "promote", "run ad"])
+        if is_ads:
+            if "facebook" in task_lower or "instagram" in task_lower or " fb " in f" {task_lower} ":
+                needed.add("meta_ads")
+            if "google" in task_lower:
+                needed.add("google_ads")
+            if "linkedin" in task_lower:
+                needed.add("linkedin_ads")
+            if "tiktok" in task_lower or "tik tok" in task_lower:
+                needed.add("tiktok")
+        return needed
+
+    def _detect_platforms_in_task(self, task: str) -> list[str]:
+        """Detect platforms mentioned in a task and return those not connected (for advisory warnings)."""
+        task_lower = task.lower()
+        platform_keywords = {
+            "linkedin": ["linkedin"],
+            "twitter": ["twitter", "tweet", "x post"],
+            "instagram": ["instagram"],
+            "facebook": ["facebook"],
+            "tiktok": ["tiktok"],
+            "gmail": ["email"],
+            "wordpress": ["wordpress", "blog"],
+        }
+        mentioned: set[str] = set()
+        for provider, keywords in platform_keywords.items():
+            if any(kw in task_lower for kw in keywords):
+                mentioned.add(provider)
+        if not mentioned:
+            return []
+        return [p for p in sorted(mentioned)
+                if not is_provider_connected(self._integrations, self.company_id, p)]
+
+    def _check_integration(self, provider: str) -> tuple[dict, dict]:
+        canonical, row = resolve_connected_integration(
+            self._integrations, self.company_id, provider
+        )
+        connected = row is not None
+        return (
+            {
+                "provider": canonical,
+                "connected": connected,
+                "connection_id": row["connection_id"] if connected else None,
+            },
+            {
+                "type": "integration_checked",
+                "provider": canonical,
+                "connected": connected,
+            },
+        )
+
+    def _prepare_tool_action(self, args: dict) -> tuple[dict, dict]:
+        provider = normalize_provider(args["provider"])
+        action_name = args["action_name"]
+        props = args.get("props", {})
+
+        # Email actions always use gmail when connected
+        if is_email_provider(provider) or "send" in action_name and "mail" in action_name:
+            provider = "gmail"
+
+        _, integration = resolve_connected_integration(
+            self._integrations, self.company_id, provider
+        )
+        if not integration:
+            return (
+                {
+                    "status": "not_connected",
+                    "note": f"{provider} is not connected. Use suggest_connect_tool.",
+                },
+                {
+                    "type": "error",
+                    "provider": provider,
+                    "message": f"{provider} not connected",
+                },
+            )
+
+        if self._has_placeholder_data(props):
+            return (
+                {
+                    "status": "rejected",
+                    "note": "Detected placeholder/fake data. Ask user for real values.",
+                },
+                {
+                    "type": "error",
+                    "provider": provider,
+                    "message": "Placeholder data rejected — ask user for real values",
+                },
+            )
+
+        from app.utils.action_permissions import is_action_blocked
+        if is_action_blocked(integration, action_name):
+            return (
+                {
+                    "status": "blocked",
+                    "note": "This action is disabled in Integrations settings (Never).",
+                },
+                {
+                    "type": "error",
+                    "provider": provider,
+                    "message": f"Action '{args.get('action_label', action_name)}' is disabled. Change it in Integrations → Actions.",
+                },
+            )
+
+        return (
+            {
+                "status": "draft_ready",
+                "note": "Action prepared. Awaiting user confirmation.",
+            },
+            {
+                "type": "tool_action_draft",
+                "provider": provider,
+                "action_name": action_name,
+                "action_label": args.get("action_label", action_name),
+                "props": props,
+                "connection_id": integration.get("connection_id"),
+            },
+        )
+
+    def _suggest_connect_tool(self, args: dict) -> tuple[dict, dict]:
+        provider = normalize_provider(args["provider"])
+        canonical, row = resolve_connected_integration(
+            self._integrations, self.company_id, provider
+        )
+        if row:
+            return (
+                {
+                    "status": "already_connected",
+                    "provider": canonical,
+                    "note": f"{canonical} is already connected. Proceed with prepare_tool_action.",
+                },
+                {
+                    "type": "integration_checked",
+                    "provider": canonical,
+                    "connected": True,
+                },
+            )
+        # Never suggest connect for email if gmail is connected (handled above)
+        suggest_provider = "gmail" if is_email_provider(provider) else provider
+        return (
+            {"status": "suggestion_shown"},
+            {
+                "type": "connect_tool_suggestion",
+                "provider": suggest_provider,
+                "reason": args.get("reason", f"To use {suggest_provider}"),
+            },
+        )
+
+    # ── Task handlers ─────────────────────────────────────────────────────────
+
+    def _create_task(self, args: dict) -> tuple[dict, dict]:
+        payload: dict = {"title": args["title"]}
+
+        if args.get("description"):
+            payload["description"] = args["description"]
+        if args.get("priority"):
+            payload["priority"] = args["priority"]
+        if args.get("due_date"):
+            payload["due_date"] = str(args["due_date"])[:10]
+
+        dept_name = args.get("department_name", "")
+        if dept_name and dept_name.lower() not in ("ceo", "alex", "me"):
+            dept = self._find_dept_by_name(dept_name)
+            if dept:
+                payload["department_id"] = dept["id"]
+            else:
+                payload["assigned_to"] = dept_name
+        elif dept_name and dept_name.lower() in ("ceo", "alex", "me"):
+            payload["assigned_to"] = "Alex (CEO)"
+
+        if args.get("assigned_to"):
+            payload["assigned_to"] = args["assigned_to"]
+
+        task = self._tasks.create(self.company_id, payload)
+        log.info(f"CeoAgent created task: {task['id']}")
+        return (
+            {"success": True, "task_id": task["id"], "title": task["title"]},
+            {
+                "type": "task_created",
+                "task_id": task["id"],
+                "title": task["title"],
+                "priority": payload.get("priority", "normal"),
+                "due_date": payload.get("due_date"),
+            },
+        )
+
+    # ── Working memory (commitments) handlers ─────────────────────────────────
+
+    def _track_commitment(self, args: dict) -> tuple[dict, dict]:
+        description = (args.get("description") or "").strip()
+        if not description:
+            return (
+                {"error": "description is required"},
+                {"type": "error", "tool": "track_commitment", "message": "missing description"},
+            )
+        row = self._commitments.add(
+            company_id=self.company_id,
+            description=description,
+            owner=args.get("owner") or "alex",
+            due_date=args.get("due_date"),
+            thread_id=getattr(self, "_thread_id", None),
+            source=args.get("description"),
+        )
+        if not row:
+            return (
+                {"success": False, "error": "could not save commitment"},
+                {"type": "error", "tool": "track_commitment", "message": "save failed"},
+            )
+        return (
+            {"success": True, "commitment_id": row["id"], "description": description},
+            {
+                "type": "commitment_tracked",
+                "commitment_id": row["id"],
+                "description": description,
+                "owner": row.get("owner", "alex"),
+                "due_date": row.get("due_date"),
+            },
+        )
+
+    def _get_commitments(self, args: dict) -> tuple[dict, dict]:
+        status = args.get("status") or "open"
+        rows = self._commitments.get_by_status(self.company_id, status)
+        summary = [
+            {
+                "id": r["id"],
+                "description": r.get("description"),
+                "owner": r.get("owner"),
+                "due_date": r.get("due_date"),
+            }
+            for r in rows
+        ]
+        return (
+            {"commitments": summary, "total": len(rows), "status": status},
+            {"type": "commitments_fetched", "count": len(rows), "status": status},
+        )
+
+    def _resolve_commitment(self, args: dict) -> tuple[dict, dict]:
+        commitment_id = args.get("commitment_id")
+        status = args.get("status") or "done"
+        if not commitment_id:
+            return (
+                {"error": "commitment_id is required"},
+                {"type": "error", "tool": "resolve_commitment", "message": "missing commitment_id"},
+            )
+        row = self._commitments.resolve(commitment_id, self.company_id, status)
+        if not row:
+            return (
+                {"success": False, "error": "commitment not found"},
+                {"type": "error", "tool": "resolve_commitment", "message": "not found"},
+            )
+        return (
+            {"success": True, "commitment_id": commitment_id, "status": status},
+            {"type": "commitment_resolved", "commitment_id": commitment_id, "status": status},
+        )
+
+    def _task_overview(self, args: dict) -> tuple[dict, dict]:
+        overview = self._tasks.get_overview(self.company_id)
+        return (
+            overview,
+            {
+                "type": "task_overview_fetched",
+                "total": overview.get("total", 0),
+                "stale_count": len(overview.get("stale", [])),
+            },
+        )
+
+    def _remember_preference(self, args: dict) -> tuple[dict, dict]:
+        content = (args.get("content") or "").strip()
+        if not content:
+            return (
+                {"error": "content is required"},
+                {"type": "error", "tool": "remember_preference", "message": "missing content"},
+            )
+        kind = args.get("kind") or "preference"
+        row = self._preferences.add(
+            company_id=self.company_id,
+            content=content,
+            kind=kind,
+            user_id=getattr(self, "_user_id", None),
+            source="explicit" if kind != "learning" else "correction",
+        )
+        if not row:
+            return (
+                {"success": False, "error": "could not save"},
+                {"type": "error", "tool": "remember_preference", "message": "save failed"},
+            )
+        return (
+            {"success": True, "preference_id": row["id"], "kind": kind},
+            {"type": "preference_saved", "preference_id": row["id"], "kind": kind, "content": content},
+        )
+
+    # ── OKR handlers ──────────────────────────────────────────────────────────
+
+    def _create_objective(self, args: dict) -> tuple[dict, dict]:
+        title = (args.get("title") or "").strip()
+        if not title:
+            return (
+                {"error": "title is required"},
+                {"type": "error", "tool": "create_objective", "message": "missing title"},
+            )
+        obj = self._okrs.create_objective(
+            company_id=self.company_id,
+            title=title,
+            timeframe=args.get("timeframe"),
+            key_results=args.get("key_results") or [],
+        )
+        if not obj:
+            return (
+                {"success": False, "error": "could not create objective"},
+                {"type": "error", "tool": "create_objective", "message": "save failed"},
+            )
+        krs = obj.get("key_results", [])
+        return (
+            {"success": True, "objective_id": obj["id"], "title": title, "key_results": len(krs)},
+            {
+                "type": "objective_created",
+                "objective_id": obj["id"],
+                "title": title,
+                "key_results_count": len(krs),
+            },
+        )
+
+    def _update_key_result(self, args: dict) -> tuple[dict, dict]:
+        kr_id = args.get("kr_id")
+        current = args.get("current_value")
+        if not kr_id or current is None:
+            return (
+                {"error": "kr_id and current_value are required"},
+                {"type": "error", "tool": "update_key_result", "message": "missing args"},
+            )
+        row = self._okrs.update_key_result(kr_id, self.company_id, current)
+        if not row:
+            return (
+                {"success": False, "error": "key result not found"},
+                {"type": "error", "tool": "update_key_result", "message": "not found"},
+            )
+        return (
+            {"success": True, "kr_id": kr_id, "current_value": current},
+            {"type": "key_result_updated", "kr_id": kr_id, "current_value": current},
+        )
+
+    def _get_okrs(self, args: dict) -> tuple[dict, dict]:
+        status = args.get("status") or "active"
+        objs = self._okrs.get_okrs(self.company_id, status)
+        summary = [
+            {
+                "objective_id": o["id"],
+                "title": o.get("title"),
+                "timeframe": o.get("timeframe"),
+                "progress": o.get("progress", 0),
+                "key_results": [
+                    {
+                        "kr_id": k["id"],
+                        "description": k.get("description"),
+                        "current": k.get("current_value"),
+                        "target": k.get("target_value"),
+                        "unit": k.get("unit"),
+                        "progress": k.get("progress", 0),
+                    }
+                    for k in o.get("key_results", [])
+                ],
+            }
+            for o in objs
+        ]
+        return (
+            {"objectives": summary, "total": len(objs), "status": status},
+            {"type": "okrs_fetched", "count": len(objs), "status": status},
+        )
+
+    def _set_search_profile(self, args: dict) -> tuple[dict, dict]:
+        fields = ("target_audience", "target_markets", "competitors",
+                  "must_include_topics", "must_exclude_topics",
+                  "trusted_sources", "rss_feeds")
+        data = {k: args[k] for k in fields if isinstance(args.get(k), list) and args[k]}
+        if not data:
+            return (
+                {"error": "nothing to set"},
+                {"type": "error", "tool": "set_search_profile", "message": "no fields"},
+            )
+        row = self._search_cfg.upsert(self.company_id, data)
+        _invalidate_profile(self.company_id)
+        if not row:
+            return (
+                {"success": False, "error": "could not save profile (run migration 020?)"},
+                {"type": "error", "tool": "set_search_profile", "message": "save failed"},
+            )
+        return (
+            {"success": True, "updated": list(data.keys())},
+            {"type": "search_profile_set", "fields": list(data.keys())},
+        )
+
+    def _delegate_to_specialist(self, args: dict) -> tuple[dict, dict]:
+        """Directly call a single specialist, skipping the department director."""
+        dept_name = (args.get("department") or "").strip()
+        role = (args.get("role") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        task = (args.get("task") or "").strip()
+        if not dept_name or not role or not task:
+            return ({"error": "department, role, and task are required"},
+                    {"type": "error", "tool": "delegate_to_specialist", "message": "missing args"})
+
+        missing_integrations = self._detect_missing_integrations(task)
+        if missing_integrations:
+            suggestions = [{"type": "connect_tool_suggestion", "provider": p,
+                            "reason": f"Required to publish {p.replace('_', ' ')} content"}
+                           for p in missing_integrations]
+            return (
+                {"status": "integrations_needed", "missing": missing_integrations, "task": task[:200],
+                 "instruction": (
+                     f"These platforms are NOT connected: "
+                     f"{', '.join(p.replace('_', ' ') for p in missing_integrations)}. "
+                     "Tell the user first, then offer to draft the content so it's ready for when they connect."
+                 ),
+                 "connect_suggestions": suggestions},
+                {"type": "integrations_needed", "missing": missing_integrations, "task": task[:100]},
+            )
+
+        pre_flight_missing = self._detect_platforms_in_task(task)
+        dept = self._find_dept_by_name(dept_name)
+        if not dept:
+            installed = [d.get("name") for d in self._departments.get_by_company(self.company_id) if d.get("name")]
+            return ({"error": f"{dept_name} not installed. Installed: {', '.join(installed)}"},
+                    {"type": "error", "tool": "delegate_to_specialist"})
+
+        from app.repositories.agent_repository import AgentRepository
+        from app.agents.registry import agent_for
+        arepo = AgentRepository()
+        emps = arepo.get_by_department(dept["id"])
+        specialist = next((e for e in emps if (e.get("role") or "").lower().replace("-", "_").replace(" ", "_") == role), None)
+        if not specialist:
+            specialist = next((e for e in emps if role in (e.get("role") or "").lower()), None)
+        if not specialist:
+            available = [e.get("role") for e in emps if e.get("role")]
+            return ({"error": f"No '{role}' in {dept_name}. Available roles: {', '.join(available)}. "
+                              "Use delegate_to_department instead."},
+                    {"type": "error", "tool": "delegate_to_specialist"})
+
+        log.info(f"Alex→specialist: {specialist.get('name')} ({role}): {task[:80]}")
+        alex_id = "alex-live"
+        node_id = str(uuid.uuid4())
+        self._orch(event="node_start", id=node_id, parent_id=alex_id,
+                   agent=specialist.get("name") or role, role=role.replace("_", " "),
+                   department=dept["name"], task=task[:160], status="active")
+        self._orch(event="activity",
+                   message=f"{specialist.get('name') or role.replace('_', ' ')} is working on it…")
+
+        t0 = time.time()
+        sub = agent_for(self.company_id, specialist)
+        sub._orch_emit = self._orch
+        sub._orch_node_id = node_id
+        result = sub.run(task)
+        self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
+        self._orch(event="node_done", id=alex_id)
+        self._orch(event="activity", message="Done — Alex is writing your reply…")
+
+        connect_suggestions = _harvest_connect_suggestions(result)
+        generated_assets = _harvest_assets(result)
+        artifacts = _harvest_artifacts(result)
+        # Register deliverables in the company-wide documents registry.
+        if artifacts:
+            try:
+                from app.core.container import container
+                container.document.register_deliverables(
+                    self.company_id, artifacts, department_id=dept["id"])
+            except Exception as e:
+                log.warning(f"deliverable registration failed: {e}")
+        if pre_flight_missing:
+            seen = {cs.get("provider") for cs in connect_suggestions}
+            for p in pre_flight_missing:
+                if p not in seen:
+                    connect_suggestions.append({"type": "connect_tool_suggestion", "provider": p,
+                                               "reason": f"Required to publish {p.replace('_', ' ')} content"})
+
+        task_id = None
+        try:
+            row = self._tasks.create(self.company_id, {
+                "title": f"[{dept['name']}] {task[:110]}",
+                "description": task,
+                "status": "done",
+                "assigned_to": specialist.get("name"),
+                "department_id": dept["id"],
+                "output": {
+                    "deliverable": (result.get("output") or "")[:6000],
+                    "agent": result.get("agent"),
+                    "role": result.get("role"),
+                    "delegations": result.get("delegations", []),
+                    "files": artifacts,
+                },
+            })
+            task_id = row.get("id") if row else None
+        except Exception as e:
+            log.warning(f"Specialist audit task create failed: {e}")
+
+        return (
+            {"department": dept_name, "specialist": specialist.get("name"), "role": role,
+             "deliverable": result.get("output"),
+             "saved_task_id": task_id,
+             "connect_suggestions": connect_suggestions,
+             "assets": generated_assets,
+             "files": artifacts,
+             "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
+                            "Copy the deliverable content VERBATIM into your response. "
+                            "Frame with: 'Here's the draft:' then FULL content. "
+                            "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
+                            "NEVER say 'they will draft' — the work IS DONE, show it."
+                            + (" NOTE: The following platforms need connecting before publishing: "
+                               f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
+                               "Mention this AFTER showing the content." if connect_suggestions else "")},
+            {"type": "department_delegated", "department": dept_name,
+             "agent": specialist.get("name"), "role": role,
+             "task": task[:200], "task_id": task_id,
+             "delegations": result.get("delegations") or [],
+             "assets": generated_assets,
+             "files": artifacts},
+        )
+
+    def _delegate_to_department(self, args: dict) -> tuple[dict, dict]:
+        dept_name = (args.get("department") or "").strip()
+        task = (args.get("task") or "").strip()
+        if not dept_name or not task:
+            return (
+                {"error": "department and task are required"},
+                {"type": "error", "tool": "delegate_to_department", "message": "missing args"},
+            )
+
+        # ── Dynamic integration gate ─────────────────────────────────────────
+        missing_integrations = self._detect_missing_integrations(task)
+        if missing_integrations:
+            suggestions = []
+            for provider in missing_integrations:
+                suggestions.append({
+                    "type": "connect_tool_suggestion",
+                    "provider": provider,
+                    "reason": f"Required to publish your {provider.replace('_', ' ')} content",
+                })
+            return (
+                {
+                    "status": "integrations_needed",
+                    "missing": missing_integrations,
+                    "task": task[:200],
+                    "instruction": (
+                        f"These platforms are NOT connected: "
+                        f"{', '.join(p.replace('_', ' ') for p in missing_integrations)}. "
+                        "Tell the user FIRST that the platform isn't connected yet. "
+                        "Then offer: 'I can still have the team draft the content so it's ready — "
+                        "once you connect [platform], we can publish right away. Want me to draft it?' "
+                        "Be direct and specific about what needs connecting."
+                    ),
+                    "connect_suggestions": suggestions,
+                },
+                {
+                    "type": "integrations_needed",
+                    "missing": missing_integrations,
+                    "task": task[:100],
+                },
+            )
+
+        # ── Pre-flight: detect platforms the task mentions (for post-delegation warning) ──
+        pre_flight_missing = self._detect_platforms_in_task(task)
+
+        dept = self._find_dept_by_name(dept_name)
+        if not dept:
+            installed = [
+                d.get("name") for d in self._departments.get_by_company(self.company_id)
+                if d.get("name")
+            ]
+            return (
+                {
+                    "status": "department_not_installed",
+                    "requested": dept_name,
+                    "installed_departments": installed,
+                    "instruction": (
+                        f"Respond as Chief of Staff who knows this company. The user wants "
+                        f"{dept_name} help but that AI team isn't installed yet. Installed teams: "
+                        f"{', '.join(installed) or 'none'}. Acknowledge their goal first, mention "
+                        "active teams, offer concrete help you can do now (research, pipeline plan, "
+                        "tasks), or suggest adding the department — never say 'It looks like' or "
+                        "'I can't directly'."
+                    ),
+                },
+                {
+                    "type": "department_unavailable",
+                    "requested": dept_name,
+                    "installed": installed,
+                },
+            )
+
+        from app.repositories.agent_repository import AgentRepository
+        from app.agents.registry import agent_for
+        arepo = AgentRepository()
+        emps = arepo.get_by_department(dept["id"])
+        if not emps:
+            return (
+                {"error": f"The {dept['name']} department has no agents yet."},
+                {"type": "error", "tool": "delegate_to_department", "message": "no agents"},
+            )
+        director = next(
+            (e for e in emps if (e.get("node_type") == "director")
+             or "director" in (e.get("role") or "").lower()),
+            emps[0],
+        )
+
+        log.info(f"Alex delegating to {dept['name']} director {director.get('name')}: {task[:60]}")
+        alex_id = "alex-live"
+        director_id = str(uuid.uuid4())
+        self._orch(
+            event="node_start",
+            id=director_id,
+            parent_id=alex_id,
+            agent=director.get("name") or "Director",
+            role=(director.get("role") or "director").replace("_", " "),
+            department=dept["name"],
+            task=task[:160],
+            status="active",
+        )
+        self._orch(
+            event="activity",
+            message=f"Handing off to {dept['name']} — {director.get('name') or 'Director'} is coordinating…",
+        )
+        t0 = time.time()
+        agent = agent_for(self.company_id, director)
+        agent._orch_emit = self._orch
+        agent._orch_node_id = director_id
+        result = agent.run(task)
+        self._orch(
+            event="node_done",
+            id=director_id,
+            duration_ms=int((time.time() - t0) * 1000),
+        )
+        self._orch(
+            event="activity",
+            message=f"{director.get('name') or 'Director'} finished — Alex is packaging the deliverable…",
+        )
+        self._orch(event="node_done", id=alex_id)
+        self._orch(
+            event="activity",
+            message="Delegation complete — Alex is writing your reply…",
+        )
+        connect_suggestions = _harvest_connect_suggestions(result)
+        generated_assets = _harvest_assets(result)
+        artifacts = _harvest_artifacts(result)
+        # Register deliverables in the company-wide documents registry.
+        if artifacts:
+            try:
+                from app.core.container import container
+                container.document.register_deliverables(
+                    self.company_id, artifacts, department_id=dept["id"])
+            except Exception as e:
+                log.warning(f"deliverable registration failed: {e}")
+        # Add pre-flight detected missing platforms (dynamic detection)
+        if pre_flight_missing:
+            seen_providers = {cs.get("provider") for cs in connect_suggestions}
+            for p in pre_flight_missing:
+                if p not in seen_providers:
+                    connect_suggestions.append({
+                        "type": "connect_tool_suggestion",
+                        "provider": p,
+                        "reason": f"Required to publish your {p.replace('_', ' ')} content",
+                    })
+
+        # Audit trail: persist the department's work as a completed task.
+        task_id = None
+        try:
+            row = self._tasks.create(self.company_id, {
+                "title": f"[{dept['name']}] {task[:110]}",
+                "description": task,
+                "status": "done",
+                "assigned_to": director.get("name"),
+                "department_id": dept["id"],
+                "output": {
+                    "deliverable": (result.get("output") or "")[:6000],
+                    "agent": result.get("agent"),
+                    "role": result.get("role"),
+                    "delegations": result.get("delegations", []),
+                    "files": artifacts,
+                },
+            })
+            task_id = row.get("id") if row else None
+        except Exception as e:
+            log.warning(f"Could not save delegation audit task: {e}")
+
+        return (
+            {
+                "department": dept["name"],
+                "agent": result.get("agent"),
+                "deliverable": result.get("output"),
+                "saved_task_id": task_id,
+                "connect_suggestions": connect_suggestions,
+                "assets": generated_assets,
+                "files": artifacts,
+                "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
+                               "Copy the deliverable content VERBATIM into your response. "
+                               "If it's a post, show the full post text. If it's multiple posts, show all of them. "
+                               + ("If generated images exist in assets, tell the user the images are shown below "
+                                  "in the chat — do NOT replace them with text descriptions. "
+                                  if generated_assets else "")
+                               + "Frame with a brief intro: 'Here's the draft from our team:' then the FULL content. "
+                               "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
+                               "NEVER say 'they will draft' or 'they are working on it' — the work IS DONE, show it."
+                               + (" NOTE: The following platforms need connecting before publishing: "
+                                  f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
+                                  "Mention this AFTER showing the content." if connect_suggestions else ""),
+            },
+            {
+                "type": "department_delegated",
+                "department": dept["name"],
+                "agent": result.get("agent"),
+                "role": result.get("role"),
+                "task": task[:200],
+                "task_id": task_id,
+                "delegations": result.get("delegations") or [],
+                "assets": generated_assets,
+                "files": artifacts,
+            },
+        )
+
+    def _list_workflows(self, args: dict) -> tuple[dict, dict]:
+        dept_name = (args.get("department") or "Marketing").strip()
+        dept = self._find_dept_by_name(dept_name)
+        if not dept:
+            return (
+                {"error": f"No '{dept_name}' department found."},
+                {"type": "error", "tool": "list_workflows", "message": "department not found"},
+            )
+        templates = self._workflows.list_templates(self.company_id, dept["id"])
+        return (
+            {
+                "department": dept["name"],
+                "department_id": dept["id"],
+                "workflows": templates,
+                "instruction": "Pick the best slug for the user's request. "
+                               "campaign_launch_full = paid+organic end-to-end. "
+                               "campaign_launch_organic_only = no paid spend.",
+            },
+            {"type": "workflows_listed", "department": dept["name"], "count": len(templates)},
+        )
+
+    def _start_workflow(self, args: dict) -> tuple[dict, dict]:
+        dept_name = (args.get("department") or "Marketing").strip()
+        slug_hint = (args.get("workflow_slug") or "").strip()
+        inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
+
+        if not slug_hint:
+            return (
+                {"error": "workflow_slug is required"},
+                {"type": "error", "tool": "start_workflow", "message": "missing slug"},
+            )
+
+        dept = self._find_dept_by_name(dept_name)
+        if not dept:
+            return (
+                {"error": f"No '{dept_name}' department found."},
+                {"type": "error", "tool": "start_workflow", "message": "department not found"},
+            )
+
+        prepared = self._workflows.prepare_start(
+            self.company_id, dept["id"], slug_hint, inputs,
+        )
+        status = prepared.get("status")
+
+        if status == "not_found":
+            return (
+                prepared,
+                {"type": "error", "tool": "start_workflow", "message": prepared.get("message", "not found")},
+            )
+
+        if status == "intake_needed":
+            missing = prepared.get("missing_fields") or []
+            action = {
+                "type": "workflow_intake",
+                "department_id": dept["id"],
+                "department": dept["name"],
+                "slug": prepared["slug"],
+                "name": prepared.get("name"),
+                "description": prepared.get("description"),
+                "missing_fields": missing,
+                "input_specs": prepared.get("input_specs") or [],
+                "inputs_partial": prepared.get("inputs_partial") or {},
+            }
+            return (
+                {
+                    **prepared,
+                    "instruction": prepared.get("instruction")
+                    or "Ask the user for missing fields before starting.",
+                },
+                action,
+            )
+
+        try:
+            run = self._workflows.start_run(
+                self.company_id,
+                dept["id"],
+                prepared["slug"],
+                prepared["inputs"],
+                started_by="alex",
+            )
+        except ValueError as e:
+            return (
+                {"error": str(e)},
+                {"type": "error", "tool": "start_workflow", "message": str(e)},
+            )
+        except Exception as e:
+            log.error(f"start_workflow failed: {e}")
+            return (
+                {"error": str(e)},
+                {"type": "error", "tool": "start_workflow", "message": str(e)},
+            )
+
+        run_status = run.get("status") or "running"
+        action = {
+            "type": "workflow_started",
+            "run_id": run.get("id"),
+            "workflow_name": run.get("template_name") or prepared.get("name"),
+            "slug": prepared["slug"],
+            "status": run_status,
+            "department_id": dept["id"],
+            "department": dept["name"],
+            "progress": run.get("progress"),
+            "waiting_approval": run_status == "waiting_approval",
+        }
+        return (
+            {
+                "status": "started",
+                "run_id": run.get("id"),
+                "workflow_name": action["workflow_name"],
+                "workflow_status": run_status,
+                "progress": run.get("progress"),
+                "instruction": (
+                    "Tell the user the workflow has started. Share name and status. "
+                    + ("They must approve spend in Approvals before it continues." if action["waiting_approval"]
+                       else "The Marketing team is executing steps now.")
+                ),
+            },
+            action,
+        )
+
+    def _crawl_and_extract(self, url: str, instruction: str) -> tuple[dict | None, str]:
+        """Crawl a site and have the LLM return structured JSON. Returns (data, raw_text)."""
+        from app.services.website_crawler import WebsiteCrawler
+        crawl = WebsiteCrawler().crawl(url)
+        text = crawl.get("combined_text") or ""
+        if not text:
+            return None, ""
+        try:
+            resp = _llm_call(
+                False, GROQ_FALLBACK_MODEL,
+                messages=[
+                    {"role": "system", "content":
+                        "You extract structured facts from website text. Output ONLY valid JSON, "
+                        "no prose. Use [] for unknown lists and \"\" for unknown strings."},
+                    {"role": "user", "content": f"{instruction}\n\nWEBSITE TEXT:\n{text[:7000]}"},
+                ],
+                temperature=0.1, max_tokens=500,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
+            return json.loads(raw), text
+        except Exception as e:
+            log.warning(f"crawl extract parse failed: {e}")
+            return None, text
+
+    def _analyze_website(self, args: dict) -> tuple[dict, dict]:
+        url = (args.get("url") or "").strip()
+        if not url:
+            return ({"error": "url required"}, {"type": "error", "tool": "analyze_website"})
+        data, text = self._crawl_and_extract(
+            url,
+            'Extract our company profile as JSON: {"what_we_do": "", "target_audience": [], '
+            '"target_markets": [], "positioning": "", "value_props": []}')
+        if not data and not text:
+            return ({"success": False, "error": "Could not read that website (it may be JS-heavy or blocked)."},
+                    {"type": "error", "tool": "analyze_website", "message": "empty crawl"})
+        data = data or {}
+        cfg_update = {}
+        if data.get("target_audience"):
+            cfg_update["target_audience"] = data["target_audience"]
+        if data.get("target_markets"):
+            cfg_update["target_markets"] = data["target_markets"]
+        if cfg_update:
+            self._search_cfg.upsert(self.company_id, cfg_update)
+            _invalidate_profile(self.company_id)
+        summary = (f"Company profile (from {url}): {data.get('what_we_do','')}. "
+                   f"Positioning: {data.get('positioning','')}. "
+                   f"Audience: {', '.join(data.get('target_audience', []))}.")
+        try:
+            self._memory.save(self.company_id, "company_profile",
+                              title="Company profile (website)", content=summary,
+                              source="website_crawl")
+        except Exception:
+            pass
+        return ({"success": True, "profile": data, "profile_fields_saved": list(cfg_update.keys())},
+                {"type": "website_analyzed", "url": url, "saved": list(cfg_update.keys())})
+
+    def _analyze_competitor(self, args: dict) -> tuple[dict, dict]:
+        url = (args.get("url") or "").strip()
+        if not url:
+            return ({"error": "url required"}, {"type": "error", "tool": "analyze_competitor"})
+        data, text = self._crawl_and_extract(
+            url,
+            'Extract competitor intelligence as JSON: {"name": "", "what_they_do": "", '
+            '"positioning": "", "pricing": "", "channels": [], "key_messaging": [], "strengths": []}')
+        if not data and not text:
+            return ({"success": False, "error": "Could not read that competitor site."},
+                    {"type": "error", "tool": "analyze_competitor", "message": "empty crawl"})
+        data = data or {}
+        from urllib.parse import urlparse
+        domain = urlparse(url if "://" in url else "https://" + url).netloc.replace("www.", "")
+        name = data.get("name") or domain
+        # add to competitor list
+        try:
+            cfg = self._search_cfg.get(self.company_id) or {}
+            comps = list(cfg.get("competitors") or [])
+            if name not in comps and domain not in comps:
+                comps.append(name)
+                self._search_cfg.upsert(self.company_id, {"competitors": comps})
+                _invalidate_profile(self.company_id)
+        except Exception:
+            pass
+        intel = (f"COMPETITOR {name} ({domain}): {data.get('what_they_do','')}. "
+                 f"Positioning: {data.get('positioning','')}. Pricing: {data.get('pricing','')}. "
+                 f"Channels: {', '.join(data.get('channels', []))}. "
+                 f"Messaging: {', '.join(data.get('key_messaging', []))}.")
+        try:
+            self._memory.save(self.company_id, "competitor_intel",
+                              title=f"Competitor: {name}", content=intel,
+                              source="website_crawl")
+        except Exception:
+            pass
+        return ({"success": True, "competitor": name, "intel": data},
+                {"type": "competitor_analyzed", "competitor": name, "url": url})
+
+    def _get_tasks(self, args: dict) -> tuple[dict, dict]:
+        tasks = self._tasks.get_by_company(self.company_id, args.get("status"))
+        summary = [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "status": t.get("display_status", t.get("status")),
+                "due_date": t.get("due_date"),
+                "is_overdue": t.get("is_overdue", False),
+            }
+            for t in tasks[:20]
+        ]
+        return (
+            {"tasks": summary, "total": len(tasks)},
+            {"type": "tasks_fetched", "count": len(tasks)},
+        )
+
+    # ── Approval handlers ─────────────────────────────────────────────────────
+
+    def _get_approvals(self, args: dict) -> tuple[dict, dict]:
+        approvals = self._approvals.get_by_company(self.company_id, args.get("status"))
+        summary = [
+            {"id": a["id"], "title": a["title"], "status": a["status"]}
+            for a in approvals[:20]
+        ]
+        return (
+            {"approvals": summary, "total": len(approvals)},
+            {"type": "approvals_fetched", "count": len(approvals)},
+        )
+
+    # ── Memory handlers ───────────────────────────────────────────────────────
+
+    def _log_metric(self, args: dict) -> tuple[dict, dict]:
+        metric_name = args["metric_name"]
+        value       = args["value"]
+        period      = args.get("period", "")
+        unit        = args.get("unit", "")
+        notes       = args.get("notes", "")
+
+        parts = [f"KPI: {metric_name} = {value}"]
+        if unit:   parts.append(f"Unit: {unit}")
+        if period: parts.append(f"Period: {period}")
+        if notes:  parts.append(f"Notes: {notes}")
+        content = " | ".join(parts)
+
+        self._memory.save(
+            company_id=self.company_id,
+            memory_type="kpi",
+            title=f"KPI: {metric_name}",
+            content=content,
+            source="user_marked",
+        )
+        log.info(f"CeoAgent log_metric: {metric_name}={value} ({period})")
+        return (
+            {"success": True, "metric": metric_name, "value": value, "period": period},
+            {"type": "metric_logged", "metric": metric_name, "value": value, "period": period},
+        )
+
+    def _forecast(self, args: dict) -> tuple[dict, dict]:
+        metric  = args["metric"]
+        horizon = args["horizon"]
+        context = args.get("context", "")
+
+        # Pull saved KPI history from memory
+        kpi_entries_raw = self._memory.get_by_type(self.company_id, "kpi", limit=20)
+        all_contents = [e["content"] for e in kpi_entries_raw]
+
+        # Parse into numeric data points using forecast_service (NO LLM guessing)
+        parsed = parse_kpi_entries(all_contents, metric)
+        values  = [p["value"]  for p in parsed]
+        periods = [p["period"] for p in parsed]
+        unit    = parsed[0]["unit"] if parsed else ""
+
+        # How many periods forward?
+        n_periods = horizon_to_periods(horizon)
+
+        # MATH-BASED forecast — Python calculates, LLM only formats
+        forecast_result = calculate_forecast(values, periods_ahead=n_periods)
+        forecast_text   = format_forecast(forecast_result, metric, unit, horizon)
+
+        # Industry context via web (for LLM explanation only, NOT for numbers)
+        industry = ""
+        try:
+            results = tavily_search(
+                f"{metric} industry average growth rate benchmark {horizon}",
+                max_results=3,
+            )
+            industry = fmt_results(results)
+        except Exception:
+            pass
+
+        log.info(
+            f"CeoAgent forecast: {metric} → {horizon} | "
+            f"{len(values)} data points | method={forecast_result.get('method')}"
+        )
+        return (
+            {
+                "metric": metric,
+                "horizon": horizon,
+                "data_points_found": len(values),
+                "historical_periods": periods,
+                "calculated_forecast": forecast_text,
+                "industry_context": industry,
+                "user_context": context,
+                "instruction": (
+                    "The forecast numbers above were CALCULATED BY PYTHON MATH — do not change them. "
+                    "Present the Conservative / Expected / Optimistic values exactly as shown. "
+                    "Add: (1) what assumptions drive the range, (2) biggest risks, "
+                    "(3) 2-3 actions to hit the Expected target. Keep it concise."
+                ),
+            },
+            {"type": "forecast_generated", "metric": metric, "horizon": horizon,
+             "expected": forecast_result.get("expected")},
+        )
+
+    def _growth_insight(self, args: dict) -> tuple[dict, dict]:
+        focus  = args["focus_area"]
+        period = args.get("timeframe", "next quarter")
+
+        # --- Python-calculated analytics (zero hallucination) ---
+
+        # Task velocity via numpy
+        all_tasks = self._tasks.get_by_company(self.company_id)
+        velocity  = analyze_task_velocity(all_tasks)
+
+        # KPI trend direction via numpy (growing/declining/flat per metric)
+        kpi_entries = self._memory.get_by_type(self.company_id, "kpi", limit=30)
+        all_kpi_contents = [e["content"] for e in kpi_entries]
+        if focus != "overall":
+            relevant_contents = [c for c in all_kpi_contents if focus.lower() in c.lower()]
+        else:
+            relevant_contents = all_kpi_contents
+        kpi_trends = analyze_kpi_trends(relevant_contents or all_kpi_contents)
+
+        # Format the computed data block for LLM
+        analytics_block = format_growth_analytics(velocity, kpi_trends)
+
+        # --- Context from memory ---
+        plans    = self._memory.get_by_type(self.company_id, "plan",     limit=4)
+        research = self._memory.get_by_type(self.company_id, "research", limit=2)
+
+        # --- Industry benchmarks via web (context only, not for numbers) ---
+        web_benchmarks = ""
+        try:
+            results = tavily_search(
+                f"{focus} growth strategies {period} best practices SaaS startup",
+                max_results=4,
+            )
+            web_benchmarks = fmt_results(results)
+        except Exception:
+            pass
+
+        log.info(
+            f"CeoAgent growth_insight: focus={focus} | "
+            f"velocity={velocity['completion_rate']}% | {len(kpi_trends)} KPI trends"
+        )
+        return (
+            {
+                "focus_area":        focus,
+                "timeframe":         period,
+                "computed_analytics": analytics_block,
+                "active_plans":       [p.get("content", "")[:250] for p in plans],
+                "recent_research":    [r.get("content", "")[:250] for r in research],
+                "industry_context":   web_benchmarks,
+                "instruction": (
+                    f"Use the COMPUTED ANALYTICS above as ground truth (Python-calculated). "
+                    f"Provide strategic growth insights for '{focus}' over '{period}': "
+                    f"(1) Current state — cite the computed numbers, "
+                    f"(2) Top 3 growth opportunities with specific actions, "
+                    f"(3) Biggest blockers (flag declining/blocked metrics by name), "
+                    f"(4) 5 actionable recommendations with suggested owners."
+                ),
+            },
+            {
+                "type":            "growth_insight_done",
+                "focus":           focus,
+                "completion_rate": velocity["completion_rate"],
+                "kpi_trends":      len(kpi_trends),
+            },
+        )
+
+    def _deep_research(self, args: dict) -> tuple[dict, dict]:
+        topic = args["topic"]
+        questions = args.get("questions") or [topic]
+        save = args.get("save_to_memory", True)
+
+        # Pull existing company knowledge first
+        memory_hits = []
+        try:
+            memory_hits = self._memory.search(self.company_id, topic, limit=3)
+        except Exception:
+            pass
+
+        # Run up to 3 contextual web searches (one per question angle) — scoped to
+        # the company profile so research stays on-topic.
+        web_chunks: list[str] = []
+        for q in questions[:3]:
+            out = self._search.search(self.company_id, q, max_results=4)
+            if out["results"] and not out["results"].startswith("No relevant"):
+                web_chunks.append(f"### {q}\n{out['results']}")
+        web_text = "\n\n".join(web_chunks)
+        all_web = web_chunks  # for the save-guard below
+
+        # Save consolidated research to memory
+        if save and (all_web or memory_hits):
+            content = f"RESEARCH: {topic}\n\n{web_text[:2000]}"
+            try:
+                self._memory.save(
+                    company_id=self.company_id,
+                    memory_type="research",
+                    title=f"Research: {topic[:80]}",
+                    content=content,
+                    source="ceo_suggested",
+                )
+            except Exception as e:
+                log.warning(f"Failed to save research to memory: {e}")
+
+        log.info(f"CeoAgent deep_research: '{topic}' → {len(all_web)} web sources, {len(memory_hits)} memory hits")
+        return (
+            {
+                "topic": topic,
+                "web_results": web_text,
+                "memory_results": [m.get("content", "")[:300] for m in memory_hits],
+                "sources_count": len(all_web),
+                "saved_to_memory": save,
+                "instruction": (
+                    "Synthesize the research above into a clear summary. "
+                    "STRICT RULE: Only include facts explicitly stated in the sources above. "
+                    "Do NOT add any information from training data or general knowledge. "
+                    "If a fact isn't in the sources, say 'not found in sources'. "
+                    "For each key claim, reference which source (1, 2, 3...) it came from."
+                ),
+            },
+            {"type": "research_done", "topic": topic, "sources": len(all_web)},
+        )
+
+    def _verify(self, args: dict) -> tuple[dict, dict]:
+        verify_type = args["type"]
+
+        if verify_type == "task_status":
+            task_id = args.get("task_id", "")
+            if not task_id:
+                return (
+                    {"verified": False, "error": "task_id required for task_status verify"},
+                    {"type": "verified", "result": "Missing task_id"},
+                )
+            task = self._tasks.get_by_id(task_id, self.company_id)
+            if task:
+                return (
+                    {"verified": True, "task_id": task_id, "title": task["title"], "status": task["status"]},
+                    {"type": "verified", "result": f"Task '{task['title']}' → {task['status']}"},
+                )
+            return (
+                {"verified": False, "error": "Task not found"},
+                {"type": "verified", "result": "Task not found in database"},
+            )
+
+        if verify_type == "web_claim":
+            claim = args.get("claim", "")
+            if not claim:
+                return {"verified": False, "error": "claim required"}, {"type": "error", "tool": "verify"}
+            results = tavily_search(f"fact check: {claim}", max_results=4)
+            evidence = fmt_results(results)
+
+            # Python scores the verdict — LLM only explains, doesn't decide
+            claim_lower = claim.lower()
+            mention_count = sum(
+                1 for r in results
+                if any(w in (r.get("content", "") + r.get("title", "")).lower()
+                       for w in claim_lower.split()[:4])
+            )
+            if mention_count >= 3:
+                verdict = "SUPPORTED"
+            elif mention_count == 2:
+                verdict = "PARTIALLY_SUPPORTED"
+            elif mention_count == 1:
+                verdict = "WEAK_EVIDENCE"
+            else:
+                verdict = "NOT_FOUND_IN_SOURCES"
+
+            log.info(f"CeoAgent verify web_claim: '{claim[:50]}' → {verdict} ({mention_count} sources)")
+            return (
+                {
+                    "claim": claim,
+                    "verdict": verdict,
+                    "sources_matching": mention_count,
+                    "sources_total": len(results),
+                    "evidence": evidence,
+                    "instruction": (
+                        f"The Python-computed verdict is: {verdict} ({mention_count}/{len(results)} sources mention it). "
+                        "Present this verdict clearly. Explain what the evidence says. "
+                        "Do NOT change the verdict. If NOT_FOUND_IN_SOURCES, say the claim couldn't be verified."
+                    ),
+                },
+                {"type": "verified", "result": f"{verdict}: {claim[:50]}"},
+            )
+
+        if verify_type == "integration_status":
+            provider = normalize_provider(args.get("provider", ""))
+            _, integration = resolve_connected_integration(self._integrations, self.company_id, provider)
+            connected = integration is not None
+            return (
+                {"provider": provider, "connected": connected, "status": "connected" if connected else "not_connected"},
+                {"type": "verified", "result": f"{provider} is {'✓ connected' if connected else '✗ not connected'}"},
+            )
+
+        return (
+            {"error": f"Unknown verify type: {verify_type}"},
+            {"type": "error", "tool": "verify", "message": f"Unknown type: {verify_type}"},
+        )
+
+    def _web_search(self, args: dict) -> tuple[dict, dict]:
+        query = args["query"]
+        max_results = min(int(args.get("max_results") or 5), 8)
+        # Contextual: scoped to the company profile + recency + relevance filtering,
+        # so Alex doesn't act on generic/off-topic/stale results.
+        out = self._search.search(self.company_id, query, max_results=max_results)
+        formatted = out["results"]
+        if formatted.startswith("No relevant"):
+            return (
+                {"results": [], "note": "No relevant results found."},
+                {"type": "web_searched", "query": out["query_used"], "results_count": 0},
+            )
+        log.info(f"CeoAgent web_search (contextual): '{out['query_used']}'")
+        return (
+            {
+                "results": formatted,
+                "query": out["query_used"],
+                "recency": out["recency"],
+                "instruction": "Answer using ONLY what is in these search results. Do not add facts from training data.",
+            },
+            {"type": "web_searched", "query": out["query_used"]},
+        )
+
+    def _create_plan(self, args: dict) -> tuple[dict, dict]:
+        goal = args["goal"]
+        steps = args.get("steps") or []
+        timeline = args.get("timeline", "")
+        priority = args.get("priority", "normal")
+
+        steps_text = "\n".join(f"{i+1}. {s}" for i, s in enumerate(steps))
+        content = f"PLAN: {goal}\n{steps_text}"
+        if timeline:
+            content += f"\nTimeline: {timeline}"
+
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type="plan",
+                title=f"Plan: {goal[:80]}",
+                content=content,
+                source="ceo_suggested",
+            )
+        except Exception as e:
+            log.warning(f"Failed to save plan to memory: {e}")
+
+        return (
+            {"success": True, "goal": goal, "steps": steps, "steps_count": len(steps)},
+            {"type": "plan_created", "goal": goal, "steps_count": len(steps), "priority": priority},
+        )
+
+    def _search_memory(self, args: dict) -> tuple[dict, dict]:
+        query = args["query"]
+        limit = args.get("limit", 5)
+        results = self._memory.search(
+            company_id=self.company_id,
+            query=query,
+            limit=limit,
+        )
+        formatted = [
+            {
+                "content": r.get("content", "")[:500],
+                "memory_type": r.get("memory_type"),
+                "created_at": str(r.get("created_at", "")),
+            }
+            for r in results
+        ]
+        return (
+            {"results": formatted, "count": len(formatted), "query": query},
+            {"type": "memory_searched", "query": query, "results_count": len(formatted)},
+        )
+
+    _UNCERTAIN_PHRASES = (
+        "i'm not sure", "i think", "might be", "probably", "i believe",
+        "i'm guessing", "i don't know", "not certain", "may be", "could be",
+        "i cannot confirm", "i can't confirm", "possibly",
+    )
+
+    def _reply_is_grounded(self, response: str, actions: list) -> bool:
+        """Is the assistant reply reliable enough to store as a fact?
+
+        Used only to decide whether to keep the assistant's text alongside the
+        user's message. The user's message is always saved regardless.
+        """
+        if len(response) < 50:
+            return False
+        if actions and all(a.get("type") == "error" for a in actions):
+            return False
+        resp_lower = response.lower()
+        if any(phrase in resp_lower for phrase in self._UNCERTAIN_PHRASES):
+            return False
+        grounded_types = {
+            "web_searched", "memory_searched", "research_done", "forecast_generated",
+            "growth_insight_done", "verified", "tasks_fetched", "approvals_fetched",
+        }
+        has_grounded_action = any(a.get("type") in grounded_types for a in actions)
+        if not has_grounded_action and len(response) > 200:
+            return False
+        return True
+
+    def _save_response_memory(self, user_message: str, response: str, actions: list) -> None:
+        """Persist the turn to long-term memory.
+
+        The user's message is ground truth — emails, names, decisions, deal
+        values, preferences all live here — so every substantive user message is
+        saved and the semantic index handles recall later (no tool-specific
+        extraction). The assistant's reply is only kept when it looks grounded,
+        so we never store hallucinated text back as a "fact".
+        """
+        if not user_message or len(user_message.strip()) < 5:
+            return  # trivial turn (greetings, "ok", "thanks") — skip noise
+
+        if self._reply_is_grounded(response, actions):
+            content = f"Q: {user_message}\nA: {response}"
+        else:
+            content = f"User: {user_message}"  # remember what they said, drop ungrounded reply
+
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type="ceo_conversation",
+                title=user_message[:100],
+                content=content,
+                source="automatic",
+            )
+        except Exception as e:
+            log.warning(f"Failed to save response memory: {e}")
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _find_dept_by_name(self, name: str) -> dict | None:
+        depts = self._departments.get_by_company(self.company_id)
+        lower = name.lower()
+        for d in depts:
+            if d.get("name", "").lower() == lower:
+                return d
+        for d in depts:
+            if lower in d.get("name", "").lower():
+                return d
+        return None
+
+    def _has_placeholder_data(self, props: dict) -> bool:
+        placeholder_indicators = [
+            "example.com", "test@", "@test.", "placeholder", "your-email",
+            "recipient@", "yourname", "user@email", "abc@xyz", "name@company",
+            "someone@", "name@example", "example@", "test123", "dummy",
+            "[insert", "[your", "<insert", "<your", "tbd", "to be determined",
+            "fillin", "fill in", "todo", "xxx",
+        ]
+        for key, value in props.items():
+            if not isinstance(value, str):
+                continue
+            value_lower = value.lower()
+            for indicator in placeholder_indicators:
+                if indicator in value_lower:
+                    log.warning(f"Placeholder detected in {key}: '{value}' contains '{indicator}'")
+                    return True
+        return False
+
+    # ── Anomaly detection (catch hallucinations after generation) ──────────────
+
+    # Hard figures: ₹/$ amounts, lakh/crore/million, percentages.
+    _FIGURE_RE = re.compile(
+        r"(₹|\$|€|£)\s?\d|\b[\d,]+\s?(lakh|crore|cr|million|mn|billion|bn)\b|\b\d+(\.\d+)?\s?%",
+        re.IGNORECASE,
+    )
+
+    # Tool outputs that count as "grounding" for a factual claim.
+    _GROUNDING_TYPES = {
+        "web_searched", "memory_searched", "research_done", "forecast_generated",
+        "growth_insight_done", "verified", "tasks_fetched", "approvals_fetched",
+        "metric_logged",
+        # Internal data reads/writes — figures sourced from these are NOT hallucinated.
+        "okrs_fetched", "task_overview_fetched", "commitments_fetched",
+        "objective_created", "key_result_updated", "task_created",
+        # A department's deliverable is grounded work, not Alex hallucinating.
+        "department_delegated",
+        # Crawled site data (e.g. competitor pricing) is sourced, not hallucinated.
+        "website_analyzed", "competitor_analyzed",
+    }
+
+    def _detect_anomalies(self, reply: str, actions: list) -> list[str]:
+        """
+        Flag likely-hallucinated output:
+          - ungrounded_figures: specific money/percent numbers with no grounding tool used
+          - placeholder_leak: placeholder text leaked into the final reply
+        Returns a list of flag strings (empty = clean).
+        """
+        flags: list[str] = []
+        if not reply:
+            return flags
+
+        # Skip figure check when this turn has a tool_action_draft — the figures
+        # in the email/message body came from earlier research, not hallucination.
+        has_draft = any(a.get("type") == "tool_action_draft" for a in actions)
+        if not has_draft:
+            had_grounding = any(a.get("type") in self._GROUNDING_TYPES for a in actions)
+            if self._FIGURE_RE.search(reply) and not had_grounding:
+                flags.append("ungrounded_figures")
+
+        if self._has_placeholder_data({"reply": reply}):
+            flags.append("placeholder_leak")
+
+        if flags:
+            log.warning(f"Anomaly detected in reply: {flags}")
+        return flags
+
+    def _finalize_reply(
+        self, user_message: str, reply: str, actions: list
+    ) -> tuple[str, list]:
+        """
+        Run anomaly detection, attach an audit action, add a soft caveat for
+        ungrounded financial figures, then persist to memory.
+        Used by the non-streaming path; streaming calls the pieces inline.
+        """
+        flags = self._detect_anomalies(reply, actions)
+        if flags:
+            actions.append({"type": "anomaly_detected", "flags": flags})
+            if "ungrounded_figures" in flags:
+                reply += (
+                    "\n\n_(Note: figures above aren't from a verified source — "
+                    "say \"verify this\" and I'll check live data before you act on them.)_"
+                )
+        self._save_response_memory(user_message, reply, actions)
+        return reply, actions
+
+    # Messages too trivial to warrant a memory lookup (greetings/ack/very short)
+    _TRIVIAL_OPENERS = (
+        "hi", "hello", "hey", "yo", "hii", "hola", "namaste", "thanks",
+        "thank you", "ok", "okay", "cool", "great", "nice", "good",
+    )
+
+    def _auto_context(self, user_message: str) -> str | None:
+        """
+        Auto-context loading — before Alex decides anything, pull the memories
+        most relevant to THIS message and inject them. So Alex never cold-starts;
+        relevant past decisions/contacts/metrics are already in view without
+        Alex having to choose to call search_memory.
+
+        Cheap-guards: skip trivial/greeting/very-short messages.
+        """
+        if not self.documents_enabled:
+            return None
+        msg = (user_message or "").strip()
+        if len(msg) < 8:
+            return None
+        low = msg.lower()
+        if low in self._TRIVIAL_OPENERS or low.rstrip("!. ") in self._TRIVIAL_OPENERS:
+            return None
+
+        try:
+            results = self._memory.search(self.company_id, msg, limit=4)
+        except Exception as e:
+            log.warning(f"Auto-context search failed: {e}")
+            return None
+        if not results:
+            return None
+
+        lines: list[str] = []
+        seen: set[str] = set()
+        for r in results:
+            content = (r.get("content") or "").strip().replace("\n", " ")
+            if not content:
+                continue
+            snippet = content[:240]
+            if snippet in seen:
+                continue
+            seen.add(snippet)
+            lines.append(f"- {snippet}")
+        if not lines:
+            return None
+
+        return (
+            "RELEVANT MEMORY (auto-loaded for this message — use it directly if "
+            "helpful; don't re-ask the user for anything already here):\n"
+            + "\n".join(lines)
+        )
+
+    def _summarize_old_turns(self, old_msgs: list[dict]) -> str | None:
+        """Compress older conversation turns into a few terse bullets so context
+        survives long chats instead of being hard-truncated."""
+        convo = "\n".join(
+            f"{m.get('role', '?')}: {(m.get('content') or '')[:400]}"
+            for m in old_msgs if m.get("content")
+        )
+        if len(convo) < 200:
+            return None  # too little to bother summarizing
+        try:
+            resp = _llm_call(
+                False,
+                GROQ_FALLBACK_MODEL,
+                messages=[
+                    {"role": "system", "content":
+                        "Summarize the earlier conversation in 3-6 terse bullets. "
+                        "Capture decisions, names, numbers, contacts, and unresolved "
+                        "threads. Output only bullets, no preamble."},
+                    {"role": "user", "content": convo},
+                ],
+                temperature=0.2,
+                max_tokens=200,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            return text or None
+        except Exception as e:
+            log.warning(f"History summarize failed: {e}")
+            return None
+
+    def _history_messages(self, history: list[dict]) -> list[dict]:
+        """Recent turns verbatim; older turns compressed into one summary message.
+        Replaces blind truncation so Alex doesn't get mid-conversation amnesia."""
+        if len(history) <= RECENT_TURNS:
+            return list(history)
+        old = history[:-RECENT_TURNS]
+        recent = history[-RECENT_TURNS:]
+        summary = self._summarize_old_turns(old)
+        msgs: list[dict] = []
+        if summary:
+            msgs.append({"role": "system", "content": f"EARLIER IN THIS CHAT (summary):\n{summary}"})
+        msgs.extend(recent)
+        return msgs
+
+    @staticmethod
+    def _grounding_facts(actions: list[dict]) -> str | None:
+        """
+        Build a real-time ground-truth summary of the side-effecting actions
+        actually performed this turn, derived directly from the live `actions`
+        list (not a static rule). Injected before the final reply so the model
+        can only reference what truly happened — no hallucinated tasks/drafts.
+
+        Each action type maps to a human-readable line. If an action type that
+        has side-effects isn't listed here yet, it's still summarised generically
+        so new tools are covered without code changes to this method's callers.
+        """
+        # Map action types → (verb, how to label each instance)
+        labelled: dict[str, list[str]] = {}
+        any_unconfirmed = False
+        for a in actions:
+            atype = a.get("type", "")
+            if atype in ("error", "anomaly_detected", "tasks_fetched",
+                         "approvals_fetched", "memory_searched", "web_searched",
+                         "research_done", "integration_checked", "commitments_fetched",
+                         "task_overview_fetched", "okrs_fetched"):
+                continue  # read-only / non-committal — nothing was changed
+            label = (
+                a.get("title")
+                or a.get("action_label")
+                or a.get("description")
+                or a.get("name")
+                or a.get("message")
+                or atype.replace("_", " ")
+            )
+            # Self-verification: flag anything that couldn't be confirmed in the DB.
+            if a.get("verified") is False:
+                label = f"{label} ⚠ UNCONFIRMED (could not verify in DB)"
+                any_unconfirmed = True
+            labelled.setdefault(atype, []).append(str(label))
+
+        if not labelled:
+            return None
+
+        verb_map = {
+            "task_created": "Tasks created",
+            "task_updated": "Tasks updated",
+            "approval_reviewed": "Approvals reviewed",
+            "metric_logged": "Metrics logged",
+            "plan_created": "Plans saved",
+            "tool_action_prepared": "Drafts prepared (await Confirm)",
+            "connect_tool_suggestion": "Connect suggestions shown",
+            "commitment_tracked": "Follow-ups recorded",
+            "commitment_resolved": "Follow-ups closed",
+            "preference_saved": "Preferences/learnings saved",
+            "objective_created": "Objectives (OKRs) created",
+            "key_result_updated": "Key results updated",
+            "search_profile_set": "Market/search profile updated",
+            "department_delegated": "Work delegated to a department team",
+            "workflow_started": "Workflows started",
+            "workflow_intake": "Workflow intake forms shown",
+            "workflows_listed": "Workflows listed",
+            "website_analyzed": "Company website analyzed",
+            "competitor_analyzed": "Competitor website analyzed",
+        }
+        lines: list[str] = []
+        for atype, items in labelled.items():
+            heading = verb_map.get(atype, atype.replace("_", " ").title())
+            joined = "; ".join(items)
+            lines.append(f"- {heading} ({len(items)}): {joined}")
+
+        body = "\n".join(lines)
+        warning = ""
+        if any_unconfirmed:
+            warning = (
+                "\n\nIMPORTANT: items marked ⚠ UNCONFIRMED could NOT be verified in the "
+                "database — do NOT tell the user they're done. Say you attempted it but "
+                "couldn't confirm it saved, and suggest they retry."
+            )
+        return (
+            "GROUND TRUTH — actions you ACTUALLY performed this turn (the ONLY "
+            "things that really happened). In your reply, refer to these exactly. "
+            "Do NOT claim, list, or imply any task/draft/action that is not below. "
+            "If you only created 2 tasks, mention exactly those 2 — never invent more:\n"
+            f"{body}{warning}"
+        )
+
+    async def _stream_finalize(self, user_message: str, reply: str, actions: list) -> list[dict]:
+        """
+        Streaming counterpart of _finalize_reply. The reply text is already sent,
+        so we return extra SSE events to append: an anomaly action and (for
+        ungrounded figures) a caveat streamed as tokens. Also saves memory.
+
+        Memory save embeds text (blocking httpx) so it runs in a thread to keep
+        the SSE event loop responsive.
+        """
+        events: list[dict] = []
+        flags = self._detect_anomalies(reply, actions)
+        if flags:
+            anomaly_action = {"type": "anomaly_detected", "flags": flags}
+            actions.append(anomaly_action)
+            events.append({"type": "action", "action": anomaly_action})
+            if "ungrounded_figures" in flags:
+                caveat = (
+                    "\n\n_(Note: figures above aren't from a verified source — "
+                    "say \"verify this\" and I'll check live data before you act on them.)_"
+                )
+                reply += caveat
+                events.append({"type": "token", "content": caveat})
+        try:
+            await asyncio.to_thread(self._save_response_memory, user_message, reply, actions)
+        except Exception:
+            pass
+        return events
+
+    # ── Streaming run ─────────────────────────────────────────────────────────
+
+    async def run_stream(
+        self,
+        company: dict,
+        history: list[dict],
+        user_message: str,
+    ):
+        """
+        Async generator. Yields SSE-ready dicts:
+          {"type": "action",  "action": {...}}
+          {"type": "token",   "content": "Hello "}
+          {"type": "done"}
+          {"type": "error",   "message": "..."}
+
+        Strategy:
+          Phase 1 — tool-calling loop (sync Groq in thread, fast DB ops)
+          Phase 2 — final text response streamed token-by-token via AsyncGroq
+        """
+        # Prompt build (10 parallel DB queries), history compaction and
+        # auto-context (embedding+search) are all independent blocking I/O — run
+        # them concurrently so total startup ≈ the slowest one, not their sum.
+        # The intent router does a small LLM call — run it in this same gather so it
+        # overlaps prompt-build instead of adding latency. Its result is memoized, so
+        # the stall-rescue below (_try_auto_delegate) reuses it without another call.
+        system_prompt, hist_msgs, auto_ctx, route_decision = await asyncio.gather(
+            asyncio.to_thread(self._build_prompt, company),
+            asyncio.to_thread(self._history_messages, history),
+            asyncio.to_thread(self._auto_context, user_message),
+            asyncio.to_thread(self._route, user_message, history),
+        )
+        extras = self._prompt_extras()
+        if extras:
+            system_prompt += f"\n\n{extras}"
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(hist_msgs)
+        if auto_ctx:
+            messages.append({"role": "system", "content": auto_ctx})
+        messages.append({"role": "user", "content": user_message})
+
+        # ── Delegation steering (from the intent router, computed above) ──────
+        # If the message maps to department work, inject a strong system nudge so the
+        # LLM doesn't skip delegation by answering directly.
+        dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
+        if dept_nudge:
+            messages.append({"role": "system", "content": dept_nudge})
+
+        actions: list[dict] = []
+        skip_phase1 = False
+        # Routing is LLM-driven: the forced first tool call (_force_first_tool +
+        # tool_choice="required") makes Alex choose delegate_to_specialist /
+        # delegate_to_department itself. The stall-rescue fallback below covers the
+        # case where Alex replies with text instead of calling a tool.
+        tools = self._get_tools()
+        total_tokens = 0
+        use_gemini = _default_use_gemini()
+
+        yield {"type": "status", "message": "Reading your message"}
+        await asyncio.sleep(0)
+
+        # ── Phase 1: Tool-calling iterations ─────────────────────────────────
+        for iteration in range(MAX_ITERATIONS - 1):
+            if skip_phase1:
+                break
+            if tools is not None:
+                yield {"type": "status", "message": "Thinking"}
+                await asyncio.sleep(0)
+            try:
+                kwargs: dict = {
+                    "model": GROQ_MODEL,
+                    "messages": messages,
+                    "temperature": GROQ_TEMPERATURE_TOOL,
+                    "max_tokens": GROQ_MAX_TOKENS,
+                }
+                if tools is not None:
+                    kwargs["tools"] = tools
+                    kwargs["tool_choice"] = "required" if (iteration == 0 and _force_first_tool) else "auto"
+
+                try:
+                    response, use_gemini = await _llm_call_with_fallback(use_gemini, **kwargs)
+                except Exception as e:
+                    log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
+                    provider = "gemini" if use_gemini else "groq"
+                    yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
+                    return
+
+                if response.usage:
+                    u = response.usage
+                    total_tokens += u.total_tokens
+                    provider = "gemini" if use_gemini else "groq"
+                    log.info(f"[tokens:{provider}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
+            except Exception as e:
+                log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
+                provider = "gemini" if use_gemini else "groq"
+                yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
+                return
+
+            msg = response.choices[0].message
+
+            # Direct reply (no tools) — stream without a second API call
+            if not msg.tool_calls:
+                if msg.content:
+                    if iteration == 0 and _force_first_tool:
+                        auto_fb = self._try_auto_delegate(user_message, history)
+                        if auto_fb:
+                            dept, task, solo_role = auto_fb
+                            if solo_role:
+                                fn_name = "delegate_to_specialist"
+                                fn_args = {"department": dept, "role": solo_role, "task": task}
+                                handoff_msg = f"Handing off to {solo_role.replace('_', ' ')}"
+                            else:
+                                fn_name = "delegate_to_department"
+                                fn_args = {"department": dept, "task": task}
+                                handoff_msg = f"Handing off to {dept} team"
+                            log.info(f"CeoAgent stream fallback auto-delegate → {fn_name} {dept}/{solo_role or 'team'}")
+                            yield {"type": "status", "message": handoff_msg}
+                            await asyncio.sleep(0)
+                            yield {
+                                "type": "orchestration",
+                                "event": "node_start",
+                                "id": "alex-live",
+                                "agent": "Alex",
+                                "role": "Chief of Staff",
+                                "task": task[:160],
+                            }
+                            self._orch_queue = queue.Queue()
+                            loop = asyncio.get_running_loop()
+                            future = loop.run_in_executor(
+                                None,
+                                lambda: self._execute_verified(fn_name, fn_args),
+                            )
+                            try:
+                                while not future.done():
+                                    try:
+                                        while True:
+                                            item = self._orch_queue.get_nowait()
+                                            yield {"type": "orchestration", **item}
+                                            await asyncio.sleep(0)
+                                    except queue.Empty:
+                                        pass
+                                    await asyncio.sleep(0.05)
+                                result, action = await future
+                                try:
+                                    while True:
+                                        item = self._orch_queue.get_nowait()
+                                        yield {"type": "orchestration", **item}
+                                        await asyncio.sleep(0)
+                                except queue.Empty:
+                                    pass
+                            finally:
+                                self._orch_queue = None
+                            actions.append(action)
+                            yield {"type": "action", "action": action}
+                            messages.append({"role": "assistant", "content": msg.content})
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": "auto-delegate-fb",
+                                "content": json.dumps(result),
+                            })
+                            skip_phase1 = True
+                            break
+                        messages.append({"role": "assistant", "content": msg.content})
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "[SYSTEM OVERRIDE] You MUST call delegate_to_department NOW. "
+                                "Do not reply with text. The user is waiting for work to start."
+                            ),
+                        })
+                        continue
+                    yield {"type": "status", "message": "Writing response"}
+                    await asyncio.sleep(0)
+                    for part in _stream_chunks(msg.content):
+                        yield {"type": "token", "content": part}
+                        await asyncio.sleep(0)
+                    for ev in await self._stream_finalize(user_message, msg.content, actions):
+                        yield ev
+                        await asyncio.sleep(0)
+                    yield {"type": "done"}
+                    return
+                break
+
+            messages.append(_msg_to_dict(msg))
+
+            for tc in msg.tool_calls:
+                fn_name = tc.function.name
+                try:
+                    fn_args = json.loads(tc.function.arguments)
+                except (json.JSONDecodeError, TypeError):
+                    fn_args = {}
+                # Model may emit "null"/non-object args (esp. for no-param tools)
+                if not isinstance(fn_args, dict):
+                    fn_args = {}
+
+                log.info(f"CeoAgent stream tool: {fn_name}({list(fn_args.keys())})")
+                status_msg = _status_for_tool(fn_name, fn_args)
+                yield {"type": "status", "message": status_msg}
+                await asyncio.sleep(0)
+
+                if fn_name in ("delegate_to_department", "delegate_to_specialist"):
+                    dept = (fn_args.get("department") or "Team").strip()
+                    task_preview = (fn_args.get("task") or "")[:160]
+                    yield {
+                        "type": "orchestration",
+                        "event": "node_start",
+                        "id": "alex-live",
+                        "agent": "Alex",
+                        "role": "Chief of Staff",
+                        "task": task_preview,
+                    }
+                    if fn_name == "delegate_to_specialist":
+                        who = (fn_args.get("role") or "specialist").replace("_", " ")
+                        yield {"type": "orchestration", "event": "activity",
+                               "message": f"{who.title()} is on it…"}
+                    else:
+                        yield {"type": "orchestration", "event": "activity",
+                               "message": f"Coordinating with {dept} team…"}
+
+                self._orch_queue = queue.Queue()
+                loop = asyncio.get_running_loop()
+                future = loop.run_in_executor(
+                    None, lambda n=fn_name, a=fn_args: self._execute_verified(n, a),
+                )
+                try:
+                    while not future.done():
+                        try:
+                            while True:
+                                item = self._orch_queue.get_nowait()
+                                yield {"type": "orchestration", **item}
+                                await asyncio.sleep(0)
+                        except queue.Empty:
+                            pass
+                        await asyncio.sleep(0.05)
+                    result, action = await future
+                    try:
+                        while True:
+                            item = self._orch_queue.get_nowait()
+                            yield {"type": "orchestration", **item}
+                            await asyncio.sleep(0)
+                    except queue.Empty:
+                        pass
+                finally:
+                    self._orch_queue = None
+
+                actions.append(action)
+                yield {"type": "action", "action": action}
+                if fn_name in ("delegate_to_department", "delegate_to_specialist") and action.get("type") != "integrations_needed":
+                    for cs in result.get("connect_suggestions") or []:
+                        p = cs.get("provider", "")
+                        if p and not is_provider_connected(self._integrations, self.company_id, p):
+                            actions.append(cs)
+                            yield {"type": "action", "action": cs}
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps(result),
+                })
+
+        # ── Phase 2: Final text response ──────────────────────────────────────
+        # Inject a real-time ground-truth of what was ACTUALLY done this turn so
+        # the model can't hallucinate extra tasks/drafts in its closing reply.
+        grounding = self._grounding_facts(actions)
+        if grounding:
+            messages.append({"role": "system", "content": grounding})
+
+        # If delegation happened, force the model to show the deliverable
+        has_delegation = any(a.get("type") == "department_delegated" for a in actions)
+        if has_delegation:
+            messages.append({"role": "system", "content":
+                "CRITICAL: A department just completed work. The deliverable text is in the tool result above. "
+                "You MUST copy the deliverable content into your reply VERBATIM — show the actual post/content. "
+                "Do NOT summarize. Do NOT say 'they will draft' or 'working on it'. The work is DONE. "
+                "Show it with a brief intro like 'Here's the draft:' then the FULL content. "
+                "After showing it, ask if they want changes or if it's ready to publish."
+            })
+
+        full_reply = ""
+        yield {"type": "status", "message": "Writing response"}
+        await asyncio.sleep(0)
+        try:
+            if use_gemini:
+                try:
+                    result = await get_async_gemini().chat.completions.create(
+                        model=GEMINI_MODEL,
+                        messages=messages,
+                        temperature=GROQ_TEMPERATURE_CHAT,
+                        max_tokens=GROQ_MAX_TOKENS,
+                    )
+                    full_reply = result.choices[0].message.content or ""
+                except Exception as gemini_exc:
+                    if _is_rate_limit(gemini_exc) and GROQ_API_KEY:
+                        log.warning("Gemini rate limited in Phase 2 — switching to Groq")
+                        use_gemini = False
+                        stream = await get_async_groq().chat.completions.create(
+                            model=GROQ_MODEL,
+                            messages=messages,
+                            temperature=GROQ_TEMPERATURE_CHAT,
+                            max_tokens=GROQ_MAX_TOKENS,
+                            stream=True,
+                        )
+                        async for chunk in stream:
+                            delta_content = chunk.choices[0].delta.content
+                            if delta_content:
+                                full_reply += delta_content
+                                yield {"type": "token", "content": delta_content}
+                                await asyncio.sleep(0)
+                    else:
+                        raise
+                else:
+                    for part in _stream_chunks(full_reply):
+                        yield {"type": "token", "content": part}
+                        await asyncio.sleep(0)
+            else:
+                # Groq — true token-by-token streaming
+                try:
+                    stream = await get_async_groq().chat.completions.create(
+                        model=GROQ_MODEL,
+                        messages=messages,
+                        temperature=GROQ_TEMPERATURE_CHAT,
+                        max_tokens=GROQ_MAX_TOKENS,
+                        stream=True,
+                    )
+                    async for chunk in stream:
+                        delta_content = chunk.choices[0].delta.content
+                        if delta_content:
+                            full_reply += delta_content
+                            yield {"type": "token", "content": delta_content}
+                            await asyncio.sleep(0)
+                except Exception as groq_exc:
+                    if _is_rate_limit(groq_exc) and GEMINI_API_KEY:
+                        log.warning("Groq rate limited in Phase 2 — switching to Gemini")
+                        use_gemini = True
+                        result = await get_async_gemini().chat.completions.create(
+                            model=GEMINI_MODEL,
+                            messages=messages,
+                            temperature=GROQ_TEMPERATURE_CHAT,
+                            max_tokens=GROQ_MAX_TOKENS,
+                        )
+                        full_reply = result.choices[0].message.content or ""
+                        for part in _stream_chunks(full_reply):
+                            yield {"type": "token", "content": part}
+                            await asyncio.sleep(0)
+                    else:
+                        raise
+
+        except Exception as e:
+            log.error(f"CeoAgent stream final error: {e}")
+            provider = "gemini" if use_gemini else "groq"
+            yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
+            return
+
+        if not full_reply.strip():
+            fallback = "Hey! How can I help you today?"
+            full_reply = fallback
+            yield {"type": "token", "content": fallback}
+
+        # Anomaly detection + memory save (emits caveat/action if needed)
+        for ev in await self._stream_finalize(user_message, full_reply, actions):
+            yield ev
+            await asyncio.sleep(0)
+
+        yield {"type": "done"}
+
+    def _get_rejection_context(self, thread_id: str) -> str | None:
+        if not thread_id:
+            return None
+        try:
+            recent = self._approvals.get_recent_rejections(
+                self.company_id, thread_id, limit=1
+            )
+            if not recent:
+                return None
+            rejection = recent[0]
+            return (
+                f"Previous action was rejected.\n"
+                f"Rejected action: {rejection.get('title')}\n"
+                f"Use this feedback to revise your approach."
+            )
+        except Exception as e:
+            log.warning(f"Failed to fetch rejection context: {e}")
+            return None

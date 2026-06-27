@@ -1,0 +1,35 @@
+from pydantic import BaseModel
+from typing import Optional
+
+
+class SendMessageRequest(BaseModel):
+    message: str
+    session_id: Optional[str] = None
+    documents_enabled: bool = True   # memory / saved docs search
+    auto_mode: bool = True           # agent tools (email, tasks, etc.)
+
+
+class SaveMemoryRequest(BaseModel):
+    content: str
+    session_id: Optional[str] = None
+
+
+class ExecuteActionRequest(BaseModel):
+    provider: str             # e.g. "gmail", "slack", "zoho_crm"
+    action_name: str          # Pipedream action key e.g. "gmail-send-email"
+    props: dict               # action-specific properties
+    session_id: Optional[str] = None
+
+
+class ResumeAfterConnectRequest(BaseModel):
+    session_id: str
+    provider: str
+    documents_enabled: bool = True
+    auto_mode: bool = True
+
+
+class WorkflowIntakeSubmitRequest(BaseModel):
+    session_id: Optional[str] = None
+    department_id: str
+    slug: str
+    inputs: dict

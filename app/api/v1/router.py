@@ -1,0 +1,32 @@
+from fastapi import APIRouter
+from app.api.v1.auth_controller import router as auth_router
+from app.api.v1.company_controller import router as company_router
+from app.api.v1.onboarding_controller import router as onboarding_router
+from app.api.v1.integration_controller import router as integration_router
+from app.api.v1.dashboard_controller import router as dashboard_router
+from app.api.v1.chat_controller import router as chat_router
+from app.api.v1.task_controller import router as task_router
+from app.api.v1.approval_controller import router as approval_router
+from app.api.v1.department_controller import router as department_router
+from app.api.v1.briefing_controller import router as briefing_router
+from app.api.v1.workflow_controller import router as workflow_router
+from app.api.v1.asset_controller import router as asset_router
+from app.api.v1.deliverable_controller import router as deliverable_router
+from app.api.v1.document_controller import router as document_router
+
+api_router = APIRouter(prefix="/api/v1")
+
+api_router.include_router(auth_router)
+api_router.include_router(onboarding_router)
+api_router.include_router(company_router)
+api_router.include_router(integration_router)
+api_router.include_router(dashboard_router)
+api_router.include_router(chat_router)
+api_router.include_router(task_router)
+api_router.include_router(approval_router)
+api_router.include_router(department_router)
+api_router.include_router(briefing_router)
+api_router.include_router(workflow_router)
+api_router.include_router(asset_router)
+api_router.include_router(deliverable_router)
+api_router.include_router(document_router)

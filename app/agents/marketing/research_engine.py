@@ -1,0 +1,332 @@
+"""
+Dynamic research engine — plans investigations via LLM, gathers evidence in parallel,
+synthesises into validated structured reports. No hardcoded topic→query maps.
+"""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from app.agents.base import llm, GROQ_TEMPERATURE_CHAT, GROQ_TEMPERATURE_TOOL
+from app.agents.marketing.schemas import OUTPUT_MODELS, Verdict, parse_report
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+MAX_ANGLES = 5
+MAX_QUERIES_PER_ANGLE = 3
+MAX_WORKERS = 4
+
+
+@dataclass
+class InvestigationAngle:
+    key: str
+    question: str
+    queries: list[str]
+
+
+@dataclass
+class InvestigationPlan:
+    title: str
+    report_type: str
+    angles: list[InvestigationAngle]
+    constraints: list[str] = field(default_factory=list)
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class EvidenceHit:
+    angle_key: str
+    query: str
+    source_type: str
+    text: str
+    url: str | None = None
+    title: str | None = None
+
+
+@dataclass
+class InvestigationResult:
+    plan: InvestigationPlan
+    evidence: list[EvidenceHit]
+    report: Any
+    report_type: str
+    raw_synthesis: dict[str, Any]
+
+
+class ResearchEngine:
+    """
+    Reusable pipeline for any research-shaped agent tool.
+    Agents pass intent + report_type; the engine handles planning, gathering, synthesis.
+    """
+
+    def __init__(
+        self,
+        company_id: str,
+        *,
+        search_fn: Callable[[str, dict[str, Any]], dict],
+        news_fn: Callable[[int], list[dict]] | None = None,
+        memory_fn: Callable[[str, int], list[dict]] | None = None,
+    ):
+        self.company_id = company_id
+        self._search = search_fn
+        self._news = news_fn
+        self._memory = memory_fn
+
+    def investigate(
+        self,
+        report_type: str,
+        intent: str,
+        context: dict[str, Any] | None = None,
+    ) -> InvestigationResult:
+        ctx = context or {}
+        plan = self._plan(report_type, intent, ctx)
+        evidence = self._gather(plan, intent)
+        structured, raw = self._synthesise(plan, evidence)
+        structured = self._enrich_structured(report_type, structured, plan, evidence)
+        report = parse_report(report_type, structured)
+        return InvestigationResult(
+            plan=plan,
+            evidence=evidence,
+            report=report,
+            report_type=report_type,
+            raw_synthesis=raw,
+        )
+
+    def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
+        schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
+        prompt = (
+            "You are a senior research planner. Design an investigation plan as JSON only.\n"
+            f"REPORT TYPE: {report_type}\n"
+            f"INTENT: {intent}\n"
+            f"CONTEXT: {json.dumps(context, ensure_ascii=False)[:1200]}\n"
+            f"TARGET OUTPUT SCHEMA (for synthesis later): {json.dumps(schema_hint)[:2000]}\n\n"
+            "Return JSON:\n"
+            "{\n"
+            '  "title": "short report title",\n'
+            '  "angles": [\n'
+            '    {"key": "snake_case_id", "question": "what we need to learn", '
+            '"queries": ["specific web search query 1", "..."]}\n'
+            "  ],\n"
+            '  "constraints": ["e.g. no invented revenue numbers", "..."]\n'
+            "}\n"
+            f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
+            "queries must be specific to the intent and context; no generic queries."
+        )
+        data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_TOOL)
+        angles = []
+        for a in (data.get("angles") or [])[:MAX_ANGLES]:
+            queries = [str(q).strip() for q in (a.get("queries") or []) if str(q).strip()]
+            if not queries:
+                continue
+            angles.append(InvestigationAngle(
+                key=str(a.get("key") or f"angle_{len(angles)}"),
+                question=str(a.get("question") or ""),
+                queries=queries[:MAX_QUERIES_PER_ANGLE],
+            ))
+        if not angles:
+            angles = [InvestigationAngle(key="primary", question=intent, queries=[intent[:120]])]
+        return InvestigationPlan(
+            title=str(data.get("title") or intent[:80]),
+            report_type=report_type,
+            angles=angles,
+            constraints=[str(c) for c in (data.get("constraints") or [])],
+            context=context,
+        )
+
+    def _gather(self, plan: InvestigationPlan, intent: str) -> list[EvidenceHit]:
+        hits: list[EvidenceHit] = []
+        jobs: list[tuple[str, str, str, Callable[[], list[EvidenceHit]]]] = []
+
+        for angle in plan.angles:
+            for q in angle.queries:
+                if plan.report_type == "competitor_dossier" and plan.context.get("trusted_domains"):
+                    jobs.append((
+                        angle.key, q, "web",
+                        lambda query=q, p=plan: self._search_web_competitor(query, p),
+                    ))
+                else:
+                    jobs.append((angle.key, q, "web", lambda query=q, p=plan: self._search_web(query, p)))
+
+        if self._news:
+            jobs.append(("industry_news", intent, "news", lambda: self._search_news(7)))
+
+        if self._memory:
+            jobs.append(("prior_work", intent, "memory", lambda: self._search_memory(intent)))
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            futures = {
+                pool.submit(fn): (angle_key, query, source_type)
+                for angle_key, query, source_type, fn in jobs
+            }
+            for fut in as_completed(futures):
+                angle_key, query, source_type = futures[fut]
+                try:
+                    hits.extend(fut.result())
+                except Exception as e:
+                    log.warning(f"evidence gather failed [{source_type}] {query[:40]}: {e}")
+        return hits
+
+    def _search_web(self, query: str, plan: InvestigationPlan, opts: dict[str, Any] | None = None) -> list[EvidenceHit]:
+        out = self._search(query, opts or {})
+        return self._hits_from_search_out(query, out, source_type="web")
+
+    def _search_web_competitor(self, query: str, plan: InvestigationPlan) -> list[EvidenceHit]:
+        domains = plan.context.get("trusted_domains") or []
+        official = self._hits_from_search_out(
+            query,
+            self._search(query, {"include_domains": domains}),
+            source_type="web_official",
+        )
+        if official:
+            return official
+        return self._search_web(query, plan, {"include_domains": []})
+
+    def _hits_from_search_out(self, query: str, out: dict, *, source_type: str) -> list[EvidenceHit]:
+        text = out.get("results") or ""
+        if not text or text.startswith("No relevant"):
+            return []
+        return [EvidenceHit(
+            angle_key="web",
+            query=out.get("query_used") or query,
+            source_type=source_type,
+            text=text[:2500],
+        )]
+
+    def _search_news(self, days: int) -> list[EvidenceHit]:
+        rows = self._news(days) or []
+        return [
+            EvidenceHit(
+                angle_key="industry_news",
+                query=f"trusted news last {days}d",
+                source_type="news",
+                text=(r.get("summary") or r.get("title") or "")[:500],
+                url=r.get("url"),
+                title=r.get("title"),
+            )
+            for r in rows[:8]
+        ]
+
+    def _search_memory(self, query: str) -> list[EvidenceHit]:
+        rows = self._memory(query, 4) or []
+        return [
+            EvidenceHit(
+                angle_key="prior_work",
+                query=query,
+                source_type="memory",
+                text=(r.get("content") or "")[:400],
+                title=r.get("title"),
+            )
+            for r in rows if r.get("content")
+        ]
+
+    def _synthesise(
+        self,
+        plan: InvestigationPlan,
+        evidence: list[EvidenceHit],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        evidence_block = self._format_evidence(evidence)
+        constraints = "\n".join(f"- {c}" for c in plan.constraints) or (
+            "- Never invent exact revenue or statistics not in evidence."
+        )
+        schema = OUTPUT_MODELS[plan.report_type].model_json_schema()
+        prompt = (
+            "You are a research analyst producing a structured report from evidence ONLY.\n"
+            f"REPORT TYPE: {plan.report_type}\n"
+            f"TITLE: {plan.title}\n"
+            f"CONSTRAINTS:\n{constraints}\n\n"
+            f"EVIDENCE (only source of facts):\n{evidence_block}\n\n"
+            f"Return a single JSON object matching this schema:\n{json.dumps(schema)}\n\n"
+            "Rules:\n"
+            "- Every finding must map to evidence; tag confidence high/medium/low honestly.\n"
+            "- If evidence is thin, list gaps — do not fill with training knowledge.\n"
+            "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
+            "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
+            "- Output JSON only, no markdown fences."
+        )
+        data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT)
+        return data, data
+
+    def _enrich_structured(
+        self,
+        report_type: str,
+        data: dict[str, Any],
+        plan: InvestigationPlan,
+        evidence: list[EvidenceHit],
+    ) -> dict[str, Any]:
+        """Merge context defaults and minimal fallbacks when synthesis is partial."""
+        ctx = plan.context
+        if not data.get("title") and plan.title:
+            data["title"] = plan.title
+        if report_type == "competitor_dossier" and not data.get("competitor"):
+            data["competitor"] = ctx.get("competitor", plan.title)
+        if report_type == "claim_verdict":
+            data.setdefault("claim", ctx.get("claim", plan.title))
+            data.setdefault("verdict", Verdict.INCONCLUSIVE.value)
+            data.setdefault("summary", "Insufficient structured synthesis — see evidence gaps.")
+            data.setdefault("safe_to_cite", False)
+        if report_type == "comparison_matrix":
+            options = ctx.get("options") or []
+            if not data.get("rows") and options:
+                data["rows"] = [
+                    {"option": o, "best_for": "", "pros": [], "cons": [], "evidence_strength": "low", "notes": ""}
+                    for o in options
+                ]
+            data.setdefault("criteria", ctx.get("criteria") or [])
+        if report_type == "research_brief" and not data.get("findings") and not evidence:
+            data.setdefault("gaps", ["No live evidence retrieved for this investigation."])
+            data.setdefault("executive_summary", ["Research incomplete — expand sources or refine queries."])
+        return data
+
+    def _format_evidence(self, hits: list[EvidenceHit]) -> str:
+        if not hits:
+            return "(no evidence retrieved — mark gaps accordingly)"
+        lines = []
+        for i, h in enumerate(hits, 1):
+            label = f"{h.source_type}-{i}"
+            header = f"[{label}] angle={h.angle_key} | query={h.query}"
+            if h.title:
+                header += f" | title={h.title}"
+            if h.url:
+                header += f" | url={h.url}"
+            lines.append(f"{header}\n{h.text}")
+        return "\n\n".join(lines)
+
+    def _llm_json(self, prompt: str, *, temperature: float) -> dict[str, Any]:
+        try:
+            # Bigger budget so structured JSON isn't truncated mid-string.
+            resp = llm([{"role": "user", "content": prompt}], None, temperature, max_tokens=2200)
+            text = (resp.choices[0].message.content or "").strip()
+            text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            parsed = self._loads_lenient(text)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception as e:
+            log.warning(f"LLM JSON parse failed: {e}")
+            return {}
+
+    @staticmethod
+    def _loads_lenient(text: str) -> Any:
+        """Parse JSON; if it's truncated/garbled, salvage the largest valid object."""
+        import re as _re
+        try:
+            return json.loads(text)
+        except Exception:
+            pass
+        # grab from first '{' to last '}' and retry
+        s, e = text.find("{"), text.rfind("}")
+        if s != -1 and e > s:
+            chunk = text[s:e + 1]
+            try:
+                return json.loads(chunk)
+            except Exception:
+                # drop a trailing unterminated string/array and close braces
+                chunk = _re.sub(r",\s*\"[^\"]*$", "", chunk)
+                chunk = chunk.rsplit(",", 1)[0]
+                for closer in ("}", "]}", "}}"):
+                    try:
+                        return json.loads(chunk + closer)
+                    except Exception:
+                        continue
+        return {}

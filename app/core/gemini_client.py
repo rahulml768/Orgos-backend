@@ -1,0 +1,187 @@
+"""
+Gemini fallback client using Google's OpenAI-compatible endpoint.
+No new packages needed — uses httpx (already installed).
+Interface matches Groq client so ceo_agent can swap transparently.
+"""
+import httpx
+from app.core.config import GEMINI_API_KEY
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+GEMINI_MODEL = "gemini-2.5-flash"
+
+_sync_instance = None
+_async_instance = None
+
+
+# ── Lightweight response objects (match groq response shape) ─────────────────
+
+class _Fn:
+    __slots__ = ("name", "arguments")
+    def __init__(self, d: dict):
+        self.name = d["name"]
+        self.arguments = d["arguments"]
+
+class _TC:
+    __slots__ = ("id", "type", "function")
+    def __init__(self, d: dict):
+        self.id = d.get("id", "call_0")
+        self.type = "function"
+        self.function = _Fn(d["function"])
+
+class _Msg:
+    __slots__ = ("role", "content", "tool_calls")
+    def __init__(self, d: dict):
+        self.role = d.get("role", "assistant")
+        self.content = d.get("content")
+        tcs = d.get("tool_calls") or []
+        self.tool_calls = [_TC(t) for t in tcs] if tcs else None
+
+class _Choice:
+    __slots__ = ("message", "finish_reason")
+    def __init__(self, d: dict):
+        self.message = _Msg(d["message"])
+        self.finish_reason = d.get("finish_reason", "stop")
+
+class _Usage:
+    __slots__ = ("prompt_tokens", "completion_tokens", "total_tokens")
+    def __init__(self, d: dict):
+        self.prompt_tokens = d.get("prompt_tokens", 0)
+        self.completion_tokens = d.get("completion_tokens", 0)
+        self.total_tokens = d.get("total_tokens", self.prompt_tokens + self.completion_tokens)
+
+class _Completion:
+    __slots__ = ("choices", "usage")
+    def __init__(self, d: dict):
+        self.choices = [_Choice(c) for c in d.get("choices", [])]
+        self.usage = _Usage(d["usage"]) if d.get("usage") else None
+
+
+# ── Payload builder ───────────────────────────────────────────────────────────
+
+def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict:
+    p: dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if tools:
+        p["tools"] = tools
+    # Gemini supports "auto" but not "none" — just omit when "none"
+    if tool_choice and tool_choice != "none":
+        p["tool_choice"] = tool_choice
+    return p
+
+
+def _request_target() -> tuple[str, dict]:
+    """
+    Google AI Studio now issues AQ.* auth keys (not AIza*).
+    Both formats are valid — auth method differs slightly.
+    """
+    headers: dict = {"Content-Type": "application/json"}
+    key = GEMINI_API_KEY or ""
+    if key.startswith("AIza"):
+        return f"{_GEMINI_URL}?key={key}", headers
+    headers["Authorization"] = f"Bearer {key}"
+    return _GEMINI_URL, headers
+
+
+# ── Sync client ───────────────────────────────────────────────────────────────
+
+class _GeminiCompletionsSync:
+    def create(
+        self,
+        model=GEMINI_MODEL,
+        messages=None,
+        temperature=0.4,
+        max_tokens=500,
+        tools=None,
+        tool_choice=None,
+        **_,
+    ) -> _Completion:
+        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        url, headers = _request_target()
+        with httpx.Client(timeout=60) as c:
+            res = c.post(url, headers=headers, json=payload)
+        if res.status_code >= 400:
+            log.error(f"Gemini error {res.status_code}: {res.text[:300]}")
+            res.raise_for_status()
+        data = res.json()
+        choices = data.get("choices", [])
+        if choices:
+            c0 = choices[0].get("message", {})
+            tc_count = len(c0.get("tool_calls") or [])
+            has_text = bool((c0.get("content") or "").strip())
+            finish = choices[0].get("finish_reason", "?")
+            log.info(f"Gemini sync OK (model={model}) tool_calls={tc_count} "
+                     f"has_text={has_text} finish={finish}")
+            if "MALFORMED" in str(finish):
+                import json as _json
+                log.warning(f"Gemini MALFORMED raw: {_json.dumps(data, indent=None)[:800]}")
+        else:
+            log.warning(f"Gemini sync OK (model={model}) but EMPTY choices")
+        return _Completion(data)
+
+
+class _GeminiChatSync:
+    completions = _GeminiCompletionsSync()
+
+
+class GeminiSyncClient:
+    chat = _GeminiChatSync()
+
+
+# ── Async client ──────────────────────────────────────────────────────────────
+
+class _GeminiCompletionsAsync:
+    async def create(
+        self,
+        model=GEMINI_MODEL,
+        messages=None,
+        temperature=0.4,
+        max_tokens=500,
+        tools=None,
+        tool_choice=None,
+        stream=False,
+        **_,
+    ) -> _Completion:
+        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        url, headers = _request_target()
+        async with httpx.AsyncClient(timeout=60) as c:
+            res = await c.post(url, headers=headers, json=payload)
+        if res.status_code >= 400:
+            log.error(f"Gemini error {res.status_code}: {res.text[:300]}")
+            res.raise_for_status()
+        log.info(f"Gemini async call OK (model={model})")
+        return _Completion(res.json())
+
+
+class _GeminiChatAsync:
+    completions = _GeminiCompletionsAsync()
+
+
+class GeminiAsyncClient:
+    chat = _GeminiChatAsync()
+
+
+# ── Accessors ─────────────────────────────────────────────────────────────────
+
+def get_gemini() -> GeminiSyncClient:
+    global _sync_instance
+    if _sync_instance is None:
+        if not GEMINI_API_KEY:
+            raise RuntimeError("GEMINI_API_KEY not set in .env")
+        _sync_instance = GeminiSyncClient()
+    return _sync_instance
+
+
+def get_async_gemini() -> GeminiAsyncClient:
+    global _async_instance
+    if _async_instance is None:
+        if not GEMINI_API_KEY:
+            raise RuntimeError("GEMINI_API_KEY not set in .env")
+        _async_instance = GeminiAsyncClient()
+    return _async_instance

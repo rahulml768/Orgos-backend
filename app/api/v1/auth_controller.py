@@ -1,0 +1,56 @@
+from fastapi import APIRouter, Depends
+from app.schemas.auth_schema import SignupRequest, LoginRequest, SyncUserRequest
+from app.core.container import container
+from app.core.dependencies import get_current_user
+from app.core.response import success, error
+from app.core.exceptions import AppException
+from app.core.logger import get_logger
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+log = get_logger(__name__)
+
+
+@router.post("/signup")
+def signup(body: SignupRequest):
+    try:
+        result = container.auth.signup(
+            email=body.email,
+            password=body.password,
+            first_name=body.first_name,
+            last_name=body.last_name,
+        )
+    except AppException as e:
+        return error(e.message, code=e.code, status_code=e.status_code)
+    return success(data=result, message="Account created", status_code=201)
+
+
+@router.post("/login")
+def login(body: LoginRequest):
+    try:
+        result = container.auth.login(email=body.email, password=body.password)
+    except AppException as e:
+        return error(e.message, code=e.code, status_code=e.status_code)
+    return success(data=result)
+
+
+@router.post("/sync")
+def sync_user(
+    body: SyncUserRequest = SyncUserRequest(),
+    auth: dict = Depends(get_current_user),
+):
+    """Update profile fields for the authenticated user."""
+    from app.repositories.user_repository import UserRepository
+    repo = UserRepository()
+    update: dict = {}
+    if body.first_name:
+        update["first_name"] = body.first_name
+    if body.last_name:
+        update["last_name"] = body.last_name
+    profile = repo.update_profile(auth["user_id"], update) or repo.get_by_user_id(auth["user_id"])
+    return success(data=container.auth._public_profile(profile or {}), message="Profile updated")
+
+
+@router.get("/me")
+def me(auth: dict = Depends(get_current_user)):
+    result = container.auth.me(user_id=auth["user_id"])
+    return success(data=result)

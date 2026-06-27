@@ -1,0 +1,309 @@
+"""
+Persists research executor output as downloadable artifacts (markdown report, JSON, CSV).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.agents.marketing.schemas import (
+    ComparisonMatrixReport,
+    CompetitorDossierReport,
+    ClaimVerdictReport,
+    ResearchBriefReport,
+)
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "research"
+
+
+class ResearchDeliverableService:
+    """Write structured reports to disk; return manifest for agent/UI consumption."""
+
+    def publish(
+        self,
+        company_id: str,
+        *,
+        department_id: str | None,
+        agent_role: str,
+        report_type: str,
+        title: str,
+        report: Any,
+        evidence_count: int = 0,
+    ) -> dict:
+        report_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id / report_id
+        base.mkdir(parents=True, exist_ok=True)
+
+        files: list[dict] = []
+
+        md_path = base / "report.md"
+        md_path.write_text(self._to_markdown(report_type, title, report), encoding="utf-8")
+        files.append(self._file_entry(md_path, "markdown", "report.md"))
+
+        json_path = base / "data.json"
+        payload = report.model_dump() if hasattr(report, "model_dump") else report
+        json_path.write_text(
+            json.dumps(
+                {
+                    "report_type": report_type,
+                    "title": title,
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                    "agent_role": agent_role,
+                    "evidence_count": evidence_count,
+                    "report": payload,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        files.append(self._file_entry(json_path, "json", "data.json"))
+
+        if report_type == "comparison_matrix" and isinstance(report, ComparisonMatrixReport):
+            csv_path = base / "comparison.csv"
+            self._write_comparison_csv(csv_path, report)
+            files.append(self._file_entry(csv_path, "csv", "comparison.csv"))
+            xlsx_path = base / "comparison.xlsx"
+            self._write_xlsx(
+                xlsx_path,
+                ["option", "best_for", "pros", "cons", "evidence_strength", "notes"],
+                [[r.option, r.best_for, "; ".join(r.pros), "; ".join(r.cons),
+                  r.evidence_strength.value, r.notes] for r in report.rows],
+                sheet_title=title,
+            )
+            files.append(self._file_entry(xlsx_path, "xlsx", "comparison.xlsx"))
+
+        if report_type in ("research_brief", "competitor_dossier"):
+            findings_csv = base / "findings.csv"
+            self._write_findings_csv(findings_csv, report)
+            files.append(self._file_entry(findings_csv, "csv", "findings.csv"))
+            findings = getattr(report, "findings", None) or []
+            xlsx_path = base / "findings.xlsx"
+            self._write_xlsx(
+                xlsx_path, ["headline", "detail", "confidence", "implications"],
+                [[f.headline, f.detail, f.confidence.value, f.implications] for f in findings],
+                sheet_title="Findings",
+            )
+            files.append(self._file_entry(xlsx_path, "xlsx", "findings.xlsx"))
+
+        manifest = {
+            "report_id": report_id,
+            "title": title,
+            "report_type": report_type,
+            "department_id": department_id,
+            "files": files,
+            "primary_markdown": str(md_path),
+        }
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        log.info(f"Research deliverable published: {report_id} ({report_type})")
+        return manifest
+
+    # ── Formatters ────────────────────────────────────────────────────────────
+
+    def _to_markdown(self, report_type: str, title: str, report: Any) -> str:
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        lines = [f"# {title}", "", f"*Generated: {ts} | Type: {report_type}*", ""]
+
+        if isinstance(report, ResearchBriefReport):
+            lines += ["## Executive Summary", ""]
+            lines += [f"- {b}" for b in report.executive_summary] or ["- (none)"]
+            lines += ["", "## Findings", ""]
+            for i, f in enumerate(report.findings, 1):
+                lines += [
+                    f"### {i}. {f.headline} *(confidence: {f.confidence.value})*",
+                    "",
+                    f.detail,
+                    "",
+                ]
+                if f.implications:
+                    lines += [f"**Implications:** {f.implications}", ""]
+            if report.gaps:
+                lines += ["## Gaps / Unverified", ""] + [f"- {g}" for g in report.gaps] + [""]
+            if report.recommended_actions:
+                lines += ["## Recommended Actions", ""] + [f"- {a}" for a in report.recommended_actions]
+
+        elif isinstance(report, CompetitorDossierReport):
+            lines += [
+                f"## Competitor: {report.competitor}",
+                "",
+                f"**Positioning:** {report.positioning}",
+                "",
+                f"**Pricing signals:** {report.pricing_signals}",
+                "",
+                "**Channels:** " + (", ".join(report.channels) or "—"),
+                "",
+                "### Recent moves",
+                "",
+            ]
+            lines += [f"- {m}" for m in report.recent_moves] or ["- (none)"]
+            lines += ["", "### Strengths", ""] + [f"- {s}" for s in report.strengths]
+            lines += ["", "### Weaknesses", ""] + [f"- {w}" for w in report.weaknesses]
+            lines += ["", "### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
+
+        elif isinstance(report, ClaimVerdictReport):
+            lines += [
+                f"## Claim",
+                "",
+                report.claim,
+                "",
+                f"**Verdict:** `{report.verdict.value}`",
+                f"**Safe to cite:** {'Yes' if report.safe_to_cite else 'No'}",
+                "",
+                f"## Summary",
+                "",
+                report.summary,
+                "",
+            ]
+            if report.caveats:
+                lines += ["## Caveats", ""] + [f"- {c}" for c in report.caveats] + [""]
+            if report.supporting_evidence:
+                lines += ["## Supporting evidence", ""]
+                for s in report.supporting_evidence:
+                    lines.append(f"- [{s.confidence.value}] {s.excerpt}")
+            if report.contradicting_evidence:
+                lines += ["", "## Contradicting evidence", ""]
+                for s in report.contradicting_evidence:
+                    lines.append(f"- {s.excerpt}")
+
+        elif isinstance(report, ComparisonMatrixReport):
+            lines += [f"## Criteria", "", ", ".join(report.criteria) or "—", "", "## Comparison", ""]
+            lines += [
+                "| Option | Best for | Evidence | Notes |",
+                "|--------|----------|----------|-------|",
+            ]
+            for row in report.rows:
+                lines.append(
+                    f"| {row.option} | {row.best_for} | {row.evidence_strength.value} | {row.notes} |"
+                )
+            if report.recommendation:
+                lines += ["", "## Recommendation", "", report.recommendation]
+
+        return "\n".join(lines) + "\n"
+
+    def _write_comparison_csv(self, path: Path, report: ComparisonMatrixReport) -> None:
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["option", "best_for", "pros", "cons", "evidence_strength", "notes"])
+            for row in report.rows:
+                writer.writerow([
+                    row.option,
+                    row.best_for,
+                    "; ".join(row.pros),
+                    "; ".join(row.cons),
+                    row.evidence_strength.value,
+                    row.notes,
+                ])
+
+    def _write_findings_csv(self, path: Path, report: Any) -> None:
+        findings = getattr(report, "findings", None) or []
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["headline", "detail", "confidence", "implications"])
+            for item in findings:
+                writer.writerow([
+                    item.headline,
+                    item.detail,
+                    item.confidence.value,
+                    item.implications,
+                ])
+
+    # ── Excel + standalone tables ─────────────────────────────────────────────
+
+    @staticmethod
+    def _write_xlsx(path: Path, headers: list[str], rows: list[list], sheet_title: str = "Data") -> None:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        import re as _re
+        wb = Workbook()
+        ws = wb.active
+        # Excel forbids : \ / ? * [ ] in sheet titles and caps length at 31.
+        safe = _re.sub(r"[:\\/?*\[\]]", " ", sheet_title or "Data").strip() or "Data"
+        ws.title = safe[:31]
+        ws.append([str(h) for h in headers])
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+        for row in rows:
+            ws.append(["" if v is None else str(v) for v in row])
+        # reasonable column widths
+        for col in ws.columns:
+            width = min(max((len(str(c.value or "")) for c in col), default=10) + 2, 60)
+            ws.column_dimensions[col[0].column_letter].width = width
+        wb.save(path)
+
+    def write_doc(
+        self,
+        company_id: str,
+        *,
+        agent_role: str,
+        title: str,
+        markdown: str,
+        department_id: str | None = None,
+    ) -> dict:
+        """Publish a prose document (e.g. a humanised blog post) as a .md file."""
+        report_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id / report_id
+        base.mkdir(parents=True, exist_ok=True)
+        md_path = base / "content.md"
+        md_path.write_text(f"# {title}\n\n{markdown}\n", encoding="utf-8")
+        files = [self._file_entry(md_path, "markdown", "content.md")]
+        manifest = {"report_id": report_id, "title": title, "report_type": "document",
+                    "department_id": department_id, "files": files}
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        log.info(f"Content doc published: {report_id}")
+        return manifest
+
+    def write_table(
+        self,
+        company_id: str,
+        *,
+        agent_role: str,
+        title: str,
+        headers: list[str],
+        rows: list[list],
+        department_id: str | None = None,
+    ) -> dict:
+        """Publish an arbitrary table as Excel + CSV (used by find_leads, exports)."""
+        report_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id / report_id
+        base.mkdir(parents=True, exist_ok=True)
+        files: list[dict] = []
+
+        xlsx_path = base / "table.xlsx"
+        try:
+            self._write_xlsx(xlsx_path, headers, rows, sheet_title=title)
+            files.append(self._file_entry(xlsx_path, "xlsx", "table.xlsx"))
+        except Exception as exc:
+            log.warning(f"XLSX write failed: {exc}")
+
+        csv_path = base / "table.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(headers)
+            w.writerows(rows)
+        files.append(self._file_entry(csv_path, "csv", "table.csv"))
+
+        manifest = {
+            "report_id": report_id, "title": title, "report_type": "table",
+            "department_id": department_id, "files": files, "rows": len(rows),
+        }
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        log.info(f"Table deliverable published: {report_id} ({len(rows)} rows)")
+        return manifest
+
+    def _file_entry(self, path: Path, fmt: str, name: str) -> dict:
+        rel = path.relative_to(_STORAGE_ROOT.parent.parent)
+        return {
+            "name": name,
+            "format": fmt,
+            "path": str(path),
+            "relative_path": str(rel).replace("\\", "/"),
+            "size_bytes": path.stat().st_size,
+        }

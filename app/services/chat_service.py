@@ -1,0 +1,439 @@
+from app.agents.ceo_agent import CeoAgent
+import json
+from app.repositories.chat_repository import ChatSessionRepository, ChatMessageRepository
+from app.repositories.integration_repository import IntegrationRepository
+from app.services.workflow_service import WorkflowService
+from app.utils.provider_utils import is_provider_connected, normalize_provider
+from app.db.client import supabase
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+DRAFT_TYPES = {"tool_action_draft"}
+SUGGEST_TYPES = {"connect_tool_suggestion"}
+WORKFLOW_INTAKE_TYPES = {"workflow_intake"}
+WORKFLOW_STARTED_TYPES = {"workflow_started"}
+
+
+def _collect_connect_suggestions(actions: list, integrations, company_id: str) -> list[dict]:
+    """Deduplicate connect suggestions, drop already-connected providers."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for a in actions:
+        if a.get("type") not in SUGGEST_TYPES:
+            continue
+        provider = normalize_provider(a.get("provider") or "")
+        if not provider or provider in seen:
+            continue
+        if is_provider_connected(integrations, company_id, provider):
+            continue
+        seen.add(provider)
+        out.append({
+            "type": "connect_tool_suggestion",
+            "provider": provider,
+            "reason": a.get("reason") or f"To use {provider.replace('_', ' ')}",
+        })
+    return out
+
+
+def _find_pending_workflow_intake(messages: list) -> tuple[dict | None, str | None]:
+    for m in reversed(messages):
+        if m.get("role") != "assistant":
+            continue
+        pr = (m.get("metadata") or {}).get("pending_workflow_intake")
+        if pr and pr.get("slug"):
+            return pr, m.get("id")
+    return None, None
+
+
+def _augment_user_message(user_message: str, history: list) -> str:
+    pending, _ = _find_pending_workflow_intake(history)
+    if not pending:
+        return user_message
+    missing = pending.get("missing_fields") or []
+    need = ", ".join(f.get("label") or f.get("key", "") for f in missing)
+    partial = pending.get("inputs_partial") or {}
+    return (
+        f"[WORKFLOW INTAKE — '{pending.get('name')}' ({pending.get('slug')}). "
+        f"Still need: {need}. Collected: {json.dumps(partial)}]\n\n"
+        f"{user_message}"
+    )
+
+
+def _build_assistant_metadata(
+    actions: list,
+    integrations,
+    company_id: str,
+    user_message: str,
+) -> dict:
+    pending_action = next((a for a in actions if a["type"] in DRAFT_TYPES), None)
+    connect_suggestions = _collect_connect_suggestions(actions, integrations, company_id)
+    connect_suggestion = connect_suggestions[0] if connect_suggestions else None
+    workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
+    workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
+    completed_actions = [
+        a for a in actions
+        if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES | WORKFLOW_STARTED_TYPES
+    ]
+
+    meta: dict = {}
+    if completed_actions:
+        meta["actions"] = completed_actions
+    if pending_action:
+        meta["pending_action"] = pending_action
+    if connect_suggestion:
+        meta["connect_suggestion"] = connect_suggestion
+    if len(connect_suggestions) > 1:
+        meta["connect_suggestions"] = connect_suggestions
+    if workflow_intake:
+        meta["workflow_intake"] = workflow_intake
+        meta["pending_workflow_intake"] = {
+            "slug": workflow_intake.get("slug"),
+            "name": workflow_intake.get("name"),
+            "description": workflow_intake.get("description"),
+            "department_id": workflow_intake.get("department_id"),
+            "department": workflow_intake.get("department"),
+            "missing_fields": workflow_intake.get("missing_fields") or [],
+            "input_specs": workflow_intake.get("input_specs") or [],
+            "inputs_partial": workflow_intake.get("inputs_partial") or {},
+            "original_message": user_message,
+        }
+    elif connect_suggestions:
+        meta["pending_resume"] = {
+            "original_message": user_message,
+            "providers_needed": [c["provider"] for c in connect_suggestions],
+            "providers_connected": [],
+        }
+    if workflow_started:
+        meta["workflow_started"] = workflow_started
+    return meta
+
+
+def _find_pending_resume(messages: list) -> tuple[dict | None, str | None]:
+    """Walk backwards — return (pending_resume dict, message_id) from latest assistant turn."""
+    for m in reversed(messages):
+        if m.get("role") != "assistant":
+            continue
+        pr = (m.get("metadata") or {}).get("pending_resume")
+        if pr and pr.get("original_message"):
+            return pr, m.get("id")
+    return None, None
+
+
+def _build_resume_prompt(
+    provider: str,
+    pending_resume: dict | None,
+    integrations,
+    company_id: str,
+) -> str:
+    original = (pending_resume or {}).get("original_message") or ""
+    label = provider.replace("_", " ")
+    if not original:
+        return (
+            f"[System: {label} is now connected.] "
+            "Continue whatever we were working on. Do NOT suggest connecting this tool again."
+        )
+
+    still_needed = [
+        p for p in (pending_resume or {}).get("providers_needed") or []
+        if not is_provider_connected(integrations, company_id, p)
+    ]
+    if still_needed:
+        need_str = ", ".join(p.replace("_", " ") for p in still_needed)
+        return (
+            f"[System: {label} is now connected. Still need: {need_str}.]\n\n"
+            f"Continue my original request (do NOT ask me to connect {label} again):\n{original}"
+        )
+    return (
+        f"[System: All required tools are now connected (including {label}).]\n\n"
+        f"Continue and complete my original request:\n{original}"
+    )
+
+
+class ChatService:
+
+    def __init__(self):
+        self._sessions = ChatSessionRepository()
+        self._messages = ChatMessageRepository()
+        self._integrations = IntegrationRepository()
+        self._workflows = WorkflowService()
+
+    # ── Sessions ──────────────────────────────────────────────────────────────
+
+    def get_sessions(self, company_id: str) -> list:
+        return self._sessions.get_by_company(company_id)
+
+    def create_session(self, company_id: str) -> dict:
+        return self._sessions.create_session(company_id)
+
+    def get_session_messages(self, session_id: str, company_id: str) -> list:
+        if not self._sessions.belongs_to_company(session_id, company_id):
+            return []
+        return self._messages.get_by_session(session_id)
+
+    # ── Main send message ─────────────────────────────────────────────────────
+
+    def send_message(
+        self,
+        company_id: str,
+        company: dict,
+        user_message: str,
+        session_id: str | None = None,
+    ) -> dict:
+        # 1. Session
+        if session_id:
+            if not self._sessions.belongs_to_company(session_id, company_id):
+                session_id = None
+        if not session_id:
+            session = self._sessions.create_session(company_id)
+            session_id = session["id"]
+            is_new_session = True
+        else:
+            is_new_session = False
+
+        # 2. Load history (agent compacts older turns into a summary itself)
+        history = self._messages.get_by_session(session_id)
+        groq_history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in history[-30:]
+            if m["role"] in ("user", "assistant")
+        ]
+        agent_message = _augment_user_message(user_message, history)
+
+        # 3. Run agent — builds its own system prompt with live company data
+        agent = CeoAgent(company_id)
+        agent._thread_id = session_id
+        reply, actions = agent.run(company, groq_history, agent_message)
+
+        # 4. Categorise actions
+        connect_suggestions = _collect_connect_suggestions(actions, self._integrations, company_id)
+        pending_action = next((a for a in actions if a["type"] in DRAFT_TYPES), None)
+        connect_suggestion = connect_suggestions[0] if connect_suggestions else None
+        workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
+        workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
+        completed_actions = [
+            a for a in actions
+            if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES | WORKFLOW_STARTED_TYPES
+        ]
+
+        # 5. Persist messages
+        self._messages.add(session_id, "user", user_message)
+        assistant_meta = _build_assistant_metadata(
+            actions, self._integrations, company_id, user_message,
+        )
+        self._messages.add(session_id, "assistant", reply, metadata=assistant_meta)
+
+        # Auto-title from first message
+        if is_new_session or len(history) == 0:
+            title = user_message[:50] + ("…" if len(user_message) > 50 else "")
+            self._sessions.update_title(session_id, title)
+        else:
+            self._sessions.touch(session_id)
+
+        log.info(f"Chat: session={session_id} company={company_id} reply={len(reply)}chars")
+
+        return {
+            "session_id":       session_id,
+            "message":          reply,
+            "role":             "assistant",
+            "actions":          completed_actions,
+            "pending_action":   pending_action,
+            "connect_suggestion": connect_suggestion,
+            "connect_suggestions": connect_suggestions or None,
+            "workflow_intake": workflow_intake,
+            "workflow_started": workflow_started,
+        }
+
+    # ── Streaming send message ────────────────────────────────────────────────
+
+    async def send_message_stream(
+        self,
+        company_id: str,
+        company: dict,
+        user_message: str,
+        session_id: str | None = None,
+        documents_enabled: bool = True,
+        auto_mode: bool = True,
+        *,
+        persist_user_message: bool = True,
+        resume_source_message: str | None = None,
+    ):
+        """
+        Async generator for SSE streaming.
+        Yields dicts: {type: session|action|token|done|error}
+        Persists messages to DB after stream completes.
+
+        resume_source_message: when auto-resuming after connect, the original user
+        request (stored in pending_resume) — used for metadata only.
+        """
+        # Session setup
+        if session_id:
+            if not self._sessions.belongs_to_company(session_id, company_id):
+                session_id = None
+        is_new_session = False
+        if not session_id:
+            session = self._sessions.create_session(company_id)
+            session_id = session["id"]
+            is_new_session = True
+
+        # Send session_id first so frontend can track it
+        yield {"type": "session", "session_id": session_id}
+
+        # Load history (agent compacts older turns into a summary itself)
+        history = self._messages.get_by_session(session_id)
+        groq_history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in history[-30:]
+            if m["role"] in ("user", "assistant")
+        ]
+
+        # Stream from agent
+        agent = CeoAgent(
+            company_id,
+            documents_enabled=documents_enabled,
+            auto_mode=auto_mode,
+        )
+        agent._thread_id = session_id
+        full_reply = ""
+        actions: list[dict] = []
+
+        metadata_source = resume_source_message or user_message
+
+        agent_message = _augment_user_message(user_message, history) if persist_user_message else user_message
+
+        try:
+            async for event in agent.run_stream(company, groq_history, agent_message):
+                if event.get("type") == "action":
+                    action = event["action"]
+                    if action.get("type") == "connect_tool_suggestion" and is_provider_connected(
+                        self._integrations, company_id, action.get("provider", "")
+                    ):
+                        continue
+                if event["type"] == "token":
+                    full_reply += event["content"]
+                elif event["type"] == "action":
+                    actions.append(event["action"])
+                yield event
+        finally:
+            # Persist messages regardless of stream completion
+            if user_message and persist_user_message:
+                user_meta = {"system_resume": True} if resume_source_message else {}
+                self._messages.add(
+                    session_id, "user", user_message,
+                    metadata=user_meta if user_meta else None,
+                )
+            if full_reply:
+                meta = _build_assistant_metadata(
+                    actions, self._integrations, company_id, metadata_source,
+                )
+                self._messages.add(session_id, "assistant", full_reply, metadata=meta)
+
+            if is_new_session or len(history) == 0:
+                title = (metadata_source or user_message)[:50]
+                if len(title) > 50:
+                    title += "…"
+                self._sessions.update_title(session_id, title)
+            else:
+                self._sessions.touch(session_id)
+
+            log.info(f"Stream done: session={session_id} company={company_id} reply={len(full_reply)}chars")
+
+    # ── Resume after integration connect ──────────────────────────────────────
+
+    async def resume_after_connect_stream(
+        self,
+        company_id: str,
+        company: dict,
+        session_id: str,
+        provider: str,
+        documents_enabled: bool = True,
+        auto_mode: bool = True,
+    ):
+        """Auto-continue a blocked task after the user connects a tool in chat."""
+        provider = normalize_provider(provider)
+        if not self._sessions.belongs_to_company(session_id, company_id):
+            yield {"type": "error", "message": "Session not found"}
+            return
+
+        yield {"type": "session", "session_id": session_id}
+        yield {"type": "status", "message": f"Resuming — {provider.replace('_', ' ')} connected"}
+
+        history = self._messages.get_by_session(session_id)
+        pending_resume, msg_id = _find_pending_resume(history)
+        if pending_resume and msg_id:
+            connected = list(pending_resume.get("providers_connected") or [])
+            if provider not in connected:
+                connected.append(provider)
+            self._messages.update_metadata(msg_id, {
+                "pending_resume": {**pending_resume, "providers_connected": connected},
+            })
+
+        resume_prompt = _build_resume_prompt(
+            provider, pending_resume, self._integrations, company_id,
+        )
+        source_message = (pending_resume or {}).get("original_message") or ""
+
+        async for event in self.send_message_stream(
+            company_id=company_id,
+            company=company,
+            user_message=resume_prompt,
+            session_id=session_id,
+            documents_enabled=documents_enabled,
+            auto_mode=auto_mode,
+            persist_user_message=False,
+            resume_source_message=source_message,
+        ):
+            if event.get("type") == "session":
+                continue
+            yield event
+
+    def submit_workflow_intake(
+        self,
+        company_id: str,
+        department_id: str,
+        slug: str,
+        inputs: dict,
+        *,
+        session_id: str | None = None,
+    ) -> dict:
+        """Start workflow from chat intake form — bypasses Alex for the final start."""
+        prepared = self._workflows.prepare_start(company_id, department_id, slug, inputs)
+        if prepared.get("status") == "intake_needed":
+            raise ValueError(
+                "Still missing: "
+                + ", ".join(f.get("key", "") for f in prepared.get("missing_fields") or [])
+            )
+        if prepared.get("status") != "ready":
+            raise ValueError(prepared.get("message") or "Workflow not found")
+
+        run = self._workflows.start_run(
+            company_id, department_id, prepared["slug"], prepared["inputs"], started_by="user",
+        )
+
+        if session_id and self._sessions.belongs_to_company(session_id, company_id):
+            history = self._messages.get_by_session(session_id)
+            _, msg_id = _find_pending_workflow_intake(history)
+            if msg_id:
+                self._messages.update_metadata(msg_id, {"pending_workflow_intake": None})
+
+        return {
+            "run_id": run.get("id"),
+            "workflow_name": run.get("template_name") or prepared.get("name"),
+            "slug": prepared["slug"],
+            "status": run.get("status"),
+            "department_id": department_id,
+            "progress": run.get("progress"),
+            "waiting_approval": run.get("status") == "waiting_approval",
+        }
+
+    # ── Memory save ───────────────────────────────────────────────────────────
+
+    def save_to_memory(self, company_id: str, content: str, session_id: str | None = None) -> dict:
+        record = {
+            "company_id": company_id,
+            "content": content,
+            "memory_type": "user_saved",
+            "created_by": "chat",
+        }
+        result = supabase.table("memories").insert(record).execute()
+        return result.data[0] if result.data else record

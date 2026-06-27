@@ -1,0 +1,32 @@
+from app.services.auth_service import AuthService
+from app.services.company_service import CompanyService
+from app.services.onboarding_service import OnboardingService
+from app.services.integration_service import IntegrationService
+from app.services.integration_action_service import IntegrationActionService
+from app.services.dashboard_service import DashboardService
+from app.services.chat_service import ChatService
+from app.services.task_service import TaskService
+from app.services.approval_service import ApprovalService
+from app.services.department_service import DepartmentService
+from app.services.briefing_service import BriefingService
+from app.services.workflow_service import WorkflowService
+from app.services.document_service import DocumentService
+
+
+class Container:
+    auth: AuthService = AuthService()
+    onboarding: OnboardingService = OnboardingService()
+    company: CompanyService = CompanyService()
+    integration: IntegrationService = IntegrationService()
+    integration_action: IntegrationActionService = IntegrationActionService()
+    dashboard: DashboardService = DashboardService()
+    chat: ChatService = ChatService()
+    task: TaskService = TaskService()
+    approval: ApprovalService = ApprovalService()
+    department: DepartmentService = DepartmentService()
+    briefing: BriefingService = BriefingService()
+    workflow: WorkflowService = WorkflowService()
+    document: DocumentService = DocumentService()
+
+
+container = Container()

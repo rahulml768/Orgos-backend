@@ -1,0 +1,422 @@
+"""Google Ads Manager (Logan) — Search, Display & PMax execution specialist."""
+
+from __future__ import annotations
+
+from app.agents.base import tool
+from app.agents.marketing.ads_channel_base import AdsChannelAgent
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class GoogleAdsManager(AdsChannelAgent):
+    ROLE = "google_ads_manager"
+    PLATFORM = "google_ads"
+    PLATFORM_LABEL = "Google Ads"
+
+    def _extra_tools(self) -> list:
+        return [
+            tool(
+                "pull_google_insights",
+                "Pull LIVE Google Ads metrics: spend, conversions, CPA, ROAS, CTR, clicks, "
+                "impressions. Exports performance CSV/xlsx. Optional campaign name filter.",
+                {"campaign": {"type": "string"}},
+                [],
+            ),
+            tool(
+                "build_google_campaign_structure",
+                "Blueprint Google Ads: Search/PMax/Display — campaigns, ad groups, match types. "
+                "No spend. Exports structure table.",
+                {
+                    "objective": {"type": "string"},
+                    "campaign_type": {
+                        "type": "string",
+                        "enum": ["search", "performance_max", "display"],
+                    },
+                    "budget": {"type": "string", "description": "Budget amount as text"},
+                    "geo": {"type": "string"},
+                },
+                ["objective"],
+            ),
+            tool(
+                "keyword_plan",
+                "Paid search keyword plan: clusters, match types, negatives starter list. "
+                "Exports keywords.csv/xlsx.",
+                {
+                    "product_or_offer": {"type": "string"},
+                    "geo": {"type": "string"},
+                    "intent": {"type": "string", "description": "e.g. high-intent demo bookings"},
+                },
+                ["product_or_offer"],
+            ),
+            tool(
+                "draft_rsa_ads",
+                "Draft Responsive Search Ads: up to 15 headlines, 4 descriptions, path fields. "
+                "Exports rsa.csv/xlsx.",
+                {
+                    "campaign": {"type": "string"},
+                    "landing_angle": {"type": "string"},
+                    "keywords": {"type": "array", "items": {"type": "string"}},
+                },
+                ["campaign", "landing_angle"],
+            ),
+            tool(
+                "search_terms_audit",
+                "Audit search terms for wasted spend: irrelevant queries, low-intent terms, "
+                "negative keyword candidates. Exports terms + negatives CSV.",
+                {
+                    "campaign": {"type": "string"},
+                    "search_terms": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Paste terms from Google Ads report if available",
+                    },
+                    "product": {"type": "string"},
+                },
+                ["campaign"],
+            ),
+            tool(
+                "audit_google_account",
+                "Google Ads health audit: conversion tracking, quality score signals, bidding "
+                "strategy fit, impression share gaps. Exports audit CSV. No spend changes.",
+                {
+                    "account_context": {"type": "string"},
+                    "campaign": {"type": "string"},
+                },
+                [],
+            ),
+            tool(
+                "propose_google_bid_adjust",
+                "Recommend keyword/ad-group bid or budget adjustments on Google. "
+                "Recommendation only — Parker approves live spend changes.",
+                {
+                    "campaign": {"type": "string"},
+                    "performance": {"type": "string"},
+                    "goal": {"type": "string"},
+                },
+                ["campaign"],
+            ),
+            tool(
+                "landing_page_fit",
+                "Score landing page fit vs keyword intent: message match, CTA, trust, speed hints. "
+                "Uses web fetch on URL. Exports fit matrix CSV.",
+                {
+                    "landing_url": {"type": "string"},
+                    "keywords": {"type": "array", "items": {"type": "string"}},
+                    "offer": {"type": "string"},
+                },
+                ["landing_url", "keywords"],
+            ),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        if name == "pull_google_insights":
+            return self._pull_platform_insights(args, tool_name="google_insights_pulled")
+        if name == "build_google_campaign_structure":
+            return self._build_structure(args)
+        if name == "keyword_plan":
+            return self._keyword_plan(args)
+        if name == "draft_rsa_ads":
+            return self._draft_rsa(args)
+        if name == "search_terms_audit":
+            return self._search_terms_audit(args)
+        if name == "audit_google_account":
+            return self._audit_account(args)
+        if name == "propose_google_bid_adjust":
+            return self._propose_bid_adjust(args)
+        if name == "landing_page_fit":
+            return self._landing_page_fit(args)
+        return None
+
+    # ── Tool handlers ─────────────────────────────────────────────────────────
+
+    def _build_structure(self, args: dict):
+        objective = (args.get("objective") or "").strip()
+        if not objective:
+            return self._err("build_google_campaign_structure", "objective required")
+        ctype = args.get("campaign_type") or "search"
+        spec = self._llm_json_ctx(
+            "Design Google Ads structure. Return JSON: "
+            '{"campaigns":[{"name":"","type":"","budget":"","bidding":"","geo":""}],'
+            '"ad_groups":[{"campaign":"","name":"","theme":"","match_types":[]}],"notes":[""]}',
+            f"Objective: {objective}\nType: {ctype}\nBudget: {args.get('budget','')}\n"
+            f"Geo: {args.get('geo','')}",
+            recall_query=f"Google Ads structure {ctype} {objective}",
+        )
+        if not spec.get("ad_groups"):
+            return self._empty_llm("build_google_campaign_structure")
+        rows = []
+        for ag in spec.get("ad_groups") or []:
+            if not isinstance(ag, dict):
+                continue
+            rows.append([
+                ag.get("campaign", ""),
+                ag.get("name", ""),
+                ag.get("theme", ""),
+                ", ".join(ag.get("match_types") or []),
+            ])
+        self._publish_table(
+            f"Google structure — {objective[:50]}",
+            ["campaign", "ad_group", "theme", "match_types"],
+            rows,
+        )
+        self._auto_save(f"Google {ctype} structure for '{objective[:50]}': "
+                        f"{len(rows)} ad groups")
+        return (
+            {"success": True, "structure": spec,
+             "instruction": "Hand to Parker for launch approval — do not claim live."},
+            {"type": "google_structure_built", "agent": self.ROLE},
+        )
+
+    def _keyword_plan(self, args: dict):
+        offer = (args.get("product_or_offer") or "").strip()
+        if not offer:
+            return self._err("keyword_plan", "product_or_offer required")
+        spec = self._llm_json_ctx(
+            'Return JSON {"keywords":[{"keyword":"","match_type":"exact|phrase|broad",'
+            '"tier":"high|medium|low","notes":""}],"negatives":[""]}',
+            f"Offer: {offer}\nGeo: {args.get('geo','')}\nIntent: {args.get('intent','')}",
+            recall_query=f"keyword plan {offer} search intent negatives",
+        )
+        if not spec.get("keywords"):
+            return self._empty_llm("keyword_plan")
+        rows = []
+        for kw in spec.get("keywords") or []:
+            if not isinstance(kw, dict):
+                continue
+            rows.append([
+                kw.get("keyword", ""),
+                kw.get("match_type", ""),
+                kw.get("tier", ""),
+                kw.get("notes", ""),
+            ])
+        self._publish_table(
+            f"Keyword plan — {offer[:40]}",
+            ["keyword", "match_type", "tier", "notes"],
+            rows,
+        )
+        negatives = spec.get("negatives") or []
+        if negatives:
+            self._publish_table(
+                "Negative keywords starter",
+                ["negative"],
+                [[n] for n in negatives if n],
+            )
+        self._auto_save(f"Keyword plan for '{offer[:40]}': {len(rows)} keywords, "
+                        f"{len(negatives)} negatives")
+        return (
+            {"success": True, "plan": spec},
+            {"type": "keyword_plan_built", "agent": self.ROLE},
+        )
+
+    def _draft_rsa(self, args: dict):
+        campaign = (args.get("campaign") or "").strip()
+        angle = (args.get("landing_angle") or "").strip()
+        if not campaign or not angle:
+            return self._err("draft_rsa_ads", "campaign and landing_angle required")
+        kws = ", ".join(args.get("keywords") or [])
+        spec = self._llm_json_ctx(
+            'Return JSON {"headlines":[""],"descriptions":[""],"path1":"","path2":"",'
+            '"pinning_notes":""} — up to 15 headlines, 4 descriptions.',
+            f"Campaign: {campaign}\nAngle: {angle}\nKeywords: {kws}",
+            max_tokens=2200,
+            recall_query=f"RSA ads {campaign} headlines brand voice",
+        )
+        if not spec.get("headlines"):
+            return self._empty_llm("draft_rsa_ads")
+        h_rows = [[i + 1, h] for i, h in enumerate(spec.get("headlines") or []) if h]
+        d_rows = [[i + 1, d] for i, d in enumerate(spec.get("descriptions") or []) if d]
+        self._publish_table(f"RSA headlines — {campaign[:30]}", ["#", "headline"], h_rows)
+        self._publish_table(f"RSA descriptions — {campaign[:30]}", ["#", "description"], d_rows)
+        self._auto_save(f"RSA for '{campaign[:30]}': {len(h_rows)} headlines, "
+                        f"{len(d_rows)} descriptions, angle='{angle[:40]}'")
+        return (
+            {"success": True, "rsa": spec,
+             "instruction": "Present headlines/descriptions; files exported for upload review."},
+            {"type": "rsa_drafted", "campaign": campaign, "agent": self.ROLE},
+        )
+
+    def _search_terms_audit(self, args: dict):
+        campaign = (args.get("campaign") or "").strip()
+        if not campaign:
+            return self._err("search_terms_audit", "campaign required")
+        terms = args.get("search_terms") or []
+        terms_blob = ("\n".join(f"- {t}" for t in terms[:200])
+                      if terms else "(none pasted — infer common waste patterns)")
+        spec = self._llm_json_ctx(
+            'Return JSON {"terms":[{"term":"","clicks":"","cost":"","intent":"high|medium|low|waste",'
+            '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""}',
+            f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
+            f"Search terms:\n{terms_blob}",
+            max_tokens=2200,
+            recall_query=f"search terms {campaign} negative keywords wasted spend",
+        )
+        if not spec.get("terms") and not spec.get("negatives"):
+            return self._empty_llm("search_terms_audit")
+        rows = []
+        for t in spec.get("terms") or []:
+            if not isinstance(t, dict):
+                continue
+            rows.append([
+                t.get("term", ""),
+                t.get("clicks", ""),
+                t.get("cost", ""),
+                t.get("intent", ""),
+                t.get("verdict", ""),
+                t.get("reason", ""),
+            ])
+        self._publish_table(
+            f"Search terms audit — {campaign[:40]}",
+            ["term", "clicks", "cost", "intent", "verdict", "reason"],
+            rows,
+        )
+        negatives = spec.get("negatives") or []
+        if negatives:
+            self._publish_table(
+                "Suggested negatives",
+                ["negative"],
+                [[n] for n in negatives if n],
+            )
+        waste = sum(1 for t in spec.get("terms",[]) if isinstance(t,dict) and t.get("verdict") == "negative")
+        self._auto_save(f"Search terms audit '{campaign[:30]}': {len(rows)} terms, "
+                        f"{waste} waste/negative, {len(negatives)} negatives suggested")
+        return (
+            {"success": True, "audit": spec,
+             "instruction": "Paste real search terms from Google for higher accuracy; export negatives for upload."},
+            {"type": "search_terms_audited", "campaign": campaign, "agent": self.ROLE},
+        )
+
+    def _audit_account(self, args: dict):
+        ctx = (args.get("account_context") or "").strip()
+        campaign = (args.get("campaign") or "").strip()
+        live_parts: list[str] = []
+        if self.provider_connected(self.PLATFORM):
+            for camp in self._campaign_targets(campaign)[:3]:
+                live_parts.append(f"{camp.get('name')}: {self._fetch_compact_metrics(camp)}")
+        live = "\n".join(live_parts)
+        web = self._search_context(
+            "Google Ads conversion tracking quality score bidding best practices 2026")
+        spec = self._llm_json_ctx(
+            'Return JSON {"checks":[{"area":"tracking|bidding|quality|structure|negatives|pmax",'
+            '"item":"","status":"ok|warning|critical|unknown","severity":"low|medium|high",'
+            '"fix":""}],"summary":"","priority_fixes":[""]}',
+            f"Context: {ctx or '(not provided)'}\nCampaign: {campaign or '(account-wide)'}\n"
+            f"Live metrics: {live or '(not connected or no data)'}\nReference:\n{web}",
+            max_tokens=2200,
+            recall_query="Google Ads account audit tracking quality issues",
+        )
+        if not spec.get("checks"):
+            return self._empty_llm("audit_google_account")
+        rows = []
+        for c in spec.get("checks") or []:
+            if not isinstance(c, dict):
+                continue
+            rows.append([
+                c.get("area", ""),
+                c.get("item", ""),
+                c.get("status", ""),
+                c.get("severity", ""),
+                c.get("fix", ""),
+            ])
+        self._publish_table("Google Ads account audit",
+                            ["area", "item", "status", "severity", "fix"], rows)
+        critical = sum(1 for c in spec.get("checks",[])
+                       if isinstance(c,dict) and c.get("status") == "critical")
+        self._auto_save(f"Google audit: {len(rows)} checks, {critical} critical. "
+                        f"Summary: {(spec.get('summary') or '')[:120]}")
+        return (
+            {"success": True, "audit": spec,
+             "instruction": "Account health checklist — recommendations only, no live bid changes."},
+            {"type": "google_account_audited", "agent": self.ROLE},
+        )
+
+    def _propose_bid_adjust(self, args: dict):
+        campaign = (args.get("campaign") or "").strip()
+        if not campaign:
+            return self._err("propose_google_bid_adjust", "campaign required")
+        perf = (args.get("performance") or "").strip()
+        if not perf and self.provider_connected(self.PLATFORM):
+            targets = self._campaign_targets(campaign)
+            if targets:
+                perf = self._fetch_compact_metrics(targets[0])
+        spec = self._llm_json_ctx(
+            'Return JSON {"adjustments":[{"level":"campaign|ad_group|keyword","name":"",'
+            '"current_bid":"","proposed_bid":"","change_pct":0,"rationale":"","risk":""}],'
+            '"summary":""}',
+            f"Campaign: {campaign}\nPerformance: {perf or '(not provided)'}\n"
+            f"Goal: {args.get('goal','')}",
+            recall_query=f"Google bid adjust {campaign} CPA ROAS",
+        )
+        if not spec.get("adjustments"):
+            return self._empty_llm("propose_google_bid_adjust")
+        rows = []
+        for a in spec.get("adjustments") or []:
+            if not isinstance(a, dict):
+                continue
+            rows.append([
+                a.get("level", ""),
+                a.get("name", ""),
+                a.get("current_bid", ""),
+                a.get("proposed_bid", ""),
+                a.get("change_pct", ""),
+                a.get("rationale", ""),
+                a.get("risk", ""),
+            ])
+        self._publish_table(
+            f"Google bid proposal — {campaign[:40]}",
+            ["level", "name", "current", "proposed", "change_pct", "rationale", "risk"],
+            rows,
+        )
+        self._auto_save(f"Google bid proposal '{campaign[:30]}': "
+                        f"{len(rows)} adjustments proposed")
+        return (
+            {"success": True, "proposal": spec,
+             "instruction": "Bid recommendations only — Parker must approve live spend/bid changes."},
+            {"type": "google_bid_proposed", "campaign": campaign, "agent": self.ROLE},
+        )
+
+    def _landing_page_fit(self, args: dict):
+        url = (args.get("landing_url") or "").strip()
+        keywords = args.get("keywords") or []
+        if not url or not keywords:
+            return self._err("landing_page_fit", "landing_url and keywords required")
+        web = self._search_context(f"site:{url} {args.get('offer','')}")
+        if not web:
+            web = self._search_context(url)
+        spec = self._llm_json_ctx(
+            'Return JSON {"scores":[{"keyword":"","message_match":0,"cta_match":0,"trust":0,'
+            '"overall":0,"gaps":[""],"fixes":[""]}],"page_summary":"","top_issues":[""]} '
+            "Scores 0-10.",
+            f"URL: {url}\nOffer: {args.get('offer','')}\nKeywords: {', '.join(keywords)}\n"
+            f"Web context:\n{web or '(limited — score from URL + keywords only)'}",
+            max_tokens=2200,
+            recall_query=f"landing page {url} keyword intent match",
+        )
+        if not spec.get("scores"):
+            return self._empty_llm("landing_page_fit")
+        rows = []
+        for s in spec.get("scores") or []:
+            if not isinstance(s, dict):
+                continue
+            rows.append([
+                s.get("keyword", ""),
+                s.get("message_match", ""),
+                s.get("cta_match", ""),
+                s.get("trust", ""),
+                s.get("overall", ""),
+                "; ".join(s.get("gaps") or []),
+                "; ".join(s.get("fixes") or []),
+            ])
+        self._publish_table(
+            f"LP fit — {url[:50]}",
+            ["keyword", "message", "cta", "trust", "overall", "gaps", "fixes"],
+            rows,
+        )
+        avg = sum(s.get("overall",0) for s in spec.get("scores",[]) if isinstance(s,dict)) / max(len(spec.get("scores",[])),1)
+        self._auto_save(f"LP fit score for {url[:40]}: avg={avg:.1f}/10, "
+                        f"issues={', '.join(spec.get('top_issues',[])[:3])}")
+        return (
+            {"success": True, "fit": spec,
+             "instruction": "Intent vs landing page alignment — hand LP fixes to content/Blake if needed."},
+            {"type": "landing_page_fit_scored", "url": url, "agent": self.ROLE},
+        )

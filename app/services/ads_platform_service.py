@@ -1,0 +1,209 @@
+"""
+Ads platform bridge — live Meta / Google metrics + platform pause via Pipedream.
+
+Action keys are resolved dynamically from the provider catalog (keyword match),
+with a small preferred-order fallback list per platform.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from app.services.integration_action_service import IntegrationActionService
+from app.services.integration_service import IntegrationService
+from app.services.ads_metrics_parser import normalize_metrics
+from app.utils.provider_utils import is_provider_connected, normalize_provider
+from app.repositories.integration_repository import IntegrationRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+SUPPORTED = frozenset({"meta_ads", "google_ads", "linkedin_ads", "tiktok_ads"})
+
+# Tried in order when dynamic discovery finds nothing useful.
+PREFERRED: dict[str, dict[str, list[str]]] = {
+    "meta_ads": {
+        "metrics": [
+            "facebook-developer-app-get-ad-account-insights",
+            "facebook-developer-app-get-campaign-insights",
+            "meta_ads-get-campaign-insights",
+        ],
+        "pause": [
+            "facebook-developer-app-update-campaign",
+            "meta_ads-update-campaign",
+        ],
+    },
+    "google_ads": {
+        "metrics": [
+            "google_ads-get-campaign-performance",
+            "google_ads-get-campaign-metrics",
+            "google_ads-list-campaigns",
+        ],
+        "pause": [
+            "google_ads-update-campaign",
+            "google_ads-pause-campaign",
+        ],
+    },
+    "linkedin_ads": {
+        "metrics": [
+            "linkedin_ads-get-campaign-analytics",
+            "linkedin_ads-list-campaigns",
+        ],
+        "pause": [
+            "linkedin_ads-update-campaign",
+        ],
+    },
+    "tiktok_ads": {
+        "metrics": [
+            "tiktok-get-ad-metrics",
+            "tiktok-list-campaigns",
+        ],
+        "pause": [
+            "tiktok-update-ad-status",
+        ],
+    },
+}
+
+_METRIC_HINTS = ("insight", "metric", "performance", "report", "stat", "analytics")
+_PAUSE_HINTS = ("pause", "update-campaign", "update_campaign", "status")
+
+
+def _run_async(coro):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+class AdsPlatformService:
+
+    def __init__(self):
+        self._actions = IntegrationActionService()
+        self._integrations = IntegrationRepository()
+        self._catalog = IntegrationService()
+        self._action_cache: dict[str, dict[str, str]] = {}
+
+    def is_connected(self, company_id: str, platform: str) -> bool:
+        return is_provider_connected(self._integrations, company_id, normalize_provider(platform))
+
+    # ── Public sync API (heartbeat + agents) ──────────────────────────────────
+
+    def fetch_metrics_sync(self, company_id: str, campaign: dict) -> dict | None:
+        return _run_async(self.fetch_metrics(company_id, campaign))
+
+    def pause_on_platform_sync(self, company_id: str, campaign: dict) -> dict:
+        return _run_async(self.pause_on_platform(company_id, campaign))
+
+    # ── Async API ─────────────────────────────────────────────────────────────
+
+    async def fetch_metrics(self, company_id: str, campaign: dict) -> dict | None:
+        platform = normalize_provider(campaign.get("platform") or "")
+        if platform not in SUPPORTED:
+            return None
+        if not self.is_connected(company_id, platform):
+            return None
+
+        action = await self._resolve_action(platform, "metrics")
+        if not action:
+            log.warning(f"No metrics action for {platform}")
+            return campaign.get("last_metrics") or None
+
+        props = self._metrics_props(platform, campaign)
+        result = await self._actions.execute(company_id, platform, action, props)
+        if not result.get("success"):
+            log.warning(f"Metrics pull failed [{platform}/{action}]: {result.get('error')}")
+            return campaign.get("last_metrics") or None
+
+        metrics = normalize_metrics(result.get("data"))
+        if metrics:
+            metrics["source_action"] = action
+            metrics["platform"] = platform
+            return metrics
+        return campaign.get("last_metrics") or None
+
+    async def pause_on_platform(self, company_id: str, campaign: dict) -> dict:
+        platform = normalize_provider(campaign.get("platform") or "")
+        if platform not in SUPPORTED:
+            return {"success": False, "error": "unsupported platform"}
+        if not self.is_connected(company_id, platform):
+            return {"success": False, "error": "platform not connected"}
+
+        action = await self._resolve_action(platform, "pause")
+        if not action:
+            return {"success": False, "error": f"no pause action for {platform}"}
+
+        props = self._pause_props(platform, campaign)
+        result = await self._actions.execute(company_id, platform, action, props)
+        if result.get("success"):
+            log.info(f"Platform pause OK: {campaign.get('name')} on {platform}")
+        else:
+            log.warning(f"Platform pause failed: {result.get('error')}")
+        return result
+
+    # ── Action resolution ─────────────────────────────────────────────────────
+
+    async def _resolve_action(self, platform: str, purpose: str) -> str | None:
+        cache_key = f"{platform}:{purpose}"
+        if cache_key in self._action_cache:
+            return self._action_cache[cache_key]
+
+        hints = _METRIC_HINTS if purpose == "metrics" else _PAUSE_HINTS
+        discovered: list[str] = []
+        try:
+            listed = await self._catalog.list_provider_actions(platform)
+            for item in listed:
+                aid = (item.get("id") or "").lower()
+                name = (item.get("name") or "").lower()
+                blob = f"{aid} {name}"
+                if any(h in blob for h in hints):
+                    discovered.append(item["id"])
+        except Exception as e:
+            log.warning(f"action discovery failed for {platform}: {e}")
+
+        preferred = PREFERRED.get(platform, {}).get(purpose, [])
+        for candidate in preferred + discovered:
+            if candidate:
+                self._action_cache[cache_key] = candidate
+                return candidate
+        return None
+
+    @staticmethod
+    def _metrics_props(platform: str, campaign: dict) -> dict[str, Any]:
+        ref = campaign.get("external_ref")
+        props: dict[str, Any] = {
+            "datePreset": "today",
+            "date_preset": "today",
+            "timeRange": "TODAY",
+            "date_range": "TODAY",
+        }
+        if ref:
+            props.update({
+                "campaignId": ref,
+                "campaign_id": ref,
+                "id": ref,
+            })
+        elif campaign.get("name"):
+            props["campaignName"] = campaign["name"]
+            props["campaign_name"] = campaign["name"]
+        if platform == "meta_ads":
+            props["fields"] = "spend,impressions,clicks,actions,cpc,ctr,cpm"
+        return props
+
+    @staticmethod
+    def _pause_props(platform: str, campaign: dict) -> dict[str, Any]:
+        ref = campaign.get("external_ref")
+        props: dict[str, Any] = {
+            "status": "PAUSED",
+            "campaignStatus": "PAUSED",
+            "effective_status": "PAUSED",
+        }
+        if ref:
+            props.update({"campaignId": ref, "campaign_id": ref, "id": ref})
+        elif campaign.get("name"):
+            props["campaignName"] = campaign["name"]
+            props["campaign_name"] = campaign["name"]
+        return props

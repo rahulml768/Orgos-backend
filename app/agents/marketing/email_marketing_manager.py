@@ -1,0 +1,433 @@
+"""Elliot — Email Marketing Manager.
+
+Owns list strategy, segmentation, automation flows, send cadence, A/B tests,
+and deliverability. Blake writes email copy; Elliot turns approved copy into
+executable programs and routes live sends through human approval.
+"""
+
+from __future__ import annotations
+
+from app.agents.base import tool, MEM_SNIPPET_CHARS
+from app.agents.marketing.content_base import ContentBaseAgent
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class EmailMarketingManager(ContentBaseAgent):
+
+    ROLE = "email_marketing_manager"
+
+    def _specialty_brief(self) -> str:
+        return (
+            "You are the Email Marketing Manager — operational email programs ONLY.\n"
+            "DO NOT: write blog posts or long-form copy (Blake), run paid ads (Kai/Logan), "
+            "or own cross-channel campaigns (Parker).\n"
+            "DO: audience segments, automation flows, send cadence, A/B test plans, "
+            "deliverability audits, list hygiene, performance snapshots, and scheduling "
+            "sends (via approval). Pull copy from memory if Blake already drafted it."
+        )
+
+    def _role_status_extra(self) -> str:
+        parts: list[str] = []
+        if self.provider_connected("mailchimp"):
+            parts.append("Mailchimp connected")
+        elif self.provider_connected("gmail"):
+            parts.append("Gmail connected (no ESP yet)")
+        else:
+            parts.append("no email ESP connected — plans only until Mailchimp/Gmail linked")
+        try:
+            rows = self._cached_mem("email_hint", lambda: self._memory.search(
+                self.company_id, "email sequence segment automation", limit=1))
+            if rows:
+                parts.append("prior email program work on file")
+        except Exception:
+            pass
+        return ", ".join(parts)
+
+    def _extra_llm_context(self, recall_query: str) -> str:
+        parts: list[str] = []
+        try:
+            rows = self._memory.search(
+                self.company_id, "email sequence subject line nurture welcome", limit=2)
+            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+                     for r in (rows or []) if (r.get("content") or "").strip()]
+            if lines:
+                parts.append("EXISTING EMAIL COPY (reuse — do not rewrite):\n"
+                             + "\n".join(f"- {c}" for c in lines))
+        except Exception:
+            pass
+        voice = self._brand_voice_snippet()
+        if voice:
+            parts.append(voice)
+        return "\n\n".join(parts)
+
+    def _extra_tools(self) -> list:
+        return [
+            tool(
+                "segment_audience",
+                "Define email audience segments: rules, size estimates, use cases, and suppression logic. "
+                "Exports segment matrix CSV/xlsx.",
+                {
+                    "goal": {"type": "string", "description": "e.g. re-engagement, upsell, onboarding"},
+                    "data_available": {"type": "string",
+                                       "description": "CRM fields, behaviour, purchase history available"},
+                    "segments_count": {"type": "string", "description": "e.g. 3, 5"},
+                },
+                ["goal"],
+            ),
+            tool(
+                "design_automation_flow",
+                "Design an email automation flow: triggers, delays, branch logic, and which email "
+                "slot maps to which purpose. Does NOT write body copy — reference Blake's drafts. "
+                "Exports flow steps CSV/xlsx.",
+                {
+                    "flow_name": {"type": "string", "description": "e.g. welcome series, cart abandon"},
+                    "trigger": {"type": "string"},
+                    "steps_count": {"type": "string", "description": "e.g. 4, 6"},
+                    "goal": {"type": "string"},
+                },
+                ["flow_name", "trigger"],
+            ),
+            tool(
+                "email_cadence_plan",
+                "Plan send cadence: which segments get which sends, frequency caps, quiet hours, "
+                "and calendar. Exports cadence calendar CSV/xlsx.",
+                {
+                    "program": {"type": "string", "description": "e.g. newsletter, nurture, product updates"},
+                    "weeks": {"type": "string", "description": "e.g. 4, 8"},
+                    "frequency": {"type": "string", "description": "e.g. 2x/week, weekly"},
+                },
+                ["program"],
+            ),
+            tool(
+                "ab_test_plan",
+                "Design an email A/B test matrix: hypothesis, variants (subject, preview, CTA, send time), "
+                "sample size guidance, success metric, and decision rule. Exports test plan CSV/xlsx.",
+                {
+                    "campaign": {"type": "string"},
+                    "variables": {"type": "array", "items": {"type": "string"},
+                                  "description": "e.g. subject_line, send_time, cta"},
+                    "primary_metric": {"type": "string", "description": "e.g. open_rate, click_rate"},
+                },
+                ["campaign"],
+            ),
+            tool(
+                "deliverability_audit",
+                "Audit email deliverability readiness: SPF/DKIM/DMARC, bounce handling, complaint rate "
+                "targets, warmup plan, and inbox placement checklist. Exports audit CSV/xlsx.",
+                {
+                    "domain": {"type": "string"},
+                    "monthly_volume": {"type": "string"},
+                    "esp": {"type": "string", "description": "e.g. Mailchimp, SendGrid"},
+                },
+                ["domain"],
+            ),
+            tool(
+                "list_hygiene_plan",
+                "Plan list hygiene: inactive thresholds, re-engagement vs sunset, bounce/complaint "
+                "cleanup, and GDPR/consent checks. Exports hygiene actions CSV/xlsx.",
+                {
+                    "list_size": {"type": "string"},
+                    "issues": {"type": "array", "items": {"type": "string"},
+                               "description": "e.g. high bounces, low engagement"},
+                },
+                ["list_size"],
+            ),
+            tool(
+                "email_performance_snapshot",
+                "Summarise email program health: benchmark KPIs, funnel (sent→delivered→open→click), "
+                "top/worst performers, and next actions. Uses connected ESP if available; "
+                "otherwise produces a tracking template. Exports snapshot CSV/xlsx.",
+                {
+                    "period": {"type": "string", "description": "e.g. last 30 days, Q1"},
+                    "programs": {"type": "array", "items": {"type": "string"}},
+                },
+                ["period"],
+            ),
+            tool(
+                "schedule_email_send",
+                "Request approval to schedule or blast an email send. ALWAYS requires human approval "
+                "before any live send. Payload includes segment, subject, send time, and ESP.",
+                {
+                    "campaign_name": {"type": "string"},
+                    "segment": {"type": "string"},
+                    "subject_line": {"type": "string"},
+                    "send_at": {"type": "string", "description": "ISO datetime or human-readable schedule"},
+                    "esp": {"type": "string", "description": "mailchimp or gmail"},
+                },
+                ["campaign_name", "segment", "subject_line"],
+            ),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        handlers = {
+            "segment_audience": self._segment_audience,
+            "design_automation_flow": self._design_automation_flow,
+            "email_cadence_plan": self._email_cadence_plan,
+            "ab_test_plan": self._ab_test_plan,
+            "deliverability_audit": self._deliverability_audit,
+            "list_hygiene_plan": self._list_hygiene_plan,
+            "email_performance_snapshot": self._email_performance_snapshot,
+            "schedule_email_send": self._schedule_email_send,
+        }
+        fn = handlers.get(name)
+        return fn(args) if fn else None
+
+    # ── Tool implementations ───────────────────────────────────────────────────
+
+    def _segment_audience(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return self._err("segment_audience", "goal required")
+        count = args.get("segments_count") or "4"
+        data_avail = args.get("data_available") or ""
+
+        data = self._llm_json_ctx(
+            f"Define {count} email audience segments for goal: {goal}"
+            f"{self._opt('data_available', data_avail)}.\n"
+            "Return JSON: {\"segments\": [{\"name\": str, \"rules\": str, "
+            "\"estimated_pct\": str, \"use_case\": str, \"suppress_if\": str}]}",
+            recall_query=f"email segments {goal}",
+            max_tokens=2400,
+        )
+        segments = data.get("segments") or []
+        if not segments:
+            return self._empty_llm("segment_audience")
+
+        rows = [[s.get("name"), s.get("rules"), s.get("estimated_pct"),
+                 s.get("use_case"), s.get("suppress_if")] for s in segments]
+        self._publish_table(f"Email segments — {goal}",
+                            ["name", "rules", "estimated_pct", "use_case", "suppress_if"], rows)
+        self._auto_save(f"Email segments for '{goal}': {len(segments)} segments defined")
+        return (
+            {"success": True, "goal": goal, "segment_count": len(segments),
+             "segments": [s.get("name") for s in self._sample(segments)],
+             "instruction": self._file_instruction("segment matrix")},
+            {"type": "segment_audience", "goal": goal, "agent": self.ROLE},
+        )
+
+    def _design_automation_flow(self, args: dict):
+        flow = (args.get("flow_name") or "").strip()
+        trigger = (args.get("trigger") or "").strip()
+        if not flow or not trigger:
+            return self._err("design_automation_flow", "flow_name and trigger required")
+        steps = args.get("steps_count") or "5"
+        goal = args.get("goal") or ""
+
+        data = self._llm_json_ctx(
+            f"Design automation flow '{flow}', trigger: {trigger}, ~{steps} steps"
+            f"{self._opt('goal', goal)}.\n"
+            "Reference existing email copy from context — do NOT draft full email bodies.\n"
+            "Return JSON: {\"steps\": [{\"step\": int, \"action\": str, \"delay\": str, "
+            "\"condition\": str, \"email_slot\": str, \"notes\": str}]}",
+            recall_query=f"email automation {flow}",
+            max_tokens=2800,
+        )
+        steps_list = data.get("steps") or []
+        if not steps_list:
+            return self._empty_llm("design_automation_flow")
+
+        rows = [[s.get("step"), s.get("action"), s.get("delay"),
+                 s.get("condition"), s.get("email_slot"), s.get("notes")] for s in steps_list]
+        self._publish_table(f"Automation flow — {flow}",
+                            ["step", "action", "delay", "condition", "email_slot", "notes"], rows)
+        self._auto_save(f"Automation flow '{flow}': {len(steps_list)} steps, trigger={trigger}")
+        return (
+            {"success": True, "flow_name": flow, "steps": len(steps_list),
+             "instruction": self._file_instruction("automation flow")},
+            {"type": "design_automation_flow", "flow": flow, "agent": self.ROLE},
+        )
+
+    def _email_cadence_plan(self, args: dict):
+        program = (args.get("program") or "").strip()
+        if not program:
+            return self._err("email_cadence_plan", "program required")
+        weeks = args.get("weeks") or "4"
+        freq = args.get("frequency") or "weekly"
+
+        data = self._llm_json_ctx(
+            f"Plan email cadence for '{program}' over {weeks} weeks, frequency: {freq}.\n"
+            "Return JSON: {\"calendar\": [{\"week\": int, \"send_date\": str, \"segment\": str, "
+            "\"email_type\": str, \"subject_theme\": str, \"notes\": str}]}",
+            recall_query=f"email cadence {program}",
+            max_tokens=2600,
+        )
+        calendar = data.get("calendar") or []
+        if not calendar:
+            return self._empty_llm("email_cadence_plan")
+
+        rows = [[c.get("week"), c.get("send_date"), c.get("segment"),
+                 c.get("email_type"), c.get("subject_theme"), c.get("notes")] for c in calendar]
+        self._publish_table(f"Email cadence — {program}",
+                            ["week", "send_date", "segment", "email_type", "subject_theme", "notes"], rows)
+        self._auto_save(f"Email cadence for '{program}': {len(calendar)} sends over {weeks} weeks")
+        return (
+            {"success": True, "program": program, "sends_planned": len(calendar),
+             "instruction": self._file_instruction("cadence calendar")},
+            {"type": "email_cadence_plan", "program": program, "agent": self.ROLE},
+        )
+
+    def _ab_test_plan(self, args: dict):
+        campaign = (args.get("campaign") or "").strip()
+        if not campaign:
+            return self._err("ab_test_plan", "campaign required")
+        variables = args.get("variables") or ["subject_line"]
+        metric = args.get("primary_metric") or "open_rate"
+
+        data = self._llm_json_ctx(
+            f"Design A/B test plan for email campaign '{campaign}'. "
+            f"Variables: {', '.join(str(v) for v in variables)}. Primary metric: {metric}.\n"
+            "Return JSON: {\"hypothesis\": str, \"variants\": [{\"variant\": str, \"change\": str, "
+            "\"rationale\": str}], \"sample_guidance\": str, \"success_metric\": str, "
+            "\"decision_rule\": str, \"duration\": str}",
+            recall_query=f"email ab test {campaign}",
+            max_tokens=2200,
+        )
+        variants = data.get("variants") or []
+        if not variants:
+            return self._empty_llm("ab_test_plan")
+
+        rows = [[v.get("variant"), v.get("change"), v.get("rationale")] for v in variants]
+        rows.append(["HYPOTHESIS", data.get("hypothesis"), ""])
+        rows.append(["DECISION RULE", data.get("decision_rule"), data.get("duration")])
+        self._publish_table(f"A/B test plan — {campaign}",
+                            ["variant", "change", "rationale"], rows)
+        self._auto_save(f"A/B test plan for '{campaign}': {len(variants)} variants, metric={metric}")
+        return (
+            {"success": True, "campaign": campaign, "variants": len(variants),
+             "hypothesis": data.get("hypothesis"),
+             "instruction": self._file_instruction("A/B test plan")},
+            {"type": "ab_test_plan", "campaign": campaign, "agent": self.ROLE},
+        )
+
+    def _deliverability_audit(self, args: dict):
+        domain = (args.get("domain") or "").strip()
+        if not domain:
+            return self._err("deliverability_audit", "domain required")
+        volume = args.get("monthly_volume") or "unknown"
+        esp = args.get("esp") or ("Mailchimp" if self.provider_connected("mailchimp") else "unknown")
+
+        evidence = self._search_web(f"email deliverability checklist SPF DKIM DMARC {esp}")
+        data = self._llm_json_ctx(
+            f"Deliverability audit for domain '{domain}', ~{volume} emails/month, ESP: {esp}.\n"
+            "Return JSON: {\"checks\": [{\"area\": str, \"status\": str (pass/warn/fail/unknown), "
+            "\"finding\": str, \"action\": str, \"priority\": str}]}",
+            evidence=evidence,
+            recall_query=f"email deliverability {domain}",
+            max_tokens=2600,
+        )
+        checks = data.get("checks") or []
+        if not checks:
+            return self._empty_llm("deliverability_audit")
+
+        rows = [[c.get("area"), c.get("status"), c.get("finding"),
+                 c.get("action"), c.get("priority")] for c in checks]
+        self._publish_table(f"Deliverability audit — {domain}",
+                            ["area", "status", "finding", "action", "priority"], rows)
+        self._auto_save(f"Deliverability audit for {domain}: {len(checks)} checks")
+        return (
+            {"success": True, "domain": domain, "checks": len(checks),
+             "high_priority": self._sample(
+                 [c.get("area") for c in checks if (c.get("priority") or "").lower() == "high"]),
+             "instruction": self._file_instruction("deliverability audit")},
+            {"type": "deliverability_audit", "domain": domain, "agent": self.ROLE},
+        )
+
+    def _list_hygiene_plan(self, args: dict):
+        list_size = (args.get("list_size") or "").strip()
+        if not list_size:
+            return self._err("list_hygiene_plan", "list_size required")
+        issues = args.get("issues") or []
+
+        data = self._llm_json_ctx(
+            f"List hygiene plan for list size ~{list_size}"
+            f"{self._opt_list('known issues', issues)}.\n"
+            "Return JSON: {\"actions\": [{\"action\": str, \"criteria\": str, "
+            "\"expected_impact\": str, \"timeline\": str, \"risk\": str}]}",
+            recall_query="email list hygiene sunset re-engagement",
+            max_tokens=2200,
+        )
+        actions = data.get("actions") or []
+        if not actions:
+            return self._empty_llm("list_hygiene_plan")
+
+        rows = [[a.get("action"), a.get("criteria"), a.get("expected_impact"),
+                 a.get("timeline"), a.get("risk")] for a in actions]
+        self._publish_table("List hygiene plan",
+                            ["action", "criteria", "expected_impact", "timeline", "risk"], rows)
+        self._auto_save(f"List hygiene plan for ~{list_size} subscribers: {len(actions)} actions")
+        return (
+            {"success": True, "actions": len(actions),
+             "instruction": self._file_instruction("hygiene action plan")},
+            {"type": "list_hygiene_plan", "agent": self.ROLE},
+        )
+
+    def _email_performance_snapshot(self, args: dict):
+        period = (args.get("period") or "last 30 days").strip()
+        programs = args.get("programs") or []
+        esp_connected = self.provider_connected("mailchimp") or self.provider_connected("gmail")
+        esp_note = "Connected ESP — use real metrics if available in memory." if esp_connected else (
+            "No ESP connected — produce a tracking template with benchmark targets.")
+
+        data = self._llm_json_ctx(
+            f"Email performance snapshot for {period}"
+            f"{self._opt_list('programs', programs)}. {esp_note}\n"
+            "Return JSON: {\"kpis\": [{\"metric\": str, \"value\": str, \"benchmark\": str, "
+            "\"trend\": str}], \"top_performers\": [{\"name\": str, \"metric\": str, \"value\": str}], "
+            "\"underperformers\": [{\"name\": str, \"issue\": str, \"fix\": str}], "
+            "\"next_actions\": [str]}",
+            recall_query=f"email performance {period}",
+            max_tokens=2400,
+        )
+        kpis = data.get("kpis") or []
+        if not kpis:
+            return self._empty_llm("email_performance_snapshot")
+
+        rows = [[k.get("metric"), k.get("value"), k.get("benchmark"), k.get("trend")] for k in kpis]
+        for p in self._sample(data.get("top_performers") or []):
+            rows.append(["TOP", p.get("name"), p.get("metric"), p.get("value")])
+        self._publish_table(f"Email performance — {period}",
+                            ["metric", "value", "benchmark", "trend"], rows)
+        self._auto_save(f"Email performance snapshot ({period}): {len(kpis)} KPIs tracked")
+        return (
+            {"success": True, "period": period, "esp_connected": esp_connected,
+             "next_actions": self._sample(data.get("next_actions") or []),
+             "instruction": self._file_instruction("performance snapshot")},
+            {"type": "email_performance_snapshot", "period": period, "agent": self.ROLE},
+        )
+
+    def _schedule_email_send(self, args: dict):
+        name = (args.get("campaign_name") or "").strip()
+        segment = (args.get("segment") or "").strip()
+        subject = (args.get("subject_line") or "").strip()
+        if not name or not segment or not subject:
+            return self._err("schedule_email_send", "campaign_name, segment and subject_line required")
+        send_at = args.get("send_at") or "TBD"
+        esp = (args.get("esp") or "mailchimp").strip().lower()
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Schedule email: {name} → {segment}",
+            type="email_campaign",
+            payload={
+                "campaign_name": name,
+                "segment": segment,
+                "subject_line": subject,
+                "send_at": send_at,
+                "esp": esp,
+                "requested_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="high",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("schedule_email_send", "could not create approval")
+        self._auto_save(f"Email send '{name}' queued for approval: segment={segment}, esp={esp}")
+        return (
+            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+             "instruction": "Tell the user the send is pending human approval — do NOT say it was sent."},
+            {"type": "schedule_email_send", "campaign": name, "agent": self.ROLE},
+        )

@@ -1,0 +1,106 @@
+from fastapi import APIRouter, Depends, Path, Query
+from app.schemas.workflow_schema import StartWorkflowRequest, SyncWorkflowTemplatesRequest
+from app.core.container import container
+from app.core.dependencies import get_current_user_with_session
+from app.core.response import success, error
+
+router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+
+@router.get("/templates")
+def list_workflow_templates(
+    department_id: str = Query(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    templates = container.workflow.list_templates(company_id, department_id)
+    return success(data=templates)
+
+
+@router.get("/templates/{slug}")
+def get_workflow_template(
+    slug: str = Path(...),
+    department_id: str = Query(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    tpl = container.workflow.get_template(company_id, department_id, slug)
+    if not tpl:
+        return error("Template not found", code="NOT_FOUND", status_code=404)
+    return success(data=tpl)
+
+
+@router.post("/templates/sync")
+def sync_workflow_templates(
+    body: SyncWorkflowTemplatesRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    if body.department != "Marketing":
+        return error("Only Marketing template sync is supported currently", status_code=400)
+    count = container.workflow.sync_marketing_templates()
+    return success(data={"synced": count}, message=f"Synced {count} workflow templates")
+
+
+@router.post("/runs")
+def start_workflow_run(
+    body: StartWorkflowRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    user = auth.get("user") or {}
+    started_by = user.get("email") or user.get("id") or "user"
+    try:
+        run = container.workflow.start_run(
+            company_id, body.department_id, body.slug, body.inputs, started_by=started_by,
+        )
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    except Exception as e:
+        return error(str(e), status_code=500)
+    return success(data=run, message="Workflow started")
+
+
+@router.get("/runs")
+def list_workflow_runs(
+    department_id: str | None = Query(None),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    runs = container.workflow.list_runs(company_id, department_id)
+    return success(data=runs)
+
+
+@router.get("/runs/{run_id}")
+def get_workflow_run(
+    run_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    run = container.workflow.get_run(company_id, run_id)
+    if not run:
+        return error("Run not found", code="NOT_FOUND", status_code=404)
+    return success(data=run)
+
+
+@router.post("/runs/{run_id}/advance")
+def advance_workflow_run(
+    run_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        run = container.workflow.advance_run(company_id, run_id)
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    return success(data=run)
+
+
+@router.get("/graph/{department_id}")
+def get_agent_graph(
+    department_id: str = Path(...),
+    run_id: str | None = Query(None),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    graph = container.workflow.get_agent_graph(company_id, department_id, run_id=run_id)
+    return success(data=graph)

@@ -1,0 +1,525 @@
+"""Blake — Content Writer.
+
+Produces real content assets: blog posts, email sequences, landing page copy,
+social media posts, case studies, and ad copy. All deliverables are exported
+as CSV/XLSX files. Blake does NOT do SEO keyword research (Reese) or set
+brand voice guidelines (Skylar) — but follows them when available.
+"""
+
+from __future__ import annotations
+
+from app.agents.base import tool, MEM_SNIPPET_CHARS
+from app.agents.marketing.content_base import ContentBaseAgent
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class ContentWriter(ContentBaseAgent):
+
+    ROLE = "content_writer"
+
+    def _specialty_brief(self) -> str:
+        return (
+            "You are the Content Writer — PRODUCE finished content, not outlines.\n"
+            "DO NOT: keyword research (Reese), brand voice rules (Skylar), "
+            "campaigns (Parker), paid ads (Kai/Logan), live email sends (Elliot), or live social posts (Quinn).\n"
+            "DO: blog posts, email sequences, landing pages, social post drafts, "
+            "case studies, ad copy, content calendars, repurposing.\n"
+            "HUMAN-TOUCH WRITING (non-negotiable for ALL content):\n"
+            "- Write like a real human expert sharing genuine insight. NOT like AI.\n"
+            "- Use contractions (we're, don't, it's). Write conversationally.\n"
+            "- Vary sentence length. Short punchy ones. Then longer flowing thoughts.\n"
+            "- Start some with 'And', 'But', 'So'. Use fragments where natural.\n"
+            "- BANNED: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
+            "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
+            "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day', "
+            "'unlock the', 'navigate the', 'a testament to'.\n"
+            "- Include specific details, opinions, personality. Be direct and punchy.\n"
+            "- Social posts should sound like a founder sharing something they believe, not a PR team."
+        )
+
+    def _role_status_extra(self) -> str:
+        parts: list[str] = []
+        if self.provider_connected("wordpress"):
+            parts.append("WordPress connected")
+        if self.provider_connected("canva"):
+            parts.append("Canva connected")
+        try:
+            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=1)
+            if rows:
+                parts.append("brand voice guide ON FILE — match tone")
+            elif not parts:
+                return "no brand voice guide yet — recall or ask Skylar"
+        except Exception:
+            pass
+        return ", ".join(parts) if parts else ""
+
+    def _extra_llm_context(self, recall_query: str) -> str:
+        try:
+            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=2)
+            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+                     for r in (rows or []) if (r.get("content") or "").strip()]
+            if lines:
+                return "BRAND VOICE (follow):\n" + "\n".join(f"- {c}" for c in lines)
+        except Exception:
+            pass
+        return ""
+
+    def _extra_tools(self) -> list:
+        return [
+            tool(
+                "write_blog_post",
+                "Write a full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
+                "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
+                "grammar fixed, de-AI'd, reads human-written — meaning unchanged).",
+                {
+                    "topic": {"type": "string"},
+                    "target_keyword": {"type": "string"},
+                    "audience": {"type": "string"},
+                    "tone": {"type": "string", "description": "e.g. professional, conversational, bold"},
+                    "word_count": {"type": "string", "description": "e.g. 800, 1200, 1500"},
+                    "destination": {"type": "string",
+                                    "description": "WHERE it will be published — changes the voice: "
+                                    "'blog' (own blog, engaging), 'website' (own site page, concise/"
+                                    "conversion), 'third_party' (guest post on another site, neutral/"
+                                    "authoritative, no salesy tone). Default blog."},
+                },
+                ["topic"],
+            ),
+            tool(
+                "write_email_sequence",
+                "Draft an email sequence: welcome, nurture, or conversion flow. "
+                "Each email has subject, preview, body, CTA. Exports emails CSV/xlsx.",
+                {
+                    "purpose": {"type": "string", "description": "e.g. welcome series, lead nurture, re-engagement"},
+                    "emails_count": {"type": "string", "description": "Number of emails (e.g. 3, 5)"},
+                    "audience": {"type": "string"},
+                    "product": {"type": "string"},
+                    "tone": {"type": "string"},
+                },
+                ["purpose"],
+            ),
+            tool(
+                "write_landing_page",
+                "Write landing page copy: headline, subhead, benefits, social proof, CTA, "
+                "objection handlers. Exports as structured CSV/xlsx.",
+                {
+                    "offer": {"type": "string", "description": "What the page is selling/promoting"},
+                    "audience": {"type": "string"},
+                    "objective": {"type": "string", "description": "e.g. demo signup, free trial, download"},
+                    "tone": {"type": "string"},
+                },
+                ["offer"],
+            ),
+            tool(
+                "write_social_posts",
+                "Create social media posts for multiple platforms: LinkedIn, Twitter/X, "
+                "Instagram, Facebook. Exports posts CSV/xlsx with platform, copy, hashtags, CTA.",
+                {
+                    "topic": {"type": "string"},
+                    "platforms": {"type": "array", "items": {"type": "string"},
+                                 "description": "e.g. LinkedIn, Twitter, Instagram"},
+                    "posts_per_platform": {"type": "string", "description": "e.g. 2, 3"},
+                    "tone": {"type": "string"},
+                    "audience": {"type": "string"},
+                },
+                ["topic"],
+            ),
+            tool(
+                "write_case_study",
+                "Write a case study: problem, solution, results, testimonial structure. "
+                "Exports structured case study as CSV/xlsx.",
+                {
+                    "client_name": {"type": "string"},
+                    "problem": {"type": "string"},
+                    "solution": {"type": "string"},
+                    "results": {"type": "string", "description": "Key metrics/outcomes"},
+                    "industry": {"type": "string"},
+                },
+                ["client_name", "problem", "solution"],
+            ),
+            tool(
+                "write_ad_copy",
+                "Write ad copy variants for any channel: headlines, descriptions, CTAs. "
+                "Exports variants CSV/xlsx.",
+                {
+                    "channel": {"type": "string", "description": "e.g. Google Ads, Meta, LinkedIn, email"},
+                    "product": {"type": "string"},
+                    "audience": {"type": "string"},
+                    "angle": {"type": "string", "description": "e.g. urgency, social proof, benefit-led"},
+                    "variants": {"type": "string", "description": "How many variants (e.g. 3, 5)"},
+                },
+                ["channel", "product"],
+            ),
+            tool(
+                "content_calendar",
+                "Plan a content calendar: topics, formats, channels, posting schedule. "
+                "Exports calendar CSV/xlsx.",
+                {
+                    "weeks": {"type": "string", "description": "Number of weeks to plan (e.g. 4, 8)"},
+                    "channels": {"type": "array", "items": {"type": "string"}},
+                    "themes": {"type": "array", "items": {"type": "string"},
+                               "description": "Key themes or pillars"},
+                    "frequency": {"type": "string", "description": "e.g. 3x/week, daily"},
+                },
+                ["weeks"],
+            ),
+            tool(
+                "repurpose_content",
+                "Repurpose one piece of content into multiple formats: blog -> social, "
+                "email, video script, infographic outline. Exports all variants CSV/xlsx.",
+                {
+                    "source_content": {"type": "string", "description": "The original content or summary"},
+                    "source_format": {"type": "string", "description": "e.g. blog post, webinar, case study"},
+                    "target_formats": {"type": "array", "items": {"type": "string"},
+                                       "description": "e.g. LinkedIn post, email, tweet, video script"},
+                },
+                ["source_content", "target_formats"],
+            ),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        if name == "write_blog_post":
+            return self._write_blog_post(args)
+        if name == "write_email_sequence":
+            return self._write_email_sequence(args)
+        if name == "write_landing_page":
+            return self._write_landing_page(args)
+        if name == "write_social_posts":
+            return self._write_social_posts(args)
+        if name == "write_case_study":
+            return self._write_case_study(args)
+        if name == "write_ad_copy":
+            return self._write_ad_copy(args)
+        if name == "content_calendar":
+            return self._content_calendar(args)
+        if name == "repurpose_content":
+            return self._repurpose_content(args)
+        return None
+
+    # ── Tool implementations ───────────────────────────────────────────────────
+
+    def _write_blog_post(self, args: dict):
+        topic = (args.get("topic") or "").strip()
+        if not topic:
+            return self._err("write_blog_post", "topic required")
+        kw = args.get("target_keyword") or topic
+        audience = args.get("audience") or ""
+        tone = args.get("tone") or "professional"
+        wc = args.get("word_count") or "1000"
+        destination = (args.get("destination") or "blog").lower()
+
+        # Destination shapes the writing brief (own blog vs site page vs guest post).
+        dest_brief = {
+            "website": "This is for OUR OWN website page — concise, benefit-led, scannable, conversion-focused.",
+            "third_party": "This is a GUEST POST for a third-party publication — neutral, authoritative, "
+                           "value-first journalism tone. NO salesy promotion; earn the reader's trust. "
+                           "At most one subtle, natural mention of us.",
+        }.get(destination, "This is for OUR OWN blog — engaging, conversational, a clear point of view.")
+
+        data = self._llm_json_ctx(
+            f"Write a full article about '{topic}', targeting keyword '{kw}'"
+            f"{self._opt('audience', audience)}, tone: {tone}, "
+            f"target length: ~{wc} words.\n{dest_brief}\n"
+            "CRITICAL WRITING RULES (non-negotiable):\n"
+            "- Write like a REAL human expert, NOT like AI. No corporate fluff or filler.\n"
+            "- Use contractions (we're, don't, it's). Write how people actually talk.\n"
+            "- Vary sentence length wildly. Short punchy ones. Then longer flowing ones that develop a thought.\n"
+            "- Start some sentences with 'And', 'But', 'So'. Use fragments. Be direct.\n"
+            "- BANNED PHRASES: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
+            "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
+            "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day'.\n"
+            "- Include specific examples, numbers, opinions. Sound opinionated, not neutral.\n"
+            "- Content should feel like it was written by someone who actually knows the topic deeply.\n"
+            "Return JSON: {\"title\": str, \"meta_description\": str, "
+            "\"sections\": [{\"heading\": str, \"level\": str (H1/H2/H3), "
+            "\"content\": str (full paragraphs, not summaries)}], \"cta\": str}",
+            recall_query=f"blog post {topic} brand voice",
+            max_tokens=3600,
+        )
+        sections = data.get("sections") or []
+        if not sections:
+            return self._empty_llm("write_blog_post")
+
+        title = data.get("title", topic)
+
+        # Human-touch gate: assemble the prose and humanise it (meaning preserved).
+        # NOTE: a blog is prose — we export ONLY the readable .md, NOT a CSV/xlsx table
+        # (a spreadsheet of a blog article is meaningless and confused users).
+        body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
+        if data.get("cta"):
+            body += f"\n\n---\n\n{data.get('cta')}"
+        report = self._humanize_publish(title, body, destination=destination)
+
+        # Surface the FULL article so the user reads it in chat (not just a summary).
+        final_md = report["final"] if report else body
+        self._primary_deliverable = f"# {title}\n\n{final_md}"
+
+        self._auto_save(f"Blog post '{title}' ({destination}): {len(sections)} sections, "
+                        f"keyword='{kw}', tone={tone}")
+        result = {"success": True, "title": title, "sections": len(sections),
+                  "destination": destination, "meta_description": data.get("meta_description"),
+                  "content": self._primary_deliverable,
+                  "instruction": "Show this FULL article content to the user verbatim in your reply. "
+                                 "Do NOT just say you saved it — display the actual blog text."}
+        if report:
+            result["quality"] = {
+                "ai_score_before": report["ai_score_before"],
+                "ai_score_after": report["ai_score_after"],
+                "grammar_issues_fixed": report["grammar_issues_fixed"],
+                "humanised": report["humanise_rounds"] > 0,
+                "human_touch_passed": report["passed"],
+            }
+            result["instruction"] = ("Humanised .md published. Tell the user the human-touch score "
+                                     "(AI-likeness before→after) and that meaning was preserved.")
+        return (result, {"type": "write_blog_post", "topic": topic, "destination": destination, "agent": self.ROLE})
+
+    def _write_email_sequence(self, args: dict):
+        purpose = (args.get("purpose") or "").strip()
+        if not purpose:
+            return self._err("write_email_sequence", "purpose required")
+        count = args.get("emails_count") or "3"
+        audience = args.get("audience") or ""
+        product = args.get("product") or ""
+        tone = args.get("tone") or "professional"
+
+        data = self._llm_json_ctx(
+            f"Draft a {count}-email {purpose} sequence"
+            f"{self._opt('product', product)}"
+            f"{self._opt('audience', audience)}, tone: {tone}.\n"
+            "Return JSON: {\"emails\": [{\"email_number\": int, \"subject_line\": str, "
+            "\"preview_text\": str, \"body\": str (full email copy), "
+            "\"cta_text\": str, \"cta_url_placeholder\": str, \"send_day\": str}]}",
+            recall_query=f"email sequence {purpose} brand voice",
+            max_tokens=3200,
+        )
+        emails = data.get("emails") or []
+        if not emails:
+            return self._empty_llm("write_email_sequence")
+
+        rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
+                 e.get("body"), e.get("cta_text"), e.get("send_day")] for e in emails]
+        self._publish_table(f"Email sequence — {purpose}",
+                            ["email_number", "subject_line", "preview_text", "body", "cta_text", "send_day"], rows)
+        self._auto_save(f"Email {purpose} sequence: {len(emails)} emails, tone={tone}")
+        return (
+            {"success": True, "purpose": purpose, "email_count": len(emails),
+             "subjects": [e.get("subject_line") for e in self._sample(emails)]},
+            {"type": "write_email_sequence", "purpose": purpose, "agent": self.ROLE},
+        )
+
+    def _write_landing_page(self, args: dict):
+        offer = (args.get("offer") or "").strip()
+        if not offer:
+            return self._err("write_landing_page", "offer required")
+        audience = args.get("audience") or ""
+        objective = args.get("objective") or "conversion"
+        tone = args.get("tone") or "persuasive"
+
+        data = self._llm_json_ctx(
+            f"Write landing page copy for '{offer}'"
+            f"{self._opt('audience', audience)}, "
+            f"objective: {objective}, tone: {tone}.\n"
+            "Return JSON: {\"sections\": [{\"section\": str (e.g. hero, benefits, social_proof, "
+            "objections, cta), \"headline\": str, \"subheadline\": str, \"body\": str, "
+            "\"cta_text\": str}]}",
+            recall_query=f"landing page {offer} brand voice",
+            max_tokens=3000,
+        )
+        sections = data.get("sections") or []
+        if not sections:
+            return self._empty_llm("write_landing_page")
+
+        rows = [[s.get("section"), s.get("headline"), s.get("subheadline"),
+                 s.get("body"), s.get("cta_text")] for s in sections]
+        self._publish_table(f"Landing page — {offer}",
+                            ["section", "headline", "subheadline", "body", "cta_text"], rows)
+
+        # Human-touch gate (website voice — concise/conversion).
+        body = "\n\n".join(
+            f"## {s.get('headline') or s.get('section')}\n\n{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
+            for s in sections)
+        report = self._humanize_publish(f"Landing page — {offer}", body, destination="website")
+
+        final_md = report["final"] if report else body
+        self._primary_deliverable = f"# {offer}\n\n{final_md}"
+
+        self._auto_save(f"Landing page for '{offer}': {len(sections)} sections, obj={objective}")
+        result = {"success": True, "offer": offer, "sections_count": len(sections),
+                  "content": self._primary_deliverable,
+                  "instruction": "Show this full landing page copy to the user verbatim."}
+        if report:
+            result["quality"] = {"ai_score_before": report["ai_score_before"],
+                                 "ai_score_after": report["ai_score_after"],
+                                 "human_touch_passed": report["passed"]}
+        return (result, {"type": "write_landing_page", "offer": offer, "agent": self.ROLE})
+
+    def _write_social_posts(self, args: dict):
+        topic = (args.get("topic") or "").strip()
+        if not topic:
+            return self._err("write_social_posts", "topic required")
+        platforms = args.get("platforms") or ["LinkedIn", "Twitter"]
+        ppp = args.get("posts_per_platform") or "2"
+        tone = args.get("tone") or "engaging"
+        audience = args.get("audience") or ""
+
+        brand_ctx = self._extra_llm_context(f"social posts {topic} brand voice")
+        brand_instruction = ""
+        if brand_ctx:
+            brand_instruction = (
+                f"\n\n{brand_ctx}\n"
+                "Follow the brand voice EXACTLY — match the tone, vocabulary, personality above.\n"
+            )
+
+        data = self._llm_json_ctx(
+            f"Create {ppp} social media posts per platform for topic '{topic}' "
+            f"on {', '.join(platforms)}{f', audience: {audience}' if audience else ''}, tone: {tone}.\n"
+            "CRITICAL WRITING RULES:\n"
+            "- Write like a REAL human founder/marketer, NOT like AI. No corporate fluff.\n"
+            "- Use contractions (we're, don't, it's). Use informal language where natural.\n"
+            "- Vary sentence length. Start some with 'And' or 'But'. Use fragments.\n"
+            "- NO: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
+            "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover'.\n"
+            "- Sound like a person sharing genuine insight, not a press release.\n"
+            "- Add personality, opinions, specific details. Be direct and punchy.\n"
+            f"{brand_instruction}"
+            "Return JSON: {\"posts\": [{\"platform\": str, \"post_number\": int, "
+            "\"copy\": str, \"hashtags\": str, \"cta\": str, \"format_hint\": str "
+            "(e.g. carousel, single image, text-only, video)}]}",
+            recall_query=f"social posts {topic} brand voice",
+            max_tokens=2800,
+        )
+        posts = data.get("posts") or []
+        if not posts:
+            return self._empty_llm("write_social_posts")
+
+        rows = [[p.get("platform"), p.get("post_number"), p.get("copy"),
+                 p.get("hashtags"), p.get("cta"), p.get("format_hint")] for p in posts]
+        self._publish_table(f"Social posts — {topic}",
+                            ["platform", "post_number", "copy", "hashtags", "cta", "format_hint"], rows)
+        self._auto_save(f"Social posts for '{topic}': {len(posts)} posts across {', '.join(platforms)}")
+        return (
+            {"success": True, "topic": topic, "posts_count": len(posts), "posts": self._sample(posts),
+             "status": "DRAFT — needs user approval before publishing"},
+            {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
+        )
+
+    def _write_case_study(self, args: dict):
+        client = (args.get("client_name") or "").strip()
+        problem = (args.get("problem") or "").strip()
+        solution = (args.get("solution") or "").strip()
+        if not client or not problem or not solution:
+            return self._err("write_case_study", "client_name, problem, and solution required")
+        results = args.get("results") or ""
+        industry = args.get("industry") or ""
+
+        data = self._llm_json_ctx(
+            f"Write a case study for {client}{f' ({industry})' if industry else ''}.\n"
+            f"Problem: {problem}\nSolution: {solution}\nResults: {results}\n"
+            "Return JSON: {\"sections\": [{\"section\": str (overview/challenge/solution/results/"
+            "testimonial/cta), \"heading\": str, \"content\": str}], "
+            "\"headline\": str, \"summary\": str}",
+            recall_query=f"case study {client} brand voice",
+            max_tokens=3000,
+        )
+        sections = data.get("sections") or []
+        if not sections:
+            return self._empty_llm("write_case_study")
+
+        rows = [[s.get("section"), s.get("heading"), s.get("content")] for s in sections]
+        self._publish_table(f"Case study — {client}", ["section", "heading", "content"], rows)
+        self._auto_save(f"Case study for '{client}': {len(sections)} sections")
+        return (
+            {"success": True, "client": client, "headline": data.get("headline"),
+             "sections_count": len(sections)},
+            {"type": "write_case_study", "client": client, "agent": self.ROLE},
+        )
+
+    def _write_ad_copy(self, args: dict):
+        channel = (args.get("channel") or "").strip()
+        product = (args.get("product") or "").strip()
+        if not channel or not product:
+            return self._err("write_ad_copy", "channel and product required")
+        audience = args.get("audience") or ""
+        angle = args.get("angle") or "benefit-led"
+        variants = args.get("variants") or "3"
+
+        data = self._llm_json_ctx(
+            f"Write {variants} ad copy variants for {channel}, product: '{product}'"
+            f"{self._opt('audience', audience)}, angle: {angle}.\n"
+            "Return JSON: {\"variants\": [{\"variant\": int, \"headline\": str, "
+            "\"description\": str, \"cta\": str, \"hook\": str}]}",
+            recall_query=f"ad copy {channel} {product} brand voice",
+        )
+        vs = data.get("variants") or []
+        if not vs:
+            return self._empty_llm("write_ad_copy")
+
+        rows = [[v.get("variant"), v.get("headline"), v.get("description"),
+                 v.get("cta"), v.get("hook")] for v in vs]
+        self._publish_table(f"Ad copy — {product} ({channel})",
+                            ["variant", "headline", "description", "cta", "hook"], rows)
+        self._auto_save(f"Ad copy for '{product}' on {channel}: {len(vs)} variants, angle={angle}")
+        return (
+            {"success": True, "channel": channel, "variants_count": len(vs), "variants": self._sample(vs)},
+            {"type": "write_ad_copy", "channel": channel, "product": product, "agent": self.ROLE},
+        )
+
+    def _content_calendar(self, args: dict):
+        weeks = args.get("weeks") or "4"
+        channels = args.get("channels") or ["blog", "LinkedIn", "email"]
+        themes = args.get("themes") or []
+        frequency = args.get("frequency") or "3x/week"
+
+        data = self._llm_json_ctx(
+            f"Create a {weeks}-week content calendar, posting {frequency} "
+            f"across {', '.join(channels)}"
+            f"{self._opt_list('themes', themes)}.\n"
+            "Return JSON: {\"entries\": [{\"week\": int, \"day\": str, \"channel\": str, "
+            "\"content_type\": str, \"topic\": str, \"headline\": str, \"status\": str, "
+            "\"notes\": str}]}",
+            recall_query=f"content calendar themes",
+            max_tokens=3200,
+        )
+        entries = data.get("entries") or []
+        if not entries:
+            return self._empty_llm("content_calendar")
+
+        rows = [[e.get("week"), e.get("day"), e.get("channel"), e.get("content_type"),
+                 e.get("topic"), e.get("headline"), e.get("status"), e.get("notes")] for e in entries]
+        self._publish_table(f"Content calendar — {weeks} weeks",
+                            ["week", "day", "channel", "content_type", "topic", "headline", "status", "notes"], rows)
+        self._auto_save(f"Content calendar: {weeks} weeks, {len(entries)} entries, freq={frequency}")
+        return (
+            {"success": True, "weeks": weeks, "entries_count": len(entries)},
+            {"type": "content_calendar", "weeks": weeks, "agent": self.ROLE},
+        )
+
+    def _repurpose_content(self, args: dict):
+        source = (args.get("source_content") or "").strip()
+        targets = args.get("target_formats") or []
+        if not source or not targets:
+            return self._err("repurpose_content", "source_content and target_formats required")
+        source_fmt = args.get("source_format") or "content"
+
+        data = self._llm_json_ctx(
+            f"Repurpose this {source_fmt} into {', '.join(targets)}:\n\n{source[:1500]}\n\n"
+            "Return JSON: {\"repurposed\": [{\"format\": str, \"title\": str, "
+            "\"content\": str (full text), \"platform_notes\": str}]}",
+            recall_query=f"repurpose {source_fmt} brand voice",
+            max_tokens=3200,
+        )
+        items = data.get("repurposed") or []
+        if not items:
+            return self._empty_llm("repurpose_content")
+
+        rows = [[i.get("format"), i.get("title"), i.get("content"),
+                 i.get("platform_notes")] for i in items]
+        self._publish_table(f"Repurposed content — {source_fmt}",
+                            ["format", "title", "content", "platform_notes"], rows)
+        self._auto_save(f"Repurposed {source_fmt} into {len(items)} formats: {', '.join(targets)}")
+        return (
+            {"success": True, "source_format": source_fmt, "repurposed_count": len(items)},
+            {"type": "repurpose_content", "source_format": source_fmt, "agent": self.ROLE},
+        )

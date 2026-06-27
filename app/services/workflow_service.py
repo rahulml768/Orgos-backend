@@ -1,0 +1,332 @@
+"""Workflow orchestration — templates (DB) + runs (dynamic executor)."""
+
+from __future__ import annotations
+
+from app.workflows.engine import WorkflowEngine
+from app.workflows.seeds.marketing_workflows import MARKETING_WORKFLOW_SEEDS
+from app.repositories.workflow_repository import WorkflowRepository
+from app.repositories.agent_repository import AgentRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class WorkflowService:
+
+    def __init__(self):
+        self._repo = WorkflowRepository()
+        self._engine = WorkflowEngine()
+        self._agents = AgentRepository()
+
+    # ── Template sync (dynamic catalog — not hardcoded in executor) ───────────
+
+    def sync_marketing_templates(self) -> int:
+        tpl_id = self._repo.department_template_id_for_name("Marketing")
+        if not tpl_id:
+            log.warning("Marketing department template not found — skip workflow seed")
+            return 0
+        count = 0
+        for seed in MARKETING_WORKFLOW_SEEDS:
+            if self._repo.upsert_template(tpl_id, seed):
+                count += 1
+        log.info(f"Synced {count} Marketing workflow templates")
+        return count
+
+    def _dept_template_id(self, department_id: str) -> str | None:
+        dept = self._agents.get_department(department_id)
+        if not dept:
+            return None
+        return self._repo.department_template_id_for_name(dept.get("name") or "")
+
+    def _assert_dept_access(self, company_id: str, department_id: str) -> dict:
+        dept = self._agents.get_department(department_id)
+        if not dept or dept.get("company_id") != company_id:
+            raise ValueError("Department not found")
+        return dept
+
+    # ── Templates API ─────────────────────────────────────────────────────────
+
+    def list_templates(self, company_id: str, department_id: str) -> list:
+        self._assert_dept_access(company_id, department_id)
+        tpl_id = self._dept_template_id(department_id)
+        if not tpl_id:
+            return []
+        rows = self._repo.list_templates(tpl_id)
+        return [
+            {
+                "slug": r["slug"],
+                "name": r["name"],
+                "description": r.get("description"),
+                "version": r.get("version"),
+                "inputs": (r.get("definition") or {}).get("inputs") or [],
+                "step_count": len((r.get("definition") or {}).get("steps") or []),
+            }
+            for r in rows
+        ]
+
+    def get_template(self, company_id: str, department_id: str, slug: str) -> dict | None:
+        self._assert_dept_access(company_id, department_id)
+        tpl_id = self._dept_template_id(department_id)
+        if not tpl_id:
+            return None
+        row = self._repo.get_template_by_slug(tpl_id, slug)
+        if not row:
+            return None
+        defn = row.get("definition") or {}
+        return {
+            "slug": row["slug"],
+            "name": row["name"],
+            "description": row.get("description"),
+            "version": row.get("version"),
+            "inputs": defn.get("inputs") or [],
+            "steps": [
+                {"id": s.get("id"), "kind": s.get("kind"), "role": s.get("role"),
+                 "depends_on": s.get("depends_on")}
+                for s in (defn.get("steps") or [])
+            ],
+        }
+
+    # ── Runs ──────────────────────────────────────────────────────────────────
+
+    def start_run(
+        self,
+        company_id: str,
+        department_id: str,
+        slug: str,
+        inputs: dict,
+        *,
+        started_by: str | None = None,
+    ) -> dict:
+        tpl_id = self._dept_template_id(department_id)
+        if not tpl_id:
+            raise ValueError("Department has no workflow templates")
+        template = self._repo.get_template_by_slug(tpl_id, slug)
+        if not template:
+            raise ValueError(f"Workflow template '{slug}' not found")
+        self._validate_inputs(template, inputs)
+        return self._engine.start_and_run(
+            company_id, department_id, template, inputs, started_by=started_by,
+        )
+
+    def advance_run(self, company_id: str, run_id: str) -> dict:
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            raise ValueError("Run not found")
+        template = self._engine._load_template_for_run(run)
+        if not template:
+            raise ValueError("Template not found for run")
+        return self._engine.advance(run_id, company_id, template)
+
+    def get_run(self, company_id: str, run_id: str) -> dict | None:
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            return None
+        template = self._engine._load_template_for_run(run)
+        if template:
+            return self._engine._enrich_run(run, template)
+        return run
+
+    def list_runs(self, company_id: str, department_id: str | None = None) -> list:
+        return self._repo.list_runs(company_id, department_id)
+
+    def recover_stuck_runs(self, *, older_than_minutes: int = 30, max_runs: int = 5) -> int:
+        """Watchdog: re-advance workflow runs stuck in 'running' (e.g. the executor
+        crashed or lost the network mid-step). `advance` re-executes from the
+        persisted current_step_index, so recovery is just a normal advance.
+        Bounded per call; returns the number of runs recovered."""
+        stuck = self._repo.list_stuck_runs(older_than_minutes, limit=max_runs)
+        recovered = 0
+        for r in stuck:
+            run_id, company_id = r.get("id"), r.get("company_id")
+            if not run_id or not company_id:
+                continue
+            # Re-fetch to avoid racing a run that has since moved on.
+            fresh = self._repo.get_run(run_id, company_id)
+            if not fresh or fresh.get("status") != "running":
+                continue
+            template = self._engine._load_template_for_run(fresh)
+            if not template:
+                log.warning(f"watchdog: no template for stuck run {run_id} — skipping")
+                continue
+            try:
+                log.info(f"watchdog: recovering stuck run {run_id} at step "
+                         f"{fresh.get('current_step_index')}")
+                self._engine.advance(run_id, company_id, template)
+                recovered += 1
+            except Exception as e:
+                log.warning(f"watchdog: recovery failed for {run_id}: {e}")
+        if recovered:
+            log.info(f"watchdog: recovered {recovered} stuck workflow run(s)")
+        return recovered
+
+    def resume_from_approval(self, approval: dict, *, approved: bool, feedback: str | None = None) -> dict | None:
+        payload = approval.get("payload") or {}
+        run_id = payload.get("workflow_run_id")
+        if not run_id:
+            return None
+        company_id = approval.get("company_id")
+        return self._engine.resume_after_approval(
+            run_id, company_id, approved=approved, feedback=feedback,
+        )
+
+    # ── Visual agent graph (structure + optional active run overlay) ─────────
+
+    def get_agent_graph(self, company_id: str, department_id: str, *, run_id: str | None = None) -> dict:
+        dept = self._assert_dept_access(company_id, department_id)
+
+        nodes_raw = self._agents.get_by_department(department_id)
+        nodes = []
+        edges = []
+        for n in nodes_raw:
+            nodes.append({
+                "id": n["id"],
+                "name": n.get("name"),
+                "role": n.get("role"),
+                "node_type": n.get("node_type") or "specialist",
+                "field": n.get("field"),
+                "status": "idle",
+            })
+            if n.get("parent_id"):
+                edges.append({"from": n["parent_id"], "to": n["id"], "type": "reports_to"})
+
+        if run_id:
+            run = self.get_run(company_id, run_id)
+            if run:
+                steps_state = (run.get("state") or {}).get("steps") or {}
+                role_status: dict[str, str] = {}
+                for _sid, info in steps_state.items():
+                    role = info.get("role")
+                    if role:
+                        role_status[role] = info.get("status") or "done"
+                for node in nodes:
+                    role = (node.get("role") or "").lower()
+                    if role in role_status:
+                        st = role_status[role]
+                        node["status"] = "running" if st == "running" else (
+                            "waiting" if st == "waiting_approval" else "done"
+                        )
+                if run.get("status") == "waiting_approval":
+                    for node in nodes:
+                        if node.get("status") == "idle":
+                            node["status"] = "pending"
+
+        return {"nodes": nodes, "edges": edges, "department": dept.get("name")}
+
+    @staticmethod
+    def _validate_inputs(template: dict, inputs: dict) -> None:
+        defn = template.get("definition") or {}
+        for spec in defn.get("inputs") or []:
+            if not spec.get("required"):
+                continue
+            val = inputs.get(spec["key"])
+            if val is None:
+                raise ValueError(f"Missing required input: {spec['key']}")
+            if isinstance(val, str) and not val.strip():
+                raise ValueError(f"Missing required input: {spec['key']}")
+
+    # ── Chat / agent helpers ──────────────────────────────────────────────────
+
+    _SLUG_HINTS: dict[str, list[str]] = {
+        "campaign_launch_full": [
+            "full campaign", "campaign launch", "campaign workflow", "launch campaign",
+            "paid campaign", "run campaign", "start campaign workflow",
+        ],
+        "campaign_launch_organic_only": [
+            "organic campaign", "organic launch", "organic workflow",
+        ],
+        "product_launch_30_day": ["product launch", "30 day launch", "30-day launch"],
+        "flash_sale_weekend": ["flash sale", "weekend sale"],
+        "campaign_post_mortem": ["post mortem", "post-mortem", "campaign review"],
+        "meta_ads_setup": ["meta ads", "facebook ads workflow", "instagram ads workflow"],
+        "google_ads_setup": ["google ads workflow", "search ads workflow"],
+        "paid_ads_optimization": ["optimize ads", "ads optimization"],
+        "social_post_with_media": [
+            "post with image", "post with video", "social post image",
+            "social with media", "create post with image", "create post with video",
+            "social media post", "post with graphic",
+        ],
+    }
+
+    def resolve_slug(self, company_id: str, department_id: str, hint: str) -> str | None:
+        """Match workflow slug from slug, name, or natural-language hint."""
+        hint_l = (hint or "").strip().lower()
+        if not hint_l:
+            return None
+        templates = self.list_templates(company_id, department_id)
+        for t in templates:
+            if t["slug"] == hint_l:
+                return t["slug"]
+        for t in templates:
+            name = (t.get("name") or "").lower()
+            if hint_l == name or hint_l in name or name in hint_l:
+                return t["slug"]
+        for slug, phrases in self._SLUG_HINTS.items():
+            if any(p in hint_l for p in phrases):
+                if any(t["slug"] == slug for t in templates):
+                    return slug
+        for t in templates:
+            slug = t["slug"]
+            if hint_l in slug.replace("_", " ") or slug.replace("_", " ") in hint_l:
+                return slug
+        return None
+
+    def input_status(self, template_row: dict, inputs: dict | None) -> tuple[dict, list[dict], list[dict]]:
+        """Return (merged_inputs, missing_required_specs, all_input_specs)."""
+        defn = template_row.get("definition") or {}
+        specs = defn.get("inputs") or []
+        merged = {**(inputs or {})}
+        missing: list[dict] = []
+        for spec in specs:
+            key = spec.get("key")
+            if not key:
+                continue
+            val = merged.get(key)
+            if spec.get("required") and (val is None or (isinstance(val, str) and not str(val).strip())):
+                missing.append(spec)
+            elif val is not None and isinstance(val, str) and val.strip():
+                merged[key] = val.strip()
+        return merged, missing, specs
+
+    def prepare_start(
+        self,
+        company_id: str,
+        department_id: str,
+        slug_hint: str,
+        inputs: dict | None,
+    ) -> dict:
+        """Validate and either return intake_needed or ready to start."""
+        dept = self._assert_dept_access(company_id, department_id)
+        slug = self.resolve_slug(company_id, department_id, slug_hint)
+        if not slug:
+            templates = self.list_templates(company_id, department_id)
+            return {
+                "status": "not_found",
+                "message": f"No workflow matching '{slug_hint}'",
+                "available": [{"slug": t["slug"], "name": t["name"]} for t in templates[:12]],
+                "department": dept.get("name"),
+            }
+        tpl_id = self._dept_template_id(department_id)
+        template_row = self._repo.get_template_by_slug(tpl_id, slug) if tpl_id else None
+        if not template_row:
+            return {"status": "not_found", "message": f"Template '{slug}' not found"}
+        merged, missing, specs = self.input_status(template_row, inputs)
+        meta = {
+            "slug": slug,
+            "name": template_row.get("name"),
+            "description": template_row.get("description"),
+            "department_id": department_id,
+            "department": dept.get("name"),
+            "inputs_partial": merged,
+            "input_specs": specs,
+        }
+        if missing:
+            return {
+                "status": "intake_needed",
+                **meta,
+                "missing_fields": missing,
+                "instruction": (
+                    "Ask the user for the missing fields in ONE friendly message (2-4 bullets). "
+                    "Do NOT call start_workflow again until they answer."
+                ),
+            }
+        return {"status": "ready", **meta, "inputs": merged, "template_row": template_row}

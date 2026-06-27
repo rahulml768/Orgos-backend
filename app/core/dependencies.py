@@ -1,0 +1,129 @@
+import time as _time
+
+from fastapi import Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from app.core.jwt_utils import decode_access_token
+from app.core.exceptions import UnauthorizedException
+from app.db.client import supabase
+
+bearer = HTTPBearer()
+
+# ── Per-request auth caches ────────────────────────────────────────────────────
+# Profile and session data almost never change between requests in the same
+# session. Caching them with a short TTL cuts 2 round-trip Supabase queries
+# (~300-600 ms combined) from every single API call down to ~0 ms on hit.
+# Keys are user_id strings; values are (timestamp, data).
+_PROFILE_TTL = 60   # seconds
+_SESSION_TTL  = 30  # seconds
+_profile_cache: dict[str, tuple[float, dict]] = {}
+_session_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _bust_session_cache(user_id: str) -> None:
+    """Call after any write that changes the session (onboarding, workspace switch)."""
+    _session_cache.pop(user_id, None)
+    _profile_cache.pop(user_id, None)
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+) -> dict:
+    payload = decode_access_token(credentials.credentials)
+    user_id = payload.get("sub")
+    if not user_id:
+        raise UnauthorizedException("Invalid token payload")
+    return {
+        "user_id": user_id,
+        "email": payload.get("email", ""),
+        "token": credentials.credentials,
+    }
+
+
+def _single(result) -> dict | None:
+    if result is None:
+        return None
+    return result.data or None
+
+
+def _get_or_create_profile(user_id: str, email: str) -> dict:
+    # Cache hit
+    entry = _profile_cache.get(user_id)
+    if entry and (_time.time() - entry[0]) < _PROFILE_TTL:
+        return entry[1]
+
+    profile_data = _single(
+        supabase.table("users_profile")
+        .select("*")
+        .eq("id", user_id)
+        .maybe_single()
+        .execute()
+    )
+    if not profile_data:
+        result = supabase.table("users_profile").insert({"id": user_id, "email": email}).execute()
+        profile_data = result.data[0] if result and result.data else {"id": user_id, "email": email}
+
+    _profile_cache[user_id] = (_time.time(), profile_data)
+    return profile_data
+
+
+def _get_session(user_id: str) -> dict | None:
+    # Cache hit
+    entry = _session_cache.get(user_id)
+    if entry and (_time.time() - entry[0]) < _SESSION_TTL:
+        return entry[1]
+
+    session_data = _single(
+        supabase.table("user_sessions")
+        .select("*, companies(*)")
+        .eq("user_id", user_id)
+        .maybe_single()
+        .execute()
+    )
+
+    if not session_data:
+        member_result = (
+            supabase.table("company_members")
+            .select("company_id")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        members = member_result.data or []
+        if members:
+            company_id = members[0]["company_id"]
+            supabase.table("user_sessions").upsert(
+                {"user_id": user_id, "active_company_id": company_id},
+                on_conflict="user_id",
+            ).execute()
+            session_data = _single(
+                supabase.table("user_sessions")
+                .select("*, companies(*)")
+                .eq("user_id", user_id)
+                .maybe_single()
+                .execute()
+            )
+
+    if session_data:
+        _session_cache[user_id] = (_time.time(), session_data)
+    return session_data
+
+
+# ── Sync dependencies — FastAPI runs `def` deps in a thread pool, which is
+# correct for blocking I/O. `async def` with blocking calls would stall the
+# event loop and prevent all other requests from being served concurrently.
+
+def get_current_user_with_profile(auth: dict = Depends(get_current_user)) -> dict:
+    user_id = auth["user_id"]
+    profile_data = _get_or_create_profile(user_id, auth.get("email", ""))
+    return {**auth, "user": profile_data}
+
+
+def get_current_user_with_session(auth: dict = Depends(get_current_user)) -> dict:
+    user_id = auth["user_id"]
+    profile_data = _get_or_create_profile(user_id, auth.get("email", ""))
+    session_data = _get_session(user_id)
+
+    if not session_data:
+        raise UnauthorizedException("No active workspace. Please complete onboarding.")
+
+    return {**auth, "user_id": user_id, "profile": profile_data, "session": session_data}
