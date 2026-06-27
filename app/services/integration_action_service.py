@@ -42,6 +42,8 @@ PROVIDER_APP_PROP: dict[str, str] = {
     "stripe": "stripe",
     "google_ads": "google_ads",
     "meta_ads": "facebook_developer_app",
+    "instagram": "instagram",
+    "facebook": "facebook_pages",
     "linkedin": "linkedin",
     "mailchimp": "mailchimp",
     "google_search_console": "google_search_console",
@@ -49,6 +51,17 @@ PROVIDER_APP_PROP: dict[str, str] = {
     "twitter": "twitter",
     "wordpress": "wordpress_com",
     "google_sheets": "google_sheets",
+    "google_drive": "google_drive",
+    "google_calendar": "google_calendar",
+    "microsoft_excel": "microsoft_excel",
+    "notion": "notion",
+    "airtable": "airtable_oauth",
+    "trello": "trello",
+    "asana": "asana",
+    "jira": "jira",
+    "zoom": "zoom",
+    "dropbox": "dropbox",
+    "shopify": "shopify",
     "semrush": "semrush",
     "canva": "canva",
     "linkedin_ads": "linkedin_ads",
@@ -397,6 +410,188 @@ class IntegrationActionService:
             }
             return _map_aliases(props, aliases)
 
+        if provider == "instagram":
+            aliases = {
+                "image_url": "imageUrl", "image": "imageUrl", "media_url": "imageUrl",
+                "caption": "caption", "text": "caption", "content": "caption",
+                "video_url": "videoUrl", "video": "videoUrl",
+                "media_type": "mediaType",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "facebook":
+            aliases = {
+                "message": "message", "text": "message", "content": "message",
+                "link": "link", "url": "link",
+                "image_url": "imageUrl", "image": "imageUrl",
+                "page_id": "pageId",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "stripe":
+            aliases = {
+                "customer_id": "customer", "customer": "customer",
+                "amount": "amount", "price": "amount",
+                "currency": "currency",
+                "description": "description", "note": "description",
+                "invoice_id": "invoice", "invoice": "invoice",
+                "subscription_id": "subscription", "subscription": "subscription",
+                "product_id": "product", "product": "product",
+                "email": "email",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "zendesk":
+            aliases = {
+                "subject": "subject", "title": "subject",
+                "body": "comment", "message": "comment", "content": "comment", "description": "comment",
+                "ticket_id": "ticketId", "ticketid": "ticketId", "id": "ticketId",
+                "priority": "priority", "status": "status",
+                "requester_email": "requesterEmail", "email": "requesterEmail",
+                "assignee_id": "assigneeId",
+                "tags": "tags",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "intercom":
+            aliases = {
+                "message": "body", "content": "body", "text": "body", "body": "body",
+                "user_id": "userId", "contact_id": "userId",
+                "email": "email",
+                "conversation_id": "conversationId",
+                "subject": "subject",
+                "admin_id": "adminId",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "notion":
+            aliases = {
+                "title": "title", "name": "title",
+                "content": "content", "body": "content", "text": "content",
+                "database_id": "databaseId", "database": "databaseId",
+                "page_id": "pageId", "page": "pageId",
+                "properties": "properties",
+                "parent_id": "parentId",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "airtable":
+            aliases = {
+                "base_id": "baseId", "base": "baseId",
+                "table_id": "tableId", "table": "tableId", "table_name": "tableId",
+                "record_id": "recordId", "id": "recordId",
+                "fields": "fields", "data": "fields", "row": "fields",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "google_drive":
+            aliases = {
+                "file_id": "fileId", "id": "fileId",
+                "name": "name", "filename": "name", "title": "name",
+                "folder_id": "folderId", "folder": "folderId",
+                "content": "content", "body": "content",
+                "mime_type": "mimeType",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "google_calendar":
+            aliases = {
+                "title": "summary", "name": "summary", "event": "summary", "subject": "summary",
+                "description": "description", "body": "description", "notes": "description",
+                "start": "start", "start_time": "start", "start_date": "start",
+                "end": "end", "end_time": "end", "end_date": "end",
+                "attendees": "attendees", "guests": "attendees",
+                "location": "location",
+                "calendar_id": "calendarId", "calendar": "calendarId",
+                "timezone": "timeZone",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "microsoft_excel":
+            aliases = {
+                "workbook_id": "workbookId", "workbook": "workbookId", "file_id": "workbookId",
+                "worksheet": "worksheetName", "sheet": "worksheetName", "sheet_name": "worksheetName",
+                "range": "address", "cell_range": "address",
+                "values": "values", "rows": "values", "data": "values",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "trello":
+            aliases = {
+                "name": "name", "title": "name",
+                "description": "desc", "body": "desc", "content": "desc",
+                "list_id": "idList", "list": "idList",
+                "board_id": "idBoard", "board": "idBoard",
+                "card_id": "id", "id": "id",
+                "due": "due", "due_date": "due",
+                "labels": "idLabels",
+                "members": "idMembers",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "asana":
+            aliases = {
+                "name": "name", "title": "name",
+                "notes": "notes", "description": "notes", "body": "notes",
+                "project_id": "projects", "project": "projects",
+                "task_id": "task_gid", "id": "task_gid",
+                "assignee": "assignee",
+                "due_on": "due_on", "due_date": "due_on",
+                "workspace": "workspace",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "jira":
+            aliases = {
+                "summary": "summary", "title": "summary", "name": "summary",
+                "description": "description", "body": "description", "content": "description",
+                "project_key": "project", "project": "project",
+                "issue_type": "issuetype", "type": "issuetype",
+                "issue_id": "issueId", "id": "issueId",
+                "assignee": "assignee",
+                "priority": "priority",
+                "status": "status",
+                "labels": "labels",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "zoom":
+            aliases = {
+                "topic": "topic", "title": "topic", "name": "topic",
+                "agenda": "agenda", "description": "agenda",
+                "start_time": "start_time", "start": "start_time",
+                "duration": "duration",
+                "meeting_id": "meetingId", "id": "meetingId",
+                "timezone": "timezone",
+                "password": "password",
+                "type": "type",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "dropbox":
+            aliases = {
+                "path": "path", "file_path": "path",
+                "content": "content", "body": "content",
+                "to_path": "toPath", "destination": "toPath",
+                "from_path": "fromPath", "source": "fromPath",
+                "url": "url",
+                "folder": "path",
+            }
+            return _map_aliases(props, aliases)
+
+        if provider == "shopify":
+            aliases = {
+                "title": "title", "name": "title",
+                "body": "body_html", "description": "body_html", "content": "body_html",
+                "price": "price", "cost": "price",
+                "quantity": "inventory_quantity",
+                "status": "status",
+                "order_id": "orderId", "id": "orderId",
+                "product_id": "productId",
+                "email": "email",
+            }
+            return _map_aliases(props, aliases)
+
         return {k: v for k, v in props.items() if v is not None and v != ""}
 
     def _parse_error(self, res: httpx.Response) -> str:
@@ -494,5 +689,43 @@ class IntegrationActionService:
             return "Video published on TikTok."
         if "upload-video" in action_name and provider == "tiktok":
             return "Video uploaded to TikTok."
+        if "create-post" in action_name and provider == "instagram":
+            return "Post published on Instagram."
+        if "create-post" in action_name and provider == "facebook":
+            return "Post published on Facebook page."
+        if "create-event" in action_name and provider == "google_calendar":
+            return f"Event '{props.get('title') or props.get('summary', 'event')}' created in Google Calendar."
+        if "upload" in action_name and provider == "google_drive":
+            return f"File '{props.get('name', 'file')}' uploaded to Google Drive."
+        if "create-page" in action_name and provider == "notion":
+            return f"Notion page '{props.get('title', 'page')}' created."
+        if "create-record" in action_name and provider == "airtable":
+            return "Record added to Airtable."
+        if "update-record" in action_name and provider == "airtable":
+            return "Airtable record updated."
+        if "create-card" in action_name and provider == "trello":
+            return f"Trello card '{props.get('name', 'card')}' created."
+        if "create-task" in action_name and provider == "asana":
+            return f"Asana task '{props.get('name', 'task')}' created."
+        if "create-issue" in action_name and provider == "jira":
+            return f"Jira issue '{props.get('summary', 'issue')}' created."
+        if "create-meeting" in action_name and provider == "zoom":
+            return f"Zoom meeting '{props.get('topic', 'meeting')}' scheduled."
+        if "upload" in action_name and provider == "dropbox":
+            return f"File uploaded to Dropbox at {props.get('path', '/')}."
+        if "create-product" in action_name and provider == "shopify":
+            return f"Shopify product '{props.get('title', 'product')}' created."
+        if "create-order" in action_name and provider == "shopify":
+            return "Shopify order created."
+        if "create-invoice" in action_name and provider == "stripe":
+            return "Stripe invoice created."
+        if "create-customer" in action_name and provider == "stripe":
+            return f"Stripe customer '{props.get('email', 'customer')}' created."
+        if "create-ticket" in action_name and provider == "zendesk":
+            return f"Zendesk ticket '{props.get('subject', 'ticket')}' created."
+        if "create-conversation" in action_name and provider == "intercom":
+            return "Intercom conversation started."
+        if "add-single-row" in action_name or "update-values" in action_name and provider == "microsoft_excel":
+            return "Excel spreadsheet updated."
         label = action_name.replace("-", " ").replace("_", " ").title()
         return f"{label} completed successfully."

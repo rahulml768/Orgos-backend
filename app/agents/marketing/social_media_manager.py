@@ -14,7 +14,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_SOCIAL_PLATFORMS = ("linkedin", "instagram", "facebook", "twitter")
+_SOCIAL_PLATFORMS = ("linkedin", "instagram", "facebook", "twitter", "tiktok")
 
 
 class SocialMediaManager(ContentBaseAgent):
@@ -35,8 +35,10 @@ class SocialMediaManager(ContentBaseAgent):
         out: list[str] = []
         if self.provider_connected("linkedin"):
             out.append("LinkedIn")
-        if self.provider_connected("meta_ads"):
-            out.extend(["Instagram", "Facebook"])
+        if self.provider_connected("instagram"):
+            out.append("Instagram")
+        if self.provider_connected("facebook"):
+            out.append("Facebook")
         if self.provider_connected("twitter"):
             out.append("X/Twitter")
         if self.provider_connected("tiktok"):
