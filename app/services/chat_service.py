@@ -12,6 +12,7 @@ log = get_logger(__name__)
 DRAFT_TYPES = {"tool_action_draft"}
 SUGGEST_TYPES = {"connect_tool_suggestion"}
 WORKFLOW_INTAKE_TYPES = {"workflow_intake"}
+WORKFLOW_PLAN_TYPES = {"workflow_plan"}
 WORKFLOW_STARTED_TYPES = {"workflow_started"}
 
 
@@ -34,6 +35,16 @@ def _collect_connect_suggestions(actions: list, integrations, company_id: str) -
             "reason": a.get("reason") or f"To use {provider.replace('_', ' ')}",
         })
     return out
+
+
+def _find_pending_workflow_plan(messages: list) -> tuple[dict | None, str | None]:
+    for m in reversed(messages):
+        if m.get("role") != "assistant":
+            continue
+        pr = (m.get("metadata") or {}).get("pending_workflow_plan")
+        if pr and pr.get("plan_id"):
+            return pr, m.get("id")
+    return None, None
 
 
 def _find_pending_workflow_intake(messages: list) -> tuple[dict | None, str | None]:
@@ -70,10 +81,12 @@ def _build_assistant_metadata(
     connect_suggestions = _collect_connect_suggestions(actions, integrations, company_id)
     connect_suggestion = connect_suggestions[0] if connect_suggestions else None
     workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
+    workflow_plan = next((a for a in actions if a["type"] in WORKFLOW_PLAN_TYPES), None)
     workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
     completed_actions = [
         a for a in actions
-        if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES | WORKFLOW_STARTED_TYPES
+        if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
+        | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
     ]
 
     meta: dict = {}
@@ -96,6 +109,22 @@ def _build_assistant_metadata(
             "missing_fields": workflow_intake.get("missing_fields") or [],
             "input_specs": workflow_intake.get("input_specs") or [],
             "inputs_partial": workflow_intake.get("inputs_partial") or {},
+            "original_message": user_message,
+        }
+    if workflow_plan:
+        meta["workflow_plan"] = workflow_plan
+        meta["pending_workflow_plan"] = {
+            "plan_id": workflow_plan.get("plan_id"),
+            "department_id": workflow_plan.get("department_id"),
+            "department": workflow_plan.get("department"),
+            "name": workflow_plan.get("name"),
+            "description": workflow_plan.get("description"),
+            "source": workflow_plan.get("source"),
+            "slug": workflow_plan.get("slug"),
+            "inputs": workflow_plan.get("inputs") or {},
+            "definition": workflow_plan.get("definition") or {},
+            "steps": workflow_plan.get("steps") or [],
+            "integrations": workflow_plan.get("integrations") or [],
             "original_message": user_message,
         }
     elif connect_suggestions:
@@ -422,6 +451,40 @@ class ChatService:
             "slug": prepared["slug"],
             "status": run.get("status"),
             "department_id": department_id,
+            "department": prepared.get("department"),
+            "progress": run.get("progress"),
+            "waiting_approval": run.get("status") == "waiting_approval",
+            "type": "workflow_started",
+        }
+
+    def approve_workflow_plan(
+        self,
+        company_id: str,
+        department_id: str,
+        plan: dict,
+        *,
+        session_id: str | None = None,
+    ) -> dict:
+        """User approved a workflow_plan card — save generated template if needed, then run."""
+        if not plan.get("plan_id") or not plan.get("slug"):
+            raise ValueError("Invalid workflow plan")
+
+        run = self._workflows.start_from_plan(company_id, department_id, plan)
+
+        if session_id and self._sessions.belongs_to_company(session_id, company_id):
+            history = self._messages.get_by_session(session_id)
+            _, msg_id = _find_pending_workflow_plan(history)
+            if msg_id:
+                self._messages.update_metadata(msg_id, {"pending_workflow_plan": None})
+
+        return {
+            "type": "workflow_started",
+            "run_id": run.get("id"),
+            "workflow_name": run.get("template_name") or plan.get("name"),
+            "slug": plan.get("slug"),
+            "status": run.get("status"),
+            "department_id": department_id,
+            "department": plan.get("department"),
             "progress": run.get("progress"),
             "waiting_approval": run.get("status") == "waiting_approval",
         }

@@ -33,3 +33,9 @@ class WorkflowIntakeSubmitRequest(BaseModel):
     department_id: str
     slug: str
     inputs: dict
+
+
+class WorkflowPlanApproveRequest(BaseModel):
+    session_id: Optional[str] = None
+    department_id: str
+    plan: dict

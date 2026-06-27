@@ -330,3 +330,60 @@ class WorkflowService:
                 ),
             }
         return {"status": "ready", **meta, "inputs": merged, "template_row": template_row}
+
+    def get_template_row(
+        self, company_id: str, department_id: str, slug: str,
+    ) -> dict | None:
+        self._assert_dept_access(company_id, department_id)
+        tpl_id = self._dept_template_id(department_id)
+        if not tpl_id:
+            return None
+        return self._repo.get_template_by_slug(tpl_id, slug)
+
+    def upsert_generated_template(
+        self, company_id: str, department_id: str, seed: dict,
+    ) -> dict:
+        """Save an AI-generated workflow definition (idempotent upsert by slug)."""
+        self._assert_dept_access(company_id, department_id)
+        tpl_id = self._dept_template_id(department_id)
+        if not tpl_id:
+            raise ValueError("Department has no workflow templates")
+        cleaned_seed = {
+            "slug": seed["slug"],
+            "name": seed["name"],
+            "description": seed.get("description") or "",
+            "version": seed.get("version") or 1,
+            "inputs": seed.get("inputs") or [],
+            "steps": seed.get("steps") or [],
+        }
+        row = self._repo.upsert_template(tpl_id, cleaned_seed)
+        if not row:
+            raise ValueError("Could not save generated workflow")
+        return row
+
+    def start_from_plan(self, company_id: str, department_id: str, plan: dict) -> dict:
+        """After user approves a workflow_plan card — save if generated, then run."""
+        slug = (plan.get("slug") or "").strip()
+        inputs = plan.get("inputs") if isinstance(plan.get("inputs"), dict) else {}
+        definition = plan.get("definition") or {}
+        source = plan.get("source") or "template"
+
+        if source == "generated" or slug.startswith("gen-"):
+            if definition:
+                self.upsert_generated_template(company_id, department_id, definition)
+            else:
+                raise ValueError("Generated plan missing definition")
+
+        prepared = self.prepare_start(company_id, department_id, slug, inputs)
+        if prepared.get("status") == "intake_needed":
+            missing = ", ".join(
+                f.get("key", "") for f in prepared.get("missing_fields") or []
+            )
+            raise ValueError(f"Missing required inputs: {missing}")
+        if prepared.get("status") != "ready":
+            raise ValueError(prepared.get("message") or "Workflow not ready to start")
+
+        return self.start_run(
+            company_id, department_id, prepared["slug"], prepared["inputs"],
+            started_by="user_approved_plan",
+        )

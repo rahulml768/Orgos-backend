@@ -13,7 +13,8 @@ Why this exists:
   so routing degrades gracefully instead of hard-failing.
 
 One message → one RouteDecision:
-  action = "delegate"             → hand to a specialist (role set) or a department (role None)
+  action = "propose_workflow"   → multi-step pipeline; show plan for approval BEFORE run
+         | "delegate"             → hand to a specialist (role set) or a department (role None)
          | "ask_media"            → social post with no image/video/text choice → ask first
          | "ask_campaign_intake"  → paid campaign with no goal+budget → ask first
          | "chat"                 → greeting / general question → Alex answers normally
@@ -34,7 +35,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Valid routing actions.
-ACTIONS = ("delegate", "ask_media", "ask_campaign_intake", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_campaign_intake", "chat")
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
@@ -74,12 +75,19 @@ class RouteDecision:
 
     @property
     def force_first_tool(self) -> bool:
-        """True ⇒ Alex MUST call a tool on iteration 0 (delegate), not answer from memory."""
-        return self.action == "delegate"
+        """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
+        return self.action in ("delegate", "propose_workflow")
 
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
         (None when no steering is needed, e.g. plain chat)."""
+        if self.action == "propose_workflow":
+            return (
+                f"[SYSTEM — PROPOSE WORKFLOW] Multi-step {self.department or 'team'} work detected. "
+                "You MUST call propose_workflow(department, goal, inputs) immediately. "
+                "This builds a reviewable plan — nothing runs until the user approves. "
+                "Do NOT call start_workflow, delegate_to_department, or write content yourself."
+            )
         if self.action == "delegate":
             if self.role:
                 call = f"delegate_to_specialist('{self.department}', '{self.role}', ...)"
@@ -166,12 +174,14 @@ class IntentRouter:
             f"Installed AI teams (departments): {', '.join(dept_names)}\n"
             f"Specialist roles you can route to:\n{roles}\n\n"
             "Choose exactly one action:\n"
-            "  • \"delegate\" — the user wants marketing/content/creative/campaign work DONE. "
-            "Pick the single best department from the installed list. Set \"role\" to ONE "
-            "specialist when one person clearly suffices (e.g. a blog/post/caption → content_writer); "
-            "set \"role\" to null when it needs the director to coordinate several specialists "
-            "(full campaign, copy + visuals together, ads, strategy). Only choose creative_designer "
-            "or include visuals when the user EXPLICITLY asks for an image/graphic/video/carousel.\n"
+            "  • \"propose_workflow\" — multi-step pipeline that needs several specialists "
+            "in sequence (e.g. social post WITH image/video + publish, campaign launch, "
+            "copy + visuals + approval). Use when role should be null AND the work spans "
+            "writing + design + scheduling/publishing. Builds a plan for user approval first.\n"
+            "  • \"delegate\" — single specialist OR director coordinates ad-hoc work WITHOUT "
+            "a formal multi-step pipeline. Pick role=content_writer for a simple blog/post "
+            "with NO visuals. Pick role=null only for quick director handoffs that are NOT "
+            "full pipelines (research, strategy). Do NOT use delegate for social+media pipelines.\n"
             "  • \"ask_media\" — the user wants a SOCIAL post but has NOT said whether they want "
             "image, video, carousel, or text-only. (Skip this if they already said which, or it's a blog.)\n"
             "  • \"ask_campaign_intake\" — the user wants to RUN/LAUNCH a PAID ad campaign but hasn't "
@@ -214,6 +224,17 @@ class IntentRouter:
         if action not in ACTIONS:
             action = "chat"
         reason = (data.get("reason") or "")[:160]
+
+        if action == "propose_workflow":
+            dept = self._match_department(data.get("department"), dept_names)
+            if not dept:
+                return RouteDecision(action="chat", source="llm",
+                                     reason=reason or "no matching department")
+            task = (data.get("task") or "").strip() or None
+            return RouteDecision(
+                action="propose_workflow", department=dept, task=task,
+                source="llm", reason=reason,
+            )
 
         if action != "delegate":
             return RouteDecision(action=action, source="llm", reason=reason)
@@ -262,10 +283,25 @@ class IntentRouter:
             return RouteDecision(action="ask_campaign_intake", source="keyword",
                                  reason="campaign without goal+budget")
 
-        # Actionable content/social work → delegate.
+        # Multi-step social with media → propose workflow (plan before run).
+        if (is_social and has_action and has_media_choice) or (
+            follow_up and has_media_choice and is_social
+        ):
+            return RouteDecision(
+                action="propose_workflow", department=marketing,
+                task=message, source="keyword",
+                reason="social pipeline with media",
+            )
+
+        # Actionable content/social work → delegate (simple) or propose (visual).
         if (is_social and has_action) or follow_up:
             wants_visual = any(w in msg for w in _VISUAL_KW)
-            role = None if wants_visual else "content_writer"
+            if wants_visual:
+                return RouteDecision(
+                    action="propose_workflow", department=marketing,
+                    task=message, source="keyword", reason="social with visuals",
+                )
+            role = "content_writer"
             return RouteDecision(action="delegate", department=marketing, role=role,
                                  task=message, source="keyword",
                                  reason="content/social work")

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Path
 from fastapi.responses import StreamingResponse
 from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
-    ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest,
+    ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, WorkflowPlanApproveRequest,
 )
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session
@@ -180,5 +180,27 @@ def submit_workflow_intake(
         return error(str(e), status_code=400)
     except Exception as e:
         log.error(f"workflow-intake error: {e}")
+        return error(str(e), status_code=500)
+    return success(data=result, message="Workflow started")
+
+
+@router.post("/workflow-plan/approve")
+def approve_workflow_plan(
+    body: WorkflowPlanApproveRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Approve a Now Assist workflow plan and start execution."""
+    company_id = auth["session"]["active_company_id"]
+    try:
+        result = container.chat.approve_workflow_plan(
+            company_id=company_id,
+            department_id=body.department_id,
+            plan=body.plan,
+            session_id=body.session_id,
+        )
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    except Exception as e:
+        log.error(f"workflow-plan approve error: {e}")
         return error(str(e), status_code=500)
     return success(data=result, message="Workflow started")

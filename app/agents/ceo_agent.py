@@ -416,6 +416,8 @@ def _status_for_tool(name: str, args: dict) -> str:
     if name == "start_workflow":
         slug = (args.get("workflow_slug") or "workflow").replace("_", " ")[:36]
         return f"Starting workflow: {slug}"
+    if name == "propose_workflow":
+        return "Building workflow plan for your review"
     if name == "delegate_to_department":
         dept = (args.get("department") or "department").strip()
         return f"Handing off to {dept} team"
@@ -466,7 +468,8 @@ TOOLS = [
     _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those.", {"department": {"type": "string", "description": "Marketing/Sales/Support"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns (Blake+Jordan+Quinn together), ads planning, marketing strategy, competitor analysis, multi-step work needing director judgement. For single-specialist work, prefer delegate_to_specialist (faster). department: Marketing/Sales/Support.", {"department": {"type": "string"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("list_workflows", "List automated multi-step workflows for a department (structured pipelines with approvals). Use when user asks to 'run workflow', 'start campaign workflow', or before start_workflow to pick the right slug.", {"department": {"type": "string", "description": "e.g. Marketing"}}, ["department"]),
-    _tool("start_workflow", "Start a structured department workflow. ONLY call when required inputs (goal, audience, budget, etc.) are collected — ask the user first if missing. workflow_slug from list_workflows. inputs: object keyed by template fields.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
+    _tool("propose_workflow", "Now Assist — generate a workflow PLAN for user review BEFORE anything runs. Use for multi-step pipelines: social post with image/video, campaigns, copy+design+publish. Does NOT execute — user must approve the plan card. Prefer this over delegate_to_department for full pipelines.", {"department": {"type": "string"}, "goal": {"type": "string", "description": "What the user wants accomplished"}, "inputs": {"type": "object", "description": "Optional known fields: topic, platforms, media_type, goal, audience, budget"}}, ["department", "goal"]),
+    _tool("start_workflow", "Start a PRE-APPROVED seeded workflow by slug. Do NOT use for new social/campaign requests — use propose_workflow first. Only call after user approved a plan OR explicitly named a seeded workflow slug with all inputs ready.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
     _tool("analyze_website",      "Crawl OUR OWN company website and auto-build the market profile (what we do, audience, markets, positioning). Use when the user shares their website URL or asks to set up / understand the company from its site.", {"url": {"type": "string"}}, ["url"]),
     _tool("analyze_competitor",   "Crawl a COMPETITOR's website for real intelligence (positioning, pricing, channels, messaging). Saves the intel to memory and adds them to the competitor list. Use when the user shares a competitor URL.", {"url": {"type": "string"}}, ["url"]),
 ]
@@ -649,9 +652,10 @@ You run the company alongside the founder — strategy, execution, research, coo
 - INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - NEVER SKIP DELEGATION: even if you recall similar past work, ALWAYS delegate new content creation to the department. Don't say "I've previously created..." and offer old work — create fresh content each time. The user expects new, current work.
-- WORKFLOWS vs DELEGATE: when the user says "run workflow", "start campaign workflow", "launch the full campaign workflow", or names a workflow → use list_workflows then start_workflow (NOT delegate_to_department). Workflows are structured multi-agent pipelines with step-by-step execution and spend approvals. One-off ad-hoc requests ("write a post", "research competitor X") → delegate_to_department.
-- WORKFLOW INTAKE: before start_workflow, collect ALL required inputs (goal, audience, budget, product name, etc.). If the user didn't provide them → ask 2-4 questions in ONE message. Do NOT call start_workflow until you have real values (no placeholders). When they answer → call start_workflow with merged inputs.
-- After start_workflow succeeds → tell the user the workflow is running, share status, and if waiting_approval tell them to approve in Approvals.
+- WORKFLOWS vs DELEGATE: multi-step pipelines (social+media, campaigns, copy+visuals+publish) → propose_workflow FIRST (plan review). Simple one-off copy with no visuals → delegate_to_specialist(content_writer). Strategy/research → delegate_to_department. Named seeded workflow with all inputs → start_workflow only after plan approved.
+- WORKFLOW PLAN: propose_workflow shows agents, steps, and tools — NOTHING runs until user clicks Approve & Run on the plan card.
+- WORKFLOW INTAKE: before start_workflow (seeded slug), collect ALL required inputs. If missing → ask 2-4 questions. Do NOT call start_workflow until real values exist.
+- After start_workflow or approved plan run succeeds → tell the user the workflow is running; if waiting_approval point them to Approvals.
 - MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
 - CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
 - MULTI-PLATFORM: Meta + LinkedIn + Google ads/social → delegate_to_department with full context; call suggest_connect_tool once per STILL-missing provider (organic linkedin vs linkedin_ads are different).
@@ -724,6 +728,8 @@ class CeoAgent:
         self._search = ContextualSearch()
         from app.services.workflow_service import WorkflowService
         self._workflows = WorkflowService()
+        from app.services.workflow_planner_service import WorkflowPlannerService
+        self._planner = WorkflowPlannerService()
         # LLM-first intent router (replaces the old keyword-matching routing layer).
         # Lazy import avoids a circular dependency (intent_router imports LLM helpers
         # from this module). Memoizes per message so both routing call sites share one call.
@@ -772,12 +778,42 @@ class CeoAgent:
         messages.append({"role": "user", "content": user_message})
 
         # Deterministic delegation nudge
-        dept_nudge, _force_first_tool = self._detect_department_intent(user_message, history)
+        route_decision = self._route(user_message, history)
+        dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
 
         actions: list[dict] = []
         skip_phase1 = False
+        if route_decision.action == "propose_workflow" and route_decision.department:
+            dept = self._find_dept_by_name(route_decision.department)
+            if dept:
+                fn_args = {
+                    "department": dept["name"],
+                    "goal": route_decision.task or user_message,
+                    "inputs": {},
+                }
+                log.info(f"CeoAgent auto-propose → {dept['name']}")
+                result, action = self._execute_verified("propose_workflow", fn_args)
+                actions.append(action)
+                messages.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "auto-propose-0",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_workflow",
+                            "arguments": json.dumps(fn_args),
+                        },
+                    }],
+                })
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": "auto-propose-0",
+                    "content": json.dumps(result),
+                })
+                skip_phase1 = True
         # NOTE: routing is LLM-driven. The forced first tool call (_force_first_tool +
         # tool_choice="required") makes Alex pick delegate_to_specialist / delegate_to_department
         # itself. _try_auto_delegate is now ONLY a fallback rescue if Alex stalls (replies
@@ -799,6 +835,13 @@ class CeoAgent:
                     if grounding:
                         messages.append({"role": "system", "content": grounding})
                     has_delegation = any(a.get("type") == "department_delegated" for a in actions)
+                    has_plan = any(a.get("type") == "workflow_plan" for a in actions)
+                    if has_plan:
+                        messages.append({"role": "system", "content":
+                            "CRITICAL: A workflow PLAN was generated — nothing has run yet. "
+                            "Briefly explain the pipeline and tell the user to review the plan card "
+                            "and click 'Approve & Run'. Do NOT say the workflow is already running."
+                        })
                     if has_delegation:
                         messages.append({"role": "system", "content":
                             "CRITICAL: A department just completed work. The deliverable is in the tool result. "
@@ -858,6 +901,28 @@ class CeoAgent:
 
             if not msg.tool_calls:
                 if msg.content and iteration == 0 and _force_first_tool and not skip_phase1:
+                    auto_propose = self._try_auto_propose_workflow(user_message, history)
+                    if auto_propose:
+                        dept_name, goal, inp = auto_propose
+                        fn_args = {"department": dept_name, "goal": goal, "inputs": inp}
+                        log.info(f"CeoAgent fallback auto-propose → {dept_name}")
+                        result, action = self._execute_verified("propose_workflow", fn_args)
+                        actions.append(action)
+                        messages.append({"role": "assistant", "content": msg.content})
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "[SYSTEM] You tried to reply without proposing a workflow. "
+                                "A plan has been generated. Tell the user to review and approve it."
+                            ),
+                        })
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": "auto-propose-fb",
+                            "content": json.dumps(result),
+                        })
+                        skip_phase1 = True
+                        continue
                     auto_fb = self._try_auto_delegate(user_message, history)
                     if auto_fb:
                         dept, task, solo_role = auto_fb
@@ -1033,6 +1098,15 @@ class CeoAgent:
         """
         decision = self._route(user_message, history)
         return decision.nudge(), decision.force_first_tool
+
+    def _try_auto_propose_workflow(
+        self, user_message: str, history: list[dict],
+    ) -> tuple[str, str, dict] | None:
+        """Stall-rescue / fast-path: build workflow plan when router says propose_workflow."""
+        decision = self._route(user_message, history)
+        if decision.action != "propose_workflow" or not decision.department:
+            return None
+        return (decision.department, decision.task or user_message, {})
 
     def _try_auto_delegate(
         self, user_message: str, history: list[dict],
@@ -1231,6 +1305,9 @@ class CeoAgent:
 
             if name == "list_workflows":
                 return self._list_workflows(args)
+
+            if name == "propose_workflow":
+                return self._propose_workflow(args)
 
             if name == "start_workflow":
                 return self._start_workflow(args)
@@ -2070,6 +2147,59 @@ class CeoAgent:
                                "campaign_launch_organic_only = no paid spend.",
             },
             {"type": "workflows_listed", "department": dept["name"], "count": len(templates)},
+        )
+
+    def _propose_workflow(self, args: dict) -> tuple[dict, dict]:
+        dept_name = (args.get("department") or "Marketing").strip()
+        goal = (args.get("goal") or "").strip()
+        inputs = args.get("inputs") if isinstance(args.get("inputs"), dict) else {}
+
+        if not goal:
+            return (
+                {"error": "goal is required"},
+                {"type": "error", "tool": "propose_workflow", "message": "missing goal"},
+            )
+
+        dept = self._find_dept_by_name(dept_name)
+        if not dept:
+            return (
+                {"error": f"No '{dept_name}' department found."},
+                {"type": "error", "tool": "propose_workflow", "message": "department not found"},
+            )
+
+        plan_result = self._planner.plan(
+            self.company_id, dept["id"], goal, inputs=inputs,
+        )
+        if plan_result.get("status") == "error":
+            return (
+                plan_result,
+                {"type": "error", "tool": "propose_workflow",
+                 "message": plan_result.get("message", "plan failed")},
+            )
+
+        integrations = self._planner.enrich_integrations_connected(
+            self.company_id, plan_result.get("integrations") or [],
+        )
+        plan_result["integrations"] = integrations
+        plan_result["department_id"] = dept["id"]
+        plan_result["department"] = dept["name"]
+
+        missing_connected = [
+            i["provider"] for i in integrations
+            if i.get("required") and not i.get("connected")
+        ]
+        action = {k: v for k, v in plan_result.items() if k != "status"}
+        action["type"] = "workflow_plan"
+        if missing_connected:
+            action["integrations_needed"] = missing_connected
+
+        return (
+            {
+                **plan_result,
+                "instruction": plan_result.get("instruction")
+                or "Show the plan card. User must approve before run.",
+            },
+            action,
         )
 
     def _start_workflow(self, args: dict) -> tuple[dict, dict]:
@@ -2953,6 +3083,7 @@ class CeoAgent:
             "department_delegated": "Work delegated to a department team",
             "workflow_started": "Workflows started",
             "workflow_intake": "Workflow intake forms shown",
+            "workflow_plan": "Workflow plan proposed for approval",
             "workflows_listed": "Workflows listed",
             "website_analyzed": "Company website analyzed",
             "competitor_analyzed": "Competitor website analyzed",
@@ -3057,6 +3188,40 @@ class CeoAgent:
 
         actions: list[dict] = []
         skip_phase1 = False
+        if route_decision.action == "propose_workflow" and route_decision.department:
+            dept = self._find_dept_by_name(route_decision.department)
+            if dept:
+                fn_args = {
+                    "department": dept["name"],
+                    "goal": route_decision.task or user_message,
+                    "inputs": {},
+                }
+                log.info(f"CeoAgent stream auto-propose → {dept['name']}")
+                yield {"type": "status", "message": "Building workflow plan"}
+                await asyncio.sleep(0)
+                result, action = await asyncio.to_thread(
+                    self._execute_verified, "propose_workflow", fn_args,
+                )
+                actions.append(action)
+                yield {"type": "action", "action": action}
+                messages.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "auto-propose-0",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_workflow",
+                            "arguments": json.dumps(fn_args),
+                        },
+                    }],
+                })
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": "auto-propose-0",
+                    "content": json.dumps(result),
+                })
+                skip_phase1 = True
         # Routing is LLM-driven: the forced first tool call (_force_first_tool +
         # tool_choice="required") makes Alex choose delegate_to_specialist /
         # delegate_to_department itself. The stall-rescue fallback below covers the
@@ -3111,6 +3276,26 @@ class CeoAgent:
             if not msg.tool_calls:
                 if msg.content:
                     if iteration == 0 and _force_first_tool:
+                        auto_propose = self._try_auto_propose_workflow(user_message, history)
+                        if auto_propose:
+                            dept_name, goal, inp = auto_propose
+                            fn_args = {"department": dept_name, "goal": goal, "inputs": inp}
+                            log.info(f"CeoAgent stream fallback auto-propose → {dept_name}")
+                            yield {"type": "status", "message": "Building workflow plan"}
+                            await asyncio.sleep(0)
+                            result, action = await asyncio.to_thread(
+                                self._execute_verified, "propose_workflow", fn_args,
+                            )
+                            actions.append(action)
+                            yield {"type": "action", "action": action}
+                            messages.append({"role": "assistant", "content": msg.content})
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": "auto-propose-fb",
+                                "content": json.dumps(result),
+                            })
+                            skip_phase1 = True
+                            break
                         auto_fb = self._try_auto_delegate(user_message, history)
                         if auto_fb:
                             dept, task, solo_role = auto_fb
@@ -3173,7 +3358,7 @@ class CeoAgent:
                         messages.append({
                             "role": "system",
                             "content": (
-                                "[SYSTEM OVERRIDE] You MUST call delegate_to_department NOW. "
+                                "[SYSTEM OVERRIDE] You MUST call propose_workflow or delegate NOW. "
                                 "Do not reply with text. The user is waiting for work to start."
                             ),
                         })
@@ -3276,6 +3461,14 @@ class CeoAgent:
 
         # If delegation happened, force the model to show the deliverable
         has_delegation = any(a.get("type") == "department_delegated" for a in actions)
+        has_plan = any(a.get("type") == "workflow_plan" for a in actions)
+        if has_plan:
+            messages.append({"role": "system", "content":
+                "CRITICAL: A workflow PLAN was generated — nothing has run yet. "
+                "Briefly explain the pipeline and tell the user to review the plan card "
+                "and click 'Approve & Run'. Do NOT say the workflow is already running or "
+                "that work is in progress."
+            })
         if has_delegation:
             messages.append({"role": "system", "content":
                 "CRITICAL: A department just completed work. The deliverable text is in the tool result above. "
