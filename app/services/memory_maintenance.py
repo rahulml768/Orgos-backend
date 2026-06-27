@@ -20,6 +20,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Low-value, high-volume types whose usefulness fades with age.
+# workflow_learning / workflow_outcome are durable — never listed here.
 PRUNE_TYPES = ["ceo_conversation", "agent_work", "research", "agent_learning"]
 
 PRUNE_DAYS = 90            # delete prune-types older than this

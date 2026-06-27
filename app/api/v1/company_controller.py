@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from app.schemas.company_schema import UpdateCompanyProfileRequest
+from app.schemas.company_schema import UpdateCompanyProfileRequest, CompanyGuardrailsRequest
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success
@@ -25,3 +25,21 @@ def update_company_profile(
     payload = body.model_dump(exclude_unset=True)
     profile = container.company.save_profile(company_id=company_id, data=payload)
     return success(data=profile, message="Company profile updated")
+
+
+@router.get("/guardrails")
+def get_company_guardrails(auth: dict = Depends(get_current_user_with_session)):
+    company_id = auth["session"]["active_company_id"]
+    return success(data=container.company.get_guardrails(company_id))
+
+
+@router.patch("/guardrails")
+def update_company_guardrails(
+    body: CompanyGuardrailsRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    saved = container.company.save_guardrails(
+        company_id, body.model_dump(exclude_unset=True),
+    )
+    return success(data=saved, message="Guardrails updated")

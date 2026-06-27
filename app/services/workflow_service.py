@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.workflows.engine import WorkflowEngine
 from app.workflows.seeds.marketing_workflows import MARKETING_WORKFLOW_SEEDS
+from app.workflows.validator import normalize_role
 from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.agent_repository import AgentRepository
 from app.core.logger import get_logger
@@ -96,6 +97,7 @@ class WorkflowService:
         inputs: dict,
         *,
         started_by: str | None = None,
+        background: bool = False,
     ) -> dict:
         tpl_id = self._dept_template_id(department_id)
         if not tpl_id:
@@ -104,7 +106,8 @@ class WorkflowService:
         if not template:
             raise ValueError(f"Workflow template '{slug}' not found")
         self._validate_inputs(template, inputs)
-        return self._engine.start_and_run(
+        runner = self._engine.start_and_run_async if background else self._engine.start_and_run
+        return runner(
             company_id, department_id, template, inputs, started_by=started_by,
         )
 
@@ -117,14 +120,88 @@ class WorkflowService:
             raise ValueError("Template not found for run")
         return self._engine.advance(run_id, company_id, template)
 
-    def get_run(self, company_id: str, run_id: str) -> dict | None:
+    def _role_display_names(self, department_id: str) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for emp in self._agents.get_by_department(department_id):
+            role = normalize_role(emp.get("role"))
+            if role:
+                names[role] = emp.get("name") or role.replace("_", " ").title()
+        return names
+
+    def get_run(self, company_id: str, run_id: str, *, include_audit: bool = True) -> dict | None:
         run = self._repo.get_run(run_id, company_id)
         if not run:
             return None
         template = self._engine._load_template_for_run(run)
         if template:
-            return self._engine._enrich_run(run, template)
-        return run
+            role_names = self._role_display_names(run.get("department_id") or "")
+            enriched = self._engine._enrich_run(run, template, role_names=role_names)
+        else:
+            enriched = run
+        if include_audit:
+            try:
+                from app.services.audit_service import AuditService
+                enriched["audit_trail"] = AuditService().list_actions(
+                    company_id, workflow_run_id=run_id, limit=80,
+                )
+            except Exception:
+                enriched["audit_trail"] = []
+        enriched["resumable"] = (enriched.get("status") or "") in (
+            "running", "waiting_approval", "pending",
+        )
+        return enriched
+
+    def list_resumable_runs(self, company_id: str, department_id: str | None = None) -> list:
+        """Runs that can be continued after interruption (DB-backed checkpoints)."""
+        rows = self._repo.list_runs(company_id, department_id, limit=30)
+        out = []
+        for r in rows:
+            if r.get("status") not in ("running", "waiting_approval", "pending"):
+                continue
+            full = self.get_run(company_id, r["id"], include_audit=False)
+            if full:
+                out.append({
+                    "id": full.get("id"),
+                    "status": full.get("status"),
+                    "template_slug": full.get("template_slug"),
+                    "template_name": full.get("template_name"),
+                    "current_step_index": full.get("current_step_index"),
+                    "progress": full.get("progress"),
+                    "updated_at": full.get("updated_at"),
+                    "resumable": True,
+                })
+        return out
+
+    def resume_run(self, company_id: str, run_id: str) -> dict:
+        """Manually resume a durable workflow from its last DB checkpoint."""
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            raise ValueError("Run not found")
+        status = run.get("status") or ""
+        if status == "waiting_approval":
+            raise ValueError(
+                "This run is waiting for approval — approve or reject in Approvals first."
+            )
+        if status in ("completed", "cancelled", "failed"):
+            raise ValueError(f"Run already finished with status: {status}")
+
+        template = self._engine._load_template_for_run(run)
+        if not template:
+            raise ValueError("Template not found for run")
+
+        from app.services.audit_service import AuditService
+        AuditService().log(
+            company_id,
+            "workflow_resumed",
+            f"Resumed workflow from checkpoint (step {run.get('current_step_index', 0)})",
+            actor_type="user",
+            entity_type="workflow_run",
+            entity_id=run_id,
+            workflow_run_id=run_id,
+            department_id=run.get("department_id"),
+        )
+        self._engine.advance_async(run_id, company_id, template)
+        return self.get_run(company_id, run_id) or run
 
     def list_runs(self, company_id: str, department_id: str | None = None) -> list:
         return self._repo.list_runs(company_id, department_id)
@@ -152,6 +229,18 @@ class WorkflowService:
                 log.info(f"watchdog: recovering stuck run {run_id} at step "
                          f"{fresh.get('current_step_index')}")
                 self._engine.advance(run_id, company_id, template)
+                from app.services.audit_service import AuditService
+                AuditService().log(
+                    company_id,
+                    "workflow_recovered",
+                    f"Auto-recovered stuck workflow at step {fresh.get('current_step_index', 0)}",
+                    actor_type="system",
+                    actor_name="watchdog",
+                    entity_type="workflow_run",
+                    entity_id=run_id,
+                    workflow_run_id=run_id,
+                    department_id=fresh.get("department_id"),
+                )
                 recovered += 1
             except Exception as e:
                 log.warning(f"watchdog: recovery failed for {run_id}: {e}")
@@ -159,15 +248,78 @@ class WorkflowService:
             log.info(f"watchdog: recovered {recovered} stuck workflow run(s)")
         return recovered
 
-    def resume_from_approval(self, approval: dict, *, approved: bool, feedback: str | None = None) -> dict | None:
+    def resume_from_approval(
+        self,
+        approval: dict,
+        *,
+        approved: bool,
+        feedback: str | None = None,
+    ) -> dict | None:
         payload = approval.get("payload") or {}
         run_id = payload.get("workflow_run_id")
         if not run_id:
             return None
         company_id = approval.get("company_id")
-        return self._engine.resume_after_approval(
-            run_id, company_id, approved=approved, feedback=feedback,
+        self._engine.resume_after_approval(
+            run_id,
+            company_id,
+            approved=approved,
+            feedback=feedback,
+            approval_id=approval.get("id"),
         )
+        return self.get_run(company_id, run_id)
+
+    def replan_after_rejection(
+        self,
+        company_id: str,
+        run_id: str,
+        feedback: str | None,
+    ) -> dict | None:
+        """After a workflow approval is rejected — build a revised plan for the user."""
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            return None
+        department_id = run.get("department_id")
+        if not department_id:
+            return None
+
+        inputs = dict(run.get("inputs") or {})
+        state = run.get("state") or {}
+        done_bits: list[str] = []
+        for sid, info in (state.get("steps") or {}).items():
+            if info.get("status") != "done":
+                continue
+            label = info.get("role") or info.get("agent") or sid
+            text = (info.get("summary") or info.get("output") or "").strip()
+            if text:
+                done_bits.append(f"- {label}: {text[:240]}")
+
+        original = (inputs.get("goal") or inputs.get("topic") or "").strip()
+        reject_at = (state.get("rejection") or {}).get("at_step_id") or state.get("pending_step_id")
+
+        goal = (
+            "Revise the marketing deliverable — the user REJECTED the approval gate.\n"
+            f"Rejection feedback: {feedback or 'No reason given'}\n"
+            f"Original goal: {original or 'see inputs'}\n"
+            + (f"Rejected at step: {reject_at}\n" if reject_at else "")
+            + ("Work completed before rejection:\n" + "\n".join(done_bits[-8:]) if done_bits else "")
+            + "\n\nDesign a revised pipeline that addresses the feedback. "
+            "Reuse prior work where still valid; replace what was rejected."
+        )
+
+        from app.services.workflow_planner_service import WorkflowPlannerService
+        plan = WorkflowPlannerService().plan(
+            company_id, department_id, goal, inputs=inputs,
+        )
+        if plan.get("status") != "ready":
+            return None
+
+        dept = self._agents.get_department(department_id) or {}
+        plan["type"] = "workflow_replan"
+        plan["replaces_run_id"] = run_id
+        plan["rejection_feedback"] = feedback or ""
+        plan["department"] = dept.get("name") or plan.get("department")
+        return plan
 
     # ── Visual agent graph (structure + optional active run overlay) ─────────
 
@@ -226,29 +378,10 @@ class WorkflowService:
 
     # ── Chat / agent helpers ──────────────────────────────────────────────────
 
-    _SLUG_HINTS: dict[str, list[str]] = {
-        "campaign_launch_full": [
-            "full campaign", "campaign launch", "campaign workflow", "launch campaign",
-            "paid campaign", "run campaign", "start campaign workflow",
-        ],
-        "campaign_launch_organic_only": [
-            "organic campaign", "organic launch", "organic workflow",
-        ],
-        "product_launch_30_day": ["product launch", "30 day launch", "30-day launch"],
-        "flash_sale_weekend": ["flash sale", "weekend sale"],
-        "campaign_post_mortem": ["post mortem", "post-mortem", "campaign review"],
-        "meta_ads_setup": ["meta ads", "facebook ads workflow", "instagram ads workflow"],
-        "google_ads_setup": ["google ads workflow", "search ads workflow"],
-        "paid_ads_optimization": ["optimize ads", "ads optimization"],
-        "social_post_with_media": [
-            "post with image", "post with video", "social post image",
-            "social with media", "create post with image", "create post with video",
-            "social media post", "post with graphic",
-        ],
-    }
+    _SLUG_HINTS: dict[str, list[str]] = {}  # deprecated — planner uses LLM pick; kept for compat
 
     def resolve_slug(self, company_id: str, department_id: str, hint: str) -> str | None:
-        """Match workflow slug from slug, name, or natural-language hint."""
+        """Match workflow slug from explicit slug or template name only (no phrase hacks)."""
         hint_l = (hint or "").strip().lower()
         if not hint_l:
             return None
@@ -260,13 +393,9 @@ class WorkflowService:
             name = (t.get("name") or "").lower()
             if hint_l == name or hint_l in name or name in hint_l:
                 return t["slug"]
-        for slug, phrases in self._SLUG_HINTS.items():
-            if any(p in hint_l for p in phrases):
-                if any(t["slug"] == slug for t in templates):
-                    return slug
         for t in templates:
             slug = t["slug"]
-            if hint_l in slug.replace("_", " ") or slug.replace("_", " ") in hint_l:
+            if hint_l == slug.replace("_", " ") or slug.replace("_", " ") == hint_l:
                 return slug
         return None
 
@@ -361,14 +490,86 @@ class WorkflowService:
             raise ValueError("Could not save generated workflow")
         return row
 
-    def start_from_plan(self, company_id: str, department_id: str, plan: dict) -> dict:
+    def list_roles(self, company_id: str, department_id: str) -> list[dict]:
+        """Agent roles available in the workflow step editor."""
+        from app.workflows.validator import KNOWN_ROLES
+        from app.services.workflow_planner_service import WorkflowPlannerService
+
+        self._assert_dept_access(company_id, department_id)
+        names = WorkflowPlannerService()._role_display_names(department_id)
+        return [
+            {"role": r, "label": names.get(r, r.replace("_", " ").title())}
+            for r in sorted(KNOWN_ROLES)
+        ]
+
+    def template_as_plan(self, company_id: str, department_id: str, slug: str) -> dict | None:
+        """Load a DB template as a reviewable workflow_plan (for the visual editor)."""
+        tpl = self.get_template(company_id, department_id, slug)
+        if not tpl:
+            return None
+        defn = tpl.get("definition") or {}
+        seed = {
+            "slug": tpl["slug"],
+            "name": tpl["name"],
+            "description": tpl.get("description") or "",
+            "version": tpl.get("version") or 1,
+            "inputs": tpl.get("inputs") or defn.get("inputs") or [],
+            "steps": defn.get("steps") or [],
+        }
+        from app.services.workflow_planner_service import WorkflowPlannerService
+        return WorkflowPlannerService()._build_plan_payload(
+            company_id, department_id, seed, {}, source="template",
+        )
+
+    def rebuild_plan_from_steps(
+        self, company_id: str, department_id: str, plan: dict, steps_ui: list[dict],
+    ) -> dict:
+        """Apply drag-and-drop / field edits from the visual editor."""
+        from app.services.workflow_planner_service import WorkflowPlannerService
+        from app.workflows.validator import validate_workflow_seed
+        from app.workflows.phases import build_phases_for_plan
+
+        self._assert_dept_access(company_id, department_id)
+        planner = WorkflowPlannerService()
+        seed = planner.ui_steps_to_seed(plan, steps_ui)
+        cleaned, errors = validate_workflow_seed(seed)
+        if not cleaned:
+            raise ValueError("; ".join(errors) or "Invalid workflow steps")
+
+        role_names = planner._role_display_names(department_id)
+        steps_for_ui = planner._steps_for_ui(cleaned["steps"], role_names)
+        phases_ui = build_phases_for_plan(cleaned["steps"], steps_for_ui, role_names)
+        integrations = planner._integrations_for_goal(plan.get("inputs") or {}, cleaned)
+        integrations = planner.enrich_integrations_connected(company_id, integrations)
+
+        updated = {
+            **plan,
+            "slug": cleaned["slug"],
+            "name": cleaned["name"],
+            "description": cleaned.get("description") or plan.get("description") or "",
+            "steps": steps_for_ui,
+            "phases": phases_ui,
+            "definition": cleaned,
+            "integrations": integrations,
+            "source": "generated",
+            "user_edited": True,
+        }
+        return updated
+
+    def start_from_plan(
+        self, company_id: str, department_id: str, plan: dict, *, background: bool = True,
+    ) -> dict:
         """After user approves a workflow_plan card — save if generated, then run."""
         slug = (plan.get("slug") or "").strip()
         inputs = plan.get("inputs") if isinstance(plan.get("inputs"), dict) else {}
         definition = plan.get("definition") or {}
         source = plan.get("source") or "template"
+        user_edited = bool(plan.get("user_edited"))
 
-        if source == "generated" or slug.startswith("gen-"):
+        if user_edited and definition:
+            self.upsert_generated_template(company_id, department_id, definition)
+            slug = (definition.get("slug") or slug).strip()
+        elif source == "generated" or slug.startswith("gen-"):
             if definition:
                 self.upsert_generated_template(company_id, department_id, definition)
             else:
@@ -385,5 +586,5 @@ class WorkflowService:
 
         return self.start_run(
             company_id, department_id, prepared["slug"], prepared["inputs"],
-            started_by="user_approved_plan",
+            started_by="user_approved_plan", background=background,
         )

@@ -11,6 +11,7 @@ from app.services.department_service import DepartmentService
 from app.services.briefing_service import BriefingService
 from app.services.workflow_service import WorkflowService
 from app.services.document_service import DocumentService
+from app.services.audit_service import AuditService
 
 
 class Container:
@@ -27,6 +28,7 @@ class Container:
     briefing: BriefingService = BriefingService()
     workflow: WorkflowService = WorkflowService()
     document: DocumentService = DocumentService()
+    audit: AuditService = AuditService()
 
 
 container = Container()

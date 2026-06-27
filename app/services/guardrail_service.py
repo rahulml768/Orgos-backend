@@ -1,0 +1,218 @@
+"""
+Company guardrails — spend caps, workflow runtime limits, failure budgets.
+
+Campaign-level metrics guardrails live in CampaignGuardian (per-campaign JSON).
+This module applies org-wide policy before workflows and paid actions run.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone, timedelta
+
+from app.repositories.company_repository import CompanyRepository
+from app.repositories.audit_repository import AuditRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+DEFAULT_GUARDRAILS: dict = {
+    "max_workflow_runtime_minutes": 180,
+    "max_workflow_step_failures": 3,
+    "max_paid_spend_inr": None,
+    "max_daily_paid_spend_inr": None,
+    "max_daily_agent_failures": 25,
+    "monitoring_enabled": True,
+    "alert_stale_approval_hours": 48,
+}
+
+_FAILURE_ACTIONS = frozenset({
+    "workflow_step_failed",
+    "workflow_run_failed",
+    "workflow_failed",
+})
+
+
+def _parse_inr(value) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    s = str(value).strip().lower()
+    if not s:
+        return None
+    s = s.replace(",", "").replace("₹", "").replace("inr", "").strip()
+    mult = 1.0
+    if s.endswith("k"):
+        mult = 1_000.0
+        s = s[:-1]
+    elif s.endswith("l") or s.endswith("lac"):
+        mult = 100_000.0
+        s = re.sub(r"lac$", "", s).rstrip("l")
+    elif s.endswith("cr"):
+        mult = 10_000_000.0
+        s = s[:-2]
+    try:
+        return float(s) * mult
+    except ValueError:
+        m = re.search(r"[\d.]+", s)
+        return float(m.group()) * mult if m else None
+
+
+class GuardrailService:
+
+    def __init__(self) -> None:
+        self._companies = CompanyRepository()
+        self._audit = AuditRepository()
+
+    def get_guardrails(self, company_id: str) -> dict:
+        row = self._companies.find_one(id=company_id)
+        stored = (row or {}).get("guardrails") or {}
+        if not isinstance(stored, dict):
+            stored = {}
+        merged = {**DEFAULT_GUARDRAILS, **stored}
+        return merged
+
+    def save_guardrails(self, company_id: str, updates: dict) -> dict:
+        from uuid import UUID
+        current = self.get_guardrails(company_id)
+        allowed_keys = set(DEFAULT_GUARDRAILS.keys())
+        for k, v in (updates or {}).items():
+            if k in allowed_keys:
+                current[k] = v
+        self._companies.update(UUID(company_id), {"guardrails": current})
+        return current
+
+    def check_workflow_continue(self, company_id: str, run: dict) -> dict:
+        """Return {allowed: bool, reason: str}."""
+        g = self.get_guardrails(company_id)
+        max_min = g.get("max_workflow_runtime_minutes")
+        if max_min is not None:
+            started = run.get("created_at")
+            if started:
+                try:
+                    if isinstance(started, str):
+                        started_dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
+                    else:
+                        started_dt = started
+                    elapsed = (datetime.now(timezone.utc) - started_dt).total_seconds() / 60
+                    if elapsed > float(max_min):
+                        return {
+                            "allowed": False,
+                            "reason": f"Workflow exceeded max runtime ({max_min} min)",
+                            "code": "max_runtime",
+                        }
+                except Exception:
+                    pass
+
+        max_fails = g.get("max_workflow_step_failures")
+        if max_fails is not None:
+            fails = int((run.get("state") or {}).get("failure_count") or 0)
+            if fails >= int(max_fails):
+                return {
+                    "allowed": False,
+                    "reason": f"Workflow failure budget exhausted ({fails}/{max_fails})",
+                    "code": "failure_budget",
+                }
+
+        daily_cap = g.get("max_daily_agent_failures")
+        if daily_cap is not None:
+            daily = self._count_daily_failures(company_id)
+            if daily >= int(daily_cap):
+                return {
+                    "allowed": False,
+                    "reason": f"Daily agent failure budget reached ({daily}/{daily_cap})",
+                    "code": "daily_failure_budget",
+                }
+
+        return {"allowed": True, "reason": ""}
+
+    def check_paid_spend(self, company_id: str, budget_value) -> dict:
+        """Return {allowed: bool, reason: str, amount_inr: float|None}."""
+        amount = _parse_inr(budget_value)
+        g = self.get_guardrails(company_id)
+        cap = g.get("max_paid_spend_inr")
+        if cap is not None and amount is not None and amount > float(cap):
+            return {
+                "allowed": False,
+                "reason": f"Budget ₹{amount:g} exceeds company max paid spend ₹{float(cap):g}",
+                "amount_inr": amount,
+            }
+        daily_cap = g.get("max_daily_paid_spend_inr")
+        if daily_cap is not None and amount is not None:
+            spent_today = self._sum_daily_approved_spend(company_id)
+            if spent_today + amount > float(daily_cap):
+                return {
+                    "allowed": False,
+                    "reason": (
+                        f"Daily paid spend cap ₹{float(daily_cap):g} would be exceeded "
+                        f"(already ₹{spent_today:g} + ₹{amount:g})"
+                    ),
+                    "amount_inr": amount,
+                }
+        return {"allowed": True, "reason": "", "amount_inr": amount}
+
+    def record_workflow_failure(self, company_id: str, run_id: str, reason: str) -> None:
+        try:
+            from app.services.audit_service import AuditService
+            AuditService().log(
+                company_id,
+                "workflow_step_failed",
+                reason[:400],
+                workflow_run_id=run_id,
+                entity_type="workflow_run",
+                entity_id=run_id,
+            )
+        except Exception as e:
+            log.warning(f"guardrail audit failed: {e}")
+
+    def _count_daily_failures(self, company_id: str) -> int:
+        since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        try:
+            res = (
+                self._audit._db.table("action_audit_log")
+                .select("id", count="exact")
+                .eq("company_id", company_id)
+                .gte("created_at", since)
+                .in_("action_type", list(_FAILURE_ACTIONS))
+                .execute()
+            )
+            return res.count or 0
+        except Exception:
+            return 0
+
+    def _sum_daily_approved_spend(self, company_id: str) -> float:
+        since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        total = 0.0
+        try:
+            rows = (
+                self._audit._db.table("action_audit_log")
+                .select("payload")
+                .eq("company_id", company_id)
+                .eq("action_type", "paid_spend_approved")
+                .gte("created_at", since)
+                .limit(200)
+                .execute()
+                .data or []
+            )
+            for r in rows:
+                amt = _parse_inr((r.get("payload") or {}).get("amount_inr"))
+                if amt:
+                    total += amt
+        except Exception:
+            pass
+        return total
+
+    def log_paid_spend_approved(self, company_id: str, amount_inr: float | None, meta: dict) -> None:
+        try:
+            from app.services.audit_service import AuditService
+            AuditService().log(
+                company_id,
+                "paid_spend_approved",
+                f"Paid spend approved: ₹{amount_inr:g}" if amount_inr else "Paid spend approved",
+                payload={"amount_inr": amount_inr, **(meta or {})},
+                entity_type="approval",
+                entity_id=meta.get("approval_id"),
+            )
+        except Exception:
+            pass

@@ -53,5 +53,15 @@ class UpdateCompanyProfileRequest(CompanyProfileFields):
     name: Optional[str] = None
 
 
+class CompanyGuardrailsRequest(BaseModel):
+    max_workflow_runtime_minutes: Optional[int] = None
+    max_workflow_step_failures: Optional[int] = None
+    max_paid_spend_inr: Optional[float] = None
+    max_daily_paid_spend_inr: Optional[float] = None
+    max_daily_agent_failures: Optional[int] = None
+    monitoring_enabled: Optional[bool] = None
+    alert_stale_approval_hours: Optional[int] = None
+
+
 class InstallDepartmentsRequest(BaseModel):
     template_ids: List[str]

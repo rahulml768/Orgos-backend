@@ -136,6 +136,8 @@ class MemoryRepository(BaseRepository):
         source: str = "automatic",
         department_id: str | None = None,
         agent_id: str | None = None,
+        *,
+        permanent: bool = False,
     ) -> dict | None:
         full_content = f"{title}: {content}" if title else content
         record = {
@@ -149,6 +151,8 @@ class MemoryRepository(BaseRepository):
             record["department_id"] = department_id
         if agent_id:
             record["agent_id"] = agent_id
+        if permanent:
+            record["permanent"] = True
 
         # Generate embedding so this memory is findable by meaning, not just text.
         vec = embed_text(full_content)
@@ -173,6 +177,32 @@ class MemoryRepository(BaseRepository):
                     return None
             log.warning(f"Memory save failed: {e}")
             return None
+
+    def get_durable_learnings(
+        self, company_id: str, department_id: str | None = None, limit: int = 12,
+    ) -> list:
+        """Workflow lessons and outcomes — never pruned; compound over time."""
+        durable_types = ("workflow_learning", "workflow_outcome")
+        try:
+            result = (
+                self._db.table(self._table)
+                .select("id, content, memory_type, department_id, created_at")
+                .eq("company_id", company_id)
+                .in_("memory_type", list(durable_types))
+                .order("created_at", desc=True)
+                .limit(limit * 3)
+                .execute()
+            )
+            rows = result.data or []
+            if department_id:
+                rows = [
+                    r for r in rows
+                    if not r.get("department_id") or r.get("department_id") == department_id
+                ]
+            return rows[:limit]
+        except Exception as e:
+            log.warning(f"get_durable_learnings failed: {e}")
+            return []
 
     def get_by_type(self, company_id: str, memory_type: str, limit: int = 20) -> list:
         try:

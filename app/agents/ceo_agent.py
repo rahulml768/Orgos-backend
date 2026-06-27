@@ -414,10 +414,10 @@ def _status_for_tool(name: str, args: dict) -> str:
     if name == "list_workflows":
         return f"Loading {(args.get('department') or 'Marketing')} workflows"
     if name == "start_workflow":
-        slug = (args.get("workflow_slug") or "workflow").replace("_", " ")[:36]
-        return f"Starting workflow: {slug}"
+        slug = (args.get("workflow_slug") or "task").replace("_", " ")[:36]
+        return f"Getting the team started: {slug}"
     if name == "propose_workflow":
-        return "Building workflow plan for your review"
+        return "Putting together a plan"
     if name == "delegate_to_department":
         dept = (args.get("department") or "department").strip()
         return f"Handing off to {dept} team"
@@ -652,10 +652,10 @@ You run the company alongside the founder — strategy, execution, research, coo
 - INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - NEVER SKIP DELEGATION: even if you recall similar past work, ALWAYS delegate new content creation to the department. Don't say "I've previously created..." and offer old work — create fresh content each time. The user expects new, current work.
-- WORKFLOWS vs DELEGATE: multi-step pipelines (social+media, campaigns, copy+visuals+publish) → propose_workflow FIRST (plan review). Simple one-off copy with no visuals → delegate_to_specialist(content_writer). Strategy/research → delegate_to_department. Named seeded workflow with all inputs → start_workflow only after plan approved.
-- WORKFLOW PLAN: propose_workflow shows agents, steps, and tools — NOTHING runs until user clicks Approve & Run on the plan card.
-- WORKFLOW INTAKE: before start_workflow (seeded slug), collect ALL required inputs. If missing → ask 2-4 questions. Do NOT call start_workflow until real values exist.
-- After start_workflow or approved plan run succeeds → tell the user the workflow is running; if waiting_approval point them to Approvals.
+- WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB — you do NOT pick slugs yourself.
+- ADVICE vs EXECUTE: "how can I grow" / "what should I do" → answer with suggestions (chat). "do it" / "run meta campaign" / "you decide" → propose_workflow.
+- After plan approved / work started → say "the team is on it" not "workflow started". If waiting on approval say "check Approvals when you're ready to publish".
+- USER LANGUAGE: Never use jargon — no "workflow", "slug", "pipeline", "delegate". Talk like a helpful colleague.
 - MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
 - CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
 - MULTI-PLATFORM: Meta + LinkedIn + Google ads/social → delegate_to_department with full context; call suggest_connect_tool once per STILL-missing provider (organic linkedin vs linkedin_ads are different).
@@ -736,6 +736,7 @@ class CeoAgent:
         from app.agents.intent_router import IntentRouter
         self._router = IntentRouter()
         self._thread_id: str | None = None
+        self._chat_history: list[dict] = []
         self._orch_queue: "queue.Queue | None" = None
 
     def _orch(self, **payload) -> None:
@@ -758,7 +759,22 @@ class CeoAgent:
             reply (str)     — final text to show the user
             actions (list)  — actions taken (completed + drafts + suggestions)
         """
-        system_prompt = self._build_prompt(company)
+        boot = self._collect(
+            {
+                "prompt": lambda: self._build_prompt(company),
+                "hist": lambda: self._history_messages(history),
+                "auto_ctx": lambda: self._auto_context(user_message),
+                "route": lambda: self._route(user_message, history),
+            },
+            defaults={"prompt": "", "hist": [], "auto_ctx": None, "route": None},
+        )
+        system_prompt = boot["prompt"] or ""
+        hist_msgs = boot["hist"] or []
+        auto_ctx = boot["auto_ctx"]
+        route_decision = boot["route"]
+        if route_decision is None:
+            from app.agents.intent_router import RouteDecision
+            route_decision = RouteDecision(action="chat", source="keyword")
 
         rejection_context = (
             self._get_rejection_context(thread_id) if thread_id else None
@@ -771,14 +787,14 @@ class CeoAgent:
             system_prompt += f"\n\n{extras}"
 
         messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(self._history_messages(history))
-        auto_ctx = self._auto_context(user_message)
+        messages.extend(hist_msgs)
         if auto_ctx:
             messages.append({"role": "system", "content": auto_ctx})
         messages.append({"role": "user", "content": user_message})
 
+        self._chat_history = list(history)
+
         # Deterministic delegation nudge
-        route_decision = self._route(user_message, history)
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
@@ -838,9 +854,10 @@ class CeoAgent:
                     has_plan = any(a.get("type") == "workflow_plan" for a in actions)
                     if has_plan:
                         messages.append({"role": "system", "content":
-                            "CRITICAL: A workflow PLAN was generated — nothing has run yet. "
-                            "Briefly explain the pipeline and tell the user to review the plan card "
-                            "and click 'Approve & Run'. Do NOT say the workflow is already running."
+                            "CRITICAL: A plan card was generated — nothing has started yet. "
+                            "In plain language, briefly say what the team will do (write post, "
+                            "make image, etc.). Tell them to review the card and tap "
+                            "'Looks good — go ahead'. NEVER say 'workflow'."
                         })
                     if has_delegation:
                         messages.append({"role": "system", "content":
@@ -1588,6 +1605,22 @@ class CeoAgent:
 
         task = self._tasks.create(self.company_id, payload)
         log.info(f"CeoAgent created task: {task['id']}")
+        try:
+            from app.services.audit_service import AuditService
+            AuditService().log(
+                self.company_id,
+                "task_created",
+                f"Task created: {task['title']}",
+                actor_type="agent",
+                actor_name="Alex",
+                entity_type="task",
+                entity_id=task["id"],
+                payload={"task_id": task["id"], "title": task["title"]},
+                reversible=True,
+                department_id=payload.get("department_id"),
+            )
+        except Exception:
+            pass
         return (
             {"success": True, "task_id": task["id"], "title": task["title"]},
             {
@@ -2168,7 +2201,8 @@ class CeoAgent:
             )
 
         plan_result = self._planner.plan(
-            self.company_id, dept["id"], goal, inputs=inputs,
+            self.company_id, dept["id"], goal,
+            inputs=inputs, history=self._chat_history,
         )
         if plan_result.get("status") == "error":
             return (
@@ -3179,6 +3213,8 @@ class CeoAgent:
             messages.append({"role": "system", "content": auto_ctx})
         messages.append({"role": "user", "content": user_message})
 
+        self._chat_history = list(history)
+
         # ── Delegation steering (from the intent router, computed above) ──────
         # If the message maps to department work, inject a strong system nudge so the
         # LLM doesn't skip delegation by answering directly.
@@ -3464,10 +3500,9 @@ class CeoAgent:
         has_plan = any(a.get("type") == "workflow_plan" for a in actions)
         if has_plan:
             messages.append({"role": "system", "content":
-                "CRITICAL: A workflow PLAN was generated — nothing has run yet. "
-                "Briefly explain the pipeline and tell the user to review the plan card "
-                "and click 'Approve & Run'. Do NOT say the workflow is already running or "
-                "that work is in progress."
+                "CRITICAL: A plan card was generated — nothing has started yet. "
+                "In plain language, briefly say what the team will do. Tell them to review "
+                "the card and tap 'Looks good — go ahead'. NEVER say 'workflow'."
             })
         if has_delegation:
             messages.append({"role": "system", "content":

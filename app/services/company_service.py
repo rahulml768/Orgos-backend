@@ -70,3 +70,12 @@ class CompanyService:
         cfg = self._search_cfg.get(company_id)
         log.info(f"Company profile updated: {company_id}")
         return self._merge_profile(company, cfg)
+
+    def get_guardrails(self, company_id: str) -> dict:
+        from app.services.guardrail_service import GuardrailService
+        return GuardrailService().get_guardrails(company_id)
+
+    def save_guardrails(self, company_id: str, data: dict) -> dict:
+        from app.services.guardrail_service import GuardrailService
+        updates = {k: v for k, v in data.items() if v is not None}
+        return GuardrailService().save_guardrails(company_id, updates)

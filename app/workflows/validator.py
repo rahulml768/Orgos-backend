@@ -94,6 +94,8 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
             }
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
             cleaned_steps.append(cleaned)
 
         elif kind == STEP_APPROVAL:
@@ -107,6 +109,8 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
             }
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
             cleaned_steps.append(cleaned)
 
         elif kind == STEP_PARALLEL:
@@ -134,6 +138,8 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
             cleaned = {"id": sid, "kind": STEP_PARALLEL, "branches": clean_branches}
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
             cleaned_steps.append(cleaned)
 
     # Dependency sanity — warn-only for unknown refs, strip invalid

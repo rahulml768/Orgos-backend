@@ -26,10 +26,12 @@ async def _heartbeat_loop():
     from app.services.news_service import NewsService
     from app.services.memory_maintenance import MemoryMaintenance
     from app.services.campaign_guardian import CampaignGuardian
+    from app.services.monitoring_service import MonitoringService
 
     news = NewsService()
     memory = MemoryMaintenance()
     guardian = CampaignGuardian()
+    monitoring = MonitoringService()
     last_news_slot = -1
     last_maint_date = None
 
@@ -53,6 +55,11 @@ async def _heartbeat_loop():
 
             # ── Campaign Guardian: circuit breaker — every tick, auto-pause bleeders ──
             await asyncio.to_thread(guardian.guard_all_companies)
+
+            # ── Org monitoring: workflow runtime, stale approvals, failure budgets ──
+            mon = await asyncio.to_thread(monitoring.monitor_all_companies)
+            if mon.get("runtime_stopped") or mon.get("stale_alerts"):
+                log.info(f"Monitoring tick: {mon}")
 
             # ── Workflow watchdog: re-advance runs stuck mid-step (crash/network recovery) ──
             recovered = await asyncio.to_thread(container.workflow.recover_stuck_runs)

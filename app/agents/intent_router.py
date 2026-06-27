@@ -13,11 +13,10 @@ Why this exists:
   so routing degrades gracefully instead of hard-failing.
 
 One message → one RouteDecision:
-  action = "propose_workflow"   → multi-step pipeline; show plan for approval BEFORE run
-         | "delegate"             → hand to a specialist (role set) or a department (role None)
-         | "ask_media"            → social post with no image/video/text choice → ask first
-         | "ask_campaign_intake"  → paid campaign with no goal+budget → ask first
-         | "chat"                 → greeting / general question → Alex answers normally
+  action = "propose_workflow"   → user wants the TEAM TO EXECUTE multi-step work (plan → confirm → run)
+         | "delegate"             → single specialist or quick director handoff
+         | "ask_media"            → social post, media type not chosen yet
+         | "chat"                 → advice, strategy, questions, brainstorming (Alex answers in text)
 
 The decision also renders the system-prompt nudge Alex needs and exposes force_first_tool,
 so the call sites in CeoAgent stay one-liners.
@@ -35,7 +34,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Valid routing actions.
-ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_campaign_intake", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "chat")
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
@@ -56,7 +55,6 @@ _SOCIAL_KW = ("linkedin", "linkdin", "linkind", "instagram", "insta", "twitter",
               "facebook", "tiktok", "tik tok", "social", "reel")
 _ACTION_KW = ("create", "write", "make", "draft", "upload", "publish", "post",
               "need", "want", "generate", "add")
-_VISUAL_KW = ("image", "graphic", "visual", "photo", "picture", "video", "carousel", "reel")
 _MEDIA_KW = ("image", "images", "video", "carousel", "graphic", "graphics", "photo",
              "reel", "visual", "text only", "text-only", "just text", "no image",
              "no media", "with image", "with video")
@@ -105,13 +103,6 @@ class RouteDecision:
                 "want an image, video, carousel, or text-only. Reply with ONE short friendly "
                 "question offering these four options. Do NOT delegate yet, do NOT write the post "
                 "yourself, and do NOT reference past drafts."
-            )
-        if self.action == "ask_campaign_intake":
-            return (
-                "[SYSTEM — ASK FIRST] The user wants to run a paid campaign but didn't give the "
-                "objective and budget. Ask 2-3 short intake questions in ONE message: campaign "
-                "goal (awareness / leads / sales), budget, and target audience. Do NOT delegate "
-                "yet and do NOT invent numbers. Keep it brief and friendly."
             )
         return None
 
@@ -174,24 +165,20 @@ class IntentRouter:
             f"Installed AI teams (departments): {', '.join(dept_names)}\n"
             f"Specialist roles you can route to:\n{roles}\n\n"
             "Choose exactly one action:\n"
-            "  • \"propose_workflow\" — multi-step pipeline that needs several specialists "
-            "in sequence (e.g. social post WITH image/video + publish, campaign launch, "
-            "copy + visuals + approval). Use when role should be null AND the work spans "
-            "writing + design + scheduling/publishing. Builds a plan for user approval first.\n"
-            "  • \"delegate\" — single specialist OR director coordinates ad-hoc work WITHOUT "
-            "a formal multi-step pipeline. Pick role=content_writer for a simple blog/post "
-            "with NO visuals. Pick role=null only for quick director handoffs that are NOT "
-            "full pipelines (research, strategy). Do NOT use delegate for social+media pipelines.\n"
-            "  • \"ask_media\" — the user wants a SOCIAL post but has NOT said whether they want "
-            "image, video, carousel, or text-only. (Skip this if they already said which, or it's a blog.)\n"
-            "  • \"ask_campaign_intake\" — the user wants to RUN/LAUNCH a PAID ad campaign but hasn't "
-            "given BOTH an objective (awareness/leads/sales…) and a budget.\n"
-            "  • \"chat\" — greetings, smalltalk, questions, or anything not matching the above. "
-            "Also use chat if no installed department fits the request.\n\n"
-            "When action is \"delegate\", also write \"task\": a clean one-paragraph restatement of "
-            "the work for the specialist/department, including the platform and media type if known. "
-            "Use recent context to complete follow-ups (e.g. the user is now answering a question "
-            "Alex asked).\n\n"
+            "  • \"chat\" — ADVICE / STRATEGY / QUESTIONS — user is NOT asking you to execute yet:\n"
+            "    'how can I grow', 'what should I do for marketing', 'give me ideas', 'how to improve',\n"
+            "    'what do you suggest', general learning. Alex answers with helpful suggestions in text.\n"
+            "    Do NOT propose_workflow or delegate for pure advice questions.\n"
+            "  • \"propose_workflow\" — user wants the Marketing TEAM TO DO multi-step work NOW:\n"
+            "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for OrgOS',\n"
+            "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
+            "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
+            "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"
+            "  • \"delegate\" — ONE quick task for ONE specialist (simple blog, research snippet) "
+            "without a full multi-step pipeline.\n"
+            "  • \"ask_media\" — social post requested but image/video/carousel/text-only not specified.\n\n"
+            "When action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
+            "Use conversation context (e.g. user asked how to grow, then said 'ok do meta campaign').\n\n"
             "Return ONLY JSON: "
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "reason": "short"}'
@@ -256,75 +243,25 @@ class IntentRouter:
     def _route_keyword(
         self, message: str, history: list[dict], dept_names: list[str],
     ) -> RouteDecision:
-        """Lean keyword heuristic — only runs when the LLM call fails. Conservative:
-        delegates marketing/social work, otherwise defers to chat."""
+        """Minimal fallback when LLM is down — default to chat, never guess workflows."""
         msg = message.lower().strip()
         if msg.strip("!.? ") in _GREETINGS:
             return RouteDecision(action="chat", source="keyword", reason="greeting")
 
         marketing = self._match_department("marketing", dept_names)
         if not marketing:
-            return RouteDecision(action="chat", source="keyword",
-                                 reason="no marketing team")
+            return RouteDecision(action="chat", source="keyword", reason="no marketing team")
 
+        # Only obvious social-post media question when LLM unavailable
         follow_up = self._is_follow_up(history)
         has_media_choice = any(k in msg for k in _MEDIA_KW)
         is_social = any(k in msg for k in _SOCIAL_KW) or "post" in msg
         has_action = any(k in msg for k in _ACTION_KW)
-        is_blog = "blog" in msg
-
-        # Social post with no media type chosen → ask first.
-        if is_social and has_action and not has_media_choice and not is_blog and not follow_up:
+        if is_social and has_action and not has_media_choice and not follow_up:
             return RouteDecision(action="ask_media", source="keyword",
                                  reason="social post, media type unspecified")
 
-        # Paid campaign launch without objective + budget → ask first.
-        if self._needs_campaign_intake(msg):
-            return RouteDecision(action="ask_campaign_intake", source="keyword",
-                                 reason="campaign without goal+budget")
-
-        # Multi-step social with media → propose workflow (plan before run).
-        if (is_social and has_action and has_media_choice) or (
-            follow_up and has_media_choice and is_social
-        ):
-            return RouteDecision(
-                action="propose_workflow", department=marketing,
-                task=message, source="keyword",
-                reason="social pipeline with media",
-            )
-
-        # Actionable content/social work → delegate (simple) or propose (visual).
-        if (is_social and has_action) or follow_up:
-            wants_visual = any(w in msg for w in _VISUAL_KW)
-            if wants_visual:
-                return RouteDecision(
-                    action="propose_workflow", department=marketing,
-                    task=message, source="keyword", reason="social with visuals",
-                )
-            role = "content_writer"
-            return RouteDecision(action="delegate", department=marketing, role=role,
-                                 task=message, source="keyword",
-                                 reason="content/social work")
-
-        return RouteDecision(action="chat", source="keyword", reason="no clear work intent")
-
-    @staticmethod
-    def _needs_campaign_intake(msg: str) -> bool:
-        if any(w in msg for w in ("blog", "article", "write about", "content about", "ebook")):
-            return False
-        launching = bool(re.search(r"\b(run|launch|start|set ?up|boost|promote)\b", msg))
-        campaign_noun = (
-            any(w in msg for w in ("campaign", "ad ", "ads", "advertis", "paid", "boost"))
-            or bool(re.search(r"\bmeta\b", msg))
-        )
-        if not (launching and campaign_noun):
-            return False
-        has_budget = bool(re.search(
-            r"(budget|₹|\$|rs\.?\s*\d|\d+\s*(k|lakh|cr|usd|inr)\b|\d{4,})", msg))
-        has_objective = any(o in msg for o in (
-            "awareness", "lead", "sales", "conversion", "traffic", "signup",
-            "download", "reach", "engagement", "install"))
-        return not (has_budget and has_objective)
+        return RouteDecision(action="chat", source="keyword", reason="llm fallback — safe chat")
 
     @staticmethod
     def _is_follow_up(history: list[dict]) -> bool:

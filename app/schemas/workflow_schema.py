@@ -10,3 +10,15 @@ class StartWorkflowRequest(BaseModel):
 
 class SyncWorkflowTemplatesRequest(BaseModel):
     department: str = "Marketing"
+
+
+class RebuildPlanRequest(BaseModel):
+    department_id: str
+    plan: dict[str, Any]
+    steps: list[dict[str, Any]]
+
+
+class SaveWorkflowTemplateRequest(BaseModel):
+    department_id: str
+    plan: dict[str, Any]
+    save_as_template: bool = True

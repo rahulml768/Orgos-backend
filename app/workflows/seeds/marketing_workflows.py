@@ -8,34 +8,61 @@ Add or edit workflows here; call sync_marketing_workflows() to upsert.
 from __future__ import annotations
 
 from app.workflows.types import STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL
+from app.workflows.phases import infer_phase_for_role, PHASE_REVIEW
 
 
 def _inp(key: str, label: str, *, required: bool = True, type_: str = "string") -> dict:
     return {"key": key, "label": label, "required": required, "type": type_}
 
 
-def _agent(step_id: str, role: str, task: str, *, depends: list[str] | None = None) -> dict:
-    s = {"id": step_id, "kind": STEP_AGENT, "role": role, "task": task}
+def _agent(
+    step_id: str, role: str, task: str, *,
+    depends: list[str] | None = None,
+    phase: str | None = None,
+) -> dict:
+    s = {
+        "id": step_id,
+        "kind": STEP_AGENT,
+        "role": role,
+        "task": task,
+        "phase": phase or infer_phase_for_role(role, task),
+    }
     if depends:
         s["depends_on"] = depends
     return s
 
 
-def _parallel(step_id: str, branches: list[dict], *, depends: list[str] | None = None) -> dict:
-    s = {"id": step_id, "kind": STEP_PARALLEL, "branches": branches}
+def _parallel(
+    step_id: str, branches: list[dict], *,
+    depends: list[str] | None = None,
+    phase: str | None = None,
+) -> dict:
+    first = branches[0] if branches else {}
+    s = {
+        "id": step_id,
+        "kind": STEP_PARALLEL,
+        "branches": branches,
+        "phase": phase or infer_phase_for_role(first.get("role"), first.get("task") or ""),
+    }
     if depends:
         s["depends_on"] = depends
     return s
 
 
-def _approval(step_id: str, title: str, *, depends: list[str] | None = None,
-              risk: str = "high", approval_type: str = "workflow_gate") -> dict:
+def _approval(
+    step_id: str, title: str, *,
+    depends: list[str] | None = None,
+    risk: str = "high",
+    approval_type: str = "workflow_gate",
+    phase: str = PHASE_REVIEW,
+) -> dict:
     s = {
         "id": step_id,
         "kind": STEP_APPROVAL,
         "title": title,
         "approval_type": approval_type,
         "risk_level": risk,
+        "phase": phase,
     }
     if depends:
         s["depends_on"] = depends

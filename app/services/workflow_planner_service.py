@@ -1,16 +1,14 @@
 """
-Workflow Planner — Now Assist-style plan generation.
+Workflow Planner — AI picks the right playbook from DB templates (or designs a custom one).
 
-Turns a natural-language goal into a reviewable workflow plan (agents, steps,
-integrations). Does NOT start execution — user approves the plan card first.
+No static keyword → slug maps. One LLM call understands the goal + conversation and
+selects the best existing template OR requests a custom pipeline.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import uuid
-from typing import Any
 
 from app.agents.registry import _REGISTRY
 from app.core.groq_client import get_groq
@@ -19,8 +17,8 @@ from app.repositories.agent_repository import AgentRepository
 from app.repositories.integration_repository import IntegrationRepository
 from app.services.workflow_service import WorkflowService
 from app.utils.provider_utils import is_provider_connected, normalize_provider
-from app.workflows.seeds.marketing_workflows import _agent, _approval, _inp, _wf
 from app.workflows.validator import normalize_role, validate_workflow_seed
+from app.workflows.phases import build_phases_for_plan
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -59,7 +57,7 @@ class WorkflowPlannerService:
         inputs: dict | None = None,
         history: list[dict] | None = None,
     ) -> dict:
-        """Build a workflow_plan payload for UI review. Never starts a run."""
+        """Build a reviewable plan. Never starts a run."""
         goal = (goal or "").strip()
         if not goal:
             return {"status": "error", "message": "Goal is required"}
@@ -68,42 +66,137 @@ class WorkflowPlannerService:
         if not dept or dept.get("company_id") != company_id:
             return {"status": "error", "message": "Department not found"}
 
-        merged_inputs = self._infer_inputs(goal, inputs or {}, history or [])
+        pick = self._pick_workflow_llm(
+            company_id, department_id, goal, history or [], inputs or {},
+        )
+        if not pick:
+            return {
+                "status": "error",
+                "message": "Could not plan this right now — try again in a moment.",
+            }
 
-        # 1) Try matching a seeded template
-        slug = self._workflows.resolve_slug(company_id, department_id, goal)
-        if not slug and self._looks_like_social_with_media(goal):
-            slug = self._workflows.resolve_slug(
-                company_id, department_id, "social_post_with_media",
-            )
-
-        if slug:
+        merged_inputs = {**(inputs or {}), **(pick.get("inputs") or {})}
+        if pick.get("use_template") and pick.get("slug"):
             prepared = self._workflows.prepare_start(
-                company_id, department_id, slug, merged_inputs,
+                company_id, department_id, pick["slug"], merged_inputs,
             )
-            if prepared.get("status") == "ready":
+            if prepared.get("status") in ("ready", "intake_needed"):
                 return self._plan_from_template(
-                    company_id, department_id, prepared, source="template",
+                    company_id,
+                    department_id,
+                    prepared,
+                    source="template",
+                    allow_partial_inputs=prepared.get("status") == "intake_needed",
+                    pick_reason=pick.get("reason"),
                 )
-            if prepared.get("status") == "intake_needed":
-                return self._plan_from_template(
-                    company_id, department_id, prepared, source="template",
-                    allow_partial_inputs=True,
-                )
+            log.warning(f"LLM picked slug {pick['slug']} but prepare failed: {prepared}")
 
-        # 2) LLM-generated plan
-        generated = self._plan_llm(company_id, department_id, goal, merged_inputs)
-        if generated:
-            return generated
-
-        # 3) Deterministic fallback — social post pipeline
-        if self._looks_like_social(goal):
-            return self._plan_social_fallback(company_id, department_id, goal, merged_inputs)
+        custom = self._plan_llm(company_id, department_id, goal, merged_inputs, pick)
+        if custom:
+            return custom
 
         return {
             "status": "error",
-            "message": "Could not build a workflow plan for this goal. Try being more specific.",
+            "message": "Could not build a plan for this goal. Try adding a bit more detail.",
         }
+
+    # ── LLM template picker ───────────────────────────────────────────────────
+
+    def _pick_workflow_llm(
+        self,
+        company_id: str,
+        department_id: str,
+        goal: str,
+        history: list[dict],
+        inputs: dict,
+    ) -> dict | None:
+        """One LLM call: pick best DB template OR custom pipeline + infer inputs."""
+        templates = self._workflows.list_templates(company_id, department_id)
+        if not templates:
+            return {"use_template": False, "slug": None, "inputs": inputs, "reason": "no templates"}
+
+        catalog = []
+        for t in templates:
+            in_specs = t.get("inputs") or []
+            catalog.append({
+                "slug": t["slug"],
+                "name": t.get("name"),
+                "description": t.get("description") or "",
+                "inputs": [
+                    {"key": i.get("key"), "label": i.get("label"), "required": i.get("required", True)}
+                    for i in in_specs
+                ],
+            })
+
+        convo = self._format_history(history)
+        learnings = self._learnings_block(company_id, department_id)
+        system = (
+            "You are the workflow brain for OrgOS Marketing. Given the user's goal and "
+            "conversation, pick the BEST matching playbook from the catalog OR design custom.\n\n"
+            "Rules:\n"
+            "- Prefer an existing catalog slug when it clearly fits (e.g. Meta-only ads → "
+            "meta_ads_setup, social post with image → social_post_with_media, full paid launch → "
+            "campaign_launch_full).\n"
+            "- use_template=true + slug when a catalog entry fits.\n"
+            "- use_template=false when nothing fits well — we'll generate a custom pipeline.\n"
+            "- Infer inputs (goal, audience, budget, topic, platforms, media_type) from the "
+            "message and chat history. Use company context from the goal.\n"
+            "- If the user said 'you decide', 'do whatever', 'up to you', 'figure it out' → "
+            "user_granted_autonomy=true and fill sensible defaults (don't leave required fields empty).\n"
+            "- If user_granted_autonomy=false and budget/objective truly unknown for a paid "
+            "campaign, still pick the best slug but leave budget null.\n\n"
+            f"Catalog:\n{json.dumps(catalog, indent=2)}\n\n"
+            + (f"{learnings}\n\n" if learnings else "")
+            + "Return ONLY JSON:\n"
+            '{"use_template": true|false, "slug": "..."|null, "inputs": {...}, '
+            '"user_granted_autonomy": true|false, "reason": "one sentence"}'
+        )
+        user = (
+            (f"Conversation:\n{convo}\n\n" if convo else "")
+            + f"Goal / latest request:\n{goal}\n\n"
+            + f"Already known inputs: {json.dumps(inputs)}"
+        )
+
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.15,
+                max_tokens=500,
+                response_format={"type": "json_object"},
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                return None
+
+            slug = (data.get("slug") or "").strip() or None
+            use_template = bool(data.get("use_template")) and slug
+            if use_template and not any(c["slug"] == slug for c in catalog):
+                log.warning(f"LLM picked unknown slug {slug} — treating as custom")
+                use_template = False
+                slug = None
+
+            inferred = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+            merged = {**inputs, **inferred}
+            if not merged.get("goal"):
+                merged["goal"] = goal[:400]
+            if not merged.get("topic"):
+                merged["topic"] = goal[:400]
+
+            return {
+                "use_template": use_template,
+                "slug": slug if use_template else None,
+                "inputs": merged,
+                "user_granted_autonomy": bool(data.get("user_granted_autonomy")),
+                "reason": (data.get("reason") or "")[:200],
+            }
+        except Exception as e:
+            log.warning(f"_pick_workflow_llm failed: {e}")
+            return None
 
     # ── Template-based plan ───────────────────────────────────────────────────
 
@@ -115,6 +208,7 @@ class WorkflowPlannerService:
         *,
         source: str,
         allow_partial_inputs: bool = False,
+        pick_reason: str | None = None,
     ) -> dict:
         template_row = prepared.get("template_row")
         if not template_row:
@@ -134,14 +228,17 @@ class WorkflowPlannerService:
             "steps": defn.get("steps") or [],
         }
         inputs = prepared.get("inputs_partial") or prepared.get("inputs") or {}
-        return self._build_plan_payload(
+        payload = self._build_plan_payload(
             company_id, department_id, seed, inputs,
             source=source,
             input_specs=prepared.get("input_specs") or [],
             missing_fields=prepared.get("missing_fields") or [] if allow_partial_inputs else [],
         )
+        if pick_reason:
+            payload["pick_reason"] = pick_reason
+        return payload
 
-    # ── LLM plan ──────────────────────────────────────────────────────────────
+    # ── Custom LLM pipeline ───────────────────────────────────────────────────
 
     def _plan_llm(
         self,
@@ -149,21 +246,22 @@ class WorkflowPlannerService:
         department_id: str,
         goal: str,
         inputs: dict,
+        pick: dict | None = None,
     ) -> dict | None:
         roles = ", ".join(sorted(_REGISTRY.keys()))
+        reason = (pick or {}).get("reason") or ""
+        learnings = self._learnings_block(company_id, department_id)
         system = (
-            "You design marketing workflow pipelines for OrgOS. "
-            "Return ONLY valid JSON with keys: slug, name, description, inputs, steps.\n\n"
-            f"Allowed agent roles: {roles}\n"
-            "Step kinds: 'agent' (role+task), 'approval' (title), 'parallel' (branches).\n"
-            "Use depends_on for ordering. End social/publish flows with an approval step "
-            "before publishing. Use {{input_key}} placeholders in tasks.\n\n"
-            "inputs: list of {key, label, required, type}.\n"
-            "Example step: {\"id\":\"copy\",\"kind\":\"agent\",\"role\":\"content_writer\","
-            "\"task\":\"Write post about {{topic}}.\"}\n"
-            "slug: short snake_case, max 40 chars."
+            "Design a custom marketing pipeline for OrgOS when no catalog template fits. "
+            "Return ONLY JSON: slug, name, description, inputs, steps.\n\n"
+            f"Allowed roles: {roles}\n"
+            "Step kinds: agent (role+task+phase), approval (title), parallel (branches).\n"
+            "Each step MUST include phase: plan|research|strategy|create|distribute|advertise|review|wrap_up\n"
+            "Use depends_on. End publish/spend flows with approval (phase=review). slug must start with gen-\n"
+            + (f"Context: {reason}\n" if reason else "")
+            + (f"{learnings}\n" if learnings else "")
         )
-        user = f"Goal:\n{goal}\n\nKnown inputs: {json.dumps(inputs)}"
+        user = f"Goal:\n{goal}\n\nInputs: {json.dumps(inputs)}"
 
         try:
             resp = get_groq().chat.completions.create(
@@ -172,7 +270,7 @@ class WorkflowPlannerService:
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                temperature=0.2,
+                temperature=0.25,
                 max_tokens=1200,
                 response_format={"type": "json_object"},
             )
@@ -186,58 +284,14 @@ class WorkflowPlannerService:
             data["slug"] = slug
             cleaned, errors = validate_workflow_seed(data)
             if not cleaned:
-                log.warning(f"LLM workflow validation failed: {errors}")
+                log.warning(f"Custom workflow validation failed: {errors}")
                 return None
             return self._build_plan_payload(
                 company_id, department_id, cleaned, inputs, source="generated",
             )
         except Exception as e:
-            log.warning(f"WorkflowPlanner LLM failed: {e}")
+            log.warning(f"_plan_llm failed: {e}")
             return None
-
-    # ── Fallback social pipeline ──────────────────────────────────────────────
-
-    def _plan_social_fallback(
-        self,
-        company_id: str,
-        department_id: str,
-        goal: str,
-        inputs: dict,
-    ) -> dict:
-        topic = inputs.get("topic") or goal[:400]
-        platforms = inputs.get("platforms") or self._detect_platforms(goal)
-        media_type = inputs.get("media_type") or (
-            "video" if "video" in goal.lower() else "image"
-        )
-        seed = _wf(
-            f"gen-{uuid.uuid4().hex[:10]}",
-            "Social Post Pipeline",
-            "AI-assembled pipeline for social content with media and approval.",
-            [
-                _inp("topic", "Post topic/message"),
-                _inp("platforms", "Platforms", required=False),
-                _inp("media_type", "Media type", required=False),
-            ],
-            [
-                _agent("copy", "content_writer",
-                       "Write social post copy for: {{topic}}. Platforms: {{platforms}}."),
-                _agent("visuals", "creative_designer",
-                       "Create {{media_type}} for: {{topic}}. Generate real image(s).",
-                       depends=["copy"]),
-                _agent("adapt", "social_media_manager",
-                       "Adapt for platforms. Copy: {{copy.output}}.",
-                       depends=["visuals"]),
-                _approval("approve_post", "Approve social post before publishing",
-                          depends=["adapt"]),
-            ],
-        )
-        merged = {**inputs, "topic": topic, "platforms": platforms, "media_type": media_type}
-        cleaned, errors = validate_workflow_seed(seed)
-        if not cleaned:
-            return {"status": "error", "message": "; ".join(errors)}
-        return self._build_plan_payload(
-            company_id, department_id, cleaned, merged, source="generated",
-        )
 
     # ── Plan payload builder ──────────────────────────────────────────────────
 
@@ -255,15 +309,13 @@ class WorkflowPlannerService:
         dept = self._agents.get_department(department_id) or {}
         role_names = self._role_display_names(department_id)
         steps_ui = self._steps_for_ui(seed.get("steps") or [], role_names)
+        phases_ui = build_phases_for_plan(seed.get("steps") or [], steps_ui, role_names)
         integrations = self._integrations_for_goal(inputs, seed)
-
-        plan_id = str(uuid.uuid4())
-        specs = input_specs or seed.get("inputs") or []
 
         return {
             "status": "ready",
             "type": "workflow_plan",
-            "plan_id": plan_id,
+            "plan_id": str(uuid.uuid4()),
             "department_id": department_id,
             "department": dept.get("name") or "Marketing",
             "name": seed.get("name"),
@@ -271,15 +323,15 @@ class WorkflowPlannerService:
             "source": source,
             "slug": seed.get("slug"),
             "inputs": inputs,
-            "input_specs": specs,
+            "input_specs": input_specs or seed.get("inputs") or [],
             "missing_fields": missing_fields or [],
             "steps": steps_ui,
+            "phases": phases_ui,
             "integrations": integrations,
             "definition": seed,
             "instruction": (
-                "Tell the user you've drafted a workflow plan below. "
-                "They must review the steps and click 'Approve & Run' before anything executes. "
-                "Do NOT say the workflow is already running."
+                "Explain in plain language what the team will do. Point to the plan card — "
+                "user confirms before anything starts. Never say 'workflow'."
             ),
         }
 
@@ -317,6 +369,59 @@ class WorkflowPlannerService:
                 })
         return out
 
+    def ui_steps_to_seed(self, plan: dict, steps_ui: list[dict]) -> dict:
+        """Convert flat UI step rows (editor) back into an engine-ready workflow seed."""
+        from app.workflows.phases import infer_phase_for_role
+
+        base = plan.get("definition") if isinstance(plan.get("definition"), dict) else {}
+        base_slug = (base.get("slug") or plan.get("slug") or "").strip()
+        if base_slug.startswith("gen-"):
+            slug = base_slug
+        else:
+            slug = f"gen-{uuid.uuid4().hex[:10]}"
+
+        engine_steps: list[dict] = []
+        prev_id: str | None = None
+        for i, s in enumerate(steps_ui or []):
+            if not isinstance(s, dict):
+                continue
+            sid = (s.get("id") or f"step_{i}").strip()
+            kind = s.get("kind") or "agent"
+            depends = [prev_id] if prev_id else []
+
+            if kind == "approval":
+                engine_steps.append({
+                    "id": sid,
+                    "kind": "approval",
+                    "title": (s.get("title") or "Your approval").strip(),
+                    "phase": "review",
+                    "depends_on": depends,
+                    "approval_type": "workflow_gate",
+                    "risk_level": "high",
+                })
+            else:
+                role = normalize_role(s.get("role")) or "content_writer"
+                task = (s.get("task_preview") or s.get("task") or "Complete assigned task").strip()
+                step: dict = {
+                    "id": sid,
+                    "kind": "agent",
+                    "role": role,
+                    "task": task,
+                    "phase": infer_phase_for_role(role, task),
+                    "depends_on": depends,
+                }
+                engine_steps.append(step)
+            prev_id = sid
+
+        return {
+            "slug": slug,
+            "name": (plan.get("name") or base.get("name") or "Custom workflow").strip(),
+            "description": (plan.get("description") or base.get("description") or "").strip(),
+            "version": base.get("version") or 1,
+            "inputs": base.get("inputs") or plan.get("input_specs") or [],
+            "steps": engine_steps,
+        }
+
     def _role_display_names(self, department_id: str) -> dict[str, str]:
         names: dict[str, str] = {}
         for emp in self._agents.get_by_department(department_id):
@@ -331,17 +436,10 @@ class WorkflowPlannerService:
         for key, prov in _PLATFORM_PROVIDERS.items():
             if key in text:
                 providers.add(prov)
-        if "social_media_manager" in text or "publish" in text:
-            providers.update({"linkedin", "instagram", "facebook", "tiktok"} & {
-                p for p in _PLATFORM_PROVIDERS.values() if p in text
-            })
-        out: list[dict] = []
-        for p in sorted(providers):
-            out.append({
-                "provider": p,
-                "name": _catalog_name(p),
-                "required": True,
-            })
+        out = [
+            {"provider": p, "name": _catalog_name(p), "required": True}
+            for p in sorted(providers)
+        ]
         return out
 
     def enrich_integrations_connected(
@@ -349,65 +447,26 @@ class WorkflowPlannerService:
     ) -> list[dict]:
         repo = self._integrations
         return [
-            {
-                **item,
-                "connected": is_provider_connected(repo, company_id, item["provider"]),
-            }
+            {**item, "connected": is_provider_connected(repo, company_id, item["provider"])}
             for item in integrations
         ]
 
-    # ── Input inference ───────────────────────────────────────────────────────
-
-    def _infer_inputs(
-        self, goal: str, inputs: dict, history: list[dict],
-    ) -> dict:
-        merged = dict(inputs)
-        goal_l = goal.lower()
-        context = goal
-        for h in reversed(history[-6:]):
-            if h.get("role") == "user":
-                context = (h.get("content") or "") + "\n" + context
-
-        if not merged.get("topic"):
-            merged["topic"] = context.strip()[:500]
-        if not merged.get("platforms"):
-            merged["platforms"] = ", ".join(self._detect_platforms(context)) or "LinkedIn"
-        if not merged.get("media_type"):
-            if "video" in goal_l or "reel" in goal_l:
-                merged["media_type"] = "video"
-            elif any(k in goal_l for k in ("image", "graphic", "visual", "photo")):
-                merged["media_type"] = "image"
-            elif any(k in goal_l for k in ("carousel",)):
-                merged["media_type"] = "carousel"
-        if not merged.get("goal"):
-            merged["goal"] = merged.get("topic") or goal[:300]
-        if not merged.get("audience") and "audience" in goal_l:
-            merged["audience"] = merged.get("topic", "")[:200]
-        return merged
+    @staticmethod
+    def _format_history(history: list[dict], turns: int = 6) -> str:
+        lines: list[str] = []
+        for h in history[-turns:]:
+            role = h.get("role")
+            content = (h.get("content") or "").strip().replace("\n", " ")
+            if not content or role not in ("user", "assistant"):
+                continue
+            who = "User" if role == "user" else "Alex"
+            lines.append(f"{who}: {content[:300]}")
+        return "\n".join(lines)
 
     @staticmethod
-    def _detect_platforms(text: str) -> list[str]:
-        t = text.lower()
-        found: list[str] = []
-        for key, label in [
-            ("linkedin", "LinkedIn"), ("linkdin", "LinkedIn"),
-            ("instagram", "Instagram"), ("insta", "Instagram"),
-            ("facebook", "Facebook"), ("tiktok", "TikTok"), ("twitter", "Twitter/X"),
-        ]:
-            if key in t and label not in found:
-                found.append(label)
-        return found
-
-    @staticmethod
-    def _looks_like_social(goal: str) -> bool:
-        g = goal.lower()
-        return any(k in g for k in (
-            "post", "linkedin", "instagram", "social", "tiktok", "facebook", "twitter",
-        ))
-
-    @staticmethod
-    def _looks_like_social_with_media(goal: str) -> bool:
-        g = goal.lower()
-        return WorkflowPlannerService._looks_like_social(goal) and any(
-            k in g for k in ("image", "graphic", "visual", "video", "carousel", "photo"),
-        )
+    def _learnings_block(company_id: str, department_id: str) -> str:
+        try:
+            from app.services.learning_service import LearningService
+            return LearningService().get_planner_context(company_id, department_id)
+        except Exception:
+            return ""

@@ -124,6 +124,7 @@ def _build_assistant_metadata(
             "inputs": workflow_plan.get("inputs") or {},
             "definition": workflow_plan.get("definition") or {},
             "steps": workflow_plan.get("steps") or [],
+            "phases": workflow_plan.get("phases") or [],
             "integrations": workflow_plan.get("integrations") or [],
             "original_message": user_message,
         }
@@ -470,6 +471,8 @@ class ChatService:
             raise ValueError("Invalid workflow plan")
 
         run = self._workflows.start_from_plan(company_id, department_id, plan)
+        run_id = run.get("id")
+        full = self._workflows.get_run(company_id, run_id) if run_id else run
 
         if session_id and self._sessions.belongs_to_company(session_id, company_id):
             history = self._messages.get_by_session(session_id)
@@ -477,16 +480,18 @@ class ChatService:
             if msg_id:
                 self._messages.update_metadata(msg_id, {"pending_workflow_plan": None})
 
+        payload = full or run
         return {
             "type": "workflow_started",
-            "run_id": run.get("id"),
-            "workflow_name": run.get("template_name") or plan.get("name"),
+            "run_id": payload.get("id"),
+            "workflow_name": payload.get("template_name") or plan.get("name"),
             "slug": plan.get("slug"),
-            "status": run.get("status"),
+            "status": payload.get("status"),
             "department_id": department_id,
             "department": plan.get("department"),
-            "progress": run.get("progress"),
-            "waiting_approval": run.get("status") == "waiting_approval",
+            "progress": payload.get("progress"),
+            "phases": payload.get("phases") or plan.get("phases"),
+            "waiting_approval": payload.get("status") == "waiting_approval",
         }
 
     # ── Memory save ───────────────────────────────────────────────────────────

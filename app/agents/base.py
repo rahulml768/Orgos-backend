@@ -250,7 +250,7 @@ class EmployeeAgent:
                 def _run(item):
                     tc, name, args = item
                     return tc, self._execute(name, args, delegations)
-                with ThreadPoolExecutor(max_workers=min(len(parsed), 4)) as ex:
+                with ThreadPoolExecutor(max_workers=min(len(parsed), 6)) as ex:
                     done = list(ex.map(_run, parsed))
             else:
                 done = [(tc, self._execute(name, args, delegations)) for tc, name, args in parsed]
@@ -594,10 +594,22 @@ class EmployeeAgent:
             company = self._memory.search(self.company_id, task, limit=MEM_COMPANY_K)
         except Exception:
             company = []
+
+        learning_block = ""
+        try:
+            from app.services.learning_service import LearningService
+            learning_block = LearningService().get_agent_context(
+                self.company_id, self._dept_id, query=task,
+            )
+        except Exception:
+            pass
+
         dept = self._memory.get_department_memory(self.company_id, self._dept_id, MEM_DEPT_K)
         mine = self._memory.get_agent_memory(self.company_id, self._agent_id, MEM_AGENT_K)
 
         blocks = []
+        if learning_block:
+            blocks.append(learning_block)
         if company:
             blocks.append("Company knowledge:\n" + "\n".join(lines(company)))
         if dept:
