@@ -255,6 +255,29 @@ class ContentBaseAgent(EmployeeAgent):
     def _sample(self, items: list, k: int = _RESULT_SAMPLE) -> list:
         return items[:k] if items else []
 
+    def _push_to_product_calendar(
+        self,
+        slots: list[dict],
+        *,
+        default_status: str = "draft",
+    ) -> list[dict]:
+        """Write slots to marketing_calendar_items for the Planner UI."""
+        if not slots:
+            return []
+        try:
+            from app.services.calendar_service import CalendarService
+            return CalendarService().ingest_agent_slots(
+                self.company_id,
+                self._dept_id,
+                slots,
+                author_name=self.node.get("name") or "Agent",
+                author_role=self.node.get("role") or self.ROLE,
+                default_status=default_status,
+            )
+        except Exception as e:
+            log.warning(f"push_to_product_calendar failed: {e}")
+            return []
+
     def _err(self, tool_name: str, msg: str) -> tuple[dict, dict]:
         return {"error": msg}, {"type": "error", "tool": tool_name, "agent": self.ROLE}
 

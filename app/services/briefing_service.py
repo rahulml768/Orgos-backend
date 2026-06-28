@@ -102,7 +102,9 @@ class BriefingService:
         except Exception:
             pending_approvals = 0
 
-        has_content = bool(overdue or commitments or pending_approvals or stale)
+        has_content = bool(
+            overdue or commitments or pending_approvals or stale or open_tasks > 0,
+        )
         return {
             "overdue": overdue,
             "stale": stale,
@@ -132,6 +134,8 @@ class BriefingService:
             parts.append(f"OPEN FOLLOW-UPS ({len(data['commitments'])}): {items}")
         if data["pending_approvals"]:
             parts.append(f"PENDING APPROVALS: {data['pending_approvals']}")
+        if data["open_tasks"] and not data["overdue"]:
+            parts.append(f"OPEN TASKS IN PROGRESS: {data['open_tasks']}")
         if data["stale"]:
             items = "; ".join(
                 f"{t.get('title')} ({t.get('age_days', 0)}d old)"
@@ -174,6 +178,8 @@ class BriefingService:
                 lines.append(f"   • {t.get('title')} ({t.get('days_overdue', 0)}d overdue)")
         if data["pending_approvals"]:
             lines.append(f"📋 {data['pending_approvals']} approval(s) waiting on you.")
+        if data["open_tasks"] and not data["overdue"] and not data["pending_approvals"]:
+            lines.append(f"📌 {data['open_tasks']} task(s) in progress across your teams.")
         if data["commitments"]:
             lines.append(f"🔔 {len(data['commitments'])} open follow-up(s):")
             for c in data["commitments"][:3]:

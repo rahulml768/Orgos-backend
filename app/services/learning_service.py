@@ -5,6 +5,10 @@ Closes the Mindra-style quality-improvement gap:
   • Approval rejection → durable lesson (preferences + memory)
   • Workflow completed → LLM distills what worked → durable memory
   • Planner + specialists read lessons before acting
+  • Capability scores updated on rejection/completion (Gap 1)
+  • Rejection lessons saved to specific agent's memory (Gap 2)
+  • Repeated-failure pattern detection → escalation flag (Gap 3)
+  • Prompt improvement: analyses rejection history → system_prompt suggestions
 """
 
 from __future__ import annotations
@@ -14,6 +18,8 @@ import json
 from app.core.groq_client import get_groq
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.preference_repository import PreferenceRepository
+from app.repositories.capability_repository import CapabilityRepository
+from app.repositories.agent_repository import AgentRepository
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -22,12 +28,42 @@ _GROQ_MODEL = "llama-3.3-70b-versatile"
 _MAX_LESSON_CHARS = 480
 _MAX_OUTCOME_CHARS = 600
 
+# Below this EMA score AND >= _PATTERN_MIN_SAMPLES → repeated-failure pattern detected.
+# Math: starting at 5.0 seed with α=0.3 toward 0: after 3 rejections score ≈ 1.7.
+_PATTERN_SCORE_THRESHOLD = 2.5
+_PATTERN_MIN_SAMPLES = 3
+
+# Maps task text → a fine-grained capability tag (finer than role, so two writers
+# can differ on 'blog' vs 'ad_copy'). First match wins; falls back to the role.
+_CAPABILITY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("blog",         ("blog", "article", "long-form", "long form", "ebook", "whitepaper")),
+    ("ad_copy",      ("ad copy", "ad creative", "advert", "ad headline", "google ad", "meta ad")),
+    ("email",        ("email", "newsletter", "drip", "sequence")),
+    ("social_post",  ("caption", "social post", "linkedin post", "tweet", "instagram", "reel")),
+    ("seo",          ("seo", "keyword", "meta tag", "on-page", "search ranking", "serp")),
+    ("video_script", ("video script", "video", "reel script", "youtube script")),
+    ("image",        ("image", "graphic", "carousel", "visual", "thumbnail", "banner")),
+    ("research",     ("research", "competitor analysis", "market analysis", "audit")),
+    ("strategy",     ("strategy", "plan", "roadmap", "positioning")),
+]
+
+
+def _derive_capability_tag(text: str, role: str = "") -> str:
+    """Pick a capability tag from task/output text, defaulting to the role."""
+    t = (text or "").lower()
+    for tag, kws in _CAPABILITY_KEYWORDS:
+        if any(k in t for k in kws):
+            return tag
+    return (role or "general").strip().lower().replace(" ", "_")
+
 
 class LearningService:
 
     def __init__(self) -> None:
         self._memory = MemoryRepository()
         self._preferences = PreferenceRepository()
+        self._capabilities = CapabilityRepository()
+        self._agents = AgentRepository()
 
     # ── Capture ───────────────────────────────────────────────────────────────
 
@@ -52,8 +88,40 @@ class LearningService:
         )[:_MAX_LESSON_CHARS]
 
         dept_id = department_id or approval.get("department_id")
-        self._save_lesson(company_id, lesson, source="approval_rejection", department_id=dept_id)
-        log.info(f"Learning captured from rejection: {title[:60]}")
+
+        # Resolve the specific agent who produced the rejected work.
+        agent_node = self._resolve_agent_from_approval(company_id, approval, dept_id)
+        agent_id = (agent_node or {}).get("id")
+        agent_role = (agent_node or {}).get("role") or ""
+
+        # Gap 2: Save lesson to dept-level AND agent-specific memory.
+        self._save_lesson(
+            company_id, lesson, source="approval_rejection",
+            department_id=dept_id, agent_id=agent_id,
+        )
+
+        # Gap 1: Record capability score hit for the rejection.
+        if agent_id:
+            tag = _derive_capability_tag(title + " " + fb, agent_role)
+            try:
+                result = self._capabilities.record_outcome(
+                    company_id, agent_id, tag, "rejected", department_id=dept_id,
+                )
+                # Gap 3: Detect repeated-failure pattern.
+                if result:
+                    self._detect_repeat_pattern(
+                        company_id, agent_id, agent_role, tag,
+                        new_score=float(result.get("score") or 5.0),
+                        sample_count=int(result.get("sample_count") or 0),
+                        dept_id=dept_id,
+                    )
+            except Exception as e:
+                log.warning(f"capability rejection scoring failed: {e}")
+
+        log.info(
+            f"Learning captured from rejection: {title[:60]}"
+            + (f" agent={agent_id[:8]}" if agent_id else "")
+        )
 
     def capture_workflow_completion(
         self,
@@ -77,6 +145,35 @@ class LearningService:
             permanent=True,
         )
         log.info(f"Workflow outcome saved for company {company_id}")
+        self._score_workflow_steps(company_id, dept_id, state)
+
+    def _score_workflow_steps(
+        self, company_id: str, department_id: str | None, state: dict,
+    ) -> None:
+        """Credit each agent that completed a step with a capability score nudge.
+        Best-effort and silent — never disrupts the completion flow."""
+        steps = (state or {}).get("steps") or {}
+        if not department_id:
+            return
+        for sid, info in steps.items():
+            if info.get("status") != "done":
+                continue
+            role = (info.get("role") or "").strip().lower()
+            if not role or role in ("parallel", "approval"):
+                continue
+            node = self._agents.find_in_department(department_id, role)
+            agent_id = (node or {}).get("id")
+            if not agent_id:
+                continue
+            tag = _derive_capability_tag(
+                info.get("summary") or info.get("output") or "", role,
+            )
+            try:
+                self._capabilities.record_outcome(
+                    company_id, agent_id, tag, "completed", department_id=department_id,
+                )
+            except Exception as e:
+                log.warning(f"capability scoring skipped for {role}: {e}")
 
     # ── Retrieval (prompt injection) ──────────────────────────────────────────
 
@@ -86,13 +183,35 @@ class LearningService:
         )
 
     def get_agent_context(
-        self, company_id: str, department_id: str | None, query: str = "",
+        self,
+        company_id: str,
+        department_id: str | None,
+        query: str = "",
+        agent_id: str | None = None,
     ) -> str:
-        return self._format_block(
+        """Return team learnings + this agent's personal lessons (if agent_id given)."""
+        team_block = self._format_block(
             company_id, department_id,
             header="TEAM LEARNINGS (build on these — do not repeat rejected patterns)",
             query=query,
         )
+        if not agent_id:
+            return team_block
+
+        # Personal lessons: rejection feedback tied specifically to this agent (Gap 2 output).
+        personal = self._memory.get_agent_memory(company_id, agent_id, limit=5)
+        if not personal:
+            return team_block
+
+        personal_lines = [
+            f"  • {(r.get('content') or '')[:_MAX_LESSON_CHARS]}"
+            for r in personal
+        ]
+        personal_block = (
+            "YOUR PERSONAL LESSONS (past mistakes you must not repeat):\n"
+            + "\n".join(personal_lines)
+        )
+        return (team_block + "\n\n" + personal_block).strip() if team_block else personal_block
 
     # ── Internals ─────────────────────────────────────────────────────────────
 
@@ -103,10 +222,12 @@ class LearningService:
         *,
         source: str,
         department_id: str | None = None,
+        agent_id: str | None = None,
     ) -> None:
         self._preferences.add(
             company_id, lesson, kind="learning", source=source,
         )
+        # Department-level: shared across the whole team, permanent.
         self._memory.save(
             company_id,
             "workflow_learning",
@@ -116,6 +237,191 @@ class LearningService:
             department_id=department_id,
             permanent=True,
         )
+        # Gap 2: Agent-scoped copy so the specific agent sees it in their personal context.
+        if agent_id:
+            self._memory.save(
+                company_id,
+                "agent_learning",
+                title="Personal Rejection Lesson",
+                content=lesson,
+                source=source,
+                department_id=department_id,
+                agent_id=agent_id,
+            )
+
+    def _resolve_agent_from_approval(
+        self, company_id: str, approval: dict, department_id: str | None,
+    ) -> dict | None:
+        """Find the specific agent who produced the work being rejected."""
+        payload = approval.get("payload") or {}
+        workflow_run_id = payload.get("workflow_run_id")
+
+        # Workflow rejection: load run state → find last completed worker step → agent
+        if workflow_run_id and department_id:
+            try:
+                from app.repositories.workflow_repository import WorkflowRepository
+                run = WorkflowRepository().get_run(workflow_run_id, company_id)
+                if run:
+                    state = run.get("state") or {}
+                    steps = state.get("steps") or {}
+                    done_workers = [
+                        (sid, info) for sid, info in steps.items()
+                        if info.get("status") == "done"
+                        and (info.get("role") or "").lower() not in ("approval", "parallel", "")
+                    ]
+                    if done_workers:
+                        _, last_info = done_workers[-1]
+                        role = (last_info.get("role") or "").strip()
+                        if role:
+                            node = self._agents.find_in_department(department_id, role)
+                            if node:
+                                return node
+            except Exception as e:
+                log.warning(f"_resolve_agent workflow lookup failed: {e}")
+
+        # Fallback: first non-director agent in department
+        if department_id:
+            try:
+                agents = self._agents.get_by_department(department_id)
+                workers = [a for a in agents if "director" not in (a.get("role") or "").lower()]
+                return workers[0] if workers else (agents[0] if agents else None)
+            except Exception as e:
+                log.warning(f"_resolve_agent dept fallback failed: {e}")
+
+        return None
+
+    def _detect_repeat_pattern(
+        self,
+        company_id: str,
+        agent_id: str,
+        agent_role: str,
+        capability_tag: str,
+        new_score: float,
+        sample_count: int,
+        *,
+        dept_id: str | None = None,
+    ) -> None:
+        """Gap 3: Flag an agent when they repeatedly fail the same capability type."""
+        if new_score > _PATTERN_SCORE_THRESHOLD or sample_count < _PATTERN_MIN_SAMPLES:
+            return
+
+        flag = (
+            f"REPEATED FAILURE: Agent '{agent_role}' has been rejected "
+            f"{sample_count}+ times on '{capability_tag}' tasks "
+            f"(capability score fell to {new_score:.1f}/10). "
+            "Action needed: review system_prompt, provide examples, "
+            "or reassign. Call suggest_prompt_improvement() for AI-generated fixes."
+        )
+        self._memory.save(
+            company_id,
+            "agent_escalation",
+            title=f"Repeated failure: {agent_role} on {capability_tag}",
+            content=flag,
+            source="pattern_detection",
+            department_id=dept_id,
+            agent_id=agent_id,
+            permanent=True,
+        )
+        log.warning(
+            f"[pattern] {agent_role} rejected {sample_count}x on '{capability_tag}' "
+            f"score={new_score:.1f} — escalation saved"
+        )
+
+    # ── Prompt improvement ────────────────────────────────────────────────────
+
+    def suggest_prompt_improvement(
+        self,
+        company_id: str,
+        agent_id: str,
+        *,
+        department_id: str | None = None,
+    ) -> dict | None:
+        """
+        Analyse an agent's personal rejection lessons + capability scores,
+        then generate specific improvements to their system_prompt.
+        Saves the suggestion as a durable memory for human review.
+        Returns the suggestion dict, or None if insufficient data.
+        """
+        lessons = self._memory.get_agent_memory(company_id, agent_id, limit=12)
+        rejection_lessons = [
+            r.get("content", "") for r in lessons
+            if "rejected" in (r.get("content") or "").lower()
+        ]
+        if len(rejection_lessons) < 2:
+            log.info(f"suggest_prompt_improvement: insufficient data for {agent_id[:8]}")
+            return None
+
+        node = self._agents.get_node(agent_id)
+        if not node:
+            return None
+        current_prompt = (node.get("system_prompt") or "").strip()
+        agent_role = node.get("role") or "unknown"
+        agent_name = node.get("name") or agent_role
+
+        scores = self._capabilities.for_agent(agent_id)
+        scores_text = "; ".join(
+            f"{s['capability_tag']}={s['score']:.1f}/10" for s in scores[:5]
+        ) if scores else "no data"
+
+        user_msg = (
+            f"Agent: {agent_name} (role: {agent_role})\n"
+            f"Capability scores: {scores_text}\n\n"
+            f"Current system prompt:\n{current_prompt[:800]}\n\n"
+            f"Recent rejection lessons ({len(rejection_lessons)}):\n"
+            + "\n".join(f"  • {l[:200]}" for l in rejection_lessons[:8])
+            + "\n\nWrite 3-5 SPECIFIC, actionable improvements to the system prompt above "
+            "that would prevent these rejections. Quote the exact phrase to change/add "
+            "and explain why. Return plain bullets, no intro."
+        )
+
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are an AI prompt engineer. Suggest precise improvements to "
+                            "an agent's system prompt based on its failure patterns. "
+                            "Be specific — quote the exact additions or rewrites needed."
+                        ),
+                    },
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.2,
+                max_tokens=400,
+            )
+            suggestion_text = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"suggest_prompt_improvement LLM failed: {e}")
+            return None
+
+        if not suggestion_text:
+            return None
+
+        content = (
+            f"Agent: {agent_name} | Role: {agent_role} | "
+            f"Based on {len(rejection_lessons)} rejections\n\n"
+            f"Suggested improvements:\n{suggestion_text}"
+        )
+        saved = self._memory.save(
+            company_id,
+            "prompt_improvement",
+            title=f"Prompt improvement for {agent_name}",
+            content=content[:_MAX_OUTCOME_CHARS],
+            source="prompt_analysis",
+            department_id=department_id,
+            agent_id=agent_id,
+            permanent=True,
+        )
+        log.info(f"Prompt improvement suggestion saved for {agent_name}")
+        return {
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "suggestion": suggestion_text,
+            "rejection_count": len(rejection_lessons),
+            "memory_id": (saved or {}).get("id"),
+        }
 
     def _format_block(
         self,

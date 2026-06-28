@@ -1,0 +1,78 @@
+from fastapi import APIRouter, Depends, Path, Query
+from typing import Optional
+
+from app.schemas.calendar_schema import CreateCalendarItemRequest, UpdateCalendarItemRequest
+from app.core.container import container
+from app.core.dependencies import get_current_user_with_session
+from app.core.response import success, error
+
+router = APIRouter(prefix="/calendar", tags=["calendar"])
+
+
+@router.get("/items")
+def list_calendar_items(
+    start: str = Query(..., description="ISO datetime range start"),
+    end: str = Query(..., description="ISO datetime range end"),
+    status: Optional[str] = Query(None),
+    content_type: Optional[str] = Query(None),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    items = container.calendar.list_range(
+        company_id, start, end, status=status, content_type=content_type,
+    )
+    return success(data=items)
+
+
+@router.get("/items/{item_id}")
+def get_calendar_item(
+    item_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    item = container.calendar.get_item(company_id, item_id)
+    if not item:
+        return error("Item not found", status_code=404)
+    return success(data=item)
+
+
+@router.post("/items")
+def create_calendar_item(
+    body: CreateCalendarItemRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        item = container.calendar.create_item(company_id, body.model_dump(exclude_none=True))
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    return success(data=item, status_code=201)
+
+
+@router.patch("/items/{item_id}")
+def update_calendar_item(
+    body: UpdateCalendarItemRequest,
+    item_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        item = container.calendar.update_item(
+            company_id, item_id, body.model_dump(exclude_none=True),
+        )
+    except ValueError as e:
+        return error(str(e), status_code=404)
+    return success(data=item)
+
+
+@router.delete("/items/{item_id}")
+def delete_calendar_item(
+    item_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        container.calendar.delete_item(company_id, item_id)
+    except ValueError as e:
+        return error(str(e), status_code=404)
+    return success(message="Deleted")

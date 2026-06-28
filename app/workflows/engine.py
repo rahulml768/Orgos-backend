@@ -253,7 +253,10 @@ class WorkflowEngine:
             except Exception:
                 pass
 
-        idx = int(run.get("current_step_index") or 0) + 1
+        # With DAG execution current_step_index = number of completed steps.
+        definition = template.get("definition") or {}
+        _all_steps = definition.get("steps") or []
+        idx = self._done_count(_all_steps, steps_state)
         run = self._repo.update_run(run_id, company_id, {
             "status": RUN_RUNNING,
             "current_step_index": idx,
@@ -299,7 +302,37 @@ class WorkflowEngine:
             return None
         return self._repo.get_template_by_slug(tpl_id, run.get("template_slug") or "")
 
+    # ── DAG helpers ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _ready_steps(steps: list, steps_state: dict) -> list[tuple[int, dict, str]]:
+        """Return (index, step, step_id) for every step whose deps are all DONE
+        and that hasn't started yet. This is the DAG frontier."""
+        ready = []
+        for i, step in enumerate(steps):
+            sid = step.get("id") or f"step_{i}"
+            existing = steps_state.get(sid) or {}
+            if existing.get("status") in (STEP_RUNNING, STEP_DONE, STEP_FAILED, STEP_WAITING):
+                continue
+            deps = step.get("depends_on") or []
+            if all((steps_state.get(d) or {}).get("status") == STEP_DONE for d in deps):
+                ready.append((i, step, sid))
+        return ready
+
+    @staticmethod
+    def _done_count(steps: list, steps_state: dict) -> int:
+        return sum(
+            1 for s in steps
+            if (steps_state.get(s.get("id") or "") or {}).get("status") == STEP_DONE
+        )
+
     def _execute_until_pause(self, run: dict, company_id: str, template: dict) -> dict:
+        """DAG executor — runs all dependency-free steps in parallel each tick.
+
+        Steps with no `depends_on` (or whose deps are all done) are the 'frontier'.
+        Each tick we launch the entire frontier concurrently; when all complete we
+        recompute the frontier and repeat. Approval gates pause everything.
+        """
         definition = template.get("definition") or {}
         steps = definition.get("steps") or []
         run_id = run["id"]
@@ -307,124 +340,158 @@ class WorkflowEngine:
         inputs = run.get("inputs") or {}
         state = dict(run.get("state") or {"steps": {}, "context": {}})
         state.setdefault("steps", {})
-        idx = int(run.get("current_step_index") or 0)
+        steps_state = state["steps"]
 
         run = self._repo.update_run(run_id, company_id, {"status": RUN_RUNNING}) or run
-        steps_run = 0
+        ticks = 0
 
         guard = self._guardrail_check(company_id, run)
         if not guard.get("allowed"):
             return self._repo.update_run(run_id, company_id, {
-                "status": RUN_CANCELLED,
-                "error": guard.get("reason"),
-                "state": state,
+                "status": RUN_CANCELLED, "error": guard.get("reason"), "state": state,
             })
 
-        while idx < len(steps) and steps_run < _MAX_STEPS_PER_TICK:
+        while ticks < _MAX_STEPS_PER_TICK:
             guard = self._guardrail_check(company_id, {**run, "state": state})
             if not guard.get("allowed"):
+                done = self._done_count(steps, steps_state)
                 return self._repo.update_run(run_id, company_id, {
-                    "status": RUN_CANCELLED,
-                    "error": guard.get("reason"),
-                    "current_step_index": idx,
-                    "state": state,
+                    "status": RUN_CANCELLED, "error": guard.get("reason"),
+                    "current_step_index": done, "state": state,
                 })
 
-            step = steps[idx]
-            step_id = step.get("id") or f"step_{idx}"
+            frontier = self._ready_steps(steps, steps_state)
+            if not frontier:
+                break  # all done or stuck (unresolvable deps / failed step)
 
-            if not self._deps_met(step, state):
-                log.warning(f"Workflow {run_id}: deps not met for {step_id}")
+            # Approval gates pause EVERYTHING — run the gate first, then stop.
+            approval_steps = [(i, s, sid) for i, s, sid in frontier
+                              if (s.get("kind") or STEP_AGENT) == STEP_APPROVAL]
+            if approval_steps:
+                i, step, step_id = approval_steps[0]
+                steps_state[step_id] = {"status": STEP_RUNNING, "kind": STEP_APPROVAL}
+                self._repo.update_run(run_id, company_id, {"state": state})
+                outcome = self._run_step(
+                    company_id, department_id, run_id, step, inputs, state, template
+                )
+                if outcome.get("wait"):
+                    steps_state[step_id]["status"] = STEP_WAITING
+                    state["pending_step_id"] = step_id
+                    state["pending_approval_id"] = outcome.get("approval_id")
+                    state["approval_wait_started_at"] = datetime.now(timezone.utc).isoformat()
+                    _audit(
+                        company_id, "workflow_paused_approval",
+                        f"Paused for approval at step: {step_id}",
+                        run_id=run_id, department_id=department_id,
+                        entity_type="approval", entity_id=outcome.get("approval_id"),
+                        payload={"step_id": step_id, "approval_id": outcome.get("approval_id")},
+                    )
+                    done = self._done_count(steps, steps_state)
+                    return self._repo.update_run(run_id, company_id, {
+                        "status": RUN_WAITING_APPROVAL,
+                        "current_step_index": done, "state": state,
+                    })
+
+            # Non-approval frontier — run ALL in parallel via the shared pool.
+            runnable = [(i, s, sid) for i, s, sid in frontier
+                        if (s.get("kind") or STEP_AGENT) != STEP_APPROVAL]
+            if not runnable:
                 break
 
-            steps_state = state["steps"]
-            steps_state[step_id] = {**steps_state.get(step_id, {}), "status": STEP_RUNNING, "kind": step.get("kind")}
+            for i, step, step_id in runnable:
+                steps_state[step_id] = {
+                    **steps_state.get(step_id, {}),
+                    "status": STEP_RUNNING, "kind": step.get("kind"),
+                }
             state["last_checkpoint_at"] = datetime.now(timezone.utc).isoformat()
-            state["last_checkpoint_step"] = step_id
             self._repo.update_run(run_id, company_id, {"state": state})
 
-            kind = step.get("kind") or STEP_AGENT
-            _audit(
-                company_id, "workflow_step_started",
-                f"Step started: {step_id} ({kind})",
-                run_id=run_id, department_id=department_id,
-                entity_type="workflow_step", entity_id=step_id,
-                payload={"step_index": idx, "kind": kind, "role": step.get("role")},
-            )
-
-            try:
-                outcome = self._run_step(company_id, department_id, run_id, step, inputs, state, template)
-            except Exception as e:
-                log.error(f"Workflow step failed [{step_id}]: {e}")
-                steps_state[step_id] = {"status": STEP_FAILED, "output": str(e)[:500]}
-                state["failure_count"] = int(state.get("failure_count") or 0) + 1
+            for _, step, step_id in runnable:
                 _audit(
-                    company_id, "workflow_step_failed",
-                    f"Step failed: {step_id} — {str(e)[:120]}",
+                    company_id, "workflow_step_started",
+                    f"Step started: {step_id} ({step.get('kind') or STEP_AGENT})",
                     run_id=run_id, department_id=department_id,
                     entity_type="workflow_step", entity_id=step_id,
-                    payload={"error": str(e)[:300]},
+                    payload={"kind": step.get("kind"), "role": step.get("role")},
                 )
-                guard_after_fail = self._guardrail_check(company_id, {**run, "state": state})
-                if not guard_after_fail.get("allowed"):
+
+            if len(runnable) == 1:
+                results = [self._run_one_dag_step(
+                    company_id, department_id, run_id, runnable[0][1],
+                    runnable[0][2], inputs, state, template,
+                )]
+            else:
+                futures = {
+                    _WORKFLOW_POOL.submit(
+                        self._run_one_dag_step,
+                        company_id, department_id, run_id,
+                        step, step_id, inputs, state, template,
+                    ): (i, step, step_id)
+                    for i, step, step_id in runnable
+                }
+                results = []
+                for fut in as_completed(futures):
+                    results.append(fut.result())
+
+            failed = False
+            for step_id, outcome_or_exc in results:
+                if isinstance(outcome_or_exc, Exception):
+                    e = outcome_or_exc
+                    log.error(f"Workflow step failed [{step_id}]: {e}")
+                    steps_state[step_id] = {"status": STEP_FAILED, "output": str(e)[:500]}
+                    state["failure_count"] = int(state.get("failure_count") or 0) + 1
+                    _audit(
+                        company_id, "workflow_step_failed",
+                        f"Step failed: {step_id} — {str(e)[:120]}",
+                        run_id=run_id, department_id=department_id,
+                        entity_type="workflow_step", entity_id=step_id,
+                        payload={"error": str(e)[:300]},
+                    )
+                    failed = True
+                else:
+                    outcome = outcome_or_exc
+                    steps_state[step_id] = {
+                        "status": STEP_DONE,
+                        "role": outcome.get("role"),
+                        "agent": outcome.get("agent_name"),
+                        "output": (outcome.get("output") or "")[:_OUTPUT_CAP],
+                        "summary": (outcome.get("summary") or "")[:800],
+                    }
+                    _audit(
+                        company_id, "workflow_step_completed",
+                        f"Step completed: {step_id}"
+                        + (f" ({outcome.get('agent_name') or outcome.get('role')})"
+                           if outcome.get("role") else ""),
+                        run_id=run_id, department_id=department_id,
+                        entity_type="workflow_step", entity_id=step_id,
+                        payload={"role": outcome.get("role"),
+                                 "summary": (outcome.get("summary") or "")[:200]},
+                    )
+
+            done = self._done_count(steps, steps_state)
+            state["last_checkpoint_at"] = datetime.now(timezone.utc).isoformat()
+            self._repo.update_run(run_id, company_id, {
+                "current_step_index": done, "state": state,
+            })
+
+            if failed:
+                guard_after = self._guardrail_check(company_id, {**run, "state": state})
+                if not guard_after.get("allowed"):
                     return self._repo.update_run(run_id, company_id, {
-                        "status": RUN_CANCELLED,
-                        "error": guard_after_fail.get("reason"),
-                        "current_step_index": idx,
-                        "state": state,
+                        "status": RUN_CANCELLED, "error": guard_after.get("reason"),
+                        "current_step_index": done, "state": state,
                     })
                 return self._repo.update_run(run_id, company_id, {
-                    "status": RUN_FAILED,
-                    "error": str(e),
-                    "current_step_index": idx,
-                    "state": state,
+                    "status": RUN_FAILED, "error": "A step failed",
+                    "current_step_index": done, "state": state,
                 })
 
-            if outcome.get("wait"):
-                steps_state[step_id]["status"] = STEP_WAITING
-                state["pending_step_id"] = step_id
-                state["pending_approval_id"] = outcome.get("approval_id")
-                # Clock the approval wait so guardrail runtime excludes it.
-                state["approval_wait_started_at"] = datetime.now(timezone.utc).isoformat()
-                _audit(
-                    company_id, "workflow_paused_approval",
-                    f"Paused for approval at step: {step_id}",
-                    run_id=run_id, department_id=department_id,
-                    entity_type="approval", entity_id=outcome.get("approval_id"),
-                    payload={"step_id": step_id, "approval_id": outcome.get("approval_id")},
-                )
-                return self._repo.update_run(run_id, company_id, {
-                    "status": RUN_WAITING_APPROVAL,
-                    "current_step_index": idx,
-                    "state": state,
-                })
+            ticks += len(runnable)
 
-            steps_state[step_id] = {
-                "status": STEP_DONE,
-                "role": outcome.get("role"),
-                "agent": outcome.get("agent_name"),
-                "output": outcome.get("output", "")[:_OUTPUT_CAP],
-                "summary": outcome.get("summary", "")[:800],
-            }
-            idx += 1
-            steps_run += 1
-            state["last_checkpoint_at"] = datetime.now(timezone.utc).isoformat()
-            state["last_checkpoint_step"] = step_id
-            _audit(
-                company_id, "workflow_step_completed",
-                f"Step completed: {step_id}"
-                + (f" ({outcome.get('agent_name') or outcome.get('role')})" if outcome.get("role") else ""),
-                run_id=run_id, department_id=department_id,
-                entity_type="workflow_step", entity_id=step_id,
-                payload={
-                    "step_index": idx - 1,
-                    "role": outcome.get("role"),
-                    "summary": (outcome.get("summary") or "")[:200],
-                },
-            )
-            self._repo.update_run(run_id, company_id, {"current_step_index": idx, "state": state})
+        done = self._done_count(steps, steps_state)
+        all_done = done == len(steps)
+        final_status = RUN_COMPLETED if all_done else RUN_RUNNING
 
-        final_status = RUN_COMPLETED if idx >= len(steps) else RUN_RUNNING
         if final_status == RUN_COMPLETED:
             _audit(
                 company_id, "workflow_completed",
@@ -435,27 +502,36 @@ class WorkflowEngine:
             try:
                 from app.services.learning_service import LearningService
                 LearningService().capture_workflow_completion(
-                    company_id,
-                    {**run, "state": state},
-                    template,
-                    state,
+                    company_id, {**run, "state": state}, template, state,
                 )
             except Exception as e:
                 log.warning(f"workflow learning capture failed: {e}")
-        elif steps_run == 0 and idx < len(steps):
-            _audit(
-                company_id, "workflow_checkpoint",
-                f"Checkpoint saved at step index {idx} (interrupted or waiting)",
-                run_id=run_id, department_id=department_id,
-                entity_type="workflow_run", entity_id=run_id,
-                payload={"current_step_index": idx, "status": final_status},
-            )
-        updated = self._repo.update_run(run_id, company_id, {"status": final_status, "current_step_index": idx})
-        # If the persist failed (e.g. transient network drop), don't return a null
-        # status to the caller — fall back to the intended state. A re-`advance`
-        # reconciles the DB from current_step_index.
-        run = updated or {**run, "status": final_status, "current_step_index": idx, "state": state}
+
+        updated = self._repo.update_run(run_id, company_id, {
+            "status": final_status, "current_step_index": done, "state": state,
+        })
+        run = updated or {**run, "status": final_status, "current_step_index": done, "state": state}
         return self._enrich_run(run, template)
+
+    def _run_one_dag_step(
+        self,
+        company_id: str,
+        department_id: str,
+        run_id: str,
+        step: dict,
+        step_id: str,
+        inputs: dict,
+        state: dict,
+        template: dict,
+    ) -> tuple[str, object]:
+        """Run a single step; return (step_id, outcome_dict | Exception)."""
+        try:
+            outcome = self._run_step(
+                company_id, department_id, run_id, step, inputs, state, template,
+            )
+            return step_id, outcome
+        except Exception as e:
+            return step_id, e
 
     _CONTEXT_STEP_CAP = 700
     _CONTEXT_MAX_STEPS = 8
@@ -589,15 +665,25 @@ class WorkflowEngine:
 
     def _invoke_agent(
         self, company_id: str, department_id: str, role: str, task: str, context: str,
+        *,
+        director_reply_fn=None,
     ) -> tuple[dict, str]:
         """Resolve the department agent for `role` and run one task (with a single
-        rate-limit retry). Returns (node, output_text)."""
+        rate-limit retry). Returns (node, output_text).
+
+        director_reply_fn: optional callable(question) -> answer, enables the agent
+        to call `clarify` before executing. Pass when a lead/director is available
+        (e.g. in discussion steps each participant can clarify to the lead).
+        """
         from app.agents.registry import agent_for
 
         node = self._agents.find_in_department(department_id, role)
         if not node:
             raise RuntimeError(f"No active agent for role '{role}' in department")
-        agent = agent_for(company_id, node, depth=0)
+        depth = 1 if director_reply_fn else 0
+        agent = agent_for(company_id, node, depth=depth)
+        if director_reply_fn:
+            agent._director_reply_fn = director_reply_fn
         last_err: Exception | None = None
         for attempt in range(2):
             try:
@@ -632,13 +718,44 @@ class WorkflowEngine:
         proposals: dict[str, str] = {}
         names: dict[str, str] = {}
 
+        # Build a reply fn so non-lead participants can call clarify() before proposing.
+        # The lead answers using its own persona + the discussion question as context.
+        lead_node_for_reply = self._agents.find_in_department(department_id, lead) or {}
+        from app.agents.base import llm, GROQ_TEMPERATURE_CHAT
+        lead_persona = (lead_node_for_reply.get("system_prompt") or "").strip()
+        lead_name = lead_node_for_reply.get("name") or lead
+
+        def _lead_reply(question: str) -> str:
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"{lead_persona}\n\n" if lead_persona else ""
+                    ) + (
+                        f"You are {lead_name}, leading a team discussion on: {question[:300]}. "
+                        "A team member has a quick clarifying question. Answer directly and briefly."
+                    ),
+                },
+                {"role": "user", "content": question},
+            ]
+            try:
+                resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=150)
+                return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
+            except Exception:
+                return "Use your professional judgement."
+
         def propose(role: str) -> tuple[str, str, str]:
             prompt = (
                 f"TEAM DISCUSSION — as the {role.replace('_', ' ')}, propose YOUR approach. "
                 "Be specific and concise (3-6 bullets). This is a proposal the team will "
                 f"debate, not the final plan.\n\nQuestion: {question}"
             )
-            node, out = self._invoke_agent(company_id, department_id, role, prompt, base_context)
+            # Non-lead participants get the clarify tool; the lead itself doesn't need to ask itself
+            reply_fn = _lead_reply if role != lead else None
+            node, out = self._invoke_agent(
+                company_id, department_id, role, prompt, base_context,
+                director_reply_fn=reply_fn,
+            )
             return role, node.get("name") or role, out
 
         futures = [_WORKFLOW_POOL.submit(propose, r) for r in participants]
@@ -681,23 +798,79 @@ class WorkflowEngine:
     def _run_review_step(
         self, company_id: str, department_id: str, step: dict, inputs: dict, state: dict,
     ) -> dict:
-        """Critique loop: worker does the task, a reviewer critiques, worker revises —
-        up to `rounds` times (stops early on 'APPROVED'). Output is the final work."""
+        """Validation-gated critique loop.
+
+        1. Worker produces output.
+        2. Validation rules run (pure Python, no LLM).
+           • All pass  → ship directly, reviewer skipped entirely.
+           • Any fail  → reviewer gets the specific failure list + work.
+        3. If no validation_rules defined → reviewer always runs (old behaviour).
+        """
+        from app.workflows.validation import validate_output
+
         role = step.get("role")
         reviewer = step.get("reviewer")
         task = render_template(step.get("task") or "", inputs, state)
         rounds = max(1, min(2, int(step.get("rounds") or 1)))
+        validation_rules: list[dict] = step.get("validation_rules") or []
         base_context = self._prior_outputs_context(state)
-        log.info(f"Workflow review: {role} reviewed by {reviewer} ({rounds} round max)")
+        step_id = step.get("id") or role
 
-        worker_node, work = self._invoke_agent(company_id, department_id, role, task, base_context)
+        log.info(
+            f"Workflow review: {role} → {reviewer} "
+            f"({rounds} round max, {len(validation_rules)} validation rules)"
+        )
+
+        worker_node, work = self._invoke_agent(
+            company_id, department_id, role, task, base_context,
+        )
+
+        # ── Validation gate (free, no LLM) ───────────────────────────────────
+        if validation_rules:
+            val = validate_output(work, validation_rules)
+            if val.passed:
+                log.info(
+                    f"Workflow review: {role} passed all {len(val.results)} checks"
+                    " — reviewer skipped"
+                )
+                state.setdefault("reviews", {})[step_id] = {
+                    "worker": worker_node.get("name") or role,
+                    "reviewer": None,
+                    "rounds": 0,
+                    "validation": "passed",
+                    "checks": val.as_record(),
+                }
+                return {
+                    "role": role,
+                    "agent_name": worker_node.get("name"),
+                    "output": work[:_OUTPUT_CAP],
+                    "summary": work[:800],
+                }
+
+            # Validation failed — give reviewer the exact failure list
+            log.info(
+                f"Workflow review: {len(val.failures)} check(s) failed"
+                f" ({', '.join(f.check for f in val.failures)}) — routing to {reviewer}"
+            )
+            failure_block = (
+                "Automated quality checks found these issues:\n"
+                + val.reviewer_context()
+                + "\n\nFix the failing checks and improve overall quality."
+            )
+        else:
+            val = None
+            failure_block = ""
+
+        # ── Reviewer loop (only runs when validation failed or no rules) ──────
         critiques: list[str] = []
 
         for _ in range(rounds):
             critique_task = (
-                f"Critique the work below as a {reviewer.replace('_', ' ')}. Be specific: list "
-                "concrete problems and how to fix them. If it is already strong, reply exactly "
-                f"'APPROVED'. Keep it short.\n\nOriginal task: {task}\n\nWork:\n{work[:2500]}"
+                (failure_block + "\n\n" if failure_block else "")
+                + f"Critique the work below as a {(reviewer or '').replace('_', ' ')}. "
+                "Be specific: list concrete problems and how to fix them. "
+                "If it is already strong, reply exactly 'APPROVED'. Keep it short.\n\n"
+                f"Original task: {task}\n\nWork:\n{work[:2500]}"
             )
             _, critique = self._invoke_agent(
                 company_id, department_id, reviewer, critique_task, base_context,
@@ -706,19 +879,24 @@ class WorkflowEngine:
             if critique.strip().upper().startswith("APPROVED"):
                 break
             revise_task = (
-                "Revise your work to address this review feedback. Keep what works, fix what's "
-                f"flagged.\n\nOriginal task: {task}\n\nYour previous work:\n{work[:2500]}\n\n"
+                "Revise your work to address this review feedback. "
+                "Keep what works, fix what's flagged.\n\n"
+                f"Original task: {task}\n\n"
+                f"Your previous work:\n{work[:2500]}\n\n"
                 f"Reviewer feedback:\n{critique[:1500]}"
             )
             worker_node, work = self._invoke_agent(
                 company_id, department_id, role, revise_task, base_context,
             )
+            failure_block = ""  # subsequent rounds: reviewer has full context
 
-        state.setdefault("reviews", {})[step.get("id")] = {
+        state.setdefault("reviews", {})[step_id] = {
             "worker": worker_node.get("name") or role,
             "reviewer": reviewer,
             "rounds": len(critiques),
             "critiques": critiques,
+            "validation": "failed" if val and not val.passed else "skipped",
+            "checks": val.as_record() if val else [],
         }
         return {
             "role": role,

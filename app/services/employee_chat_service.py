@@ -19,12 +19,16 @@ from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.task_repository import TaskRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.audit_repository import AuditRepository
+from app.repositories.integration_repository import IntegrationRepository
+from app.services import integration_gate as ig
 from app.core.groq_client import get_groq
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
 _GROQ_MODEL = "llama-3.3-70b-versatile"
+_FAST_MODEL = "llama-3.1-8b-instant"
+_STATUS_CACHE_TTL_SEC = 8
 _ACTIVE_RUN_STATUSES = frozenset({"running", "waiting_approval", "pending"})
 
 _CASUAL_GREETINGS = frozenset({
@@ -33,15 +37,19 @@ _CASUAL_GREETINGS = frozenset({
     "namaste", "hola", "thanks", "thank you", "ok", "okay", "cool",
 })
 _STATUS_HINTS = (
-    "status", "report", "working on", "what are you doing", "what's on your plate",
-    "whats on your plate", "your tasks", "any tasks", "blocker", "progress",
-    "update me", "kya kar", "kya ho raha", "kaam kya",
+    "status", "report", "working on", "what are you doing", "what are you dong",
+    "what's on your plate", "whats on your plate", "your tasks", "any tasks",
+    "blocker", "progress", "update me", "kya kar", "kya ho raha", "kaam kya",
+    "last work", "last thing", "recent work", "what did you", "currently",
+    "memory", "remember", "what you know", "catch me up", "brief me",
 )
 _WORK_HINTS = (
     "create", "build", "write", "plan", "campaign", "research", "audit",
-    "setup", "set up", "prepare", "draft", "analyze", "run a", "start a",
+    "setup", "set up", "prepare", "draft", "analyze", "run a", "run ", "start a",
     "make me", "do a", "do the", "help me", "can you", "need you to",
     "please", "bana", "banao", "kar do", "karo", "likh", "likho", "likh de",
+    "google ads", "meta ads", "facebook ads", "ppc", "adwords", "run ads",
+    "set up ads", "launch campaign",
 )
 
 # What kind of specialist does this message need? (first match wins — most specific first)
@@ -108,6 +116,8 @@ _HINGLISH_WORDS = frozenset({
     "matlab", "bas", "abhi", "kal", "aaj", "thoda", "bahut", "sab", "kuch",
 })
 
+_status_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
 
 class EmployeeChatService:
 
@@ -119,6 +129,7 @@ class EmployeeChatService:
         self._tasks = TaskRepository()
         self._memory = MemoryRepository()
         self._audit = AuditRepository()
+        self._integrations = IntegrationRepository()
 
     # ── Access ────────────────────────────────────────────────────────────────
 
@@ -177,17 +188,44 @@ class EmployeeChatService:
             session_id = self.find_or_create_session(company_id, employee_id)["id"]
 
         history = self._messages.get_by_session(session_id)
-        mode = self._message_mode(user_message)
-        status = self.get_status(company_id, employee_id) if mode in ("status", "work") else None
-        context = self._build_chat_context(history, status, emp, mode)
+        convo = self._conversation_blob(history, user_message)
+        role = emp.get("role")
+        mode = self._resolve_mode(history, user_message, convo)
+        needs_status = (
+            mode in ("status", "work")
+            or ig.is_launch_confirmation(user_message, convo)
+        )
+        status = self.get_status(company_id, employee_id) if needs_status else None
+        context = self._build_chat_context(history, status, emp, mode, company_id, user_message)
 
         referral = self._check_referral(emp, user_message, mode)
-        if referral:
+        m_low = (user_message or "").lower()
+        if ig.is_launch_confirmation(user_message, convo):
+            missing = ig.missing_for_task(self._integrations, company_id, convo, role)
+            reply = ig.confirmation_block_message(
+                missing, emp.get("name"), has_proof=self._has_execution_proof(status),
+            )
+        elif referral:
             reply = referral
+        elif mode == "status":
+            if "report" in m_low:
+                reply = self._llm_report(emp, status or {}, fast=True)
+            else:
+                reply = self._format_status_reply(emp, status)
         elif mode == "work":
-            reply = self._run_agent(company_id, emp, user_message, context)
+            missing = ig.missing_for_task(self._integrations, company_id, convo, role)
+            if missing and ig.implies_live_launch(convo):
+                reply = ig.block_message(missing, emp.get("name"))
+            else:
+                task = self._synthesize_work_task(history, user_message)
+                reply = self._run_agent(company_id, emp, task, context)
         else:
             reply = self._run_conversational(emp, user_message, context)
+
+        reply = ig.sanitize_execution_claim(
+            reply, self._integrations, company_id, convo, role,
+            has_proof=self._has_execution_proof(status),
+        )
 
         self._messages.add(session_id, "user", user_message)
         self._messages.add(
@@ -226,13 +264,27 @@ class EmployeeChatService:
         if not session_id:
             session_id = self.find_or_create_session(company_id, employee_id)["id"]
 
+        emp = self._assert_employee(company_id, employee_id)
+        name = emp.get("name") or "Agent"
+        history = self._messages.get_by_session(session_id) if session_id else []
+        convo = self._conversation_blob(history, user_message)
+        mode = self._resolve_mode(history, user_message, convo)
+
         yield {"type": "session", "session_id": session_id}
+        if mode == "status" and "report" in (user_message or "").lower():
+            yield {"type": "status", "message": f"{name} is writing your report…"}
+        elif mode == "status":
+            yield {"type": "status", "message": f"{name} is checking live workflow data…"}
+        elif mode == "work":
+            yield {"type": "status", "message": f"{name} is working on it…"}
+        else:
+            yield {"type": "status", "message": f"{name} is typing…"}
 
         result = self.send_message(
             company_id, employee_id, user_message, session_id=session_id,
         )
         reply = result.get("message") or ""
-        for chunk in _stream_chunks(reply, max_len=24):
+        for chunk in _stream_chunks(reply, max_len=48):
             yield {"type": "token", "content": chunk}
         yield {
             "type": "done",
@@ -243,7 +295,7 @@ class EmployeeChatService:
         }
 
     def _message_mode(self, user_message: str) -> str:
-        """casual | chat | status | work — controls how much context we inject."""
+        """casual | chat | status | work — single-turn only; prefer _resolve_mode."""
         m = (user_message or "").lower().strip()
         bare = m.rstrip("!?.…")
         if bare in _CASUAL_GREETINGS or (len(bare) <= 12 and bare.split()[0] in {"hi", "hey", "heya", "hello", "yo"}):
@@ -253,6 +305,65 @@ class EmployeeChatService:
         if any(h in m for h in _WORK_HINTS) or len(m) > 120:
             return "work"
         return "chat"
+
+    _ADS_THREAD_SIGNALS = (
+        "google ads", "meta ads", "facebook ads", "instagram ads", "linkedin ads",
+        "ppc", "adwords", "ad group", "keywords", "campaign", "run ads",
+    )
+    _STOP_ASKING_SIGNALS = (
+        "don't ask", "dont ask", "so many question", "too many question",
+        "just do", "do it", "according to your expertise", "your expertise",
+        "recommend me", "no more question", "stop asking", "handle it",
+    )
+
+    def _resolve_mode(self, history: list, user_message: str, convo: str) -> str:
+        base = self._message_mode(user_message)
+        if base in ("casual", "status"):
+            return base
+        if base == "work":
+            return "work"
+        if self._thread_ready_for_work(convo, user_message):
+            return "work"
+        return base
+
+    def _thread_ready_for_work(self, convo: str, user_message: str) -> bool:
+        b = (convo or "").lower()
+        msg = (user_message or "").strip().lower()
+        if not any(s in b for s in self._ADS_THREAD_SIGNALS):
+            return False
+        if any(s in b for s in self._STOP_ASKING_SIGNALS):
+            return True
+        if re.search(r"\b(usa|india|uk|sales|leads|traffic|500|\$|₹|budget)\b", b):
+            if any(s in b for s in ("sales", "leads", "traffic", "objective", "drive")):
+                return True
+        if re.match(r"^(yes|yep|yeah|yup|ok|okay|sure|go ahead|do it|approved|yup|yep)\b", msg):
+            if any(s in b for s in (
+                "proposal", "structure", "keyword", "set up", "get started",
+                "budget", "campaign", "google ads", "meta ads", "sound good",
+            )):
+                return True
+        if msg in ("recommend me", "recommend", "your call", "you decide"):
+            return True
+        return False
+
+    def _synthesize_work_task(self, history: list, user_message: str) -> str:
+        user_lines: list[str] = []
+        for m in (history or [])[-12:]:
+            if m.get("role") == "user":
+                text = (m.get("content") or "").strip()
+                if text and text not in user_lines:
+                    user_lines.append(text)
+        if (user_message or "").strip() and user_message.strip() not in user_lines:
+            user_lines.append(user_message.strip())
+        bullets = "\n".join(f"- {line}" for line in user_lines)
+        return (
+            "FOUNDER REQUEST (full thread — execute now with your tools):\n"
+            f"{bullets}\n\n"
+            "RULES: Do NOT ask a numbered intake questionnaire. At most ONE question only if "
+            "a critical field is truly missing. Otherwise call your tools now: build campaign "
+            "structure, keyword plan, and ad copy as appropriate. Deliver concrete output in "
+            "this reply — do not promise to 'send later' or ask for approval before drafting."
+        )
 
     def _infer_work_role(self, message: str) -> str | None:
         m = (message or "").lower()
@@ -320,6 +431,7 @@ class EmployeeChatService:
         extra_instruction: str,
         *,
         max_tokens: int = 450,
+        model: str | None = None,
     ) -> str:
         persona = (emp.get("system_prompt") or "").strip()
         name = emp.get("name") or "Agent"
@@ -331,9 +443,10 @@ class EmployeeChatService:
             "Sound human — your own personality, not a policy bot. "
             "No markdown, no **bold**, no bullet lists. Never say 'I am an AI.'"
         )
+        llm_model = model or _FAST_MODEL
         try:
             resp = get_groq().chat.completions.create(
-                model=_GROQ_MODEL,
+                model=llm_model,
                 messages=[
                     {"role": "system", "content": system[:8000]},
                     {"role": "user", "content": user_message},
@@ -394,17 +507,48 @@ class EmployeeChatService:
             )
         return f"That's more of a {their_role} thing — I'm {my_role}. Ask Alex to hook you up with the right teammate."
 
+    # ── Anti-hallucination / integration grounding (direct chat only) ─────────
+
+    @staticmethod
+    def _conversation_blob(history: list, user_message: str) -> str:
+        parts = [(m.get("content") or "") for m in (history or [])[-8:]]
+        parts.append(user_message or "")
+        return "\n".join(p for p in parts if p)
+
+    def _has_execution_proof(self, status: dict | None) -> bool:
+        if not status:
+            return False
+        for wf in status.get("active_workflows") or []:
+            for step in wf.get("steps") or []:
+                step_l = str(step).lower()
+                if ("publish" in step_l or "launch" in step_l or "sent" in step_l) and "done" in step_l:
+                    return True
+        for a in status.get("recent_actions") or []:
+            at = (a.get("action_type") or "").lower()
+            summary = (a.get("summary") or "").lower()
+            if any(k in at or k in summary for k in ("published", "launched", "posted", "sent_live", "campaign_live")):
+                return True
+        return False
+
     def _build_chat_context(
         self,
         history: list,
         status: dict | None,
         emp: dict,
         mode: str,
+        company_id: str | None = None,
+        user_message: str = "",
     ) -> str:
         lines = [
-            "DIRECT CHAT MODE: The founder is speaking with you 1:1.",
+            "DIRECT CHAT MODE: The founder is speaking with you 1:1 (not via Alex).",
             f"You are {emp.get('name')}, role: {emp.get('role')}.",
         ]
+        if company_id:
+            convo = self._conversation_blob(history, user_message)
+            block = ig.format_integration_block(
+                self._integrations, company_id, convo, emp.get("role"),
+            )
+            lines.extend(["", block])
         if mode == "casual":
             lines.append(
                 "The founder sent a greeting or small talk. Reply warmly and briefly (1-3 sentences). "
@@ -412,8 +556,10 @@ class EmployeeChatService:
             )
         elif mode == "chat":
             lines.append(
-                "Have a natural conversation. Only mention your tasks/workflows if directly relevant. "
-                "If they want a status update, ask them to say 'status' or use the Status button."
+                "Have a natural conversation. If they want campaign/ad work and already gave "
+                "goal, geo, or budget in the thread — stop interviewing them; say you'll build "
+                "it now (next message should trigger your tools). Never use numbered question lists. "
+                "At most ONE short question if something critical is missing."
             )
         elif mode == "status":
             lines.extend([
@@ -426,7 +572,9 @@ class EmployeeChatService:
             lines.extend([
                 "They gave you work to do — but ONLY if it matches YOUR role.",
                 "If it's outside your expertise, decline and name the right teammate (do not do their job).",
-                "Use your tools and produce a real deliverable when it IS your work.",
+                "Use your tools and produce a real deliverable NOW (structure, keywords, copy, files).",
+                "Do NOT ask a long list of intake questions — thread already has goals/budget/geo.",
+                "Do NOT say you'll send a proposal later; deliver in this turn.",
                 "Ground yourself in STATUS DATA if helpful — do not invent metrics.",
                 "",
                 "STATUS DATA:",
@@ -456,12 +604,67 @@ class EmployeeChatService:
             return "Hey! Batao kya help chahiye?"
         return "Hey! What can I help you with?"
 
+    def _format_status_reply(self, emp: dict, status: dict | None) -> str:
+        """Instant status from real DB data — no LLM wait."""
+        status = status or {}
+        name = emp.get("name") or "I"
+        role = (emp.get("role") or "specialist").replace("_", " ")
+        avail = status.get("availability", "idle")
+
+        if avail == "active":
+            opener = f"Hey — {name} ({role}). I'm actively on something right now."
+        elif avail == "has_tasks":
+            opener = f"Hi, it's {name}. I've got open tasks but no live workflow at the moment."
+        else:
+            opener = f"Hey — {name} here. I'm free right now, nothing blocking me."
+
+        parts = [opener]
+        wfs = status.get("active_workflows") or []
+        if wfs:
+            parts.append("\nCurrently working on:")
+            for wf in wfs[:3]:
+                parts.append(f"- {wf.get('workflow') or 'workflow'} ({wf.get('status')})")
+                for step in (wf.get("steps") or [])[:2]:
+                    parts.append(f"  · {step}")
+
+        open_tasks = [
+            t for t in (status.get("tasks") or [])
+            if (t.get("status") or "").lower() not in ("done", "completed", "cancelled")
+        ]
+        if open_tasks:
+            parts.append("\nOpen tasks:")
+            for t in open_tasks[:5]:
+                parts.append(f"- {t.get('title')} [{t.get('status')}]")
+
+        actions = status.get("recent_actions") or []
+        if actions:
+            parts.append("\nLast work:")
+            for a in actions[:4]:
+                summary = a.get("summary") or a.get("action_type") or "activity"
+                parts.append(f"- {summary}")
+
+        mems = status.get("recent_memory") or []
+        if mems:
+            parts.append("\nWhat I remember:")
+            for m in mems[:4]:
+                content = (m.get("content") or "").strip()
+                if content:
+                    parts.append(f"- {content[:180]}")
+
+        if not wfs and not open_tasks and not actions and avail == "idle":
+            parts.append(
+                "\nNo recent workflow activity on my side — ask me to start something, "
+                "or ping Alex for a team-wide update."
+            )
+        return "\n".join(parts)
+
     def _run_agent(self, company_id: str, emp: dict, user_message: str, context: str) -> str:
         node = {k: emp[k] for k in emp if k != "department"}
         agent = agent_for(company_id, node)
         try:
             result = agent.run(user_message, context=context)
-            return (result.get("output") or "").strip() or "I couldn't respond right now — try again."
+            out = (result.get("output") or "").strip() or "I couldn't respond right now — try again."
+            return out
         except Exception as e:
             log.error(f"employee chat failed [{emp.get('name')}]: {e}")
             return "Something went wrong on my side. Please try again in a moment."
@@ -469,6 +672,17 @@ class EmployeeChatService:
     # ── Status (Phase 2) ──────────────────────────────────────────────────────
 
     def get_status(self, company_id: str, employee_id: str) -> dict:
+        key = (company_id, employee_id)
+        now = datetime.now(timezone.utc).timestamp()
+        cached = _status_cache.get(key)
+        if cached and (now - cached[0]) < _STATUS_CACHE_TTL_SEC:
+            return cached[1]
+
+        data = self._build_status(company_id, employee_id)
+        _status_cache[key] = (now, data)
+        return data
+
+    def _build_status(self, company_id: str, employee_id: str) -> dict:
         emp = self._assert_employee(company_id, employee_id)
         role = (emp.get("role") or "").lower()
         name = emp.get("name") or ""
@@ -531,7 +745,7 @@ class EmployeeChatService:
         return out[:5]
 
     def _recent_audit(self, company_id: str, role: str, name: str, *, limit: int) -> list[dict]:
-        rows = self._audit.list_for_company(company_id, limit=80)
+        rows = self._audit.list_for_company(company_id, limit=40)
         out: list[dict] = []
         role_l = role.lower()
         name_l = (name or "").lower()
@@ -598,22 +812,24 @@ class EmployeeChatService:
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
 
-    def _llm_report(self, emp: dict, status: dict) -> str:
+    def _llm_report(self, emp: dict, status: dict, *, fast: bool = False) -> str:
         prompt = (
             f"Write a concise status report AS {emp.get('name')} ({emp.get('role')}) "
             "speaking directly to the founder. Sections: What I'm working on, "
             "What's done, Blockers, What's next. Only use facts from STATUS JSON. "
-            "If idle, say so honestly. Bullet points, under 200 words."
+            "If idle, say so honestly. Plain text, short paragraphs, under 180 words."
         )
+        model = _FAST_MODEL if fast else _GROQ_MODEL
+        max_tok = 350 if fast else 500
         try:
             resp = get_groq().chat.completions.create(
-                model=_GROQ_MODEL,
+                model=model,
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": json.dumps(status, default=str)[:5000]},
                 ],
                 temperature=0.25,
-                max_tokens=500,
+                max_tokens=max_tok,
             )
             text = (resp.choices[0].message.content or "").strip()
             if text:
@@ -645,7 +861,7 @@ class EmployeeChatService:
                 if not eid:
                     continue
                 status = self.get_status(company_id, eid)
-                snippet = self._llm_report(emp, status)[:600]
+                snippet = self._llm_report(emp, status, fast=True)[:600]
                 members.append({
                     "employee_id": eid,
                     "name": emp.get("name"),

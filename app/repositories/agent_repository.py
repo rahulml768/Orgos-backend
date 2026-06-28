@@ -33,6 +33,21 @@ class AgentRepository(BaseRepository):
             log.warning(f"get_node failed: {e}")
             return None
 
+    def get_all_by_company(self, company_id: str) -> list:
+        """All active agent nodes for a company across every department — single query."""
+        try:
+            return (
+                self._db.table(self._table)
+                .select(self._select())
+                .eq("company_id", company_id)
+                .eq("is_active", True)
+                .execute()
+                .data or []
+            )
+        except Exception as e:
+            log.warning(f"get_all_by_company failed: {e}")
+            return []
+
     def get_by_department(self, department_id: str, active_only: bool = True) -> list:
         try:
             q = self._db.table(self._table).select(self._select()).eq("department_id", department_id)

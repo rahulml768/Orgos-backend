@@ -3,6 +3,7 @@ Gemini fallback client using Google's OpenAI-compatible endpoint.
 No new packages needed — uses httpx (already installed).
 Interface matches Groq client so ceo_agent can swap transparently.
 """
+import json
 import httpx
 from app.core.config import GEMINI_API_KEY
 from app.core.logger import get_logger
@@ -59,6 +60,25 @@ class _Completion:
         self.usage = _Usage(d["usage"]) if d.get("usage") else None
 
 
+# ── Streaming response objects (match groq streaming shape) ──────────────────
+
+class _StreamDelta:
+    __slots__ = ("content",)
+    def __init__(self, d: dict):
+        self.content = d.get("content")
+
+class _StreamChoice:
+    __slots__ = ("delta", "finish_reason")
+    def __init__(self, d: dict):
+        self.delta = _StreamDelta(d.get("delta", {}))
+        self.finish_reason = d.get("finish_reason")
+
+class _StreamChunk:
+    __slots__ = ("choices",)
+    def __init__(self, d: dict):
+        self.choices = [_StreamChoice(c) for c in d.get("choices", [])]
+
+
 # ── Payload builder ───────────────────────────────────────────────────────────
 
 def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict:
@@ -77,10 +97,6 @@ def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict
 
 
 def _request_target() -> tuple[str, dict]:
-    """
-    Google AI Studio now issues AQ.* auth keys (not AIza*).
-    Both formats are valid — auth method differs slightly.
-    """
     headers: dict = {"Content-Type": "application/json"}
     key = GEMINI_API_KEY or ""
     if key.startswith("AIza"):
@@ -119,8 +135,7 @@ class _GeminiCompletionsSync:
             log.info(f"Gemini sync OK (model={model}) tool_calls={tc_count} "
                      f"has_text={has_text} finish={finish}")
             if "MALFORMED" in str(finish):
-                import json as _json
-                log.warning(f"Gemini MALFORMED raw: {_json.dumps(data, indent=None)[:800]}")
+                log.warning(f"Gemini MALFORMED raw: {json.dumps(data, indent=None)[:800]}")
         else:
             log.warning(f"Gemini sync OK (model={model}) but EMPTY choices")
         return _Completion(data)
@@ -147,7 +162,9 @@ class _GeminiCompletionsAsync:
         tool_choice=None,
         stream=False,
         **_,
-    ) -> _Completion:
+    ):
+        if stream:
+            return self._stream(model, messages or [], temperature, max_tokens, tools, tool_choice)
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
         url, headers = _request_target()
         async with httpx.AsyncClient(timeout=60) as c:
@@ -157,6 +174,30 @@ class _GeminiCompletionsAsync:
             res.raise_for_status()
         log.info(f"Gemini async call OK (model={model})")
         return _Completion(res.json())
+
+    def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice):
+        """Returns an async generator that yields _StreamChunk objects, matching Groq's stream interface."""
+        async def _gen():
+            payload = _build(model, messages, temperature, max_tokens, tools, tool_choice)
+            payload["stream"] = True
+            url, headers = _request_target()
+            async with httpx.AsyncClient(timeout=60) as client:
+                async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = await resp.aread()
+                        log.error(f"Gemini stream error {resp.status_code}: {body[:300]}")
+                        resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            yield _StreamChunk(json.loads(data))
+                        except (json.JSONDecodeError, KeyError):
+                            continue
+        return _gen()
 
 
 class _GeminiChatAsync:

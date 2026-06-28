@@ -86,6 +86,9 @@ def llm(messages: list, tools: list | None, temperature: float,
 
 def _tool_activity_label(name: str, args: dict) -> str:
     """Human-readable label for live orchestration activity."""
+    if name == "clarify":
+        q = (args.get("question") or "")[:50]
+        return f'asking director: "{q}"' if q else "asking director a question"
     if name == "web_search":
         q = (args.get("query") or "")[:40]
         return f'searching web for "{q}"' if q else "searching the web"
@@ -121,6 +124,9 @@ class EmployeeAgent:
         self._children = self._agents.get_children(node["id"]) if depth < MAX_DELEGATION_DEPTH else []
         self._orch_emit: Callable[[dict], None] | None = None
         self._orch_node_id: str | None = None
+        # Set by director before calling sub.run() — enables specialist→director clarification
+        self._director_reply_fn: Callable[[str], str] | None = None
+        self._clarifications_used: int = 0
 
     def _emit_orch(self, **payload) -> None:
         emit = self._orch_emit
@@ -172,6 +178,16 @@ class EmployeeAgent:
         actions: list[dict] = []
         delegations: list[dict] = []
         self._task = task
+        # Set per-request context so _llm_call can attribute tokens to this agent.
+        try:
+            from app.core.token_context import set_agent_ctx
+            set_agent_ctx(
+                self.company_id,
+                agent_id=self._agent_id,
+                department_id=self._dept_id,
+            )
+        except Exception:
+            pass
         memory_block = self._load_memory(task)
         tools = self._tools()
         max_iters = MAX_ITERATIONS if self.depth == 0 else MAX_ITERATIONS_DELEGATED
@@ -334,7 +350,19 @@ class EmployeeAgent:
             return tools
 
         # Leaf agents (specialists): full toolset for execution
-        tools = [
+        tools = []
+        # When delegated by a director, offer one clarification round before starting.
+        if self.depth >= 1:
+            tools.append(tool(
+                "clarify",
+                "Ask your director ONE clarifying question if the task brief is genuinely ambiguous "
+                "(unclear audience, tone, format, or conflicting requirements). "
+                "Use at most ONCE, only when you truly cannot infer the answer. "
+                "Do NOT ask about things you can decide yourself as a professional.",
+                {"question": {"type": "string"}},
+                ["question"],
+            ))
+        tools += [
             tool("web_search", "Search the live web for facts, data, market/competitor info, trends.",
                  {"query": {"type": "string"}}, ["query"]),
             tool("recall", "Search your memory (company knowledge + team history + your own past work) "
@@ -368,6 +396,8 @@ class EmployeeAgent:
 
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
         self._emit_tool_activity(name, args)
+        if name == "clarify":
+            return self._clarify(args)
         if name == "web_search":
             return self._web_search(args)
         if name == "recall":
@@ -386,6 +416,86 @@ class EmployeeAgent:
         return {"error": f"unknown tool {name}"}, {"type": "error", "tool": name}
 
     # ── Common tool implementations (available to every agent) ────────────────
+
+    def _clarify(self, args: dict) -> tuple[dict, dict]:
+        """Specialist asks director a clarifying question. Max 1 per delegation."""
+        question = (args.get("question") or "").strip()
+        if not question:
+            return {"error": "question required"}, {"type": "error", "tool": "clarify"}
+
+        agent_name = self.node.get("name") or "Specialist"
+        agent_role = (self.node.get("role") or "specialist").replace("_", " ")
+
+        if self._clarifications_used >= 1:
+            self._emit_orch(event="activity",
+                            message=f"{agent_name}: already clarified once — proceeding")
+            return (
+                {"answer": "You've already asked once. Use your professional judgement and proceed."},
+                {"type": "clarification_skipped", "agent": agent_role},
+            )
+
+        self._clarifications_used += 1
+        self._emit_orch(
+            event="activity",
+            message=f'{agent_name} ({agent_role}): asks → "{question[:80]}"',
+        )
+
+        reply_fn = self._director_reply_fn
+        if reply_fn is None:
+            return (
+                {"answer": "No director available — use your best professional judgement."},
+                {"type": "clarification", "question": question, "answer": None, "agent": agent_role},
+            )
+        try:
+            answer = reply_fn(question)
+        except Exception as e:
+            log.warning(f"director reply failed for {agent_role}: {e}")
+            answer = "Use your professional judgement."
+
+        self._emit_orch(
+            event="activity",
+            message=f'Director → {agent_name}: "{answer[:80]}"',
+        )
+        log.info(f"[clarify] {agent_role} asked: {question[:80]} | director: {answer[:80]}")
+        return (
+            {"question": question, "director_answer": answer},
+            {"type": "clarification", "question": question, "answer": answer, "agent": agent_role},
+        )
+
+    def _make_director_reply_fn(self, delegated_task: str) -> Callable[[str], str]:
+        """Returns a callable the specialist uses to ask one clarifying question.
+        The director answers using its own persona + the task brief as context."""
+        director_name = self.node.get("name") or "Director"
+        director_role = (self.node.get("role") or "director").replace("_", " ")
+        dept = self._agents.get_department(self._dept_id) or {}
+        dept_name = dept.get("name", "the team")
+        persona = (self.node.get("system_prompt") or "").strip()
+
+        def reply(question: str) -> str:
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"{persona}\n\n" if persona else ""
+                    ) + (
+                        f"You are {director_name}, {director_role} of the {dept_name} department. "
+                        "One of your team members is asking a quick clarifying question about a task "
+                        "you just delegated to them. Answer directly and concisely — give them exactly "
+                        "what they need to do excellent work. Be a real director: specific, decisive, brief."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Task I delegated: {delegated_task[:600]}\n\n"
+                        f"My team member asks: {question}"
+                    ),
+                },
+            ]
+            resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=180)
+            return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
+
+        return reply
 
     def _recall(self, args: dict) -> tuple[dict, dict]:
         query = (args.get("query") or "").strip()
@@ -508,6 +618,7 @@ class EmployeeAgent:
         sub = agent_for(self.company_id, child, depth=self.depth + 1)
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
+        sub._director_reply_fn = self._make_director_reply_fn(subtask)
         out = sub.run(subtask)
         elapsed = int((time.time() - t0) * 1000)
         self._emit_orch(
@@ -600,6 +711,7 @@ class EmployeeAgent:
             from app.services.learning_service import LearningService
             learning_block = LearningService().get_agent_context(
                 self.company_id, self._dept_id, query=task,
+                agent_id=self._agent_id,
             )
         except Exception:
             pass

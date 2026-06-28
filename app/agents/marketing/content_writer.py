@@ -491,9 +491,13 @@ class ContentWriter(ContentBaseAgent):
         self._publish_table(f"Content calendar — {weeks} weeks",
                             ["week", "day", "channel", "content_type", "topic", "headline", "status", "notes"], rows)
         self._auto_save(f"Content calendar: {weeks} weeks, {len(entries)} entries, freq={frequency}")
+        saved = self._push_to_product_calendar(entries, default_status="draft")
         return (
-            {"success": True, "weeks": weeks, "entries_count": len(entries)},
-            {"type": "content_calendar", "weeks": weeks, "agent": self.ROLE},
+            {"success": True, "weeks": weeks, "entries_count": len(entries),
+             "calendar_items_saved": len(saved),
+             "instruction": "Draft slots are on the Marketing Calendar (Planner). Quinn can schedule them."},
+            {"type": "content_calendar", "weeks": weeks, "agent": self.ROLE,
+             "calendar_items_saved": len(saved)},
         )
 
     def _repurpose_content(self, args: dict):

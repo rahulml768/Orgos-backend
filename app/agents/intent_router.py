@@ -45,6 +45,23 @@ ROLE_CATALOG: dict[str, str] = {
     "creative_designer": "visuals — images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested)",
     "social_manager": "scheduling / publishing a post to social platforms",
 }
+# ^ Fallback only. Live routing uses DB agent nodes — see _roles_from_agents().
+
+
+def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
+    """Build role→capability from live DB agent nodes. Directors are excluded
+    (they coordinate; they're never a direct delegate target). Falls back to
+    ROLE_CATALOG when the agent list is empty or yields nothing usable."""
+    roles: dict[str, str] = {}
+    for node in agents:
+        role = (node.get("role") or "").strip().lower()
+        if not role or "director" in role:
+            continue
+        raw = (node.get("system_prompt") or node.get("name") or "").strip()
+        # First sentence / line as a short capability description
+        short = raw.split(".")[0].split("\n")[0].strip()
+        roles[role] = short[:120] if short else role.replace("_", " ")
+    return roles if roles else ROLE_CATALOG
 
 # ── Keyword-fallback vocabulary (used ONLY when the LLM call fails) ──────────────
 _GREETINGS = {
@@ -126,16 +143,18 @@ class IntentRouter:
         history: list[dict] | None = None,
         *,
         departments: list[dict],
+        agents: list[dict] | None = None,
     ) -> RouteDecision:
         message = (user_message or "").strip()
         dept_names = [d.get("name", "") for d in (departments or []) if d.get("name")]
+        roles_table = _roles_from_agents(agents or [])
 
         key = message.lower()
         cached = self._memo.get(key)
         if cached is not None:
             return cached
 
-        decision = self._route_llm(message, history or [], dept_names)
+        decision = self._route_llm(message, history or [], dept_names, roles_table)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
         log.info(
@@ -149,6 +168,7 @@ class IntentRouter:
 
     def _route_llm(
         self, message: str, history: list[dict], dept_names: list[str],
+        roles_table: dict[str, str] | None = None,
     ) -> RouteDecision | None:
         """One small LLM call that maps intent → a structured decision. Robust to typos,
         slang, Hinglish and paraphrase. Returns None on any failure so route() falls back."""
@@ -157,7 +177,7 @@ class IntentRouter:
             return RouteDecision(action="chat", source="llm",
                                  reason="no departments installed")
 
-        roles = "\n".join(f"  - {r}: {d}" for r, d in ROLE_CATALOG.items())
+        roles = "\n".join(f"  - {r}: {d}" for r, d in (roles_table or ROLE_CATALOG).items())
         system = (
             "You are the routing brain for Alex, a company's Chief of Staff. Read the user's "
             "LATEST message (and recent context) and decide ONE action. Understand intent even "
@@ -200,12 +220,15 @@ class IntentRouter:
             data = json.loads(raw)
             if not isinstance(data, dict):
                 return None
-            return self._decision_from(data, dept_names)
+            return self._decision_from(data, dept_names, roles_table)
         except Exception as e:
             log.warning(f"IntentRouter LLM failed, using keyword fallback: {e}")
             return None
 
-    def _decision_from(self, data: dict, dept_names: list[str]) -> RouteDecision:
+    def _decision_from(
+        self, data: dict, dept_names: list[str],
+        roles_table: dict[str, str] | None = None,
+    ) -> RouteDecision:
         """Validate/normalize the LLM JSON into a safe RouteDecision."""
         action = (data.get("action") or "chat").strip().lower()
         if action not in ACTIONS:
@@ -233,7 +256,7 @@ class IntentRouter:
             return RouteDecision(action="chat", source="llm",
                                  reason=reason or "no matching department")
 
-        role = self._normalize_role(data.get("role"))
+        role = self._normalize_role(data.get("role"), roles_table)
         task = (data.get("task") or "").strip() or None
         return RouteDecision(action="delegate", department=dept, role=role,
                              task=task, source="llm", reason=reason)
@@ -288,11 +311,12 @@ class IntentRouter:
         return None
 
     @staticmethod
-    def _normalize_role(value: str | None) -> str | None:
+    def _normalize_role(value: str | None, roles_table: dict[str, str] | None = None) -> str | None:
         if not value:
             return None
         r = value.strip().lower().replace("-", "_").replace(" ", "_")
-        return r if r in ROLE_CATALOG else None
+        catalog = roles_table if roles_table is not None else ROLE_CATALOG
+        return r if r in catalog else None
 
     @staticmethod
     def _recent_context(history: list[dict], turns: int = 4) -> str:

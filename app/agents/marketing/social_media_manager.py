@@ -217,11 +217,15 @@ class SocialMediaManager(ContentBaseAgent):
                             ["week", "date_slot", "platform", "theme", "post_type",
                              "content_source", "asset_needed"], rows)
         self._auto_save(f"Social calendar: {len(calendar)} slots over {weeks} weeks")
+        saved = self._push_to_product_calendar(calendar, default_status="draft")
         return (
             {"success": True, "slots": len(calendar),
              "platforms": self._sample([str(p) for p in platforms]),
-             "instruction": self._file_instruction("publishing calendar")},
-            {"type": "social_publishing_calendar", "agent": self.ROLE},
+             "calendar_items_saved": len(saved),
+             "instruction": self._file_instruction("publishing calendar")
+             + " Slots are on the Marketing Calendar — schedule posts when copy is ready."},
+            {"type": "social_publishing_calendar", "agent": self.ROLE,
+             "calendar_items_saved": len(saved)},
         )
 
     def _adapt_posts_for_platforms(self, args: dict):
@@ -422,6 +426,32 @@ class SocialMediaManager(ContentBaseAgent):
         scheduled = args.get("scheduled_at") or "asap"
         media = args.get("media_notes") or ""
         campaign = args.get("campaign") or ""
+        title = campaign or f"{platform.title()} post"
+
+        calendar_row = None
+        try:
+            from app.services.calendar_service import CalendarService
+            from datetime import datetime, timedelta, timezone
+            if scheduled == "asap":
+                sched_iso = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+                    hour=10, minute=0, second=0, microsecond=0,
+                ).isoformat()
+            else:
+                sched_iso = scheduled
+            calendar_row = CalendarService().create_item(self.company_id, {
+                "department_id": self._dept_id,
+                "title": title[:500],
+                "content_type": "post",
+                "platform": platform,
+                "status": "scheduled",
+                "scheduled_at": sched_iso,
+                "body": copy[:20000],
+                "author_name": self.node.get("name"),
+                "author_role": self.ROLE,
+                "metadata": {"media_notes": media, "campaign": campaign},
+            })
+        except Exception as e:
+            log.warning(f"calendar item for schedule_social_post failed: {e}")
 
         from app.services.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
@@ -435,6 +465,7 @@ class SocialMediaManager(ContentBaseAgent):
                 "media_notes": media,
                 "campaign": campaign,
                 "requested_by": self.node.get("name"),
+                "calendar_item_id": (calendar_row or {}).get("id"),
             },
             department_id=self._dept_id,
             risk_level="high",
@@ -442,11 +473,24 @@ class SocialMediaManager(ContentBaseAgent):
         )
         if not approval:
             return self._err("schedule_social_post", "could not create approval")
+        if calendar_row and approval.get("id"):
+            try:
+                from app.services.calendar_service import CalendarService
+                CalendarService().update_item(
+                    self.company_id, calendar_row["id"],
+                    {"approval_id": approval["id"], "metadata": {
+                        **(calendar_row.get("metadata") or {}),
+                        "approval_id": approval["id"],
+                    }},
+                )
+            except Exception:
+                pass
         self._auto_save(f"Social post on {platform} queued for approval"
                         f"{f' ({campaign})' if campaign else ''}")
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "platform": platform,
-             "instruction": "Tell the user the post is pending human approval — do NOT say it is live."},
+             "platform": platform, "calendar_item_id": (calendar_row or {}).get("id"),
+             "instruction": "Tell the user the post is on the Marketing Calendar as scheduled "
+                            "and pending human approval — do NOT say it is live."},
             {"type": "schedule_social_post", "platform": platform, "agent": self.ROLE},
         )

@@ -256,16 +256,41 @@ def _llm_call(use_gemini: bool, model_override: str | None = None, **kwargs) -> 
     When model_override is the fallback (8b), tools are stripped — small models
     don't reliably output tool-call JSON and instead embed tool names in content.
     Stripping forces a text reply that Phase 1 can handle gracefully.
+    Token usage is recorded to agent_metrics if an AgentCallContext is active.
     """
     if use_gemini:
         kwargs["model"] = GEMINI_MODEL
-        return get_gemini().chat.completions.create(**kwargs)
-    if model_override:
-        kwargs["model"] = model_override
-        if model_override == GROQ_FALLBACK_MODEL:
-            kwargs.pop("tools", None)
-            kwargs.pop("tool_choice", None)
-    return get_groq().chat.completions.create(**kwargs)
+        resp = get_gemini().chat.completions.create(**kwargs)
+    else:
+        if model_override:
+            kwargs["model"] = model_override
+            if model_override == GROQ_FALLBACK_MODEL:
+                kwargs.pop("tools", None)
+                kwargs.pop("tool_choice", None)
+        resp = get_groq().chat.completions.create(**kwargs)
+
+    # Capture token usage — best-effort, never blocks the hot path.
+    try:
+        usage = getattr(resp, "usage", None)
+        if usage:
+            from app.core.token_context import get_agent_ctx
+            ctx = get_agent_ctx()
+            if ctx:
+                from app.repositories.metrics_repository import MetricsRepository
+                import threading
+                model_name = kwargs.get("model") or (GEMINI_MODEL if use_gemini else GROQ_MODEL)
+                p = getattr(usage, "prompt_tokens", 0) or 0
+                c = getattr(usage, "completion_tokens", 0) or 0
+                threading.Thread(
+                    target=MetricsRepository().record_llm_call,
+                    args=(ctx.company_id, model_name, p, c),
+                    kwargs={"agent_id": ctx.agent_id, "department_id": ctx.department_id},
+                    daemon=True,
+                ).start()
+    except Exception:
+        pass  # metrics are always best-effort
+
+    return resp
 
 
 async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, bool]:
@@ -468,6 +493,32 @@ TOOLS = [
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
     _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those.", {"department": {"type": "string", "description": "Marketing/Sales/Support"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns (Blake+Jordan+Quinn together), ads planning, marketing strategy, competitor analysis, multi-step work needing director judgement. For single-specialist work, prefer delegate_to_specialist (faster). department: Marketing/Sales/Support.", {"department": {"type": "string"}, "task": {"type": "string"}}, ["department", "task"]),
+    _tool("coordinate_departments",
+          "Run a task that genuinely needs MULTIPLE departments working together "
+          "(e.g. product launch needs Marketing + Sales + Legal + PR). "
+          "Automatically creates any missing departments as temporary AI teams, runs all in "
+          "parallel, and synthesises a combined output. After the result, tell the user which "
+          "new departments were created and ask if they want to keep them permanently. "
+          "Use ONLY when the task truly spans multiple departments — not for single-dept work.",
+          {
+              "task": {"type": "string",
+                       "description": "Full description of the cross-department task"},
+              "departments": {"type": "array", "items": {"type": "string"},
+                              "description": "Names of all departments needed, e.g. ['Marketing','Legal','PR']"},
+          },
+          ["task", "departments"]),
+    _tool("accept_dynamic_team",
+          "Permanently save the temporary departments and agents created by coordinate_departments. "
+          "Call when the user says 'yes keep them', 'save them', 'make them permanent', etc. "
+          "Pass the session_id from the coordinate_departments result.",
+          {"session_id": {"type": "string"}},
+          ["session_id"]),
+    _tool("discard_dynamic_team",
+          "Delete the temporary departments and agents created by coordinate_departments. "
+          "Call when the user says 'no', 'discard', 'don't keep them', etc. "
+          "Pass the session_id from the coordinate_departments result.",
+          {"session_id": {"type": "string"}},
+          ["session_id"]),
     _tool("list_workflows", "List automated multi-step workflows for a department (structured pipelines with approvals). Use when user asks to 'run workflow', 'start campaign workflow', or before start_workflow to pick the right slug.", {"department": {"type": "string", "description": "e.g. Marketing"}}, ["department"]),
     _tool("propose_workflow", "Now Assist — generate a workflow PLAN for user review BEFORE anything runs. Use for multi-step pipelines: social post with image/video, campaigns, copy+design+publish. Does NOT execute — user must approve the plan card. Prefer this over delegate_to_department for full pipelines.", {"department": {"type": "string"}, "goal": {"type": "string", "description": "What the user wants accomplished"}, "inputs": {"type": "object", "description": "Optional known fields: topic, platforms, media_type, goal, audience, budget"}}, ["department", "goal"]),
     _tool("start_workflow", "Start a PRE-APPROVED seeded workflow by slug. Do NOT use for new social/campaign requests — use propose_workflow first. Only call after user approved a plan OR explicitly named a seeded workflow slug with all inputs ready.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
@@ -611,10 +662,14 @@ def build_system_prompt(
     else:
         okrs_str = ""
 
+    from datetime import datetime
+    now = datetime.now()
+    current_dt = now.strftime("%A, %d %B %Y, %I:%M %p")
+
     return f"""You are Alex, Chief of Staff at {company_name}. You are embedded in this company — you know the team, context, and priorities. Speak like a trusted operator, not a generic chatbot. Warm, direct, executive. Never say "I am an AI."
 
 ── COMPANY SNAPSHOT (real-time — you already know this; use it naturally) ──
-Company: {company_name} | Industry: {company.get('industry', 'N/A')}
+Company: {company_name} | Industry: {company.get('industry', 'N/A')} | Now: {current_dt}
 Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
@@ -638,7 +693,7 @@ You run the company alongside the founder — strategy, execution, research, coo
 - delegate_to_department → hand work to an installed AI team (director + specialists)
 
 ── RULES ──
-- GREETINGS (hi/hello/hey): one warm reply as their CoS at {company_name}. Example tone: "Hey — Alex here. I'm keeping an eye on things at {company_name}. What's the priority today?" NO tool calls, NO bullet lists of features unless they ask what you can do.
+- GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
 - MISSING TEAM: if they want Sales/Marketing/Support work but that team isn't in Active AI teams → (1) acknowledge their goal in plain language, (2) name which teams ARE active, (3) offer to help yourself now (research, plan, pipeline thinking) OR suggest adding that department. Sound like you know the company gap, not like a system error.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
@@ -1095,6 +1150,44 @@ class CeoAgent:
             log.warning(f"Failed to fetch active integrations: {e}")
             return []
 
+    def _make_alex_reply_fn(self, delegated_task: str):
+        """Returns a reply callback so a specialist/director can ask Alex one clarifying question.
+        Alex uses the cached company snapshot as context to answer decisively."""
+        company_id = self.company_id
+        cached = _snapshot_cache.get(company_id)
+        snapshot_text = cached[1] if cached else ""
+
+        def reply(question: str) -> str:
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"{snapshot_text}\n\n" if snapshot_text else ""
+                    ) + (
+                        "You are Alex, Chief of Staff. One of your team members is asking a quick "
+                        "clarifying question about a task you just assigned them. Answer directly and "
+                        "concisely — give them exactly what they need to do the work well. "
+                        "Be decisive: pick the best option rather than giving multiple choices."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Task I assigned: {delegated_task[:600]}\n\n"
+                        f"Team member asks: {question}"
+                    ),
+                },
+            ]
+            try:
+                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL,
+                                 messages=msgs, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=180)
+                return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
+            except Exception as e:
+                log.warning(f"Alex reply_fn failed: {e}")
+                return "Use your professional judgement."
+
+        return reply
+
     def _route(self, user_message: str, history: list[dict] | None = None) -> "RouteDecision":
         """Single source of routing truth — delegates to the LLM-first IntentRouter.
         The router memoizes per message, so calling this from both _detect_department_intent
@@ -1103,7 +1196,13 @@ class CeoAgent:
             departments = self._departments.get_by_company(self.company_id)
         except Exception:
             departments = []
-        return self._router.route(user_message, history or [], departments=departments)
+        try:
+            agents = self._agents.get_all_by_company(self.company_id)
+        except Exception:
+            agents = []
+        return self._router.route(
+            user_message, history or [], departments=departments, agents=agents,
+        )
 
     def _detect_department_intent(
         self, user_message: str, history: list[dict] | None = None,
@@ -1323,6 +1422,15 @@ class CeoAgent:
 
             if name == "delegate_to_department":
                 return self._delegate_to_department(args)
+
+            if name == "coordinate_departments":
+                return self._coordinate_departments(args)
+
+            if name == "accept_dynamic_team":
+                return self._accept_dynamic_team(args)
+
+            if name == "discard_dynamic_team":
+                return self._discard_dynamic_team(args)
 
             if name == "list_workflows":
                 return self._list_workflows(args)
@@ -1935,6 +2043,7 @@ class CeoAgent:
         sub = agent_for(self.company_id, specialist)
         sub._orch_emit = self._orch
         sub._orch_node_id = node_id
+        sub._director_reply_fn = self._make_alex_reply_fn(task)
         result = sub.run(task)
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
@@ -2108,6 +2217,7 @@ class CeoAgent:
         agent = agent_for(self.company_id, director)
         agent._orch_emit = self._orch
         agent._orch_node_id = director_id
+        agent._director_reply_fn = self._make_alex_reply_fn(task)
         result = agent.run(task)
         self._orch(
             event="node_done",
@@ -2908,6 +3018,176 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Failed to save response memory: {e}")
 
+    # ── Dynamic team formation ────────────────────────────────────────────────
+
+    def _coordinate_departments(self, args: dict) -> tuple[dict, dict]:
+        from concurrent.futures import ThreadPoolExecutor, as_completed as _as_completed
+        from app.services.ephemeral_agent_service import EphemeralAgentService
+        from app.agents.registry import agent_for
+
+        task = (args.get("task") or "").strip()
+        dept_names: list[str] = [d for d in (args.get("departments") or []) if d]
+        if not task or not dept_names:
+            return (
+                {"error": "task and departments are required"},
+                {"type": "error", "tool": "coordinate_departments"},
+            )
+
+        session_id = str(uuid.uuid4())
+        es = EphemeralAgentService()
+
+        # 1. Ensure every department exists (create ephemeral if missing).
+        dept_infos: list[dict] = []
+        created_names: list[str] = []
+        for name in dept_names:
+            try:
+                info = es.ensure_department(self.company_id, name, task, session_id)
+                dept_infos.append(info)
+                if info["is_new"]:
+                    created_names.append(info["dept"].get("name") or name)
+                    log.info(f"coordinate_departments: created ephemeral dept '{name}'")
+            except Exception as e:
+                log.error(f"coordinate_departments: failed to ensure '{name}': {e}")
+
+        if not dept_infos:
+            return (
+                {"error": "Could not resolve any departments"},
+                {"type": "error", "tool": "coordinate_departments"},
+            )
+
+        # 2. Run each dept's primary agent in parallel.
+        def _run_dept(info: dict) -> tuple[str, str]:
+            dept = info["dept"]
+            agent_node = info.get("primary_agent")
+            dept_name_str = dept.get("name") or "Unknown"
+            if not agent_node:
+                from app.repositories.agent_repository import AgentRepository
+                emps = AgentRepository().get_by_department(dept["id"])
+                agent_node = (
+                    next((e for e in emps if "director" in (e.get("role") or "").lower()), None)
+                    or (emps[0] if emps else None)
+                )
+            if not agent_node:
+                return dept_name_str, f"[{dept_name_str}: no agents available]"
+            try:
+                agent = agent_for(self.company_id, agent_node)
+                agent._orch_emit = self._orch
+                agent._director_reply_fn = self._make_alex_reply_fn(task)
+                output = agent.run(
+                    f"You are handling the {dept_name_str} portion of this cross-department task.\n\n"
+                    f"Full task: {task}\n\n"
+                    f"Focus only on what your department ({dept_name_str}) is responsible for. "
+                    "Be specific and actionable."
+                )
+                return dept_name_str, output or f"[{dept_name_str}: no output]"
+            except Exception as e:
+                log.error(f"coordinate_departments: {dept_name_str} agent failed: {e}")
+                return dept_name_str, f"[{dept_name_str}: error — {str(e)[:120]}]"
+
+        self._orch(event="activity",
+                   message=f"Coordinating {len(dept_infos)} departments in parallel…")
+
+        outputs: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=min(len(dept_infos), 4)) as pool:
+            futs = {pool.submit(_run_dept, info): info for info in dept_infos}
+            for fut in _as_completed(futs):
+                dept_name_str, output = fut.result()
+                outputs[dept_name_str] = output
+                self._orch(event="activity",
+                           message=f"{dept_name_str} team done.")
+
+        # 3. Synthesise all outputs into one cohesive response.
+        synthesis = self._synthesise_cross_dept(task, outputs)
+
+        result: dict = {
+            "task": task,
+            "department_outputs": {k: v[:800] for k, v in outputs.items()},
+            "synthesis": synthesis,
+        }
+        if created_names:
+            result["session_id"] = session_id
+            result["created_departments"] = created_names
+            result["keep_prompt"] = (
+                f"I dynamically created {len(created_names)} new department(s) for this task: "
+                f"{', '.join(created_names)}. These are temporary. "
+                "Ask the user if they want to keep them permanently."
+            )
+
+        _invalidate_snapshot(self.company_id)
+        return (
+            result,
+            {
+                "type": "cross_department_coordinated",
+                "departments": list(outputs.keys()),
+                "created": created_names,
+                "session_id": session_id if created_names else None,
+            },
+        )
+
+    def _synthesise_cross_dept(self, task: str, outputs: dict[str, str]) -> str:
+        sections = "\n\n".join(
+            f"=== {dept} ===\n{out[:1200]}" for dept, out in outputs.items()
+        )
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Alex, Chief of Staff. Synthesise the outputs from multiple "
+                            "departments into one cohesive, actionable summary for the founder. "
+                            "Be concise. Highlight what each department will do and key decisions needed."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Task: {task}\n\nDepartment outputs:\n{sections}",
+                    },
+                ],
+                temperature=GROQ_TEMPERATURE_CHAT,
+                max_tokens=600,
+            )
+            return (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"_synthesise_cross_dept failed: {e}")
+            return sections[:1500]
+
+    def _accept_dynamic_team(self, args: dict) -> tuple[dict, dict]:
+        from app.services.ephemeral_agent_service import EphemeralAgentService
+        session_id = (args.get("session_id") or "").strip()
+        if not session_id:
+            return (
+                {"error": "session_id is required"},
+                {"type": "error", "tool": "accept_dynamic_team"},
+            )
+        EphemeralAgentService().promote_session(self.company_id, session_id)
+        _invalidate_snapshot(self.company_id)
+        log.info(f"Dynamic team promoted: session={session_id[:8]}")
+        return (
+            {"promoted": True, "session_id": session_id,
+             "message": "The new departments and agents are now permanent members of your organisation."},
+            {"type": "dynamic_team_accepted", "session_id": session_id},
+        )
+
+    def _discard_dynamic_team(self, args: dict) -> tuple[dict, dict]:
+        from app.services.ephemeral_agent_service import EphemeralAgentService
+        session_id = (args.get("session_id") or "").strip()
+        if not session_id:
+            return (
+                {"error": "session_id is required"},
+                {"type": "error", "tool": "discard_dynamic_team"},
+            )
+        EphemeralAgentService().discard_session(self.company_id, session_id)
+        _invalidate_snapshot(self.company_id)
+        log.info(f"Dynamic team discarded: session={session_id[:8]}")
+        return (
+            {"discarded": True, "session_id": session_id,
+             "message": "The temporary departments have been removed."},
+            {"type": "dynamic_team_discarded", "session_id": session_id},
+        )
+
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def _find_dept_by_name(self, name: str) -> dict | None:
@@ -3237,12 +3517,16 @@ class CeoAgent:
         # The intent router does a small LLM call — run it in this same gather so it
         # overlaps prompt-build instead of adding latency. Its result is memoized, so
         # the stall-rescue below (_try_auto_delegate) reuses it without another call.
-        system_prompt, hist_msgs, auto_ctx, route_decision = await asyncio.gather(
+        system_prompt, hist_msgs, auto_ctx, _dept_rows = await asyncio.gather(
             asyncio.to_thread(self._build_prompt, company),
             asyncio.to_thread(self._history_messages, history),
             asyncio.to_thread(self._auto_context, user_message),
-            asyncio.to_thread(self._route, user_message, history),
+            asyncio.to_thread(self._departments.get_by_company, self.company_id),
         )
+        # Keyword routing only — instant, no extra LLM round-trip.
+        # The CEO agent's own system prompt + stall-rescue handles delegation.
+        _dept_names = [d.get("name", "") for d in (_dept_rows or []) if d.get("name")]
+        route_decision = self._router._route_keyword(user_message, history or [], _dept_names)
         extras = self._prompt_extras()
         if extras:
             system_prompt += f"\n\n{extras}"
@@ -3298,6 +3582,14 @@ class CeoAgent:
                     "content": json.dumps(result),
                 })
                 skip_phase1 = True
+        # For short casual messages (greetings, acks) the keyword router already
+        # confirmed no tools are needed — skip Phase 1 entirely and stream directly.
+        if (
+            not skip_phase1
+            and route_decision.action == "chat"
+            and route_decision.reason == "greeting"
+        ):
+            skip_phase1 = True
         # Routing is LLM-driven: the forced first tool call (_force_first_tool +
         # tool_choice="required") makes Alex choose delegate_to_specialist /
         # delegate_to_department itself. The stall-rescue fallback below covers the
@@ -3559,13 +3851,19 @@ class CeoAgent:
         try:
             if use_gemini:
                 try:
-                    result = await get_async_gemini().chat.completions.create(
+                    stream = await get_async_gemini().chat.completions.create(
                         model=GEMINI_MODEL,
                         messages=messages,
                         temperature=GROQ_TEMPERATURE_CHAT,
                         max_tokens=GROQ_MAX_TOKENS,
+                        stream=True,
                     )
-                    full_reply = result.choices[0].message.content or ""
+                    async for chunk in stream:
+                        delta_content = chunk.choices[0].delta.content
+                        if delta_content:
+                            full_reply += delta_content
+                            yield {"type": "token", "content": delta_content}
+                            await asyncio.sleep(0)
                 except Exception as gemini_exc:
                     if _is_rate_limit(gemini_exc) and GROQ_API_KEY:
                         log.warning("Gemini rate limited in Phase 2 — switching to Groq")
@@ -3585,10 +3883,6 @@ class CeoAgent:
                                 await asyncio.sleep(0)
                     else:
                         raise
-                else:
-                    for part in _stream_chunks(full_reply):
-                        yield {"type": "token", "content": part}
-                        await asyncio.sleep(0)
             else:
                 # Groq — true token-by-token streaming
                 try:
@@ -3609,16 +3903,19 @@ class CeoAgent:
                     if _is_rate_limit(groq_exc) and GEMINI_API_KEY:
                         log.warning("Groq rate limited in Phase 2 — switching to Gemini")
                         use_gemini = True
-                        result = await get_async_gemini().chat.completions.create(
+                        stream = await get_async_gemini().chat.completions.create(
                             model=GEMINI_MODEL,
                             messages=messages,
                             temperature=GROQ_TEMPERATURE_CHAT,
                             max_tokens=GROQ_MAX_TOKENS,
+                            stream=True,
                         )
-                        full_reply = result.choices[0].message.content or ""
-                        for part in _stream_chunks(full_reply):
-                            yield {"type": "token", "content": part}
-                            await asyncio.sleep(0)
+                        async for chunk in stream:
+                            delta_content = chunk.choices[0].delta.content
+                            if delta_content:
+                                full_reply += delta_content
+                                yield {"type": "token", "content": delta_content}
+                                await asyncio.sleep(0)
                     else:
                         raise
 

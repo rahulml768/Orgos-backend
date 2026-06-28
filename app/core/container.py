@@ -13,6 +13,8 @@ from app.services.workflow_service import WorkflowService
 from app.services.document_service import DocumentService
 from app.services.audit_service import AuditService
 from app.services.employee_chat_service import EmployeeChatService
+from app.services.calendar_service import CalendarService
+from app.services.discussion_service import DiscussionService
 
 
 class Container:
@@ -31,6 +33,8 @@ class Container:
     document: DocumentService = DocumentService()
     audit: AuditService = AuditService()
     employee_chat: EmployeeChatService = EmployeeChatService()
+    calendar: CalendarService = CalendarService()
+    discussion: DiscussionService = DiscussionService()
 
 
 container = Container()

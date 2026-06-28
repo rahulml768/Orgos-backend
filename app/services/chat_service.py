@@ -1,5 +1,6 @@
 from app.agents.ceo_agent import CeoAgent
 import json
+import re
 from app.repositories.chat_repository import ChatSessionRepository, ChatMessageRepository
 from app.repositories.integration_repository import IntegrationRepository
 from app.services.workflow_service import WorkflowService
@@ -14,6 +15,39 @@ SUGGEST_TYPES = {"connect_tool_suggestion"}
 WORKFLOW_INTAKE_TYPES = {"workflow_intake"}
 WORKFLOW_PLAN_TYPES = {"workflow_plan"}
 WORKFLOW_STARTED_TYPES = {"workflow_started"}
+
+_CONNECT_CMD_RE = re.compile(
+    r"^(?:please\s+)?connect\s+([a-z0-9][a-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+
+def _connect_command_fast_path(
+    user_message: str,
+    integrations,
+    company_id: str,
+) -> tuple[str, list[dict]] | None:
+    """Instant reply when user explicitly asks to connect a provider."""
+    m = _CONNECT_CMD_RE.match((user_message or "").strip())
+    if not m:
+        return None
+    provider = normalize_provider(m.group(1))
+    if not provider:
+        return None
+    label = provider.replace("_", " ").title()
+    if is_provider_connected(integrations, company_id, provider):
+        return (
+            f"{label} is already connected. What should I do with it?",
+            [],
+        )
+    return (
+        f"Tap **Connect {label}** below — once it's linked I'll pick up where we left off.",
+        [{
+            "type": "connect_tool_suggestion",
+            "provider": provider,
+            "reason": "You asked to connect this integration",
+        }],
+    )
 
 
 def _fallback_title(user_message: str) -> str:
@@ -398,6 +432,32 @@ class ChatService:
 
         yield {"type": "session", "session_id": session_id}
 
+        if persist_user_message and not resume_source_message:
+            fast = _connect_command_fast_path(
+                user_message, self._integrations, company_id,
+            )
+            if fast:
+                reply, actions = fast
+                if user_message:
+                    self._messages.add(session_id, "user", user_message)
+                for action in actions:
+                    yield {"type": "action", "action": action}
+                yield {"type": "token", "content": reply}
+                meta = _build_assistant_metadata(
+                    actions, self._integrations, company_id, user_message,
+                )
+                self._messages.add(session_id, "assistant", reply, metadata=meta)
+                history = self._messages.get_by_session(session_id)
+                self._sessions.touch(session_id)
+                if is_new_session or len(history) <= 2:
+                    import threading
+                    _sid, _msg, _reply, _sessions = session_id, user_message, reply, self._sessions
+                    threading.Thread(
+                        target=lambda: _sessions.update_title(_sid, _generate_session_title(_msg, _reply)),
+                        daemon=True,
+                    ).start()
+                return
+
         # Load history (agent compacts older turns into a summary itself)
         history = self._messages.get_by_session(session_id)
         groq_history = [
@@ -448,11 +508,17 @@ class ChatService:
                 self._messages.add(session_id, "assistant", full_reply, metadata=meta)
                 self._maybe_link_workflow_session(company_id, session_id, meta)
 
+            self._sessions.touch(session_id)
             if is_new_session or len(history) == 0:
-                title = _generate_session_title(metadata_source or user_message, full_reply)
-                self._sessions.update_title(session_id, title)
-            else:
-                self._sessions.touch(session_id)
+                import threading
+                _sid = session_id
+                _msg = metadata_source or user_message
+                _reply = full_reply
+                _sessions = self._sessions
+                threading.Thread(
+                    target=lambda: _sessions.update_title(_sid, _generate_session_title(_msg, _reply)),
+                    daemon=True,
+                ).start()
 
             log.info(f"Stream done: session={session_id} company={company_id} reply={len(full_reply)}chars")
 

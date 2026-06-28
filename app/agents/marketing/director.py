@@ -8,6 +8,8 @@ director-grade tools. Persona + field still come from the DB (no hardcoding);
 this class only adds capabilities and judgement framing.
 """
 
+import json
+
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
@@ -21,32 +23,53 @@ class MarketingDirector(EmployeeAgent):
 
     # ── Role framing ──────────────────────────────────────────────────────────
 
+    # ── Dynamic team brief ────────────────────────────────────────────────────
+
+    def _build_team_brief(self) -> str:
+        """Build team description from actual DB agents — never hardcoded."""
+        try:
+            dept_id = self.node.get("department_id") or ""
+            agents = self._agents.get_by_department(dept_id) if dept_id else []
+            lines = []
+            for a in agents:
+                role = (a.get("role") or "").lower()
+                if not role or "director" in role:
+                    continue
+                name = a.get("name") or role.replace("_", " ").title()
+                sp = (a.get("system_prompt") or "").strip()
+                cap = sp.split(".")[0].split("\n")[0].strip()[:90] if sp else role.replace("_", " ")
+                lines.append(f"  - {name} [{role}]: {cap}")
+            return "\n".join(lines) if lines else "  - (no specialists installed yet)"
+        except Exception as e:
+            log.warning(f"_build_team_brief failed: {e}")
+            return "  - (team unavailable)"
+
     def _role_brief(self) -> str:
+        team = self._build_team_brief()
         return (
             "AS MARKETING DIRECTOR you think in funnels, audiences, channels and ROI. "
-            "Your job is direction and orchestration, not execution detail:\n"
-            "FAST PATH (content/blog/social/ebook/email requests): "
-            "delegate IMMEDIATELY to the right specialist — Blake (content/blog/ebook/social posts), "
-            "Jordan (graphics/images/videos/carousels/infographics), "
-            "Elliot (email ops), Quinn (social scheduling), Reese (SEO). "
-            "Do NOT research first for straightforward content requests. Just delegate.\n"
-            "STRATEGY PATH (campaign planning, ads, budget allocation): "
-            "1) market_research / competitor_scan to ground decisions. "
-            "2) Decide the channel mix. 3) Delegate to specialists. 4) Synthesise.\n"
-            "YOUR TEAM: Morgan (research), Skylar (brand voice), "
-            "Reese (SEO), Blake (content), Jordan (creative design/visuals), "
-            "Elliot (email ops), Quinn (social posting), "
-            "Avery (key accounts), Parker (campaigns) with Kai/Logan on ads.\n"
-            "RULE: when the user wants content WRITTEN (posts, blogs, ebooks, captions, copy) → "
-            "delegate ONLY to Blake. Do NOT involve Jordan unless the user explicitly mentions "
-            "images, graphics, banners, visuals, or design.\n"
-            "RULE: when the task EXPLICITLY needs images, graphics, videos, carousels, or infographics → "
-            "delegate_to Jordan. Only pair Blake + Jordan when the user asks for BOTH text AND visuals.\n"
-            "RULE: never add Jordan to a pure writing task — a LinkedIn post is text; adding an "
-            "image designer to a text request wastes time and confuses the user.\n"
-            "MONEY RULE: paid ads spend NEVER launches directly. Use launch_ads_campaign — it routes "
-            "the spend to a human approval. After calling it, tell the user it's pending their approval "
-            "(do NOT say the campaign is live)."
+            "Your job is orchestration — never write content yourself, always delegate.\n\n"
+            f"YOUR TEAM (live from company config):\n{team}\n\n"
+            "FAST PATH — delegate IMMEDIATELY for simple requests:\n"
+            "  content/blog/post/caption/copy → content_writer\n"
+            "  images/graphics/visuals/carousel → creative_designer\n"
+            "  email/newsletter/drip → email_ops or email_marketing_manager\n"
+            "  social scheduling/publishing → social_media_manager\n"
+            "  SEO/keywords/meta → seo_specialist\n\n"
+            "STRATEGY PATH (campaigns, ads, budget):\n"
+            "  1) market_research / competitor_scan first\n"
+            "  2) Decide channel mix\n"
+            "  3) Delegate to specialists\n"
+            "  4) Synthesise into one plan\n\n"
+            "UNKNOWN / COMPLEX TASKS (webinar, podcast, product launch, event, anything multi-step):\n"
+            "  Use decompose_task tool FIRST — it breaks the task into sub-tasks and maps each\n"
+            "  to your available team. Then delegate each sub-task to the right agent.\n"
+            "  Do NOT guess or refuse — decompose first, then delegate.\n\n"
+            "RULES:\n"
+            "  - Pure writing (posts, blogs) → content_writer ONLY. No creative_designer unless "
+            "user explicitly wants images/graphics/visuals.\n"
+            "  - Paid ads NEVER launch directly → use launch_ads_campaign (creates approval).\n"
+            "  - Never write the final content yourself — that is the specialist's job."
         )
 
     # ── Extra director tools ──────────────────────────────────────────────────
@@ -81,6 +104,14 @@ class MarketingDirector(EmployeeAgent):
                   "audience": {"type": "string"}, "budget": {"type": "string", "description": "Budget amount as text"},
                   "targeting": {"type": "string"}, "creative_angle": {"type": "string"}},
                  ["platform", "objective", "budget"]),
+            tool("decompose_task",
+                 "Break a complex or unfamiliar task (webinar, podcast, product launch, event, etc.) "
+                 "into concrete sub-tasks and map each to the best available team member. "
+                 "Call this BEFORE delegating when the task is multi-step or doesn't obviously "
+                 "belong to a single specialist.",
+                 {"task": {"type": "string",
+                           "description": "The full task description to decompose"}},
+                 ["task"]),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -94,6 +125,8 @@ class MarketingDirector(EmployeeAgent):
             return self._plan_campaign(args)
         if name == "launch_ads_campaign":
             return self._launch_ads_campaign(args)
+        if name == "decompose_task":
+            return self._decompose_task(args)
         return None
 
     # ── Tool implementations (real research, then synthesise) ─────────────────
@@ -187,6 +220,86 @@ class MarketingDirector(EmployeeAgent):
              "message": f"Campaign queued — needs human approval before it spends ₹{budget} on {platform}."},
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
+        )
+
+    def _decompose_task(self, args: dict):
+        task = (args.get("task") or "").strip()
+        if not task:
+            return ({"error": "task is required"},
+                    {"type": "error", "tool": "decompose_task"})
+
+        # Build live team list from DB so decomposition uses actual available agents.
+        try:
+            dept_id = self.node.get("department_id") or ""
+            agents = self._agents.get_by_department(dept_id) if dept_id else []
+            team = [
+                {
+                    "role": a.get("role", ""),
+                    "name": a.get("name", ""),
+                    "capability": (a.get("system_prompt") or "").split(".")[0].split("\n")[0].strip()[:120],
+                }
+                for a in agents
+                if a.get("role") and "director" not in (a.get("role") or "").lower()
+            ]
+        except Exception as e:
+            log.warning(f"decompose_task team load failed: {e}")
+            team = []
+
+        team_text = "\n".join(
+            f"  - {t['role']} ({t['name']}): {t['capability']}" for t in team
+        ) or "  - (no specialists available)"
+
+        prompt = (
+            "You are a marketing director. Break the task below into the minimum set of "
+            "concrete sub-tasks needed, then assign each to the BEST available team member.\n\n"
+            f"Task: {task}\n\n"
+            f"Available team members:\n{team_text}\n\n"
+            "Rules:\n"
+            "  - Each sub-task must map to exactly ONE team member's role slug.\n"
+            "  - Use only roles from the list above — do NOT invent new roles.\n"
+            "  - If no team member can handle a sub-task, add it to 'gaps'.\n"
+            "  - Be specific about each sub-task (e.g. 'Write 500-word webinar promotional blog').\n\n"
+            "Return ONLY valid JSON:\n"
+            '{"sub_tasks": [{"task": "...", "role": "role_slug", "reason": "..."}], '
+            '"gaps": ["capability not covered by any agent"]}'
+        )
+
+        try:
+            resp = llm(
+                [{"role": "system",
+                  "content": "You are a precise marketing director. Return only valid JSON, no markdown."},
+                 {"role": "user", "content": prompt}],
+                None, 0.1, max_tokens=600,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            # Strip markdown fences if model wraps in ```json
+            import re as _re
+            raw = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=_re.MULTILINE).strip()
+            plan = json.loads(raw)
+        except Exception as e:
+            log.warning(f"decompose_task LLM/parse failed: {e}")
+            return (
+                {"error": "Could not decompose task", "detail": str(e)},
+                {"type": "error", "tool": "decompose_task"},
+            )
+
+        sub_tasks = plan.get("sub_tasks") or []
+        gaps = plan.get("gaps") or []
+
+        summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
+        if gaps:
+            summary_lines.append(f"  ⚠ Gaps (no agent available): {', '.join(gaps)}")
+
+        log.info(
+            f"decompose_task: '{task[:60]}' → {len(sub_tasks)} sub-tasks"
+            + (f", {len(gaps)} gaps" if gaps else "")
+        )
+
+        return (
+            {"task": task, "sub_tasks": sub_tasks, "gaps": gaps,
+             "summary": "\n".join(summary_lines)},
+            {"type": "task_decomposed", "task": task,
+             "sub_task_count": len(sub_tasks), "gaps": gaps, "agent": self.ROLE},
         )
 
     # ── internal ──────────────────────────────────────────────────────────────
