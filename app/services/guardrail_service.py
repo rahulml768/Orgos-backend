@@ -95,7 +95,12 @@ class GuardrailService:
                         started_dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
                     else:
                         started_dt = started
-                    elapsed = (datetime.now(timezone.utc) - started_dt).total_seconds() / 60
+                    # Time parked at human-approval gates must NOT count toward runtime —
+                    # approvals have no timeout (a user may return hours later).
+                    wait_sec = self._approval_wait_seconds(run.get("state") or {})
+                    elapsed = (
+                        (datetime.now(timezone.utc) - started_dt).total_seconds() - wait_sec
+                    ) / 60
                     if elapsed > float(max_min):
                         return {
                             "allowed": False,
@@ -126,6 +131,20 @@ class GuardrailService:
                 }
 
         return {"allowed": True, "reason": ""}
+
+    @staticmethod
+    def _approval_wait_seconds(state: dict) -> float:
+        """Total seconds the run has spent paused at approval gates, including any
+        currently in-progress wait. Excluded from runtime so approvals never time out."""
+        total = float(state.get("approval_wait_seconds") or 0)
+        in_progress = state.get("approval_wait_started_at")
+        if in_progress:
+            try:
+                started = datetime.fromisoformat(str(in_progress).replace("Z", "+00:00"))
+                total += max(0.0, (datetime.now(timezone.utc) - started).total_seconds())
+            except Exception:
+                pass
+        return total
 
     def check_paid_spend(self, company_id: str, budget_value) -> dict:
         """Return {allowed: bool, reason: str, amount_inr: float|None}."""

@@ -15,14 +15,17 @@ from app.workflows.types import (
     RUN_WAITING_APPROVAL,
     STEP_AGENT,
     STEP_APPROVAL,
+    STEP_DISCUSSION,
     STEP_DONE,
     STEP_FAILED,
     STEP_PARALLEL,
+    STEP_REVIEW,
     STEP_RUNNING,
     STEP_WAITING,
 )
 from app.workflows.phases import build_phases_for_run, current_phase_id
 from app.repositories.agent_repository import AgentRepository
+from app.repositories.workflow_repository import WorkflowRepository
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
 
@@ -239,6 +242,16 @@ class WorkflowEngine:
             }
         state.pop("pending_approval_id", None)
         state.pop("pending_step_id", None)
+        # Accumulate the time parked at this gate so it never counts toward runtime.
+        _wait_started = state.pop("approval_wait_started_at", None)
+        if _wait_started:
+            try:
+                _ws = datetime.fromisoformat(str(_wait_started).replace("Z", "+00:00"))
+                state["approval_wait_seconds"] = float(state.get("approval_wait_seconds") or 0) + max(
+                    0.0, (datetime.now(timezone.utc) - _ws).total_seconds()
+                )
+            except Exception:
+                pass
 
         idx = int(run.get("current_step_index") or 0) + 1
         run = self._repo.update_run(run_id, company_id, {
@@ -371,6 +384,8 @@ class WorkflowEngine:
                 steps_state[step_id]["status"] = STEP_WAITING
                 state["pending_step_id"] = step_id
                 state["pending_approval_id"] = outcome.get("approval_id")
+                # Clock the approval wait so guardrail runtime excludes it.
+                state["approval_wait_started_at"] = datetime.now(timezone.utc).isoformat()
                 _audit(
                     company_id, "workflow_paused_approval",
                     f"Paused for approval at step: {step_id}",
@@ -499,6 +514,10 @@ class WorkflowEngine:
             return self._run_agent_step(company_id, department_id, step, inputs, state)
         if kind == STEP_PARALLEL:
             return self._run_parallel_step(company_id, department_id, step, inputs, state)
+        if kind == STEP_DISCUSSION:
+            return self._run_discussion_step(company_id, department_id, step, inputs, state)
+        if kind == STEP_REVIEW:
+            return self._run_review_step(company_id, department_id, step, inputs, state)
         if kind == STEP_APPROVAL:
             return self._run_approval_step(company_id, department_id, run_id, step, inputs, state, template)
         raise ValueError(f"Unknown step kind: {kind}")
@@ -568,6 +587,146 @@ class WorkflowEngine:
         combined = "\n\n---\n\n".join(f"[{k}]\n{v[:1200]}" for k, v in outputs.items())
         return {"role": "parallel", "output": combined, "summary": f"{len(outputs)} branches completed"}
 
+    def _invoke_agent(
+        self, company_id: str, department_id: str, role: str, task: str, context: str,
+    ) -> tuple[dict, str]:
+        """Resolve the department agent for `role` and run one task (with a single
+        rate-limit retry). Returns (node, output_text)."""
+        from app.agents.registry import agent_for
+
+        node = self._agents.find_in_department(department_id, role)
+        if not node:
+            raise RuntimeError(f"No active agent for role '{role}' in department")
+        agent = agent_for(company_id, node, depth=0)
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                result = agent.run(task, context)
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                from app.agents.ceo_agent import _is_rate_limit
+                if attempt == 0 and _is_rate_limit(e):
+                    log.warning(f"Agent {role} rate-limited — retrying once")
+                    time.sleep(2)
+                    continue
+                raise
+        if last_err:
+            raise last_err
+        return node, (result.get("output") or "").strip()
+
+    def _run_discussion_step(
+        self, company_id: str, department_id: str, step: dict, inputs: dict, state: dict,
+    ) -> dict:
+        """Roundtable: each participant proposes an approach, then the lead synthesises
+        ONE agreed approach the team will execute. Output feeds downstream steps."""
+        question = render_template(step.get("question") or step.get("task") or "", inputs, state)
+        participants = [r for r in (step.get("participants") or []) if r]
+        lead = step.get("lead") or (participants[0] if participants else None)
+        if len(participants) < 2 or not lead:
+            raise RuntimeError("Discussion needs >=2 participants and a lead")
+        base_context = self._prior_outputs_context(state)
+        log.info(f"Workflow discussion: {len(participants)} agents on '{question[:60]}'")
+
+        proposals: dict[str, str] = {}
+        names: dict[str, str] = {}
+
+        def propose(role: str) -> tuple[str, str, str]:
+            prompt = (
+                f"TEAM DISCUSSION — as the {role.replace('_', ' ')}, propose YOUR approach. "
+                "Be specific and concise (3-6 bullets). This is a proposal the team will "
+                f"debate, not the final plan.\n\nQuestion: {question}"
+            )
+            node, out = self._invoke_agent(company_id, department_id, role, prompt, base_context)
+            return role, node.get("name") or role, out
+
+        futures = [_WORKFLOW_POOL.submit(propose, r) for r in participants]
+        for fut in as_completed(futures):
+            role, name, out = fut.result()
+            proposals[role] = out
+            names[role] = name
+
+        transcript = "\n\n".join(
+            f"[{names.get(r, r)} — {r.replace('_', ' ')}]\n{proposals.get(r, '')[:1200]}"
+            for r in participants
+        )
+        synth_task = (
+            "You are leading this discussion. Below are your teammates' proposals. Weigh them, "
+            "resolve disagreements, and produce ONE clear agreed approach the team will execute "
+            "— combine the best ideas, drop the weak ones, state the decision plainly with brief "
+            f"reasoning.\n\nQuestion: {question}\n\nProposals:\n{transcript}"
+        )
+        lead_node, decision = self._invoke_agent(
+            company_id, department_id, lead, synth_task, base_context,
+        )
+
+        state.setdefault("discussions", {})[step.get("id")] = {
+            "question": question,
+            "proposals": {names.get(r, r): proposals.get(r, "") for r in participants},
+            "lead": lead_node.get("name") or lead,
+            "decision": decision,
+        }
+        output = (
+            f"AGREED APPROACH (decided by {lead_node.get('name') or lead} after team "
+            f"discussion):\n{decision}"
+        )
+        return {
+            "role": lead,
+            "agent_name": lead_node.get("name"),
+            "output": output[:_OUTPUT_CAP],
+            "summary": decision[:800],
+        }
+
+    def _run_review_step(
+        self, company_id: str, department_id: str, step: dict, inputs: dict, state: dict,
+    ) -> dict:
+        """Critique loop: worker does the task, a reviewer critiques, worker revises —
+        up to `rounds` times (stops early on 'APPROVED'). Output is the final work."""
+        role = step.get("role")
+        reviewer = step.get("reviewer")
+        task = render_template(step.get("task") or "", inputs, state)
+        rounds = max(1, min(2, int(step.get("rounds") or 1)))
+        base_context = self._prior_outputs_context(state)
+        log.info(f"Workflow review: {role} reviewed by {reviewer} ({rounds} round max)")
+
+        worker_node, work = self._invoke_agent(company_id, department_id, role, task, base_context)
+        critiques: list[str] = []
+
+        for _ in range(rounds):
+            critique_task = (
+                f"Critique the work below as a {reviewer.replace('_', ' ')}. Be specific: list "
+                "concrete problems and how to fix them. If it is already strong, reply exactly "
+                f"'APPROVED'. Keep it short.\n\nOriginal task: {task}\n\nWork:\n{work[:2500]}"
+            )
+            _, critique = self._invoke_agent(
+                company_id, department_id, reviewer, critique_task, base_context,
+            )
+            critiques.append(critique)
+            if critique.strip().upper().startswith("APPROVED"):
+                break
+            revise_task = (
+                "Revise your work to address this review feedback. Keep what works, fix what's "
+                f"flagged.\n\nOriginal task: {task}\n\nYour previous work:\n{work[:2500]}\n\n"
+                f"Reviewer feedback:\n{critique[:1500]}"
+            )
+            worker_node, work = self._invoke_agent(
+                company_id, department_id, role, revise_task, base_context,
+            )
+
+        state.setdefault("reviews", {})[step.get("id")] = {
+            "worker": worker_node.get("name") or role,
+            "reviewer": reviewer,
+            "rounds": len(critiques),
+            "critiques": critiques,
+        }
+        return {
+            "role": role,
+            "agent_name": worker_node.get("name"),
+            "output": work[:_OUTPUT_CAP],
+            "summary": work[:800],
+        }
+
     def _run_approval_step(
         self,
         company_id: str,
@@ -629,6 +788,8 @@ class WorkflowEngine:
             run_status=run.get("status") or "",
             pending_step_id=state.get("pending_step_id"),
             role_names=role_names or {},
+            discussions=state.get("discussions"),
+            reviews=state.get("reviews"),
         )
         progress["total_phases"] = len(phases)
         progress["completed_phases"] = sum(1 for p in phases if p.get("status") == "done")

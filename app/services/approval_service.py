@@ -104,13 +104,17 @@ class ApprovalService:
             if workflow_run_id:
                 try:
                     from app.services.workflow_service import WorkflowService
-                    wf_run = WorkflowService().resume_from_approval(
+                    wf = WorkflowService()
+                    wf_run = wf.resume_from_approval(
                         approval, approved=True, feedback=feedback,
                     )
                     if updated is not None:
                         updated["workflow_run"] = wf_run
                         if wf_run:
                             updated["workflow_resumed"] = True
+                    self._notify_chat_workflow_update(
+                        company_id, wf_run, approved=True,
+                    )
                 except Exception as e:
                     log.error(f"Workflow resume failed for approval {approval_id}: {e}")
                     if updated is not None:
@@ -166,6 +170,56 @@ class ApprovalService:
                         updated["workflow_replan_error"] = str(e)[:200]
 
         return updated
+
+    def _notify_chat_workflow_update(
+        self,
+        company_id: str,
+        wf_run: dict | None,
+        *,
+        approved: bool,
+    ) -> None:
+        """Post workflow progress into the linked chat session after approval."""
+        if not wf_run:
+            return
+        ctx = (wf_run.get("state") or {}).get("context") or {}
+        session_id = ctx.get("chat_session_id")
+        if not session_id:
+            return
+        try:
+            from app.repositories.chat_repository import (
+                ChatMessageRepository,
+                ChatSessionRepository,
+            )
+            from app.services.workflow_service import WorkflowService
+
+            wf = WorkflowService()
+            run_id = wf_run.get("id")
+            if run_id:
+                wf_run = wf.get_run(company_id, run_id, include_audit=False) or wf_run
+
+            sessions = ChatSessionRepository()
+            if not sessions.belongs_to_company(session_id, company_id):
+                return
+            started = wf.workflow_started_payload(wf_run)
+            status = wf_run.get("status") or ""
+            if approved:
+                if status == "waiting_approval":
+                    content = "Approved — still one more gate before we continue."
+                elif status in ("completed", "failed", "cancelled"):
+                    content = f"Workflow finished with status: {status.replace('_', ' ')}."
+                else:
+                    content = "Approved — the team is continuing the workflow."
+            else:
+                content = "Rejected — the workflow was stopped."
+            ChatMessageRepository().add(
+                session_id,
+                "assistant",
+                content,
+                metadata={"workflow_started": started},
+            )
+            sessions.touch(session_id)
+        except Exception as e:
+            log.warning(f"chat workflow notify failed: {e}")
 
     # ── Execution dispatcher (type -> handler) ────────────────────────────────
 

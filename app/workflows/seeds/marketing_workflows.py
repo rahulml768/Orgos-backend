@@ -7,8 +7,12 @@ Add or edit workflows here; call sync_marketing_workflows() to upsert.
 
 from __future__ import annotations
 
-from app.workflows.types import STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL
-from app.workflows.phases import infer_phase_for_role, PHASE_REVIEW
+from app.workflows.types import (
+    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW,
+)
+from app.workflows.phases import (
+    infer_phase_for_role, PHASE_REVIEW, PHASE_STRATEGY, PHASE_CREATE,
+)
 
 
 def _inp(key: str, label: str, *, required: bool = True, type_: str = "string") -> dict:
@@ -69,6 +73,46 @@ def _approval(
     return s
 
 
+def _discussion(
+    step_id: str, question: str, participants: list[str], lead: str, *,
+    depends: list[str] | None = None,
+    phase: str = PHASE_STRATEGY,
+) -> dict:
+    """Roundtable: participants propose, `lead` synthesises one agreed approach."""
+    s = {
+        "id": step_id,
+        "kind": STEP_DISCUSSION,
+        "question": question,
+        "participants": participants,
+        "lead": lead,
+        "phase": phase,
+    }
+    if depends:
+        s["depends_on"] = depends
+    return s
+
+
+def _review(
+    step_id: str, role: str, reviewer: str, task: str, *,
+    rounds: int = 1,
+    depends: list[str] | None = None,
+    phase: str = PHASE_CREATE,
+) -> dict:
+    """Critique loop: `role` does the task, `reviewer` critiques, `role` revises."""
+    s = {
+        "id": step_id,
+        "kind": STEP_REVIEW,
+        "role": role,
+        "reviewer": reviewer,
+        "task": task,
+        "rounds": rounds,
+        "phase": phase,
+    }
+    if depends:
+        s["depends_on"] = depends
+    return s
+
+
 def _wf(slug: str, name: str, description: str, inputs: list[dict], steps: list[dict]) -> dict:
     return {
         "slug": slug,
@@ -98,22 +142,37 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                    "Create campaign brief: goal={{goal}}, audience={{audience}}, budget={{budget}}."),
             _agent("research", "research_analyst",
                    "Market research for campaign. Context: {{brief.output}}", depends=["brief"]),
+            _discussion(
+                "discuss_angle",
+                "What is the strongest campaign angle for {{goal}} targeting {{audience}}? "
+                "Weigh positioning, hook, and channel fit. Research: {{research.output}}",
+                ["campaign_manager", "content_writer", "brand_voice_specialist"],
+                "campaign_manager",
+                depends=["research"],
+            ),
             _agent("plan", "campaign_manager",
-                   "Structured campaign plan + channel mix. Research: {{research.output}}", depends=["research"]),
+                   "Structured campaign plan + channel mix. Agreed approach: {{discuss_angle.output}}",
+                   depends=["discuss_angle"]),
             _parallel("content_brand", [
                 {"id": "copy", "role": "content_writer",
-                 "task": "Core campaign copy and angles. Brief: {{brief.output}}"},
+                 "task": "Core campaign copy and angles. Approach: {{discuss_angle.output}}"},
                 {"id": "visuals", "role": "creative_designer",
                  "task": "Campaign visuals: social graphics + ad creatives. Brief: {{brief.output}}"},
                 {"id": "voice", "role": "brand_voice_specialist",
                  "task": "Review brand alignment for campaign. Brief: {{brief.output}}"},
             ], depends=["plan"]),
+            _review(
+                "review_copy", "content_writer", "brand_voice_specialist",
+                "Refine the campaign ad copy so it is on-brand and high-converting for {{goal}}. "
+                "Draft copy: {{copy.output}}",
+                depends=["content_brand"],
+            ),
             _parallel("paid", [
                 {"id": "meta", "role": "meta_ads_manager",
                  "task": "Meta ads structure + creative direction. Plan: {{plan.output}}"},
                 {"id": "google", "role": "google_ads_manager",
                  "task": "Google ads structure + keywords. Plan: {{plan.output}}"},
-            ], depends=["content_brand"]),
+            ], depends=["review_copy"]),
             _approval("approve_spend", "Approve campaign spend: {{goal}}", depends=["paid"]),
             _agent("report", "marketing_director",
                    "Synthesise launch package for the user. Plan: {{plan.output}}", depends=["approve_spend"]),

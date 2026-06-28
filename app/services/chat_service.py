@@ -16,6 +16,45 @@ WORKFLOW_PLAN_TYPES = {"workflow_plan"}
 WORKFLOW_STARTED_TYPES = {"workflow_started"}
 
 
+def _fallback_title(user_message: str) -> str:
+    t = (user_message or "").strip().replace("\n", " ")
+    return (t[:50] + "…") if len(t) > 50 else (t or "New chat")
+
+
+def _generate_session_title(user_message: str, reply: str) -> str:
+    msg = (user_message or "").strip()
+    if not msg:
+        return "New chat"
+    try:
+        from app.core.groq_client import get_groq
+        resp = get_groq().chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Generate a short, specific chat title (3-6 words) for this conversation. "
+                        "Capture the topic/intent, not a greeting. Title Case. No quotes, no emoji, "
+                        "no trailing punctuation. If there is no real topic yet (just a greeting), "
+                        "return 'New chat'."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"User: {msg[:600]}\nAssistant: {(reply or '')[:600]}",
+                },
+            ],
+            temperature=0.2,
+            max_tokens=20,
+        )
+        title = (resp.choices[0].message.content or "").strip().strip('"').strip("'")
+        if title and title.lower() != "new chat":
+            return title[:60]
+    except Exception:
+        pass
+    return _fallback_title(msg)
+
+
 def _collect_connect_suggestions(actions: list, integrations, company_id: str) -> list[dict]:
     """Deduplicate connect suggestions, drop already-connected providers."""
     seen: set[str] = set()
@@ -122,6 +161,8 @@ def _build_assistant_metadata(
             "source": workflow_plan.get("source"),
             "slug": workflow_plan.get("slug"),
             "inputs": workflow_plan.get("inputs") or {},
+            "input_specs": workflow_plan.get("input_specs") or [],
+            "missing_fields": workflow_plan.get("missing_fields") or [],
             "definition": workflow_plan.get("definition") or {},
             "steps": workflow_plan.get("steps") or [],
             "phases": workflow_plan.get("phases") or [],
@@ -201,6 +242,32 @@ class ChatService:
             return []
         return self._messages.get_by_session(session_id)
 
+    def _link_run_to_session(self, company_id: str, run_id: str, session_id: str) -> None:
+        self._workflows.link_chat_session(company_id, run_id, session_id)
+
+    def _persist_workflow_started_message(
+        self,
+        session_id: str,
+        company_id: str,
+        started: dict,
+        content: str,
+    ) -> None:
+        if not self._sessions.belongs_to_company(session_id, company_id):
+            return
+        self._messages.add(
+            session_id,
+            "assistant",
+            content,
+            metadata={"workflow_started": started},
+        )
+        self._sessions.touch(session_id)
+
+    def _maybe_link_workflow_session(self, company_id: str, session_id: str, meta: dict) -> None:
+        ws = meta.get("workflow_started") or {}
+        run_id = ws.get("run_id")
+        if run_id:
+            self._link_run_to_session(company_id, run_id, session_id)
+
     # ── Main send message ─────────────────────────────────────────────────────
 
     def send_message(
@@ -220,6 +287,16 @@ class ChatService:
             is_new_session = True
         else:
             is_new_session = False
+
+        session_row = self._sessions.get_session(session_id, company_id) if session_id else None
+        if session_row and session_row.get("employee_id"):
+            from app.core.container import container
+            return container.employee_chat.send_message(
+                company_id,
+                session_row["employee_id"],
+                user_message,
+                session_id=session_id,
+            )
 
         # 2. Load history (agent compacts older turns into a summary itself)
         history = self._messages.get_by_session(session_id)
@@ -243,7 +320,8 @@ class ChatService:
         workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
         completed_actions = [
             a for a in actions
-            if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES | WORKFLOW_STARTED_TYPES
+            if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
+            | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
         ]
 
         # 5. Persist messages
@@ -252,10 +330,10 @@ class ChatService:
             actions, self._integrations, company_id, user_message,
         )
         self._messages.add(session_id, "assistant", reply, metadata=assistant_meta)
+        self._maybe_link_workflow_session(company_id, session_id, assistant_meta)
 
-        # Auto-title from first message
         if is_new_session or len(history) == 0:
-            title = user_message[:50] + ("…" if len(user_message) > 50 else "")
+            title = _generate_session_title(user_message, reply)
             self._sessions.update_title(session_id, title)
         else:
             self._sessions.touch(session_id)
@@ -306,7 +384,18 @@ class ChatService:
             session_id = session["id"]
             is_new_session = True
 
-        # Send session_id first so frontend can track it
+        session_row = self._sessions.get_session(session_id, company_id)
+        if session_row and session_row.get("employee_id"):
+            from app.core.container import container
+            async for event in container.employee_chat.send_message_stream(
+                company_id,
+                session_row["employee_id"],
+                user_message,
+                session_id=session_id,
+            ):
+                yield event
+            return
+
         yield {"type": "session", "session_id": session_id}
 
         # Load history (agent compacts older turns into a summary itself)
@@ -357,11 +446,10 @@ class ChatService:
                     actions, self._integrations, company_id, metadata_source,
                 )
                 self._messages.add(session_id, "assistant", full_reply, metadata=meta)
+                self._maybe_link_workflow_session(company_id, session_id, meta)
 
             if is_new_session or len(history) == 0:
-                title = (metadata_source or user_message)[:50]
-                if len(title) > 50:
-                    title += "…"
+                title = _generate_session_title(metadata_source or user_message, full_reply)
                 self._sessions.update_title(session_id, title)
             else:
                 self._sessions.touch(session_id)
@@ -439,23 +527,45 @@ class ChatService:
         run = self._workflows.start_run(
             company_id, department_id, prepared["slug"], prepared["inputs"], started_by="user",
         )
+        run_id = run.get("id")
+        full = self._workflows.get_run(company_id, run_id) if run_id else run
 
         if session_id and self._sessions.belongs_to_company(session_id, company_id):
             history = self._messages.get_by_session(session_id)
             _, msg_id = _find_pending_workflow_intake(history)
             if msg_id:
                 self._messages.update_metadata(msg_id, {"pending_workflow_intake": None})
+            if run_id:
+                self._link_run_to_session(company_id, run_id, session_id)
+            payload = full or run
+            started = self._workflows.workflow_started_payload(
+                payload, department=prepared.get("department"),
+            )
+            note = (
+                "Approve in Approvals to continue."
+                if payload.get("status") == "waiting_approval"
+                else "The team is working on it now."
+            )
+            self._persist_workflow_started_message(
+                session_id,
+                company_id,
+                started,
+                f"Got it — the team is on it.\n\n{note}",
+            )
 
+        payload = full or run
         return {
-            "run_id": run.get("id"),
-            "workflow_name": run.get("template_name") or prepared.get("name"),
+            "run_id": payload.get("id"),
+            "workflow_name": payload.get("template_name") or prepared.get("name"),
             "slug": prepared["slug"],
-            "status": run.get("status"),
+            "status": payload.get("status"),
             "department_id": department_id,
             "department": prepared.get("department"),
-            "progress": run.get("progress"),
-            "waiting_approval": run.get("status") == "waiting_approval",
+            "progress": payload.get("progress"),
+            "phases": payload.get("phases"),
+            "waiting_approval": payload.get("status") == "waiting_approval",
             "type": "workflow_started",
+            "chat_session_id": session_id,
         }
 
     def approve_workflow_plan(
@@ -479,6 +589,23 @@ class ChatService:
             _, msg_id = _find_pending_workflow_plan(history)
             if msg_id:
                 self._messages.update_metadata(msg_id, {"pending_workflow_plan": None})
+            if run_id:
+                self._link_run_to_session(company_id, run_id, session_id)
+            payload = full or run
+            started = self._workflows.workflow_started_payload(
+                payload, department=plan.get("department"),
+            )
+            note = (
+                "You'll need to approve before we publish."
+                if payload.get("status") == "waiting_approval"
+                else "The team is working on it now."
+            )
+            self._persist_workflow_started_message(
+                session_id,
+                company_id,
+                started,
+                f"Perfect — I've kicked this off.\n\n{note}",
+            )
 
         payload = full or run
         return {
@@ -492,6 +619,7 @@ class ChatService:
             "progress": payload.get("progress"),
             "phases": payload.get("phases") or plan.get("phases"),
             "waiting_approval": payload.get("status") == "waiting_approval",
+            "chat_session_id": session_id,
         }
 
     # ── Memory save ───────────────────────────────────────────────────────────

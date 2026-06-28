@@ -149,7 +149,34 @@ class WorkflowService:
         enriched["resumable"] = (enriched.get("status") or "") in (
             "running", "waiting_approval", "pending",
         )
+        ctx = (enriched.get("state") or {}).get("context") or {}
+        if ctx.get("chat_session_id"):
+            enriched["chat_session_id"] = ctx["chat_session_id"]
         return enriched
+
+    def workflow_started_payload(self, run: dict, *, department: str | None = None) -> dict:
+        return {
+            "type": "workflow_started",
+            "run_id": run.get("id"),
+            "workflow_name": run.get("template_name") or run.get("template_slug"),
+            "slug": run.get("template_slug"),
+            "status": run.get("status"),
+            "department_id": run.get("department_id"),
+            "department": department,
+            "progress": run.get("progress"),
+            "phases": run.get("phases"),
+            "waiting_approval": run.get("status") == "waiting_approval",
+        }
+
+    def link_chat_session(self, company_id: str, run_id: str, session_id: str) -> None:
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            return
+        state = dict(run.get("state") or {})
+        ctx = dict(state.get("context") or {})
+        ctx["chat_session_id"] = session_id
+        state["context"] = ctx
+        self._repo.update_run(run_id, company_id, {"state": state})
 
     def list_resumable_runs(self, company_id: str, department_id: str | None = None) -> list:
         """Runs that can be continued after interruption (DB-backed checkpoints)."""

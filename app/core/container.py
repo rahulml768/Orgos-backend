@@ -12,6 +12,7 @@ from app.services.briefing_service import BriefingService
 from app.services.workflow_service import WorkflowService
 from app.services.document_service import DocumentService
 from app.services.audit_service import AuditService
+from app.services.employee_chat_service import EmployeeChatService
 
 
 class Container:
@@ -29,6 +30,7 @@ class Container:
     workflow: WorkflowService = WorkflowService()
     document: DocumentService = DocumentService()
     audit: AuditService = AuditService()
+    employee_chat: EmployeeChatService = EmployeeChatService()
 
 
 container = Container()

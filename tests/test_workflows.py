@@ -16,6 +16,6 @@ def test_render_inputs_and_step_output():
 
 def test_marketing_seed_count():
     from app.workflows.seeds.marketing_workflows import MARKETING_WORKFLOW_SEEDS
-    assert len(MARKETING_WORKFLOW_SEEDS) == 20
+    assert len(MARKETING_WORKFLOW_SEEDS) == 21
     slugs = {w["slug"] for w in MARKETING_WORKFLOW_SEEDS}
-    assert len(slugs) == 20
+    assert len(slugs) == 21

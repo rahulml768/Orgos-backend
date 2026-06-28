@@ -460,6 +460,7 @@ TOOLS = [
     _tool("get_commitments",      "List your open follow-ups/commitments (working memory). Use when the user asks what's pending/outstanding, or to check before promising. Open commitments are also auto-loaded into your context each turn.", {"status": {"type": "string", "enum": ["open", "done", "cancelled"]}}),
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
+    _tool("team_standup",         "Run a team standup — each specialist reports status from real workflow/task/audit data, then you synthesize priorities for the founder. Use when user asks for team status, department standup, 'what is everyone working on', or check-ins with Marketing/Sales team.", {"department": {"type": "string", "description": "Optional department name e.g. Marketing — omit for all departments"}}, []),
     _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are — role, company focus), 'preference' (how they like things — tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
     _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
@@ -1299,6 +1300,9 @@ class CeoAgent:
             if name == "task_overview":
                 return self._task_overview(args)
 
+            if name == "team_standup":
+                return self._team_standup(args)
+
             if name == "remember_preference":
                 return self._remember_preference(args)
 
@@ -1709,6 +1713,42 @@ class CeoAgent:
                 "type": "task_overview_fetched",
                 "total": overview.get("total", 0),
                 "stale_count": len(overview.get("stale", [])),
+            },
+        )
+
+    def _team_standup(self, args: dict) -> tuple[dict, dict]:
+        from app.core.container import container
+
+        dept_name = (args.get("department") or "").strip()
+        department_id = None
+        if dept_name:
+            dept = self._find_dept_by_name(dept_name)
+            if not dept:
+                installed = [
+                    d.get("name") for d in self._departments.get_by_company(self.company_id)
+                    if d.get("name")
+                ]
+                return (
+                    {
+                        "error": f"Department '{dept_name}' not found",
+                        "installed_departments": installed,
+                    },
+                    {
+                        "type": "error",
+                        "tool": "team_standup",
+                        "message": f"unknown department: {dept_name}",
+                    },
+                )
+            department_id = dept["id"]
+
+        standup = container.employee_chat.team_standup(self.company_id, department_id)
+        return (
+            standup,
+            {
+                "type": "team_standup",
+                "member_count": standup.get("member_count", 0),
+                "department_id": department_id,
+                "summary": (standup.get("summary") or "")[:500],
             },
         )
 

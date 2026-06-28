@@ -1,3 +1,5 @@
+from datetime import datetime, timezone, timedelta
+
 from app.db.base_repository import BaseRepository
 from app.db.client import supabase
 
@@ -10,7 +12,7 @@ class ChatSessionRepository(BaseRepository):
     def get_by_company(self, company_id: str) -> list:
         result = (
             self._db.table(self._table)
-            .select("id, title, created_at, updated_at")
+            .select("id, title, created_at, updated_at, employee_id, department_id, session_kind")
             .eq("company_id", company_id)
             .order("updated_at", desc=True)
             .limit(50)
@@ -18,11 +20,55 @@ class ChatSessionRepository(BaseRepository):
         )
         return result.data or []
 
-    def create_session(self, company_id: str, title: str = "New Chat") -> dict:
-        result = self._db.table(self._table).insert({
+    def get_session(self, session_id: str, company_id: str) -> dict | None:
+        result = (
+            self._db.table(self._table)
+            .select("id, title, created_at, updated_at, employee_id, department_id, session_kind, company_id")
+            .eq("id", session_id)
+            .eq("company_id", company_id)
+            .maybe_single()
+            .execute()
+        )
+        return result.data
+
+    def find_employee_session(self, company_id: str, employee_id: str) -> dict | None:
+        """Reuse a recent employee chat session (same day)."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=20)).isoformat()
+        try:
+            result = (
+                self._db.table(self._table)
+                .select("id, title, created_at, updated_at, employee_id, department_id, session_kind")
+                .eq("company_id", company_id)
+                .eq("employee_id", employee_id)
+                .eq("session_kind", "employee")
+                .gte("updated_at", since)
+                .order("updated_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            return result.data[0] if result.data else None
+        except Exception:
+            return None
+
+    def create_session(
+        self,
+        company_id: str,
+        title: str = "New Chat",
+        *,
+        employee_id: str | None = None,
+        department_id: str | None = None,
+        session_kind: str = "alex",
+    ) -> dict:
+        record = {
             "company_id": company_id,
             "title": title,
-        }).execute()
+            "session_kind": session_kind,
+        }
+        if employee_id:
+            record["employee_id"] = employee_id
+        if department_id:
+            record["department_id"] = department_id
+        result = self._db.table(self._table).insert(record).execute()
         return result.data[0]
 
     def update_title(self, session_id: str, title: str) -> None:

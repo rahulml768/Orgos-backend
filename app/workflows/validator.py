@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from app.workflows.types import STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL
+from app.workflows.types import (
+    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW,
+)
 
 # Roles with specialised agent classes (registry.py). Unknown roles fall back to EmployeeAgent.
 KNOWN_ROLES = frozenset({
@@ -28,7 +30,7 @@ ROLE_ALIASES = {
     "director": "marketing_director",
 }
 
-STEP_KINDS = frozenset({STEP_AGENT, STEP_PARALLEL, STEP_APPROVAL})
+STEP_KINDS = frozenset({STEP_AGENT, STEP_PARALLEL, STEP_APPROVAL, STEP_DISCUSSION, STEP_REVIEW})
 
 
 def normalize_role(role: str | None) -> str | None:
@@ -106,6 +108,60 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
                 "title": title,
                 "approval_type": step.get("approval_type") or "workflow_gate",
                 "risk_level": step.get("risk_level") or "high",
+            }
+            if step.get("depends_on"):
+                cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
+            cleaned_steps.append(cleaned)
+
+        elif kind == STEP_DISCUSSION:
+            question = (step.get("question") or step.get("task") or "").strip()
+            if not question:
+                errors.append(f"step '{sid}': discussion needs a question")
+            raw_parts = step.get("participants") or step.get("roles") or []
+            participants = [normalize_role(r) for r in raw_parts if normalize_role(r)]
+            participants = [r for r in participants if r in KNOWN_ROLES]
+            if len(participants) < 2:
+                errors.append(f"step '{sid}': discussion needs >=2 valid participants")
+            lead = normalize_role(step.get("lead")) or (participants[0] if participants else None)
+            if lead and lead not in KNOWN_ROLES:
+                errors.append(f"step '{sid}': unknown lead role '{lead}'")
+            cleaned = {
+                "id": sid,
+                "kind": STEP_DISCUSSION,
+                "question": question,
+                "participants": participants,
+                "lead": lead,
+            }
+            if step.get("depends_on"):
+                cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
+            cleaned_steps.append(cleaned)
+
+        elif kind == STEP_REVIEW:
+            role = normalize_role(step.get("role"))
+            reviewer = normalize_role(step.get("reviewer"))
+            task = (step.get("task") or "").strip()
+            if not role or role not in KNOWN_ROLES:
+                errors.append(f"step '{sid}': review missing/unknown worker role")
+            if not reviewer or reviewer not in KNOWN_ROLES:
+                errors.append(f"step '{sid}': review missing/unknown reviewer role")
+            if not task:
+                errors.append(f"step '{sid}': review missing task")
+            try:
+                rounds = int(step.get("rounds") or 1)
+            except (TypeError, ValueError):
+                rounds = 1
+            rounds = max(1, min(2, rounds))
+            cleaned = {
+                "id": sid,
+                "kind": STEP_REVIEW,
+                "role": role,
+                "reviewer": reviewer,
+                "task": task,
+                "rounds": rounds,
             }
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])

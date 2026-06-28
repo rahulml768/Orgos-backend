@@ -255,8 +255,17 @@ class WorkflowPlannerService:
             "Design a custom marketing pipeline for OrgOS when no catalog template fits. "
             "Return ONLY JSON: slug, name, description, inputs, steps.\n\n"
             f"Allowed roles: {roles}\n"
-            "Step kinds: agent (role+task+phase), approval (title), parallel (branches).\n"
+            "Step kinds:\n"
+            "- agent: {role, task}\n"
+            "- parallel: {branches:[{id,role,task}]}\n"
+            "- discussion: {question, participants:[role,role,...] (>=2), lead:role} — use for "
+            "open strategy/approach decisions where the team should debate before committing.\n"
+            "- review: {role (worker), reviewer (role), task, rounds:1-2} — use to raise quality "
+            "on important deliverables (e.g. ad copy reviewed by brand_voice_specialist).\n"
+            "- approval: {title} — human sign-off.\n"
             "Each step MUST include phase: plan|research|strategy|create|distribute|advertise|review|wrap_up\n"
+            "Add a discussion at the strategy phase and a review on key creative when the goal is "
+            "complex/high-stakes; keep simple goals lean (plain agent steps).\n"
             "Use depends_on. End publish/spend flows with approval (phase=review). slug must start with gen-\n"
             + (f"Context: {reason}\n" if reason else "")
             + (f"{learnings}\n" if learnings else "")
@@ -357,6 +366,30 @@ class WorkflowPlannerService:
                     "title": s.get("title") or "Approval",
                     "task_preview": (s.get("title") or "")[:160],
                 })
+            elif kind == "discussion":
+                parts = [normalize_role(r) or r for r in (s.get("participants") or [])]
+                lead = normalize_role(s.get("lead")) or (parts[0] if parts else "")
+                out.append({
+                    "id": s.get("id"),
+                    "kind": "discussion",
+                    "title": "Team discussion",
+                    "participants": [role_names.get(r, r.replace("_", " ").title()) for r in parts],
+                    "lead": role_names.get(lead, lead.replace("_", " ").title()),
+                    "task_preview": (s.get("question") or "")[:160],
+                    "depends_on": s.get("depends_on") or [],
+                })
+            elif kind == "review":
+                role = normalize_role(s.get("role")) or ""
+                reviewer = normalize_role(s.get("reviewer")) or ""
+                out.append({
+                    "id": s.get("id"),
+                    "kind": "review",
+                    "role": role,
+                    "agent_name": role_names.get(role, role.replace("_", " ").title()),
+                    "reviewer": role_names.get(reviewer, reviewer.replace("_", " ").title()),
+                    "task_preview": (s.get("task") or "")[:160],
+                    "depends_on": s.get("depends_on") or [],
+                })
             else:
                 role = normalize_role(s.get("role")) or ""
                 out.append({
@@ -380,6 +413,14 @@ class WorkflowPlannerService:
         else:
             slug = f"gen-{uuid.uuid4().hex[:10]}"
 
+        # discussion/review steps aren't editable in the flat UI — preserve them from
+        # the original definition (matched by id) so saving an edit never loses them.
+        base_by_id = {
+            (st.get("id") or "").strip(): st
+            for st in (base.get("steps") or [])
+            if isinstance(st, dict)
+        }
+
         engine_steps: list[dict] = []
         prev_id: str | None = None
         for i, s in enumerate(steps_ui or []):
@@ -388,6 +429,13 @@ class WorkflowPlannerService:
             sid = (s.get("id") or f"step_{i}").strip()
             kind = s.get("kind") or "agent"
             depends = [prev_id] if prev_id else []
+
+            if kind in ("discussion", "review"):
+                original = base_by_id.get(sid)
+                if original:
+                    engine_steps.append({**original, "depends_on": depends})
+                    prev_id = sid
+                continue
 
             if kind == "approval":
                 engine_steps.append({

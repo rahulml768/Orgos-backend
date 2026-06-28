@@ -11,7 +11,10 @@ Steps may set an explicit ``phase`` id; otherwise we infer from role/task.
 
 from __future__ import annotations
 
-from app.workflows.types import STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DONE, STEP_RUNNING, STEP_WAITING
+from app.workflows.types import (
+    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW,
+    STEP_DONE, STEP_RUNNING, STEP_WAITING,
+)
 from app.workflows.validator import normalize_role
 
 # Canonical phase ids (stable across templates)
@@ -124,7 +127,11 @@ def derive_phases(steps: list[dict]) -> list[dict]:
             branches = step.get("branches") or []
             first = branches[0] if branches else {}
             pid = infer_phase_for_role(first.get("role"), first.get("task") or "")
+        elif kind == STEP_DISCUSSION:
+            # A roundtable belongs to the phase of whoever leads it (usually strategy/plan).
+            pid = infer_phase_for_role(step.get("lead"), step.get("question") or "")
         else:
+            # agent + review both carry a worker `role`.
             pid = infer_phase_for_role(step.get("role"), step.get("task") or "")
 
         ids = _all_step_ids(step)
@@ -253,8 +260,16 @@ def build_phases_for_run(
     run_status: str,
     pending_step_id: str | None,
     role_names: dict[str, str],
+    discussions: dict | None = None,
+    reviews: dict | None = None,
 ) -> list[dict]:
-    """Phases with live status for an active/completed workflow run."""
+    """Phases with live status for an active/completed workflow run.
+
+    `discussions` / `reviews` (from run state) attach the full collaboration
+    transcript to each discussion/review step so the UI can show who proposed
+    what, who reviewed what, and which approach was followed."""
+    discussions = discussions or {}
+    reviews = reviews or {}
     phase_defs = derive_phases(steps)
     step_by_id: dict[str, dict] = {}
     for s in steps:
@@ -282,6 +297,56 @@ def build_phases_for_run(
                     "kind": "approval",
                     "title": defn.get("title") or info.get("title") or "Your approval",
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
+                })
+            elif kind == STEP_DISCUSSION:
+                parts = defn.get("participants") or []
+                lead = defn.get("lead")
+                d = discussions.get(sid) or {}
+                proposals = [
+                    {"agent": name, "proposal": text}
+                    for name, text in (d.get("proposals") or {}).items()
+                ]
+                nested.append({
+                    "id": sid,
+                    "kind": "discussion",
+                    "title": "Team discussion",
+                    "participants": [role_names.get(r, r.replace("_", " ").title()) for r in parts],
+                    "lead": role_names.get(lead, (lead or "").replace("_", " ").title()),
+                    "task_preview": (defn.get("question") or "")[:160] or None,
+                    "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
+                    "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
+                    # full transcript for the UI (empty until the step runs)
+                    "collaboration": {
+                        "question": d.get("question"),
+                        "proposals": proposals,
+                        "decided_by": d.get("lead"),
+                        "decision": d.get("decision"),
+                    } if d else None,
+                })
+            elif kind == STEP_REVIEW:
+                reviewer = defn.get("reviewer")
+                rv = reviews.get(sid) or {}
+                critiques = [
+                    {"round": i + 1, "feedback": c}
+                    for i, c in enumerate(rv.get("critiques") or [])
+                ]
+                nested.append({
+                    "id": sid,
+                    "kind": "review",
+                    "role": role,
+                    "agent_name": info.get("agent") or role_names.get(role, role.replace("_", " ").title()),
+                    "reviewer": role_names.get(reviewer, (reviewer or "").replace("_", " ").title()),
+                    "task_preview": (defn.get("task") or "")[:160] or None,
+                    "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
+                    "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
+                    # who reviewed, every round of feedback, and the final accepted work
+                    "collaboration": {
+                        "worker": rv.get("worker"),
+                        "reviewer": rv.get("reviewer"),
+                        "rounds": rv.get("rounds"),
+                        "critiques": critiques,
+                        "final_output": (info.get("output") or "") or None,
+                    } if rv else None,
                 })
             else:
                 nested.append({

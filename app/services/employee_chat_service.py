@@ -1,0 +1,711 @@
+"""
+Direct 1:1 chat with department employees + status, reports, team standup.
+
+Phase 1: employee chat sessions
+Phase 2: status & on-demand reports from real workflow/audit/task data
+Phase 3: department standup (all specialists report → synthesized summary)
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone, timedelta
+
+from app.agents.registry import agent_for
+from app.repositories.agent_repository import AgentRepository
+from app.repositories.chat_repository import ChatSessionRepository, ChatMessageRepository
+from app.repositories.workflow_repository import WorkflowRepository
+from app.repositories.task_repository import TaskRepository
+from app.repositories.memory_repository import MemoryRepository
+from app.repositories.audit_repository import AuditRepository
+from app.core.groq_client import get_groq
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_GROQ_MODEL = "llama-3.3-70b-versatile"
+_ACTIVE_RUN_STATUSES = frozenset({"running", "waiting_approval", "pending"})
+
+_CASUAL_GREETINGS = frozenset({
+    "hi", "hey", "heya", "hello", "yo", "sup", "hiya", "howdy",
+    "good morning", "good afternoon", "good evening", "good night",
+    "namaste", "hola", "thanks", "thank you", "ok", "okay", "cool",
+})
+_STATUS_HINTS = (
+    "status", "report", "working on", "what are you doing", "what's on your plate",
+    "whats on your plate", "your tasks", "any tasks", "blocker", "progress",
+    "update me", "kya kar", "kya ho raha", "kaam kya",
+)
+_WORK_HINTS = (
+    "create", "build", "write", "plan", "campaign", "research", "audit",
+    "setup", "set up", "prepare", "draft", "analyze", "run a", "start a",
+    "make me", "do a", "do the", "help me", "can you", "need you to",
+    "please", "bana", "banao", "kar do", "karo", "likh", "likho", "likh de",
+)
+
+# What kind of specialist does this message need? (first match wins — most specific first)
+_REQUEST_ROLE_SIGNALS: list[tuple[str, tuple[str, ...]]] = [
+    ("google_ads_manager", (
+        "google ads", "google ad", "search campaign", "performance max",
+        "ad group", "google ppc", "rsa headline", "search ad",
+    )),
+    ("meta_ads_manager", (
+        "meta ads", "facebook ads", "fb ads", "instagram ads", "meta campaign",
+    )),
+    ("linkedin_ads_manager", (
+        "linkedin ads", "linkedin sponsored", "sponsored content ads",
+    )),
+    ("creative_designer", (
+        "image", "graphic", "carousel", "design a", "banner", "visual",
+        "logo", "thumbnail", "illustration", "creative asset",
+    )),
+    ("seo_specialist", (
+        "seo", "keyword research", "meta description", "on-page",
+        "search ranking", "backlink", "serp",
+    )),
+    ("email_ops", (
+        "email sequence", "drip campaign", "newsletter", "email copy", "mailchimp",
+    )),
+    ("social_manager", (
+        "schedule post", "publish on", "post on linkedin", "post on instagram",
+        "queue post", "schedule to",
+    )),
+    ("content_writer", (
+        "blog", "article", "write content", "content likh", "likh de", "likho",
+        "caption", "linkedin post", "twitter post", "social copy", "ebook",
+        "script", "write a post", "write copy", "copy for", "content bana",
+        "post draft", "written content",
+    )),
+    ("research_analyst", (
+        "competitor research", "market research", "research report",
+        "competitor analysis", "deep dive",
+    )),
+    ("brand_voice_specialist", (
+        "brand voice", "tone of voice", "messaging guidelines", "brand guidelines",
+    )),
+    ("campaign_manager", (
+        "campaign plan", "launch checklist", "campaign timeline",
+    )),
+]
+
+_PAID_ADS_ROLES = frozenset({
+    "google_ads_manager", "meta_ads_manager", "linkedin_ads_manager", "tiktok_ads_manager",
+})
+_GENERIC_CONTENT_HINTS = (
+    "content", "blog", "article", "linkedin post", "caption", "likh de", "likho",
+    "likh do", "post draft", "social post", "copy for",
+)
+_ADS_CONTEXT_HINTS = (
+    "ad copy", "ad headline", "headline", "rsa", "google", "meta ", "facebook ad",
+    "search ad", "campaign structure", "ad group",
+)
+
+_HINGLISH_WORDS = frozenset({
+    "kya", "kar", "karo", "karna", "hai", "ho", "hoon", "mujhe", "chahiye", "nahi",
+    "acha", "theek", "batao", "likh", "likho", "likhna", "bana", "banao", "de", "do",
+    "ka", "ki", "ke", "se", "mera", "meri", "tum", "aap", "bhai", "yaar", "pls",
+    "matlab", "bas", "abhi", "kal", "aaj", "thoda", "bahut", "sab", "kuch",
+})
+
+
+class EmployeeChatService:
+
+    def __init__(self) -> None:
+        self._agents = AgentRepository()
+        self._sessions = ChatSessionRepository()
+        self._messages = ChatMessageRepository()
+        self._workflows = WorkflowRepository()
+        self._tasks = TaskRepository()
+        self._memory = MemoryRepository()
+        self._audit = AuditRepository()
+
+    # ── Access ────────────────────────────────────────────────────────────────
+
+    def _assert_employee(self, company_id: str, employee_id: str) -> dict:
+        node = self._agents.get_node(employee_id)
+        if not node or not node.get("is_active", True):
+            raise ValueError("Employee not found")
+        dept = self._agents.get_department(node.get("department_id") or "")
+        if not dept or dept.get("company_id") != company_id:
+            raise ValueError("Employee not found")
+        return {**node, "department": dept}
+
+    # ── Sessions (Phase 1) ────────────────────────────────────────────────────
+
+    def find_or_create_session(self, company_id: str, employee_id: str) -> dict:
+        emp = self._assert_employee(company_id, employee_id)
+        existing = self._sessions.find_employee_session(company_id, employee_id)
+        if existing:
+            return self._session_payload(existing, emp)
+        title = f"{emp.get('name')} · {(emp.get('role') or 'specialist').replace('_', ' ').title()}"
+        row = self._sessions.create_session(
+            company_id,
+            title=title,
+            employee_id=employee_id,
+            department_id=emp.get("department_id"),
+            session_kind="employee",
+        )
+        return self._session_payload(row, emp)
+
+    def _session_payload(self, row: dict, emp: dict) -> dict:
+        dept = emp.get("department") or {}
+        return {
+            **row,
+            "employee_name": emp.get("name"),
+            "employee_role": emp.get("role"),
+            "department_name": dept.get("name"),
+            "session_kind": row.get("session_kind") or "employee",
+        }
+
+    # ── Chat ─────────────────────────────────────────────────────────────────
+
+    def send_message(
+        self,
+        company_id: str,
+        employee_id: str,
+        user_message: str,
+        *,
+        session_id: str | None = None,
+    ) -> dict:
+        emp = self._assert_employee(company_id, employee_id)
+        if session_id:
+            row = self._sessions.get_session(session_id, company_id)
+            if not row or row.get("employee_id") != employee_id:
+                session_id = None
+        if not session_id:
+            session_id = self.find_or_create_session(company_id, employee_id)["id"]
+
+        history = self._messages.get_by_session(session_id)
+        mode = self._message_mode(user_message)
+        status = self.get_status(company_id, employee_id) if mode in ("status", "work") else None
+        context = self._build_chat_context(history, status, emp, mode)
+
+        referral = self._check_referral(emp, user_message, mode)
+        if referral:
+            reply = referral
+        elif mode == "work":
+            reply = self._run_agent(company_id, emp, user_message, context)
+        else:
+            reply = self._run_conversational(emp, user_message, context)
+
+        self._messages.add(session_id, "user", user_message)
+        self._messages.add(
+            session_id,
+            "assistant",
+            reply,
+            metadata={"employee_id": employee_id, "employee_name": emp.get("name")},
+        )
+        self._sessions.touch(session_id)
+
+        return {
+            "session_id": session_id,
+            "message": reply,
+            "role": "assistant",
+            "employee_id": employee_id,
+            "employee_name": emp.get("name"),
+            "employee_role": emp.get("role"),
+            "status_snapshot": status,
+        }
+
+    async def send_message_stream(
+        self,
+        company_id: str,
+        employee_id: str,
+        user_message: str,
+        *,
+        session_id: str | None = None,
+    ):
+        """SSE-compatible generator — employee replies are single-shot (no token stream from agent)."""
+        from app.agents.ceo_agent import _stream_chunks
+
+        if session_id:
+            row = self._sessions.get_session(session_id, company_id)
+            if not row or row.get("employee_id") != employee_id:
+                session_id = None
+        if not session_id:
+            session_id = self.find_or_create_session(company_id, employee_id)["id"]
+
+        yield {"type": "session", "session_id": session_id}
+
+        result = self.send_message(
+            company_id, employee_id, user_message, session_id=session_id,
+        )
+        reply = result.get("message") or ""
+        for chunk in _stream_chunks(reply, max_len=24):
+            yield {"type": "token", "content": chunk}
+        yield {
+            "type": "done",
+            "session_id": session_id,
+            "message": reply,
+            "employee_id": employee_id,
+            "employee_name": result.get("employee_name"),
+        }
+
+    def _message_mode(self, user_message: str) -> str:
+        """casual | chat | status | work — controls how much context we inject."""
+        m = (user_message or "").lower().strip()
+        bare = m.rstrip("!?.…")
+        if bare in _CASUAL_GREETINGS or (len(bare) <= 12 and bare.split()[0] in {"hi", "hey", "heya", "hello", "yo"}):
+            return "casual"
+        if any(h in m for h in _STATUS_HINTS):
+            return "status"
+        if any(h in m for h in _WORK_HINTS) or len(m) > 120:
+            return "work"
+        return "chat"
+
+    def _infer_work_role(self, message: str) -> str | None:
+        m = (message or "").lower()
+        for role, signals in _REQUEST_ROLE_SIGNALS:
+            if any(s in m for s in signals):
+                return role
+        return None
+
+    def _find_colleague(self, department_id: str | None, role: str) -> dict | None:
+        if not department_id:
+            return None
+        for node in self._agents.get_by_department(department_id):
+            if (node.get("role") or "").lower() == role.lower():
+                return node
+        return None
+
+    def _check_referral(self, emp: dict, user_message: str, mode: str) -> str | None:
+        """If the work request belongs to another specialist, decline politely."""
+        if mode != "work":
+            return None
+
+        my_role = (emp.get("role") or "").lower()
+        needed = self._infer_work_role(user_message)
+        m = (user_message or "").lower()
+
+        # Paid-ads specialists: generic "write content" without ad context → content writer
+        if not needed and my_role in _PAID_ADS_ROLES:
+            wants_content = any(h in m for h in _GENERIC_CONTENT_HINTS)
+            ads_context = any(h in m for h in _ADS_CONTEXT_HINTS)
+            if wants_content and not ads_context:
+                needed = "content_writer"
+
+        if not needed or needed == my_role:
+            return None
+
+        colleague = self._find_colleague(emp.get("department_id"), needed)
+        return self._generate_referral_reply(emp, colleague, needed, user_message)
+
+    def _reply_language_instruction(self, user_message: str) -> str:
+        """Tell the LLM to mirror how the founder wrote (English vs Hinglish in Roman script)."""
+        m = user_message or ""
+        if any("\u0900" <= c <= "\u097f" for c in m):
+            return (
+                "LANGUAGE: Reply in Hindi but use Roman/English letters (Hinglish), "
+                "same casual style as the founder — e.g. 'ye mera kaam nahi hai, Blake se baat karo.'"
+            )
+        low = m.lower()
+        if any(phrase in low for phrase in ("likh de", "kar do", "bana do", "kya hai", "mujhe chahiye")):
+            return (
+                "LANGUAGE: Reply in Hinglish (Hindi in Roman letters), natural and casual — "
+                "match how the founder wrote, not formal English."
+            )
+        tokens = set(re.sub(r"[^\w\s]", " ", low).split())
+        if len(tokens & _HINGLISH_WORDS) >= 2:
+            return (
+                "LANGUAGE: Reply in Hinglish (Hindi in Roman letters), natural and casual — "
+                "match how the founder wrote."
+            )
+        return "LANGUAGE: Reply in natural English — match the founder's tone (casual if they are casual)."
+
+    def _llm_in_character(
+        self,
+        emp: dict,
+        user_message: str,
+        extra_instruction: str,
+        *,
+        max_tokens: int = 450,
+    ) -> str:
+        persona = (emp.get("system_prompt") or "").strip()
+        name = emp.get("name") or "Agent"
+        role = (emp.get("role") or "specialist").replace("_", " ")
+        lang = self._reply_language_instruction(user_message)
+        system = (
+            f"{persona}\n\nYou are {name}, the {role}, talking 1:1 with your founder.\n"
+            f"{extra_instruction}\n{lang}\n"
+            "Sound human — your own personality, not a policy bot. "
+            "No markdown, no **bold**, no bullet lists. Never say 'I am an AI.'"
+        )
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": system[:8000]},
+                    {"role": "user", "content": user_message},
+                ],
+                temperature=0.55,
+                max_tokens=max_tokens,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            log.warning(f"employee in-character reply failed [{name}]: {e}")
+        return ""
+
+    def _generate_referral_reply(
+        self,
+        emp: dict,
+        colleague: dict | None,
+        needed_role: str,
+        user_message: str,
+    ) -> str:
+        my_role = (emp.get("role") or "specialist").replace("_", " ")
+        their_role = needed_role.replace("_", " ")
+        their_name = (colleague or {}).get("name")
+
+        if their_name:
+            who = f"{their_name} ({their_role})"
+            route = f"Suggest they message {their_name} from Departments, or ask Alex to loop them in."
+        else:
+            who = f"someone on the team who handles {their_role}"
+            route = "Suggest they ask Alex to connect them with the right person."
+
+        instruction = (
+            f"They asked you to do work that is NOT what you do — you focus on {my_role}, "
+            f"but this needs {their_role}.\n"
+            f"Decline naturally in your own words. Make it clear you noticed this isn't your expertise. "
+            f"Point them to {who}. {route}\n"
+            "Do NOT use stiff phrases like 'outside my lane', 'that is not my area', or template formatting. "
+            "2-4 short sentences, like a real colleague talking."
+        )
+        reply = self._llm_in_character(emp, user_message, instruction)
+        if reply:
+            return reply
+
+        # Minimal fallback — still mirrors language, no corporate template
+        lang_inst = self._reply_language_instruction(user_message)
+        if "Hinglish" in lang_inst or "Roman" in lang_inst:
+            if their_name:
+                return (
+                    f"Arre ye mera kaam nahi hai — main {my_role} hoon. "
+                    f"Content ke liye {their_name} se baat karo, ya Alex se bolo connect kar de."
+                )
+            return f"Ye mera area nahi hai — {their_role} wale ko dhundho, ya Alex se poochho."
+        if their_name:
+            return (
+                f"Honestly that's not really what I do — I'm on {my_role}. "
+                f"{their_name} is your person for this. Message them from Departments or ping Alex."
+            )
+        return f"That's more of a {their_role} thing — I'm {my_role}. Ask Alex to hook you up with the right teammate."
+
+    def _build_chat_context(
+        self,
+        history: list,
+        status: dict | None,
+        emp: dict,
+        mode: str,
+    ) -> str:
+        lines = [
+            "DIRECT CHAT MODE: The founder is speaking with you 1:1.",
+            f"You are {emp.get('name')}, role: {emp.get('role')}.",
+        ]
+        if mode == "casual":
+            lines.append(
+                "The founder sent a greeting or small talk. Reply warmly and briefly (1-3 sentences). "
+                "Do NOT mention tasks, workflows, past campaigns, or status unless they asked."
+            )
+        elif mode == "chat":
+            lines.append(
+                "Have a natural conversation. Only mention your tasks/workflows if directly relevant. "
+                "If they want a status update, ask them to say 'status' or use the Status button."
+            )
+        elif mode == "status":
+            lines.extend([
+                "They asked about your status. Answer from STATUS DATA only — do not invent.",
+                "",
+                "STATUS DATA:",
+                json.dumps(status or {}, default=str)[:4000],
+            ])
+        else:  # work
+            lines.extend([
+                "They gave you work to do — but ONLY if it matches YOUR role.",
+                "If it's outside your expertise, decline and name the right teammate (do not do their job).",
+                "Use your tools and produce a real deliverable when it IS your work.",
+                "Ground yourself in STATUS DATA if helpful — do not invent metrics.",
+                "",
+                "STATUS DATA:",
+                json.dumps(status or {}, default=str)[:4000],
+            ])
+        if history:
+            lines.append("\nRECENT CONVERSATION:")
+            for msg in history[-12:]:
+                who = "Founder" if msg.get("role") == "user" else "You"
+                lines.append(f"{who}: {(msg.get('content') or '')[:400]}")
+        return "\n".join(lines)
+
+    def _run_conversational(self, emp: dict, user_message: str, context: str) -> str:
+        """Lightweight chat — no tool-forcing, no 'TASK: do the work' framing."""
+        lang = self._reply_language_instruction(user_message)
+        instruction = (
+            f"{context}\n{lang}\n"
+            "Reply naturally in your own voice — not a template."
+        )
+        reply = self._llm_in_character(emp, user_message, instruction)
+        if reply:
+            return reply
+        low = (user_message or "").lower()
+        if any("\u0900" <= c <= "\u097f" for c in user_message or "") or len(
+            set(low.split()) & _HINGLISH_WORDS
+        ) >= 2:
+            return "Hey! Batao kya help chahiye?"
+        return "Hey! What can I help you with?"
+
+    def _run_agent(self, company_id: str, emp: dict, user_message: str, context: str) -> str:
+        node = {k: emp[k] for k in emp if k != "department"}
+        agent = agent_for(company_id, node)
+        try:
+            result = agent.run(user_message, context=context)
+            return (result.get("output") or "").strip() or "I couldn't respond right now — try again."
+        except Exception as e:
+            log.error(f"employee chat failed [{emp.get('name')}]: {e}")
+            return "Something went wrong on my side. Please try again in a moment."
+
+    # ── Status (Phase 2) ──────────────────────────────────────────────────────
+
+    def get_status(self, company_id: str, employee_id: str) -> dict:
+        emp = self._assert_employee(company_id, employee_id)
+        role = (emp.get("role") or "").lower()
+        name = emp.get("name") or ""
+        dept = emp.get("department") or {}
+
+        active_workflows = self._active_workflows(company_id, role, name)
+        recent_audit = self._recent_audit(company_id, role, name, limit=12)
+        tasks = self._related_tasks(company_id, name, role)
+        memories = self._memory.get_agent_memory(company_id, employee_id, limit=5)
+
+        summary = "idle"
+        if active_workflows:
+            summary = "active"
+        elif any(t.get("status") in ("pending", "in_progress") for t in tasks):
+            summary = "has_tasks"
+
+        return {
+            "employee_id": employee_id,
+            "name": name,
+            "role": role,
+            "department": dept.get("name"),
+            "availability": summary,
+            "active_workflows": active_workflows,
+            "tasks": tasks[:8],
+            "recent_actions": recent_audit,
+            "recent_memory": [
+                {"content": (m.get("content") or "")[:200], "at": m.get("created_at")}
+                for m in memories
+            ],
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _active_workflows(self, company_id: str, role: str, name: str) -> list[dict]:
+        out: list[dict] = []
+        try:
+            runs = self._workflows.list_runs(company_id, limit=25)
+        except Exception:
+            return out
+        for run in runs:
+            if (run.get("status") or "") not in _ACTIVE_RUN_STATUSES:
+                continue
+            state = run.get("state") or {}
+            steps = state.get("steps") or {}
+            hits: list[str] = []
+            for sid, info in steps.items():
+                step_role = (info.get("role") or "").lower()
+                step_agent = (info.get("agent") or "").lower()
+                if step_role == role or (name and name.lower() in step_agent):
+                    st = info.get("status") or "pending"
+                    if st in ("running", "waiting", "done"):
+                        label = info.get("summary") or info.get("output") or sid
+                        hits.append(f"{sid} ({st}): {str(label)[:120]}")
+            if hits:
+                out.append({
+                    "run_id": run.get("id"),
+                    "workflow": run.get("template_slug") or run.get("template_name"),
+                    "status": run.get("status"),
+                    "steps": hits[:5],
+                })
+        return out[:5]
+
+    def _recent_audit(self, company_id: str, role: str, name: str, *, limit: int) -> list[dict]:
+        rows = self._audit.list_for_company(company_id, limit=80)
+        out: list[dict] = []
+        role_l = role.lower()
+        name_l = (name or "").lower()
+        for r in rows:
+            actor = (r.get("actor_name") or "").lower()
+            summary = (r.get("summary") or "").lower()
+            payload = json.dumps(r.get("payload") or {}).lower()
+            if name_l and name_l in actor:
+                match = True
+            elif role_l and (role_l in summary or role_l in payload):
+                match = True
+            else:
+                match = False
+            if not match:
+                continue
+            out.append({
+                "action_type": r.get("action_type"),
+                "summary": r.get("summary"),
+                "at": r.get("created_at"),
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    def _related_tasks(self, company_id: str, name: str, role: str) -> list[dict]:
+        try:
+            rows = self._tasks.get_by_company(company_id)
+        except Exception:
+            return []
+        out: list[dict] = []
+        name_l = (name or "").lower()
+        role_l = role.replace("_", " ")
+        for t in rows:
+            assignee = (t.get("assigned_to") or "").lower()
+            title = (t.get("title") or "").lower()
+            if name_l and (name_l in assignee or name_l in title):
+                out.append({
+                    "id": t.get("id"),
+                    "title": t.get("title"),
+                    "status": t.get("status"),
+                    "due_date": t.get("due_date"),
+                })
+            elif role_l and role_l in title:
+                out.append({
+                    "id": t.get("id"),
+                    "title": t.get("title"),
+                    "status": t.get("status"),
+                    "due_date": t.get("due_date"),
+                })
+        return out[:10]
+
+    # ── Report (Phase 2) ────────────────────────────────────────────────────
+
+    def get_report(self, company_id: str, employee_id: str) -> dict:
+        emp = self._assert_employee(company_id, employee_id)
+        status = self.get_status(company_id, employee_id)
+        report = self._llm_report(emp, status)
+        return {
+            "employee_id": employee_id,
+            "name": emp.get("name"),
+            "role": emp.get("role"),
+            "report": report,
+            "status": status,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _llm_report(self, emp: dict, status: dict) -> str:
+        prompt = (
+            f"Write a concise status report AS {emp.get('name')} ({emp.get('role')}) "
+            "speaking directly to the founder. Sections: What I'm working on, "
+            "What's done, Blockers, What's next. Only use facts from STATUS JSON. "
+            "If idle, say so honestly. Bullet points, under 200 words."
+        )
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": json.dumps(status, default=str)[:5000]},
+                ],
+                temperature=0.25,
+                max_tokens=500,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            log.warning(f"employee report LLM failed: {e}")
+        avail = status.get("availability", "idle")
+        return (
+            f"I'm {emp.get('name')} ({emp.get('role')}). Current status: {avail}. "
+            f"Active workflows: {len(status.get('active_workflows') or [])}. "
+            f"Open tasks: {len([t for t in (status.get('tasks') or []) if t.get('status') != 'done'])}."
+        )
+
+    # ── Team standup (Phase 3) ────────────────────────────────────────────────
+
+    def team_standup(self, company_id: str, department_id: str | None = None) -> dict:
+        if department_id:
+            dept = self._agents.get_department(department_id)
+            if not dept or dept.get("company_id") != company_id:
+                raise ValueError("Department not found")
+            departments = [dept]
+        else:
+            departments = self._list_company_departments(company_id)
+
+        members: list[dict] = []
+        for dept in departments:
+            for emp in self._agents.get_by_department(dept["id"]):
+                eid = emp.get("id")
+                if not eid:
+                    continue
+                status = self.get_status(company_id, eid)
+                snippet = self._llm_report(emp, status)[:600]
+                members.append({
+                    "employee_id": eid,
+                    "name": emp.get("name"),
+                    "role": emp.get("role"),
+                    "department": dept.get("name"),
+                    "availability": status.get("availability"),
+                    "report": snippet,
+                })
+
+        summary = self._synthesize_standup(members)
+        return {
+            "department_id": department_id,
+            "member_count": len(members),
+            "members": members,
+            "summary": summary,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _list_company_departments(self, company_id: str) -> list[dict]:
+        try:
+            res = (
+                self._agents._db.table("departments")
+                .select("id, name, company_id")
+                .eq("company_id", company_id)
+                .execute()
+            )
+            return res.data or []
+        except Exception:
+            return []
+
+    def _synthesize_standup(self, members: list[dict]) -> str:
+        if not members:
+            return "No team members found."
+        lines = []
+        for m in members:
+            lines.append(
+                f"**{m.get('name')}** ({m.get('role')}, {m.get('availability')}):\n"
+                f"{m.get('report', '')[:500]}"
+            )
+        body = "\n\n".join(lines)
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Alex, Chief of Staff. Synthesize this team standup for the founder. "
+                            "Highlight: who is active, who is blocked, what needs founder approval, "
+                            "top 3 priorities. Concise, actionable, under 250 words."
+                        ),
+                    },
+                    {"role": "user", "content": body[:8000]},
+                ],
+                temperature=0.3,
+                max_tokens=600,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            log.warning(f"standup synthesis failed: {e}")
+        return body[:2000]

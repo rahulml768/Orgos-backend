@@ -5,6 +5,8 @@ from __future__ import annotations
 STEP_AGENT = "agent"
 STEP_PARALLEL = "parallel"
 STEP_APPROVAL = "approval"
+STEP_DISCUSSION = "discussion"  # roundtable: agents propose, a lead synthesises one approach
+STEP_REVIEW = "review"          # critique loop: a reviewer critiques, the worker revises
 
 RUN_PENDING = "pending"
 RUN_RUNNING = "running"
