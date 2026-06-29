@@ -127,6 +127,9 @@ class EmployeeAgent:
         # Set by director before calling sub.run() — enables specialist→director clarification
         self._director_reply_fn: Callable[[str], str] | None = None
         self._clarifications_used: int = 0
+        # Lazily-created code-execution sandbox session (only for shell-capable agents).
+        self._sandbox_started = False
+        self._sandbox_session = f"{self._agent_id}-{uuid.uuid4().hex[:8]}"
 
     def _emit_orch(self, **payload) -> None:
         emit = self._orch_emit
@@ -141,6 +144,40 @@ class EmployeeAgent:
     def _dept_id(self):
         return self.node.get("department_id")
 
+
+    # ── Capabilities ──────────────────────────────────────────────────────────
+
+    # Keywords in role / field / persona that imply the agent needs to actually
+    # run code or shell tools. Specialty stays in the generated persona; this is
+    # only the gate that decides who gets the generic execution tools.
+    _SHELL_CAP_KEYWORDS = (
+        "develop", "engineer", "program", "coder", "coding", "software",
+        "python", "javascript", "typescript", "java", "golang", "rust",
+        "script", "automation", "devops", "sre", "data engineer",
+        "data scientist", "machine learning", "ml ", "analyst", "security",
+        "cyber", "pentest", "penetration", "qa ", "tester", "video",
+        "ffmpeg", "backend", "full stack", "fullstack", "technical",
+    )
+
+    def _has_capability(self, cap: str) -> bool:
+        """Whether this agent is allowed a capability.
+
+        Precedence:
+          1. explicit `capabilities` list on the node (set by the persona
+             generator — the forward-compatible path), else
+          2. a keyword heuristic over role/field/system_prompt so coding /
+             security / data / video agents get shell access today without a
+             schema change. Directors never get raw execution tools.
+        """
+        if self._children:
+            return False
+        explicit = self.node.get("capabilities")
+        if isinstance(explicit, (list, tuple)):
+            return cap in explicit
+        if cap == "shell":
+            blob = " ".join(str(self.node.get(k) or "") for k in ("role", "field", "system_prompt")).lower()
+            return any(kw in blob for kw in self._SHELL_CAP_KEYWORDS)
+        return False
 
     # ── Extension hooks (override in department agents) ───────────────────────
 
@@ -311,6 +348,18 @@ class EmployeeAgent:
         brief_block = f"\n\n{brief}" if brief else ""
         mem_block = f"\n\n{memory}" if memory else ""
         ctx = f"\n\nCONTEXT FROM ABOVE:\n{context}" if context else ""
+
+        exec_block = ""
+        if self._has_capability("shell"):
+            exec_block = (
+                "\n\nCODE EXECUTION: you have a private sandbox. write_file to create files, "
+                "run_command to compile/run/test in ANY language (python, node, java, go, etc.), "
+                "read_file to inspect output. ALWAYS run and verify your code before delivering it — "
+                "if a command errors, read stderr, fix it, and run again. Present the final working "
+                "code AND its real output. If a run_command result says execution is unavailable, "
+                "write the complete code and explain how to run it — never fake an output."
+            )
+
         return (
             f"{persona}\n\n"
             f"You are {name}, the {role} in the {dept_name} department. Your field: {field}.\n"
@@ -321,7 +370,7 @@ class EmployeeAgent:
             "scored for relevance and filtered, so a vague query wastes the search. recall past "
             "work before redoing it; save_learning for anything the team should remember; "
             "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
-            f"{brief_block}{mem_block}{team_block}{ctx}"
+            f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}"
         )
 
     # ── Tools ─────────────────────────────────────────────────────────────────
@@ -383,6 +432,28 @@ class EmployeeAgent:
                  "what's happening' — it's curated, dated and reliable (no random/fake results).",
                  {"days": {"type": "integer"}}),
         ]
+        # Generic, language-agnostic execution tools — given to any agent whose
+        # persona implies coding/technical work. The shell is the universal
+        # interface to every toolchain, so ONE tool covers every language and
+        # domain. What the agent does with it comes purely from its persona.
+        if self._has_capability("shell"):
+            tools += [
+                tool("run_command",
+                     "Run a shell command in your private sandbox and get the real stdout, stderr "
+                     "and exit code back. Use it to compile, run, test and VERIFY your work in ANY "
+                     "language or tool (python, node, javac/java, gcc, go, cargo, ffmpeg, etc.). "
+                     "Always run and verify your code before presenting it.",
+                     {"command": {"type": "string"},
+                      "timeout": {"type": "integer", "description": "seconds, capped at 60"}},
+                     ["command"]),
+                tool("write_file",
+                     "Write a file into your sandbox workspace so commands can use it "
+                     "(e.g. write Main.java then run_command('javac Main.java && java Main')).",
+                     {"path": {"type": "string"}, "content": {"type": "string"}},
+                     ["path", "content"]),
+                tool("read_file", "Read a file back from your sandbox workspace.",
+                     {"path": {"type": "string"}}, ["path"]),
+            ]
         tools.extend(self._extra_tools())
         return tools
 
@@ -410,6 +481,12 @@ class EmployeeAgent:
             return self._get_news(args)
         if name == "delegate_to":
             return self._delegate(args, delegations)
+        if name == "run_command":
+            return self._run_command(args)
+        if name == "write_file":
+            return self._write_file(args)
+        if name == "read_file":
+            return self._read_file(args)
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled
@@ -585,6 +662,80 @@ class EmployeeAgent:
         except Exception as e:
             log.warning(f"web_search failed: {e}")
             return {"error": str(e)}, {"type": "error", "tool": "web_search"}
+
+    # ── Code execution (sandbox-backed; noop until a backend is configured) ───
+
+    def _ensure_sandbox(self):
+        """Return the process-wide sandbox backend, starting our session once."""
+        from app.agents.sandbox import get_sandbox
+        sb = get_sandbox()
+        if not self._sandbox_started:
+            try:
+                sb.start(self._sandbox_session)
+            except Exception as e:
+                log.warning(f"sandbox start failed: {e}")
+            self._sandbox_started = True
+        return sb
+
+    def _run_command(self, args: dict) -> tuple[dict, dict]:
+        command = (args.get("command") or "").strip()
+        if not command:
+            return {"error": "empty command"}, {"type": "error", "tool": "run_command"}
+        timeout = min(int(args.get("timeout") or 30), 60)
+        try:
+            sb = self._ensure_sandbox()
+            r = sb.run(self._sandbox_session, command, timeout)
+            return (
+                {"stdout": r.get("stdout", ""), "stderr": r.get("stderr", ""),
+                 "exit_code": r.get("exit_code", 1), "executed": r.get("executed", False),
+                 "note": ("Ran successfully." if r.get("exit_code") == 0
+                          else "Non-zero exit — read stderr and fix, then re-run." if r.get("executed")
+                          else "No execution backend — write and explain the code instead.")},
+                {"type": "command_executed", "exit_code": r.get("exit_code", 1),
+                 "executed": r.get("executed", False), "agent": self.node.get("role")},
+            )
+        except Exception as e:
+            log.warning(f"run_command failed: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": "run_command"}
+
+    def _write_file(self, args: dict) -> tuple[dict, dict]:
+        path = (args.get("path") or "").strip()
+        content = args.get("content") or ""
+        if not path:
+            return {"error": "empty path"}, {"type": "error", "tool": "write_file"}
+        try:
+            sb = self._ensure_sandbox()
+            sb.write_file(self._sandbox_session, path, content)
+            return ({"written": True, "path": path, "bytes": len(content)},
+                    {"type": "file_written", "path": path, "agent": self.node.get("role")})
+        except Exception as e:
+            log.warning(f"write_file failed: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": "write_file"}
+
+    def _read_file(self, args: dict) -> tuple[dict, dict]:
+        path = (args.get("path") or "").strip()
+        if not path:
+            return {"error": "empty path"}, {"type": "error", "tool": "read_file"}
+        try:
+            sb = self._ensure_sandbox()
+            content = sb.read_file(self._sandbox_session, path)
+            return ({"path": path, "content": content[:6000]},
+                    {"type": "file_read", "path": path, "agent": self.node.get("role")})
+        except Exception as e:
+            log.warning(f"read_file failed: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": "read_file"}
+
+    def _close_sandbox(self) -> None:
+        """Tear down the sandbox session (stops billing). Safe to call always."""
+        if not self._sandbox_started:
+            return
+        try:
+            from app.agents.sandbox import get_sandbox
+            get_sandbox().stop(self._sandbox_session)
+        except Exception as e:
+            log.warning(f"sandbox stop failed: {e}")
+        finally:
+            self._sandbox_started = False
 
     def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
         from app.agents.registry import agent_for
@@ -794,6 +945,9 @@ class EmployeeAgent:
             return "(could not produce final output)"
 
     def _result(self, output: str, actions: list, delegations: list) -> dict:
+        # Single choke point for every run() exit path → tear down the sandbox
+        # here so a session is never left running (stops e2b/docker billing).
+        self._close_sandbox()
         self._save_memory(getattr(self, "_task", ""), output)
         return {
             "agent": self.node.get("name"),

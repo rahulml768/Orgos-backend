@@ -25,21 +25,23 @@ log = get_logger(__name__)
 # Primary role created for each auto-generated department.
 # key = normalized dept name fragment → (role_slug, display_name, short_brief)
 _DEPT_ROLE_MAP: dict[str, tuple[str, str, str]] = {
-    # Engineering / coding — maps to DeveloperAgent (has execute_code tool)
+    # Engineering / coding — resolves to the generic EmployeeAgent, which
+    # auto-gets run_command/write_file/read_file because these role names match
+    # the "shell" capability heuristic. Specialty lives in the persona, not code.
     "engineering": ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs Python code and scripts. Can execute code to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
     "developer":   ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs Python code and scripts. Can execute code to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
     "coding":      ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs Python code and scripts. Can execute code to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
     "tech":        ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs Python code and scripts. Can execute code to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
     "software":    ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs Python code and scripts. Can execute code to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
     "python":      ("python_developer",   "Python Developer",
                     "Specialist in Python — writes scripts, data pipelines, automations, and APIs."),
     "data science":("data_engineer",      "Data Engineer",
-                    "Writes Python for data analysis, ETL pipelines, and ML preprocessing."),
+                    "Writes code for data analysis, ETL pipelines, and ML preprocessing."),
     # Business / support
     "legal":     ("legal_counsel",      "Legal Counsel",
                   "Reviews contracts, flags legal risks, ensures regulatory compliance."),
