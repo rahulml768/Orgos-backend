@@ -22,61 +22,11 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# Primary role created for each auto-generated department.
-# key = normalized dept name fragment → (role_slug, display_name, short_brief)
-# (role_slug, display_name, brief, needs_execution). needs_execution=True grants
-# the generic run_command/write_file/read_file tools. This map is only a fast
-# path for common departments — UNKNOWN departments are fully LLM-generated
-# (role + persona + needs_execution decided from the actual task), so an agent
-# of ANY domain is supported, not just the ones listed here.
-_DEPT_ROLE_MAP: dict[str, tuple[str, str, str, bool]] = {
-    # Engineering / coding — generic EmployeeAgent + execution tools.
-    "engineering": ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
-    "developer":   ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
-    "coding":      ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
-    "tech":        ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
-    "software":    ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
-    "python":      ("python_developer",   "Python Developer",
-                    "Specialist in Python — writes scripts, data pipelines, automations, and APIs.", True),
-    "data science":("data_engineer",      "Data Engineer",
-                    "Writes code for data analysis, ETL pipelines, and ML preprocessing.", True),
-    "security":  ("security_engineer",  "Security Engineer",
-                  "Audits code/systems for vulnerabilities, runs security tooling, hardens infrastructure.", True),
-    "data":      ("data_analyst",       "Data Analyst",
-                  "Analyses data and builds dashboards; writes code to crunch numbers and verify results.", True),
-    # Business / support — no execution.
-    "legal":     ("legal_counsel",      "Legal Counsel",
-                  "Reviews contracts, flags legal risks, ensures regulatory compliance.", False),
-    "pr":        ("pr_manager",         "PR Manager",
-                  "Manages public relations, press releases, and media strategy.", False),
-    "finance":   ("finance_analyst",    "Finance Analyst",
-                  "Analyses financials, budgets, forecasts, and investment decisions.", False),
-    "hr":        ("hr_manager",         "HR Manager",
-                  "Handles hiring, onboarding, culture, and employee relations.", False),
-    "product":   ("product_manager",    "Product Manager",
-                  "Defines product roadmap, prioritises features, and coordinates launches.", False),
-    "operations":("operations_manager", "Operations Manager",
-                  "Optimises processes, supply chain, and day-to-day business operations.", False),
-    "customer":  ("customer_success",   "Customer Success Manager",
-                  "Manages customer relationships, onboarding, and retention.", False),
-    "design":    ("ux_designer",        "UX Designer",
-                  "Creates user-centred designs, wireframes, and prototypes.", False),
-    "content":   ("content_strategist", "Content Strategist",
-                  "Plans content strategy, editorial calendar, and brand voice.", False),
-}
-
-
-def _match_dept_role(dept_name: str) -> tuple[str, str, str, bool] | None:
-    key = dept_name.strip().lower()
-    for fragment, info in _DEPT_ROLE_MAP.items():
-        if fragment in key:
-            return info
-    return None
+# NOTE: there is deliberately NO keyword/department map here.
+# The agent's role, persona, and whether it needs code execution are ALL decided
+# by the LLM from the ACTUAL TASK (see _generate_role) — for any domain. A
+# keyword map can't cover infinite domains (videographer, VR engineer, smart-
+# contract auditor, …) and naive matching mis-fires (e.g. "pr" inside "product").
 
 
 class EphemeralAgentService:
@@ -129,27 +79,16 @@ class EphemeralAgentService:
         return {"dept": dept, "is_new": True, "primary_agent": primary_agent}
 
     def preview_department(self, company_id: str, dept_name: str, task_context: str) -> dict:
-        """Predict the agent for a missing department WITHOUT creating anything.
-
-        Cheap and instant (no DB writes, no LLM for unknown depts) — just enough
-        for a 'do you want me to create this?' confirmation card. The real persona
-        + execution decision are generated at actual creation time.
-        """
-        matched = _match_dept_role(dept_name)
-        if matched:
-            role_slug, display_name, brief, needs_exec = matched
-            return {
-                "role_slug": role_slug,
-                "display_name": display_name,
-                "summary": brief,
-                "needs_execution": needs_exec,
-            }
-        title = dept_name.strip().title()
+        """Predict the agent for a missing department WITHOUT creating anything —
+        for the 'do you want me to create this?' card. Fully task-aware (LLM),
+        so it's correct for ANY domain and matches the TASK, not just the team
+        name the user/Alex happened to use."""
+        spec = self._generate_role(company_id, dept_name, task_context)
         return {
-            "role_slug": dept_name.lower().replace(" ", "_") + "_specialist",
-            "display_name": f"{title} Specialist",
-            "summary": f"handle {dept_name.lower()} work for this task",
-            "needs_execution": False,  # decided properly by the LLM at creation
+            "role_slug": spec["role_slug"],
+            "display_name": spec["display_name"],
+            "summary": spec["summary"],
+            "needs_execution": spec["needs_execution"],
         }
 
     def promote_session(self, company_id: str, session_id: str) -> int:
@@ -239,20 +178,14 @@ class EphemeralAgentService:
 
         dept_id = dept_row["id"]
 
-        # Pick role info from map, or fall back to a fully LLM-generated persona.
-        # needs_exec decides whether this agent gets code/command execution tools.
-        matched = _match_dept_role(dept_name)
-        if matched:
-            role_slug, display_name, brief, needs_exec = matched
-            system_prompt = self._prompt_from_brief(
-                company_id, dept_name, display_name, brief, task_context,
-            )
-        else:
-            role_slug, display_name, system_prompt, needs_exec = self._generate_role(
-                company_id, dept_name, task_context,
-            )
-
-        capabilities = ["shell"] if needs_exec else []
+        # Role, persona and execution capability are ALL decided by the LLM from
+        # the actual task — for any domain, matching the task rather than the
+        # (possibly wrong) team name. No keyword map.
+        spec = self._generate_role(company_id, dept_name, task_context)
+        role_slug = spec["role_slug"]
+        display_name = spec["display_name"]
+        system_prompt = spec["system_prompt"]
+        capabilities = ["shell"] if spec["needs_execution"] else []
 
         # Insert the primary agent row.
         try:
@@ -300,68 +233,35 @@ class EphemeralAgentService:
                 "keyword fallback still apply"
             )
 
-    def _prompt_from_brief(
-        self,
-        company_id: str,
-        dept_name: str,
-        display_name: str,
-        brief: str,
-        task_context: str,
-    ) -> str:
-        """Expand a short brief into a full system_prompt via one LLM call."""
-        from app.agents.base import llm, GROQ_TEMPERATURE_CHAT
-        try:
-            company_name = self._get_company_name(company_id)
-            resp = llm(
-                [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You write concise, professional AI agent personas (system prompts). "
-                            "Return ONLY the system prompt text — no intro, no markdown."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Write a system prompt for an AI agent called '{display_name}' "
-                            f"at {company_name}.\n"
-                            f"Department: {dept_name}\n"
-                            f"Core brief: {brief}\n"
-                            f"Current task context: {task_context[:300]}\n\n"
-                            "The prompt should: state their role, list their 3-4 key "
-                            "responsibilities, specify their output style (concise + actionable), "
-                            "and mention they collaborate with other departments. "
-                            "Max 120 words."
-                        ),
-                    },
-                ],
-                None,
-                GROQ_TEMPERATURE_CHAT,
-                max_tokens=200,
-            )
-            text = (resp.choices[0].message.content or "").strip()
-            return text or f"You are {display_name} at {company_name}. {brief}"
-        except Exception as e:
-            log.warning(f"_prompt_from_brief LLM failed: {e}")
-            return f"You are {display_name}. {brief}"
-
     def _generate_role(
         self,
         company_id: str,
         dept_name: str,
         task_context: str,
-    ) -> tuple[str, str, str, bool]:
-        """Generate role_slug, display_name, system_prompt AND whether the agent
-        needs code/command execution — for a department of ANY domain.
+    ) -> dict:
+        """Decide the agent spec for a department of ANY domain, from the ACTUAL
+        TASK. Returns {role_slug, display_name, system_prompt, summary,
+        needs_execution}.
 
-        needs_execution is decided by the LLM from the actual task, so exotic
-        domains (smart-contract audit, 3D rendering, bioinformatics, game dev…)
-        get execution tools without ever appearing in a keyword list.
+        The role is chosen to fit the TASK, not just the team name the user/Alex
+        used — so "Product Development" + a coding task yields a developer, a
+        videographer request yields a video editor, a VR team yields a VR
+        engineer, etc. No keyword map, no fixed domain list.
         """
         from app.agents.base import llm
+        company_name = self._get_company_name(company_id)
+        slug = dept_name.lower().replace(" ", "_").replace("-", "_") + "_specialist"
+        fallback = {
+            "role_slug": slug,
+            "display_name": f"{dept_name.strip().title()} Specialist",
+            "system_prompt": (
+                f"You are a {dept_name} specialist at {company_name}. Do the task "
+                "directly and deliver concrete, usable work. Never say 'I am an AI.'"
+            ),
+            "summary": f"handle {dept_name.lower()} work for this task",
+            "needs_execution": False,
+        }
         try:
-            company_name = self._get_company_name(company_id)
             resp = llm(
                 [
                     {
@@ -373,40 +273,44 @@ class EphemeralAgentService:
                     {
                         "role": "user",
                         "content": (
-                            f"Define the PRIMARY agent for a '{dept_name}' department at "
-                            f"{company_name}.\nTask context: {task_context[:300]}\n\n"
-                            "Decide needs_execution=true if doing this role's work involves "
-                            "writing/running code, scripts, shell commands, compiling, data "
-                            "crunching, or running CLI tools (e.g. developers, data scientists, "
-                            "security engineers, automation, video/3D rendering, DevOps). "
-                            "Set it false for purely advisory/writing/planning roles "
-                            "(e.g. legal, PR, HR, content, design strategy).\n"
-                            "Return JSON:\n"
-                            '{"role_slug": "snake_case_role", '
-                            '"display_name": "Job Title", '
-                            '"system_prompt": "You are ... (max 100 words)", '
-                            '"needs_execution": true|false}'
+                            f"A user at {company_name} needs help with this task:\n"
+                            f"\"{task_context[:400]}\"\n"
+                            f"They referred to the team as '{dept_name}'.\n\n"
+                            "Define the SINGLE best specialist to actually DO this task. "
+                            "Choose the role that genuinely fits the TASK, not just the team "
+                            "name — a coding task gets a software developer, a video task gets "
+                            "a video editor, a VR task gets a VR engineer, a contract review "
+                            "gets a lawyer. If the team name and the task conflict, follow the TASK.\n"
+                            "needs_execution = true if the work involves writing/running code, "
+                            "scripts, shell commands, compiling, rendering, data crunching, or CLI "
+                            "tools (developers, data scientists, security, video/3D, DevOps, "
+                            "automation); false for advisory/writing/planning (legal, PR, HR, "
+                            "content, strategy).\n"
+                            'Return JSON: {"role_slug":"snake_case_role",'
+                            '"display_name":"Job Title",'
+                            '"summary":"<8-12 words: what they do>",'
+                            '"system_prompt":"You are ... (max 100 words)",'
+                            '"needs_execution":true|false}'
                         ),
                     },
                 ],
                 None,
                 0.2,
-                max_tokens=280,
+                max_tokens=320,
             )
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)
-            return (
-                data.get("role_slug") or dept_name.lower().replace(" ", "_") + "_manager",
-                data.get("display_name") or f"{dept_name.title()} Manager",
-                data.get("system_prompt") or f"You are a {dept_name} specialist at {company_name}.",
-                bool(data.get("needs_execution", False)),
-            )
+            return {
+                "role_slug": data.get("role_slug") or fallback["role_slug"],
+                "display_name": data.get("display_name") or fallback["display_name"],
+                "system_prompt": data.get("system_prompt") or fallback["system_prompt"],
+                "summary": data.get("summary") or fallback["summary"],
+                "needs_execution": bool(data.get("needs_execution", False)),
+            }
         except Exception as e:
             log.warning(f"_generate_role failed: {e}")
-            slug = dept_name.lower().replace(" ", "_") + "_manager"
-            name = f"{dept_name.title()} Manager"
-            return slug, name, f"You are {name}. Handle all {dept_name}-related tasks professionally.", False
+            return fallback
 
     def _get_company_name(self, company_id: str) -> str:
         try:
