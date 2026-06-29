@@ -152,6 +152,72 @@ class DepartmentService:
         )
         return agent_row
 
+    def search_agents(self, company_id: str, query: str) -> list[dict]:
+        """Find agents matching name/role/field. Excludes ephemeral rows."""
+        q = query.strip()
+        if len(q) < 2:
+            return []
+        pattern = f"%{q}%"
+        try:
+            rows = (
+                supabase.table("department_employees")
+                .select("id,name,role,field,is_active,is_temporary,department_id")
+                .eq("company_id", company_id)
+                .or_(f"name.ilike.{pattern},role.ilike.{pattern},field.ilike.{pattern}")
+                .order("is_active", desc=True)
+                .limit(8)
+                .execute()
+                .data or []
+            )
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"search_agents failed: {e}")
+            return []
+
+        rows = [r for r in rows if not r.get("is_temporary")]
+        if not rows:
+            return []
+
+        dept_ids = list({r["department_id"] for r in rows if r.get("department_id")})
+        try:
+            dept_map = {
+                d["id"]: d["name"]
+                for d in (
+                    supabase.table("departments")
+                    .select("id,name")
+                    .in_("id", dept_ids)
+                    .execute()
+                    .data or []
+                )
+            }
+        except Exception:
+            dept_map = {}
+
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "role": r.get("field") or r.get("role") or "",
+                "is_active": bool(r["is_active"]),
+                "department": {
+                    "id": r["department_id"],
+                    "name": dept_map.get(r["department_id"], "Unknown"),
+                },
+            }
+            for r in rows
+        ]
+
+    def activate_agent(self, company_id: str, agent_id: str) -> dict:
+        """Reactivate an inactive agent."""
+        result = (
+            supabase.table("department_employees")
+            .update({"is_active": True})
+            .eq("id", agent_id)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        return result.data[0] if result.data else {}
+
     def _generate_agent_prompt(
         self,
         company_id: str,

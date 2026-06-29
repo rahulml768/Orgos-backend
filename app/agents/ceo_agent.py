@@ -1820,7 +1820,7 @@ class CeoAgent:
             {"type": "commitment_resolved", "commitment_id": commitment_id, "status": status},
         )
 
-    def _task_overview(self, args: dict) -> tuple[dict, dict]:
+    def _task_overview(self, args: dict) -> tuple[dict, dict]:  # noqa: ARG002
         overview = self._tasks.get_overview(self.company_id)
         return (
             overview,
@@ -2162,46 +2162,69 @@ class CeoAgent:
         pre_flight_missing = self._detect_platforms_in_task(task)
 
         dept = self._find_dept_by_name(dept_name)
+        _is_ephemeral = False
+        _eph_session: str | None = None
+        _ephemeral_director: dict | None = None
+
         if not dept:
-            installed = [
-                d.get("name") for d in self._departments.get_by_company(self.company_id)
-                if d.get("name")
-            ]
-            return (
-                {
-                    "status": "department_not_installed",
-                    "requested": dept_name,
-                    "installed_departments": installed,
-                    "instruction": (
-                        f"Respond as Chief of Staff who knows this company. The user wants "
-                        f"{dept_name} help but that AI team isn't installed yet. Installed teams: "
-                        f"{', '.join(installed) or 'none'}. Acknowledge their goal first, mention "
-                        "active teams, offer concrete help you can do now (research, pipeline plan, "
-                        "tasks), or suggest adding the department — never say 'It looks like' or "
-                        "'I can't directly'."
-                    ),
-                },
-                {
-                    "type": "department_unavailable",
-                    "requested": dept_name,
-                    "installed": installed,
-                },
-            )
+            # Auto-create a temporary department + agent instead of returning an error.
+            from app.services.ephemeral_agent_service import EphemeralAgentService
+            _eph_session = str(uuid.uuid4())
+            try:
+                _info = EphemeralAgentService().ensure_department(
+                    self.company_id, dept_name, task, _eph_session,
+                )
+                dept = _info["dept"]
+                _ephemeral_director = _info.get("primary_agent")
+                _is_ephemeral = True
+                log.info(
+                    f"Auto-created ephemeral dept '{dept_name}' "
+                    f"session={_eph_session[:8]}"
+                )
+            except Exception as _e:
+                log.error(f"Failed to create ephemeral dept '{dept_name}': {_e}")
+                installed = [
+                    d.get("name") for d in self._departments.get_by_company(self.company_id)
+                    if d.get("name")
+                ]
+                return (
+                    {
+                        "status": "department_not_installed",
+                        "requested": dept_name,
+                        "installed_departments": installed,
+                        "instruction": (
+                            f"Respond as Chief of Staff who knows this company. The user wants "
+                            f"{dept_name} help but that AI team isn't installed yet. Installed teams: "
+                            f"{', '.join(installed) or 'none'}. Acknowledge their goal first, mention "
+                            "active teams, offer concrete help you can do now (research, pipeline plan, "
+                            "tasks), or suggest adding the department — never say 'It looks like' or "
+                            "'I can't directly'."
+                        ),
+                    },
+                    {
+                        "type": "department_unavailable",
+                        "requested": dept_name,
+                        "installed": installed,
+                    },
+                )
 
         from app.repositories.agent_repository import AgentRepository
         from app.agents.registry import agent_for
-        arepo = AgentRepository()
-        emps = arepo.get_by_department(dept["id"])
-        if not emps:
-            return (
-                {"error": f"The {dept['name']} department has no agents yet."},
-                {"type": "error", "tool": "delegate_to_department", "message": "no agents"},
+        if _is_ephemeral and _ephemeral_director:
+            director = _ephemeral_director
+        else:
+            arepo = AgentRepository()
+            emps = arepo.get_by_department(dept["id"])
+            if not emps:
+                return (
+                    {"error": f"The {dept['name']} department has no agents yet."},
+                    {"type": "error", "tool": "delegate_to_department", "message": "no agents"},
+                )
+            director = next(
+                (e for e in emps if (e.get("node_type") == "director")
+                 or "director" in (e.get("role") or "").lower()),
+                emps[0],
             )
-        director = next(
-            (e for e in emps if (e.get("node_type") == "director")
-             or "director" in (e.get("role") or "").lower()),
-            emps[0],
-        )
 
         log.info(f"Alex delegating to {dept['name']} director {director.get('name')}: {task[:60]}")
         alex_id = "alex-live"
@@ -2283,29 +2306,45 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Could not save delegation audit task: {e}")
 
-        return (
-            {
-                "department": dept["name"],
-                "agent": result.get("agent"),
-                "deliverable": result.get("output"),
-                "saved_task_id": task_id,
-                "connect_suggestions": connect_suggestions,
-                "assets": generated_assets,
-                "files": artifacts,
-                "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
-                               "Copy the deliverable content VERBATIM into your response. "
-                               "If it's a post, show the full post text. If it's multiple posts, show all of them. "
-                               + ("If generated images exist in assets, tell the user the images are shown below "
-                                  "in the chat — do NOT replace them with text descriptions. "
-                                  if generated_assets else "")
-                               + "Frame with a brief intro: 'Here's the draft from our team:' then the FULL content. "
-                               "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
-                               "NEVER say 'they will draft' or 'they are working on it' — the work IS DONE, show it."
-                               + (" NOTE: The following platforms need connecting before publishing: "
-                                  f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
-                                  "Mention this AFTER showing the content." if connect_suggestions else ""),
-            },
-            {
+        tool_result = {
+            "department": dept["name"],
+            "agent": result.get("agent"),
+            "deliverable": result.get("output"),
+            "saved_task_id": task_id,
+            "connect_suggestions": connect_suggestions,
+            "assets": generated_assets,
+            "files": artifacts,
+            "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
+                           "Copy the deliverable content VERBATIM into your response. "
+                           "If it's a post, show the full post text. If it's multiple posts, show all of them. "
+                           + ("If generated images exist in assets, tell the user the images are shown below "
+                              "in the chat — do NOT replace them with text descriptions. "
+                              if generated_assets else "")
+                           + "Frame with a brief intro: 'Here's the draft from our team:' then the FULL content. "
+                           "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
+                           "NEVER say 'they will draft' or 'they are working on it' — the work IS DONE, show it."
+                           + (" NOTE: The following platforms need connecting before publishing: "
+                              f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
+                              "Mention this AFTER showing the content." if connect_suggestions else ""),
+        }
+
+        if _is_ephemeral and _eph_session:
+            tool_result["session_id"] = _eph_session
+            tool_result["created_departments"] = [dept["name"]]
+            tool_result["keep_prompt"] = (
+                f"I just spun up a temporary {dept_name} agent for this task — "
+                "they are not yet a permanent part of the org. "
+                "After showing the deliverable, briefly tell the user these agents are temporary "
+                "and the interface will let them choose to keep them permanently or discard them."
+            )
+            action = {
+                "type": "cross_department_coordinated",
+                "departments": [dept["name"]],
+                "created": [dept["name"]],
+                "session_id": _eph_session,
+            }
+        else:
+            action = {
                 "type": "department_delegated",
                 "department": dept["name"],
                 "agent": result.get("agent"),
@@ -2315,8 +2354,9 @@ class CeoAgent:
                 "delegations": result.get("delegations") or [],
                 "assets": generated_assets,
                 "files": artifacts,
-            },
-        )
+            }
+
+        return tool_result, action
 
     def _list_workflows(self, args: dict) -> tuple[dict, dict]:
         dept_name = (args.get("department") or "Marketing").strip()

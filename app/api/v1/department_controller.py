@@ -60,6 +60,26 @@ def discard_ephemeral_session(
     return success(data={"discarded": count}, message="Team removed")
 
 
+@router.get("/agents/search")
+def search_agents(
+    q: str = "",
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    results = container.department.search_agents(company_id, q)
+    return success(data=results)
+
+
+@router.patch("/agents/{agent_id}/activate")
+def activate_agent(
+    agent_id: str,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    agent = container.department.activate_agent(company_id, agent_id)
+    return success(data=agent, message="Agent activated")
+
+
 @router.post("/agents")
 def create_agent(
     body: dict = Body(...),
