@@ -155,10 +155,13 @@ class EphemeralAgentService:
     def promote_session(self, company_id: str, session_id: str) -> int:
         """Make all ephemeral rows in this session permanent. Returns count promoted."""
         count = 0
+        # department_employees has NO company_id column — it scopes to a company
+        # via its department. The ephemeral_session_id is a globally-unique uuid,
+        # so filtering on it alone is correct and safe.
         try:
             supabase.table("department_employees").update(
                 {"is_temporary": False, "ephemeral_session_id": None}
-            ).eq("company_id", company_id).eq("ephemeral_session_id", session_id).execute()
+            ).eq("ephemeral_session_id", session_id).execute()
             count += 1
         except Exception as e:
             log.warning(f"promote employees failed: {e}")
@@ -174,10 +177,12 @@ class EphemeralAgentService:
     def discard_session(self, company_id: str, session_id: str) -> int:
         """Delete all ephemeral rows from this session. Returns count deleted."""
         count = 0
+        # department_employees scopes via department, not company_id; the unique
+        # ephemeral_session_id is sufficient.
         try:
             supabase.table("department_employees").delete().eq(
-                "company_id", company_id
-            ).eq("ephemeral_session_id", session_id).execute()
+                "ephemeral_session_id", session_id
+            ).execute()
             count += 1
         except Exception as e:
             log.warning(f"discard employees failed: {e}")
@@ -254,7 +259,7 @@ class EphemeralAgentService:
             agent_row = (
                 supabase.table("department_employees")
                 .insert({
-                    "company_id": company_id,
+                    # NOTE: no company_id column on this table — scoped via department_id.
                     "department_id": dept_id,
                     "role": role_slug,
                     "name": display_name,

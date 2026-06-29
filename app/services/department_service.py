@@ -139,7 +139,7 @@ class DepartmentService:
         agent_row = (
             supabase.table("department_employees")
             .insert({
-                "company_id": company_id,
+                # no company_id column — scoped to the company via department_id
                 "department_id": department_id,
                 "name": name.strip(),
                 "role": role_slug,
@@ -164,17 +164,32 @@ class DepartmentService:
                 )
         return agent_row
 
+    def _company_departments(self, company_id: str) -> dict[str, str]:
+        """Return {department_id: name} for this company. department_employees has
+        no company_id column, so all company-scoping goes through departments."""
+        rows = (
+            supabase.table("departments")
+            .select("id,name")
+            .eq("company_id", company_id)
+            .execute()
+            .data or []
+        )
+        return {d["id"]: d["name"] for d in rows}
+
     def search_agents(self, company_id: str, query: str) -> list[dict]:
         """Find agents matching name/role/field. Excludes ephemeral rows."""
         q = query.strip()
         if len(q) < 2:
+            return []
+        dept_map = self._company_departments(company_id)
+        if not dept_map:
             return []
         pattern = f"%{q}%"
         try:
             rows = (
                 supabase.table("department_employees")
                 .select("id,name,role,field,is_active,is_temporary,department_id")
-                .eq("company_id", company_id)
+                .in_("department_id", list(dept_map.keys()))
                 .or_(f"name.ilike.{pattern},role.ilike.{pattern},field.ilike.{pattern}")
                 .order("is_active", desc=True)
                 .limit(8)
@@ -187,24 +202,6 @@ class DepartmentService:
             return []
 
         rows = [r for r in rows if not r.get("is_temporary")]
-        if not rows:
-            return []
-
-        dept_ids = list({r["department_id"] for r in rows if r.get("department_id")})
-        try:
-            dept_map = {
-                d["id"]: d["name"]
-                for d in (
-                    supabase.table("departments")
-                    .select("id,name")
-                    .in_("id", dept_ids)
-                    .execute()
-                    .data or []
-                )
-            }
-        except Exception:
-            dept_map = {}
-
         return [
             {
                 "id": r["id"],
@@ -220,12 +217,15 @@ class DepartmentService:
         ]
 
     def activate_agent(self, company_id: str, agent_id: str) -> dict:
-        """Reactivate an inactive agent."""
+        """Reactivate an inactive agent (scoped to the company via its department)."""
+        dept_ids = list(self._company_departments(company_id).keys())
+        if not dept_ids:
+            return {}
         result = (
             supabase.table("department_employees")
             .update({"is_active": True})
             .eq("id", agent_id)
-            .eq("company_id", company_id)
+            .in_("department_id", dept_ids)
             .execute()
         )
         return result.data[0] if result.data else {}
