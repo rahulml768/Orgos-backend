@@ -448,13 +448,18 @@ def _status_for_tool(name: str, args: dict) -> str:
         return f"Handing off to {dept} team"
     if name == "delegate_to_specialist":
         role = (args.get("role") or "specialist").replace("_", " ")
-        specialist_names = {
+        dept = (args.get("department") or "").strip().lower()
+        # Seeded human names only apply to the real Marketing team. For any other
+        # (incl. dynamically-created) department, don't assert a hardcoded person —
+        # the real agent's name is shown by the orchestration node once resolved.
+        marketing_names = {
             "content writer": "Blake", "seo specialist": "Reese",
             "email ops": "Elliot", "creative designer": "Jordan",
             "social manager": "Quinn",
         }
-        name_hint = specialist_names.get(role.lower(), role.title())
-        return f"{name_hint} is on it"
+        if dept == "marketing" and role.lower() in marketing_names:
+            return f"{marketing_names[role.lower()]} is on it"
+        return f"Handing off to the {role} specialist"
     return f"Running {name.replace('_', ' ')}"
 
 

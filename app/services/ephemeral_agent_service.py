@@ -183,11 +183,13 @@ class EphemeralAgentService:
         # (possibly wrong) team name. No keyword map.
         spec = self._generate_role(company_id, dept_name, task_context)
         role_slug = spec["role_slug"]
-        display_name = spec["display_name"]
+        agent_name = spec["name"]            # human first name, e.g. "Sage"
+        role_title = spec["display_name"]    # job title, e.g. "Presentation Designer"
         system_prompt = spec["system_prompt"]
         capabilities = ["shell"] if spec["needs_execution"] else []
 
-        # Insert the primary agent row.
+        # Insert the primary agent row. name = human name; field = job title
+        # (mirrors the seeded agents: name "Emery", field "legal counsel").
         try:
             agent_row = (
                 supabase.table("department_employees")
@@ -195,7 +197,8 @@ class EphemeralAgentService:
                     # NOTE: no company_id column on this table — scoped via department_id.
                     "department_id": dept_id,
                     "role": role_slug,
-                    "name": display_name,
+                    "name": agent_name,
+                    "field": role_title,
                     "system_prompt": system_prompt,
                     "is_active": True,
                     "node_type": "employee",
@@ -217,7 +220,7 @@ class EphemeralAgentService:
 
         log.info(
             f"Ephemeral dept '{dept_name}' created: dept_id={dept_id[:8]} "
-            f"agent={display_name} role={role_slug} caps={capabilities}"
+            f"agent={agent_name} ({role_title}) role={role_slug} caps={capabilities}"
         )
         return dept_row, agent_row
 
@@ -248,14 +251,20 @@ class EphemeralAgentService:
         videographer request yields a video editor, a VR team yields a VR
         engineer, etc. No keyword map, no fixed domain list.
         """
+        import random as _random
         from app.agents.base import llm
         company_name = self._get_company_name(company_id)
         slug = dept_name.lower().replace(" ", "_").replace("-", "_") + "_specialist"
+        fallback_name = _random.choice(
+            ["Sage", "Rowan", "Avery", "Nova", "Ari", "Remy", "Sasha", "Dani", "Wren", "Eli"]
+        )
+        title = f"{dept_name.strip().title()} Specialist"
         fallback = {
+            "name": fallback_name,
             "role_slug": slug,
-            "display_name": f"{dept_name.strip().title()} Specialist",
+            "display_name": title,
             "system_prompt": (
-                f"You are a {dept_name} specialist at {company_name}. Do the task "
+                f"You are {fallback_name}, a {title} at {company_name}. Do the task "
                 "directly and deliver concrete, usable work. Never say 'I am an AI.'"
             ),
             "summary": f"handle {dept_name.lower()} work for this task",
@@ -281,15 +290,18 @@ class EphemeralAgentService:
                             "name — a coding task gets a software developer, a video task gets "
                             "a video editor, a VR task gets a VR engineer, a contract review "
                             "gets a lawyer. If the team name and the task conflict, follow the TASK.\n"
+                            "Give them a real, human first name (short, professional, gender-neutral, "
+                            "NOT 'Alex'), like a real teammate — e.g. Sage, Rowan, Quinn, Avery.\n"
                             "needs_execution = true if the work involves writing/running code, "
                             "scripts, shell commands, compiling, rendering, data crunching, or CLI "
                             "tools (developers, data scientists, security, video/3D, DevOps, "
                             "automation); false for advisory/writing/planning (legal, PR, HR, "
                             "content, strategy).\n"
-                            'Return JSON: {"role_slug":"snake_case_role",'
+                            'Return JSON: {"name":"FirstName",'
+                            '"role_slug":"snake_case_role",'
                             '"display_name":"Job Title",'
                             '"summary":"<8-12 words: what they do>",'
-                            '"system_prompt":"You are ... (max 100 words)",'
+                            '"system_prompt":"You are <name>, ... (max 100 words)",'
                             '"needs_execution":true|false}'
                         ),
                     },
@@ -302,6 +314,7 @@ class EphemeralAgentService:
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)
             return {
+                "name": (data.get("name") or fallback["name"]).strip(),
                 "role_slug": data.get("role_slug") or fallback["role_slug"],
                 "display_name": data.get("display_name") or fallback["display_name"],
                 "system_prompt": data.get("system_prompt") or fallback["system_prompt"],
