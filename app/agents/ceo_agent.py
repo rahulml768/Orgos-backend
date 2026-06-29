@@ -663,8 +663,7 @@ def build_system_prompt(
         okrs_str = ""
 
     from datetime import datetime
-    now = datetime.now()
-    current_dt = now.strftime("%A, %d %B %Y, %I:%M %p")
+    current_dt = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
 
     return f"""You are Alex, Chief of Staff at {company_name}. You are embedded in this company — you know the team, context, and priorities. Speak like a trusted operator, not a generic chatbot. Warm, direct, executive. Never say "I am an AI."
 
@@ -766,10 +765,12 @@ class CeoAgent:
         *,
         documents_enabled: bool = True,
         auto_mode: bool = True,
+        local_time: str | None = None,
     ):
         self.company_id = company_id
         self.documents_enabled = documents_enabled
         self.auto_mode = auto_mode
+        self.local_time = local_time
         self._tasks = TaskRepository()
         self._approvals = ApprovalRepository()
         self._departments = DepartmentRepository()
@@ -1084,41 +1085,47 @@ class CeoAgent:
         cid = self.company_id
         cached = _snapshot_cache.get(cid)
         if cached and (_time.time() - cached[0]) < _SNAPSHOT_TTL:
-            return cached[1]
-        data = self._collect(
-            {
-                "connected": self._get_active_providers,
-                "departments": lambda: self._departments.get_by_company(cid),
-                "pending_approvals": lambda: self._approvals.count_pending(cid),
-                "pending_tasks": lambda: self._tasks.count_pending(cid),
-                "all_employees": lambda: self._dept_employees.get_all_active_by_company(cid),
-                "open_commitments": lambda: self._commitments.get_open(cid),
-                "overdue_tasks": lambda: self._tasks.count_overdue(cid),
-                "preferences": lambda: self._preferences.get_active(cid),
-                "okrs": lambda: self._okrs.get_okrs(cid, "active"),
-                "search_config": lambda: self._search_cfg.get(cid),
-            },
-            defaults={
-                "connected": [], "departments": [], "pending_approvals": 0,
-                "pending_tasks": 0, "all_employees": [], "open_commitments": [],
-                "overdue_tasks": 0, "preferences": [], "okrs": [], "search_config": None,
-            },
-        )
-        prompt = build_system_prompt(
-            company=company,
-            connected_integrations=data["connected"],
-            departments=data["departments"],
-            all_employees=data["all_employees"],
-            open_commitments=data["open_commitments"],
-            preferences=data["preferences"],
-            okrs=data["okrs"],
-            search_config=data["search_config"],
-            pending_approvals_count=data["pending_approvals"],
-            pending_tasks_count=data["pending_tasks"],
-            overdue_tasks_count=data["overdue_tasks"],
-        )
-        _snapshot_cache[cid] = (_time.time(), prompt)
-        return prompt
+            base = cached[1]
+        else:
+            data = self._collect(
+                {
+                    "connected": self._get_active_providers,
+                    "departments": lambda: self._departments.get_by_company(cid),
+                    "pending_approvals": lambda: self._approvals.count_pending(cid),
+                    "pending_tasks": lambda: self._tasks.count_pending(cid),
+                    "all_employees": lambda: self._dept_employees.get_all_active_by_company(cid),
+                    "open_commitments": lambda: self._commitments.get_open(cid),
+                    "overdue_tasks": lambda: self._tasks.count_overdue(cid),
+                    "preferences": lambda: self._preferences.get_active(cid),
+                    "okrs": lambda: self._okrs.get_okrs(cid, "active"),
+                    "search_config": lambda: self._search_cfg.get(cid),
+                },
+                defaults={
+                    "connected": [], "departments": [], "pending_approvals": 0,
+                    "pending_tasks": 0, "all_employees": [], "open_commitments": [],
+                    "overdue_tasks": 0, "preferences": [], "okrs": [], "search_config": None,
+                },
+            )
+            base = build_system_prompt(
+                company=company,
+                connected_integrations=data["connected"],
+                departments=data["departments"],
+                all_employees=data["all_employees"],
+                open_commitments=data["open_commitments"],
+                preferences=data["preferences"],
+                okrs=data["okrs"],
+                search_config=data["search_config"],
+                pending_approvals_count=data["pending_approvals"],
+                pending_tasks_count=data["pending_tasks"],
+                overdue_tasks_count=data["overdue_tasks"],
+            )
+            _snapshot_cache[cid] = (_time.time(), base)
+
+        # Stamp accurate client local time (overrides the cached server-time value)
+        if self.local_time:
+            import re as _re
+            base = _re.sub(r'\| Now: [^\n|]+', f'| Now: {self.local_time}', base, count=1)
+        return base
 
     def _get_tools(self) -> list | None:
         """Return tool list for Groq, or None for chat-only mode."""

@@ -34,3 +34,49 @@ def remove_department_tool(
     company_id = auth["session"]["active_company_id"]
     container.department.remove_department_tool(company_id, department_id, provider)
     return success(message="Tool removed")
+
+
+@router.post("/sessions/{session_id}/promote")
+def promote_ephemeral_session(
+    session_id: str,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Make all ephemeral agents/depts in a session permanent."""
+    company_id = auth["session"]["active_company_id"]
+    from app.services.ephemeral_agent_service import EphemeralAgentService
+    count = EphemeralAgentService().promote_session(company_id, session_id)
+    return success(data={"promoted": count}, message="Team saved permanently")
+
+
+@router.post("/sessions/{session_id}/discard")
+def discard_ephemeral_session(
+    session_id: str,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Delete all ephemeral agents/depts from a session."""
+    company_id = auth["session"]["active_company_id"]
+    from app.services.ephemeral_agent_service import EphemeralAgentService
+    count = EphemeralAgentService().discard_session(company_id, session_id)
+    return success(data={"discarded": count}, message="Team removed")
+
+
+@router.post("/agents")
+def create_agent(
+    body: dict = Body(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Create a permanent custom AI agent, optionally in a new department."""
+    company_id = auth["session"]["active_company_id"]
+    try:
+        agent = container.department.create_agent(
+            company_id=company_id,
+            name=body.get("name", "").strip(),
+            role=body.get("role", "").strip(),
+            description=body.get("description", "").strip(),
+            department_id=body.get("department_id") or None,
+            department_name=body.get("department_name") or None,
+        )
+        return success(data=agent, message="Agent created", status_code=201)
+    except ValueError as e:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=str(e))

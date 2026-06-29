@@ -93,3 +93,105 @@ class DepartmentService:
             .eq("provider", provider)
             .execute()
         )
+
+    def create_agent(
+        self,
+        company_id: str,
+        name: str,
+        role: str,
+        description: str,
+        department_id: str | None = None,
+        department_name: str | None = None,
+    ) -> dict:
+        """Create a permanent custom agent. Creates the department if needed."""
+        # Resolve or create the department
+        if not department_id and department_name:
+            existing = (
+                supabase.table("departments")
+                .select("id")
+                .eq("company_id", company_id)
+                .ilike("name", department_name.strip())
+                .limit(1)
+                .execute()
+                .data or []
+            )
+            if existing:
+                department_id = existing[0]["id"]
+            else:
+                dept_row = (
+                    supabase.table("departments")
+                    .insert({"company_id": company_id, "name": department_name.strip().title()})
+                    .execute()
+                    .data[0]
+                )
+                department_id = dept_row["id"]
+
+        if not department_id:
+            raise ValueError("department_id or department_name is required")
+
+        # Generate system_prompt via LLM
+        system_prompt = self._generate_agent_prompt(company_id, name, role, description)
+
+        # Derive a clean role slug
+        role_slug = role.strip().lower().replace(" ", "_").replace("-", "_")
+
+        agent_row = (
+            supabase.table("department_employees")
+            .insert({
+                "company_id": company_id,
+                "department_id": department_id,
+                "name": name.strip(),
+                "role": role_slug,
+                "field": role.strip(),
+                "system_prompt": system_prompt,
+                "is_active": True,
+                "node_type": "employee",
+            })
+            .execute()
+            .data[0]
+        )
+        return agent_row
+
+    def _generate_agent_prompt(
+        self,
+        company_id: str,
+        name: str,
+        role: str,
+        description: str,
+    ) -> str:
+        try:
+            from app.agents.base import llm, GROQ_TEMPERATURE_CHAT
+            company_name = (
+                (supabase.table("companies").select("name").eq("id", company_id).limit(1).execute().data or [{}])[0].get("name")
+                or "the company"
+            )
+            resp = llm(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You write concise AI agent personas (system prompts). "
+                            "Return ONLY the system prompt text — no intro, no markdown, no quotes."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Write a system prompt for an AI agent named '{name}' "
+                            f"working as {role} at {company_name}.\n"
+                            f"What they do: {description}\n\n"
+                            "The prompt should: state their name and role, list 3-4 key "
+                            "responsibilities drawn from the description, specify their output "
+                            "style (direct, concrete, actionable), and note they never say "
+                            "'I am an AI'. Max 120 words."
+                        ),
+                    },
+                ],
+                None,
+                GROQ_TEMPERATURE_CHAT,
+                max_tokens=220,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            return text or f"You are {name}, {role} at {company_name}. {description}"
+        except Exception:
+            return f"You are {name}, {role}. {description}"

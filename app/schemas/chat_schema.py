@@ -7,6 +7,7 @@ class SendMessageRequest(BaseModel):
     session_id: Optional[str] = None
     documents_enabled: bool = True   # memory / saved docs search
     auto_mode: bool = True           # agent tools (email, tasks, etc.)
+    local_time: Optional[str] = None  # client's local datetime e.g. "Monday, 29 June 2026, 12:21 AM"
 
 
 class SaveMemoryRequest(BaseModel):
