@@ -8,6 +8,7 @@ one. No agent personas are hardcoded — only the *capabilities* differ by class
 """
 
 from app.agents.base import EmployeeAgent
+from app.agents.engineering.developer import DeveloperAgent
 from app.agents.marketing.director import MarketingDirector
 from app.agents.marketing.research_analyst import ResearchAnalyst
 from app.agents.marketing.campaign_manager import CampaignManager
@@ -23,6 +24,16 @@ from app.agents.marketing.creative_designer import CreativeDesigner
 
 # role (as stored in department_employees.role) -> agent class
 _REGISTRY: dict[str, type[EmployeeAgent]] = {
+    # Engineering / coding
+    "developer": DeveloperAgent,
+    "software_developer": DeveloperAgent,
+    "python_developer": DeveloperAgent,
+    "engineer": DeveloperAgent,
+    "software_engineer": DeveloperAgent,
+    "backend_developer": DeveloperAgent,
+    "full_stack_developer": DeveloperAgent,
+    "data_engineer": DeveloperAgent,
+    # Marketing
     "marketing_director": MarketingDirector,
     "research_analyst": ResearchAnalyst,
     "campaign_manager": CampaignManager,
