@@ -8,6 +8,7 @@ class SendMessageRequest(BaseModel):
     documents_enabled: bool = True   # memory / saved docs search
     auto_mode: bool = True           # agent tools (email, tasks, etc.)
     local_time: Optional[str] = None  # client's local datetime e.g. "Monday, 29 June 2026, 12:21 AM"
+    confirm_agent_creation: bool = False  # user clicked "Create & run" on an agent proposal
 
 
 class SaveMemoryRequest(BaseModel):

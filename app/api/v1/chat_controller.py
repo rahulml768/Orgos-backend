@@ -88,6 +88,7 @@ async def send_message_stream(
                 documents_enabled=body.documents_enabled,
                 auto_mode=body.auto_mode,
                 local_time=body.local_time,
+                confirm_agent_creation=body.confirm_agent_creation,
             ):
                 yield f"data: {json.dumps(event)}\n\n"
                 await asyncio.sleep(0)  # flush chunk to client (avoid buffering burst)

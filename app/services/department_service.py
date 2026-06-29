@@ -129,8 +129,9 @@ class DepartmentService:
         if not department_id:
             raise ValueError("department_id or department_name is required")
 
-        # Generate system_prompt via LLM
-        system_prompt = self._generate_agent_prompt(company_id, name, role, description)
+        # Generate system_prompt + decide execution capability via one LLM call.
+        system_prompt, needs_exec = self._generate_agent_prompt(company_id, name, role, description)
+        capabilities = ["shell"] if needs_exec else []
 
         # Derive a clean role slug
         role_slug = role.strip().lower().replace(" ", "_").replace("-", "_")
@@ -150,6 +151,17 @@ class DepartmentService:
             .execute()
             .data[0]
         )
+        agent_row["capabilities"] = capabilities
+        if capabilities:
+            try:
+                supabase.table("department_employees").update(
+                    {"capabilities": capabilities}
+                ).eq("id", agent_row["id"]).execute()
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).info(
+                    f"capabilities not persisted ({e}); keyword fallback still applies"
+                )
         return agent_row
 
     def search_agents(self, company_id: str, query: str) -> list[dict]:
@@ -224,7 +236,13 @@ class DepartmentService:
         name: str,
         role: str,
         description: str,
-    ) -> str:
+    ) -> tuple[str, bool]:
+        """Return (system_prompt, needs_execution). needs_execution decides whether
+        this agent (of ANY domain) gets code/command execution tools — judged by
+        the LLM from the role + description, not a fixed keyword list."""
+        import json as _json
+        import re as _re
+        fallback = f"You are {name}, {role}. {description}"
         try:
             from app.agents.base import llm, GROQ_TEMPERATURE_CHAT
             company_name = (
@@ -236,28 +254,33 @@ class DepartmentService:
                     {
                         "role": "system",
                         "content": (
-                            "You write concise AI agent personas (system prompts). "
-                            "Return ONLY the system prompt text — no intro, no markdown, no quotes."
+                            "You define AI agent personas. Return ONLY valid JSON, no markdown fences."
                         ),
                     },
                     {
                         "role": "user",
                         "content": (
-                            f"Write a system prompt for an AI agent named '{name}' "
-                            f"working as {role} at {company_name}.\n"
+                            f"Define an AI agent named '{name}' working as {role} at {company_name}.\n"
                             f"What they do: {description}\n\n"
-                            "The prompt should: state their name and role, list 3-4 key "
-                            "responsibilities drawn from the description, specify their output "
-                            "style (direct, concrete, actionable), and note they never say "
-                            "'I am an AI'. Max 120 words."
+                            "system_prompt: state their name and role, list 3-4 key responsibilities "
+                            "from the description, specify a direct/concrete/actionable output style, "
+                            "and note they never say 'I am an AI'. Max 120 words.\n"
+                            "needs_execution: true if their work involves writing/running code, "
+                            "scripts, shell commands, compiling, data crunching, or CLI tools "
+                            "(developers, data scientists, security, automation, video/3D, DevOps); "
+                            "false for advisory/writing/planning roles.\n"
+                            'Return JSON: {"system_prompt": "...", "needs_execution": true|false}'
                         ),
                     },
                 ],
                 None,
                 GROQ_TEMPERATURE_CHAT,
-                max_tokens=220,
+                max_tokens=300,
             )
-            text = (resp.choices[0].message.content or "").strip()
-            return text or f"You are {name}, {role} at {company_name}. {description}"
+            raw = (resp.choices[0].message.content or "").strip()
+            raw = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=_re.MULTILINE).strip()
+            data = _json.loads(raw)
+            prompt = (data.get("system_prompt") or "").strip() or fallback
+            return prompt, bool(data.get("needs_execution", False))
         except Exception:
-            return f"You are {name}, {role}. {description}"
+            return fallback, False

@@ -397,6 +397,7 @@ class ChatService:
         documents_enabled: bool = True,
         auto_mode: bool = True,
         local_time: str | None = None,
+        confirm_agent_creation: bool = False,
         *,
         persist_user_message: bool = True,
         resume_source_message: str | None = None,
@@ -473,6 +474,7 @@ class ChatService:
             documents_enabled=documents_enabled,
             auto_mode=auto_mode,
             local_time=local_time,
+            confirm_agent_creation=confirm_agent_creation,
         )
         agent._thread_id = session_id
         full_reply = ""

@@ -24,49 +24,54 @@ log = get_logger(__name__)
 
 # Primary role created for each auto-generated department.
 # key = normalized dept name fragment → (role_slug, display_name, short_brief)
-_DEPT_ROLE_MAP: dict[str, tuple[str, str, str]] = {
-    # Engineering / coding — resolves to the generic EmployeeAgent, which
-    # auto-gets run_command/write_file/read_file because these role names match
-    # the "shell" capability heuristic. Specialty lives in the persona, not code.
+# (role_slug, display_name, brief, needs_execution). needs_execution=True grants
+# the generic run_command/write_file/read_file tools. This map is only a fast
+# path for common departments — UNKNOWN departments are fully LLM-generated
+# (role + persona + needs_execution decided from the actual task), so an agent
+# of ANY domain is supported, not just the ones listed here.
+_DEPT_ROLE_MAP: dict[str, tuple[str, str, str, bool]] = {
+    # Engineering / coding — generic EmployeeAgent + execution tools.
     "engineering": ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
     "developer":   ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
     "coding":      ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
     "tech":        ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
     "software":    ("software_developer", "Software Developer",
-                    "Writes, runs, and debugs code in any language. Executes commands to verify output."),
+                    "Writes, runs, and debugs code in any language. Executes commands to verify output.", True),
     "python":      ("python_developer",   "Python Developer",
-                    "Specialist in Python — writes scripts, data pipelines, automations, and APIs."),
+                    "Specialist in Python — writes scripts, data pipelines, automations, and APIs.", True),
     "data science":("data_engineer",      "Data Engineer",
-                    "Writes code for data analysis, ETL pipelines, and ML preprocessing."),
-    # Business / support
-    "legal":     ("legal_counsel",      "Legal Counsel",
-                  "Reviews contracts, flags legal risks, ensures regulatory compliance."),
-    "pr":        ("pr_manager",         "PR Manager",
-                  "Manages public relations, press releases, and media strategy."),
-    "finance":   ("finance_analyst",    "Finance Analyst",
-                  "Analyses financials, budgets, forecasts, and investment decisions."),
-    "hr":        ("hr_manager",         "HR Manager",
-                  "Handles hiring, onboarding, culture, and employee relations."),
-    "product":   ("product_manager",    "Product Manager",
-                  "Defines product roadmap, prioritises features, and coordinates launches."),
-    "operations":("operations_manager", "Operations Manager",
-                  "Optimises processes, supply chain, and day-to-day business operations."),
-    "customer":  ("customer_success",   "Customer Success Manager",
-                  "Manages customer relationships, onboarding, and retention."),
+                    "Writes code for data analysis, ETL pipelines, and ML preprocessing.", True),
+    "security":  ("security_engineer",  "Security Engineer",
+                  "Audits code/systems for vulnerabilities, runs security tooling, hardens infrastructure.", True),
     "data":      ("data_analyst",       "Data Analyst",
-                  "Analyses data, builds dashboards, and generates actionable insights."),
+                  "Analyses data and builds dashboards; writes code to crunch numbers and verify results.", True),
+    # Business / support — no execution.
+    "legal":     ("legal_counsel",      "Legal Counsel",
+                  "Reviews contracts, flags legal risks, ensures regulatory compliance.", False),
+    "pr":        ("pr_manager",         "PR Manager",
+                  "Manages public relations, press releases, and media strategy.", False),
+    "finance":   ("finance_analyst",    "Finance Analyst",
+                  "Analyses financials, budgets, forecasts, and investment decisions.", False),
+    "hr":        ("hr_manager",         "HR Manager",
+                  "Handles hiring, onboarding, culture, and employee relations.", False),
+    "product":   ("product_manager",    "Product Manager",
+                  "Defines product roadmap, prioritises features, and coordinates launches.", False),
+    "operations":("operations_manager", "Operations Manager",
+                  "Optimises processes, supply chain, and day-to-day business operations.", False),
+    "customer":  ("customer_success",   "Customer Success Manager",
+                  "Manages customer relationships, onboarding, and retention.", False),
     "design":    ("ux_designer",        "UX Designer",
-                  "Creates user-centred designs, wireframes, and prototypes."),
+                  "Creates user-centred designs, wireframes, and prototypes.", False),
     "content":   ("content_strategist", "Content Strategist",
-                  "Plans content strategy, editorial calendar, and brand voice."),
+                  "Plans content strategy, editorial calendar, and brand voice.", False),
 }
 
 
-def _match_dept_role(dept_name: str) -> tuple[str, str, str] | None:
+def _match_dept_role(dept_name: str) -> tuple[str, str, str, bool] | None:
     key = dept_name.strip().lower()
     for fragment, info in _DEPT_ROLE_MAP.items():
         if fragment in key:
@@ -122,6 +127,30 @@ class EphemeralAgentService:
             company_id, dept_name, task_context, session_id,
         )
         return {"dept": dept, "is_new": True, "primary_agent": primary_agent}
+
+    def preview_department(self, company_id: str, dept_name: str, task_context: str) -> dict:
+        """Predict the agent for a missing department WITHOUT creating anything.
+
+        Cheap and instant (no DB writes, no LLM for unknown depts) — just enough
+        for a 'do you want me to create this?' confirmation card. The real persona
+        + execution decision are generated at actual creation time.
+        """
+        matched = _match_dept_role(dept_name)
+        if matched:
+            role_slug, display_name, brief, needs_exec = matched
+            return {
+                "role_slug": role_slug,
+                "display_name": display_name,
+                "summary": brief,
+                "needs_execution": needs_exec,
+            }
+        title = dept_name.strip().title()
+        return {
+            "role_slug": dept_name.lower().replace(" ", "_") + "_specialist",
+            "display_name": f"{title} Specialist",
+            "summary": f"handle {dept_name.lower()} work for this task",
+            "needs_execution": False,  # decided properly by the LLM at creation
+        }
 
     def promote_session(self, company_id: str, session_id: str) -> int:
         """Make all ephemeral rows in this session permanent. Returns count promoted."""
@@ -205,17 +234,20 @@ class EphemeralAgentService:
 
         dept_id = dept_row["id"]
 
-        # Pick role info from map, or fall back to an LLM-generated persona.
+        # Pick role info from map, or fall back to a fully LLM-generated persona.
+        # needs_exec decides whether this agent gets code/command execution tools.
         matched = _match_dept_role(dept_name)
         if matched:
-            role_slug, display_name, brief = matched
+            role_slug, display_name, brief, needs_exec = matched
             system_prompt = self._prompt_from_brief(
                 company_id, dept_name, display_name, brief, task_context,
             )
         else:
-            role_slug, display_name, system_prompt = self._generate_role(
+            role_slug, display_name, system_prompt, needs_exec = self._generate_role(
                 company_id, dept_name, task_context,
             )
+
+        capabilities = ["shell"] if needs_exec else []
 
         # Insert the primary agent row.
         try:
@@ -239,11 +271,29 @@ class EphemeralAgentService:
             log.error(f"ephemeral agent insert failed: {e}")
             raise
 
+        # Make capabilities available immediately for this task's delegation,
+        # then best-effort persist (no-op/logged if the column isn't migrated yet).
+        agent_row["capabilities"] = capabilities
+        if capabilities:
+            self._persist_capabilities(agent_row["id"], capabilities)
+
         log.info(
-            f"Ephemeral dept '{dept_name}' created: "
-            f"dept_id={dept_id[:8]} agent={display_name} role={role_slug}"
+            f"Ephemeral dept '{dept_name}' created: dept_id={dept_id[:8]} "
+            f"agent={display_name} role={role_slug} caps={capabilities}"
         )
         return dept_row, agent_row
+
+    def _persist_capabilities(self, agent_id: str, capabilities: list) -> None:
+        """Best-effort write of the capabilities column (migration 042)."""
+        try:
+            supabase.table("department_employees").update(
+                {"capabilities": capabilities}
+            ).eq("id", agent_id).execute()
+        except Exception as e:
+            log.info(
+                f"capabilities not persisted ({e}); in-memory value + "
+                "keyword fallback still apply"
+            )
 
     def _prompt_from_brief(
         self,
@@ -296,9 +346,15 @@ class EphemeralAgentService:
         company_id: str,
         dept_name: str,
         task_context: str,
-    ) -> tuple[str, str, str]:
-        """Fully generate role_slug, display_name, system_prompt for an unknown dept."""
-        from app.agents.base import llm, GROQ_TEMPERATURE_CHAT
+    ) -> tuple[str, str, str, bool]:
+        """Generate role_slug, display_name, system_prompt AND whether the agent
+        needs code/command execution — for a department of ANY domain.
+
+        needs_execution is decided by the LLM from the actual task, so exotic
+        domains (smart-contract audit, 3D rendering, bioinformatics, game dev…)
+        get execution tools without ever appearing in a keyword list.
+        """
+        from app.agents.base import llm
         try:
             company_name = self._get_company_name(company_id)
             resp = llm(
@@ -314,16 +370,23 @@ class EphemeralAgentService:
                         "content": (
                             f"Define the PRIMARY agent for a '{dept_name}' department at "
                             f"{company_name}.\nTask context: {task_context[:300]}\n\n"
+                            "Decide needs_execution=true if doing this role's work involves "
+                            "writing/running code, scripts, shell commands, compiling, data "
+                            "crunching, or running CLI tools (e.g. developers, data scientists, "
+                            "security engineers, automation, video/3D rendering, DevOps). "
+                            "Set it false for purely advisory/writing/planning roles "
+                            "(e.g. legal, PR, HR, content, design strategy).\n"
                             "Return JSON:\n"
                             '{"role_slug": "snake_case_role", '
                             '"display_name": "Job Title", '
-                            '"system_prompt": "You are ... (max 100 words)"}'
+                            '"system_prompt": "You are ... (max 100 words)", '
+                            '"needs_execution": true|false}'
                         ),
                     },
                 ],
                 None,
                 0.2,
-                max_tokens=250,
+                max_tokens=280,
             )
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
@@ -332,12 +395,13 @@ class EphemeralAgentService:
                 data.get("role_slug") or dept_name.lower().replace(" ", "_") + "_manager",
                 data.get("display_name") or f"{dept_name.title()} Manager",
                 data.get("system_prompt") or f"You are a {dept_name} specialist at {company_name}.",
+                bool(data.get("needs_execution", False)),
             )
         except Exception as e:
             log.warning(f"_generate_role failed: {e}")
             slug = dept_name.lower().replace(" ", "_") + "_manager"
             name = f"{dept_name.title()} Manager"
-            return slug, name, f"You are {name}. Handle all {dept_name}-related tasks professionally."
+            return slug, name, f"You are {name}. Handle all {dept_name}-related tasks professionally.", False
 
     def _get_company_name(self, company_id: str) -> str:
         try:

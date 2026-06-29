@@ -765,11 +765,17 @@ class CeoAgent:
         documents_enabled: bool = True,
         auto_mode: bool = True,
         local_time: str | None = None,
+        confirm_agent_creation: bool = False,
     ):
         self.company_id = company_id
         self.documents_enabled = documents_enabled
         self.auto_mode = auto_mode
         self.local_time = local_time
+        # When False (default), delegating to a non-existent department PROPOSES
+        # creating the agent and waits for the user to confirm — it does NOT build
+        # or run anything. The frontend's "Create & run" re-sends with this True,
+        # which lets the same delegation actually create the agent and do the work.
+        self.confirm_agent_creation = confirm_agent_creation
         self._tasks = TaskRepository()
         self._approvals = ApprovalRepository()
         self._departments = DepartmentRepository()
@@ -2021,6 +2027,10 @@ class CeoAgent:
         _spec_ephemeral = False
         _spec_eph_session: str | None = None
 
+        if not dept and not self.confirm_agent_creation:
+            # Propose creating the agent first; do no work until the user confirms.
+            return self._agent_creation_proposal(dept_name, task)
+
         if not dept:
             from app.services.ephemeral_agent_service import EphemeralAgentService
             _spec_eph_session = str(uuid.uuid4())
@@ -2207,8 +2217,13 @@ class CeoAgent:
         _eph_session: str | None = None
         _ephemeral_director: dict | None = None
 
+        if not dept and not self.confirm_agent_creation:
+            # Don't build anything yet — propose creating the agent and wait for
+            # the user to confirm via the "Create & run" button.
+            return self._agent_creation_proposal(dept_name, task)
+
         if not dept:
-            # Auto-create a temporary department + agent instead of returning an error.
+            # User confirmed → auto-create a temporary department + agent.
             from app.services.ephemeral_agent_service import EphemeralAgentService
             _eph_session = str(uuid.uuid4())
             try:
@@ -3105,6 +3120,54 @@ class CeoAgent:
             )
         except Exception as e:
             log.warning(f"Failed to save response memory: {e}")
+
+    # ── Confirm-before-create ─────────────────────────────────────────────────
+
+    def _agent_creation_proposal(self, dept_name: str, task: str) -> tuple[dict, dict]:
+        """Return a PROPOSAL to create a new agent — no DB writes, no work done.
+
+        Used when a delegation targets a department that doesn't exist and the
+        user hasn't confirmed creation yet. The frontend renders a card; clicking
+        'Create & run' re-sends the task with confirm_agent_creation=True, which
+        routes back through delegation and actually builds + runs the agent.
+        """
+        from app.services.ephemeral_agent_service import EphemeralAgentService
+        try:
+            preview = EphemeralAgentService().preview_department(
+                self.company_id, dept_name, task,
+            )
+        except Exception as e:
+            log.warning(f"preview_department failed: {e}")
+            preview = {
+                "display_name": f"{dept_name.title()} Specialist",
+                "summary": f"handle {dept_name.lower()} work",
+                "needs_execution": False,
+            }
+        display_name = preview.get("display_name") or f"{dept_name.title()} Specialist"
+        summary = preview.get("summary") or f"handle {dept_name.lower()} work"
+        return (
+            {
+                "status": "agent_creation_proposed",
+                "department": dept_name,
+                "display_name": display_name,
+                "summary": summary,
+                "instruction": (
+                    f"We don't have a {dept_name} team yet. Tell the user this plainly, then "
+                    f"propose creating {display_name} — who would {summary}. Ask if they'd like "
+                    "you to create this agent to handle it. Do NOT claim any work is done — "
+                    "nothing has been created or run yet. Keep it to 1-2 natural sentences; "
+                    "the interface shows a Create button, so don't ask them to type 'yes'."
+                ),
+            },
+            {
+                "type": "agent_creation_proposal",
+                "department": dept_name,
+                "display_name": display_name,
+                "summary": summary,
+                "needs_execution": bool(preview.get("needs_execution")),
+                "task": task,
+            },
+        )
 
     # ── Dynamic team formation ────────────────────────────────────────────────
 
