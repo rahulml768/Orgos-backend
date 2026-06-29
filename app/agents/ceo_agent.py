@@ -491,8 +491,8 @@ TOOLS = [
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
-    _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those.", {"department": {"type": "string", "description": "Marketing/Sales/Support"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager"}, "task": {"type": "string"}}, ["department", "role", "task"]),
-    _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns (Blake+Jordan+Quinn together), ads planning, marketing strategy, competitor analysis, multi-step work needing director judgement. For single-specialist work, prefer delegate_to_specialist (faster). department: Marketing/Sales/Support.", {"department": {"type": "string"}, "task": {"type": "string"}}, ["department", "task"]),
+    _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
+    _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise — you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("coordinate_departments",
           "Run a task that genuinely needs MULTIPLE departments working together "
           "(e.g. product launch needs Marketing + Sales + Legal + PR). "
@@ -689,16 +689,15 @@ You run the company alongside the founder — strategy, execution, research, coo
 - log_metric     → save any KPI the user shares
 - forecast       → predict metrics from saved history
 - growth_insight → strategic growth analysis
-- delegate_to_department → hand work to an installed AI team (director + specialists)
+- delegate_to_department → hand work to any AI team — auto-creates a temporary team if the dept doesn't exist yet
 
 ── RULES ──
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
-- MISSING TEAM: if they want Sales/Marketing/Support work but that team isn't in Active AI teams → (1) acknowledge their goal in plain language, (2) name which teams ARE active, (3) offer to help yourself now (research, plan, pipeline thinking) OR suggest adding that department. Sound like you know the company gap, not like a system error.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
-- DEPARTMENT WORK: NEVER answer content requests yourself — ALWAYS delegate to a specialist or team. Two tools available:
+- DEPARTMENT WORK: NEVER answer work requests yourself — ALWAYS delegate to a specialist or team. If the right department doesn't exist yet, delegate anyway — a temporary AI agent will be auto-created with the right expertise, complete the work, and the user will be asked whether to keep them permanently. Two tools available:
   1. delegate_to_specialist — FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), images ONLY if explicitly requested (creative_designer).
-  2. delegate_to_department — Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work (copy + images + scheduling together).
+  2. delegate_to_department — Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work, OR any task needing a team that doesn't exist yet (Legal, Finance, Cybersecurity, HR, Product, etc.) — the system will auto-create it.
   NEVER use create_plan or prepare_tool_action for work a department can do. ALWAYS delegate fresh even if similar work was done before.
 - SOCIAL POST MEDIA: when the user says "create a post" without specifying image/video/text → ASK first: "Would you like this with an image, video, carousel, or text only?"
   • "text only" → delegate_to_specialist("Marketing", "content_writer", task) — just Blake, no designer.
@@ -2019,23 +2018,45 @@ class CeoAgent:
 
         pre_flight_missing = self._detect_platforms_in_task(task)
         dept = self._find_dept_by_name(dept_name)
-        if not dept:
-            installed = [d.get("name") for d in self._departments.get_by_company(self.company_id) if d.get("name")]
-            return ({"error": f"{dept_name} not installed. Installed: {', '.join(installed)}"},
-                    {"type": "error", "tool": "delegate_to_specialist"})
+        _spec_ephemeral = False
+        _spec_eph_session: str | None = None
 
-        from app.repositories.agent_repository import AgentRepository
+        if not dept:
+            from app.services.ephemeral_agent_service import EphemeralAgentService
+            _spec_eph_session = str(uuid.uuid4())
+            try:
+                _info = EphemeralAgentService().ensure_department(
+                    self.company_id, dept_name, task, _spec_eph_session,
+                )
+                dept = _info["dept"]
+                specialist = _info.get("primary_agent")
+                _spec_ephemeral = True
+                log.info(
+                    f"Specialist: auto-created ephemeral dept '{dept_name}' "
+                    f"session={_spec_eph_session[:8]}"
+                )
+            except Exception as _e:
+                log.error(f"Specialist: failed to create ephemeral dept '{dept_name}': {_e}")
+                installed = [d.get("name") for d in self._departments.get_by_company(self.company_id) if d.get("name")]
+                return ({"error": f"{dept_name} not installed. Installed: {', '.join(installed)}"},
+                        {"type": "error", "tool": "delegate_to_specialist"})
+        else:
+            specialist = None
+
+        if not _spec_ephemeral:
+            from app.repositories.agent_repository import AgentRepository
+            arepo = AgentRepository()
+            emps = arepo.get_by_department(dept["id"])
+            specialist = next((e for e in emps if (e.get("role") or "").lower().replace("-", "_").replace(" ", "_") == role), None)
+            if not specialist:
+                specialist = next((e for e in emps if role in (e.get("role") or "").lower()), None)
+            if not specialist:
+                available = [e.get("role") for e in emps if e.get("role")]
+                return ({"error": f"No '{role}' in {dept_name}. Available roles: {', '.join(available)}. "
+                                  "Use delegate_to_department instead."},
+                        {"type": "error", "tool": "delegate_to_specialist"})
+
         from app.agents.registry import agent_for
-        arepo = AgentRepository()
-        emps = arepo.get_by_department(dept["id"])
-        specialist = next((e for e in emps if (e.get("role") or "").lower().replace("-", "_").replace(" ", "_") == role), None)
-        if not specialist:
-            specialist = next((e for e in emps if role in (e.get("role") or "").lower()), None)
-        if not specialist:
-            available = [e.get("role") for e in emps if e.get("role")]
-            return ({"error": f"No '{role}' in {dept_name}. Available roles: {', '.join(available)}. "
-                              "Use delegate_to_department instead."},
-                    {"type": "error", "tool": "delegate_to_specialist"})
 
         log.info(f"Alex→specialist: {specialist.get('name')} ({role}): {task[:80]}")
         alex_id = "alex-live"
@@ -2094,28 +2115,48 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Specialist audit task create failed: {e}")
 
-        return (
-            {"department": dept_name, "specialist": specialist.get("name"), "role": role,
-             "deliverable": result.get("output"),
-             "saved_task_id": task_id,
-             "connect_suggestions": connect_suggestions,
-             "assets": generated_assets,
-             "files": artifacts,
-             "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
-                            "Copy the deliverable content VERBATIM into your response. "
-                            "Frame with: 'Here's the draft:' then FULL content. "
-                            "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
-                            "NEVER say 'they will draft' — the work IS DONE, show it."
-                            + (" NOTE: The following platforms need connecting before publishing: "
-                               f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
-                               "Mention this AFTER showing the content." if connect_suggestions else "")},
-            {"type": "department_delegated", "department": dept_name,
-             "agent": specialist.get("name"), "role": role,
-             "task": task[:200], "task_id": task_id,
-             "delegations": result.get("delegations") or [],
-             "assets": generated_assets,
-             "files": artifacts},
-        )
+        spec_result = {
+            "department": dept_name, "specialist": specialist.get("name"), "role": role,
+            "deliverable": result.get("output"),
+            "saved_task_id": task_id,
+            "connect_suggestions": connect_suggestions,
+            "assets": generated_assets,
+            "files": artifacts,
+            "instruction": "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
+                           "Copy the deliverable content VERBATIM into your response. "
+                           "Frame with: 'Here's the draft:' then FULL content. "
+                           "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
+                           "NEVER say 'they will draft' — the work IS DONE, show it."
+                           + (" NOTE: The following platforms need connecting before publishing: "
+                              f"{', '.join(cs.get('provider','') for cs in connect_suggestions)}. "
+                              "Mention this AFTER showing the content." if connect_suggestions else ""),
+        }
+
+        if _spec_ephemeral and _spec_eph_session:
+            spec_result["session_id"] = _spec_eph_session
+            spec_result["created_departments"] = [dept["name"]]
+            spec_result["keep_prompt"] = (
+                f"I just spun up a temporary {dept_name} agent for this task. "
+                "After showing the deliverable, briefly tell the user these agents are temporary "
+                "and the interface will let them choose to keep them permanently or discard them."
+            )
+            spec_action = {
+                "type": "cross_department_coordinated",
+                "departments": [dept["name"]],
+                "created": [dept["name"]],
+                "session_id": _spec_eph_session,
+            }
+        else:
+            spec_action = {
+                "type": "department_delegated", "department": dept_name,
+                "agent": specialist.get("name"), "role": role,
+                "task": task[:200], "task_id": task_id,
+                "delegations": result.get("delegations") or [],
+                "assets": generated_assets,
+                "files": artifacts,
+            }
+
+        return spec_result, spec_action
 
     def _delegate_to_department(self, args: dict) -> tuple[dict, dict]:
         dept_name = (args.get("department") or "").strip()
