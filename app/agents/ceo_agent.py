@@ -806,6 +806,9 @@ class CeoAgent:
         self._thread_id: str | None = None
         self._chat_history: list[dict] = []
         self._orch_queue: "queue.Queue | None" = None
+        # The message currently being handled — used to re-route a hallucinated
+        # code-execution tool call into a real delegation.
+        self._current_user_message: str = ""
 
     def _orch(self, **payload) -> None:
         q = self._orch_queue
@@ -827,6 +830,7 @@ class CeoAgent:
             reply (str)     — final text to show the user
             actions (list)  — actions taken (completed + drafts + suggestions)
         """
+        self._current_user_message = user_message or ""
         boot = self._collect(
             {
                 "prompt": lambda: self._build_prompt(company),
@@ -1337,6 +1341,23 @@ class CeoAgent:
 
     def _dispatch_tool(self, name: str, args: dict) -> tuple[dict, dict]:
         try:
+            # Alex has NO code-execution tool, but the model sometimes hallucinates
+            # one (run_code / execute_code / run_command / python …). Rather than
+            # error out, route it to a developer who actually has a sandbox.
+            if name in (
+                "run_code", "execute_code", "run_python", "python", "run_script",
+                "run_command", "execute", "code_interpreter", "code_execution",
+                "exec_code", "python_exec", "run", "shell",
+            ):
+                task = (
+                    self._current_user_message
+                    or args.get("task")
+                    or ("Write and run this code, then show the real output:\n"
+                        + str(args.get("code") or args.get("command") or ""))
+                )
+                log.info(f"Intercepted hallucinated code tool '{name}' -> delegate to Engineering")
+                return self._delegate_to_department({"department": "Engineering", "task": task})
+
             if name == "check_integration":
                 return self._check_integration(args["provider"])
 
@@ -3668,6 +3689,7 @@ class CeoAgent:
           Phase 1 — tool-calling loop (sync Groq in thread, fast DB ops)
           Phase 2 — final text response streamed token-by-token via AsyncGroq
         """
+        self._current_user_message = user_message or ""
         # Prompt build (10 parallel DB queries), history compaction and
         # auto-context (embedding+search) are all independent blocking I/O — run
         # them concurrently so total startup ≈ the slowest one, not their sum.
