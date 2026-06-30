@@ -7,6 +7,9 @@ the same gate. On rejection the workflow service builds a revised plan.
 """
 
 from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.department_authority_repository import DepartmentAuthorityRepository
+from app.repositories.company_repository import CompanyRepository
+from app.services.rbac_service import RbacService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -16,9 +19,30 @@ class ApprovalService:
 
     def __init__(self):
         self._approvals = ApprovalRepository()
+        self._authorities = DepartmentAuthorityRepository()
+        self._companies = CompanyRepository()
+        self._rbac = RbacService()
 
-    def get_approvals(self, company_id: str, status: str | None = None) -> list:
-        return self._approvals.get_by_company(company_id, status)
+    def get_approvals(
+        self,
+        company_id: str,
+        status: str | None = None,
+        *,
+        user_id: str | None = None,
+        rbac: dict | None = None,
+    ) -> list:
+        rows = self._approvals.get_by_company(company_id, status)
+        if not rbac or rbac.get("is_full_access"):
+            return rows
+        uid = user_id or rbac.get("user_id")
+        filtered = []
+        for r in rows:
+            stage = (r.get("approval_stage") or "ceo").lower()
+            if stage == "department_authority" and r.get("assigned_to_user_id") == uid:
+                filtered.append(r)
+            elif stage == "ceo" and self._rbac.has_permission(rbac, "approvals.review_ceo"):
+                filtered.append(r)
+        return filtered
 
     def request_approval(
         self,
@@ -37,6 +61,8 @@ class ApprovalService:
             department_id=department_id, risk_level=risk_level, created_by=created_by,
         )
         if row:
+            self._route_new_approval(company_id, department_id, row)
+            row = self._approvals.get_by_id(row["id"], company_id) or row
             log.info(f"Approval requested: {type} '{title}' risk={risk_level} company={company_id}")
             try:
                 from app.services.audit_service import AuditService
@@ -56,25 +82,86 @@ class ApprovalService:
                 log.warning(f"approval audit failed: {e}")
         return row
 
+    def _route_new_approval(
+        self, company_id: str, department_id: str | None, row: dict,
+    ) -> None:
+        approval_id = row.get("id")
+        if not approval_id:
+            return
+        head = None
+        if department_id:
+            head = self._authorities.get_department_head(company_id, department_id)
+        if head and head.get("user_id"):
+            self._approvals.update_routing(approval_id, company_id, {
+                "approval_stage": "department_authority",
+                "assigned_to_user_id": head["user_id"],
+            })
+            return
+        company = self._companies.find_one(id=company_id)
+        owner_id = company.get("owner_id") if company else None
+        self._approvals.update_routing(approval_id, company_id, {
+            "approval_stage": "ceo",
+            "assigned_to_user_id": owner_id,
+        })
+
     def review_approval(
-        self, approval_id: str, company_id: str, status: str, feedback: str | None = None
+        self,
+        approval_id: str,
+        company_id: str,
+        status: str,
+        feedback: str | None = None,
+        *,
+        reviewer_id: str | None = None,
+        rbac: dict | None = None,
     ) -> dict | None:
         """Approve/reject. On approve, execute the stored action and resume workflows."""
         approval = self._approvals.get_by_id(approval_id, company_id)
         if not approval:
             return None
 
+        if rbac and reviewer_id:
+            company = self._companies.find_one(id=company_id)
+            owner_id = company.get("owner_id") if company else None
+            if not self._rbac.can_review_approval(
+                {**rbac, "user_id": reviewer_id}, approval, owner_id,
+            ):
+                from app.core.exceptions import ForbiddenException
+                raise ForbiddenException("You cannot review this approval")
+
         if (approval.get("status") or "").lower() != "pending":
             log.info(f"Approval {approval_id} already {approval.get('status')} — no-op")
             return approval
 
-        updated = self._approvals.review(approval_id, company_id, status, feedback)
+        updated = self._approvals.review(
+            approval_id, company_id, status, feedback, reviewer_id=reviewer_id,
+        )
         log.info(f"Approval {approval_id} -> {status}")
+
+        stage = (approval.get("approval_stage") or "ceo").lower()
+
+        # Department authority approved → escalate to CEO (do not execute yet)
+        if status == "approved" and stage == "department_authority":
+            company = self._companies.find_one(id=company_id)
+            owner_id = company.get("owner_id") if company else None
+            payload = dict(approval.get("payload") or {})
+            payload["department_review"] = {
+                "approved_by": reviewer_id,
+                "feedback": feedback,
+            }
+            self._approvals.update_routing(approval_id, company_id, {
+                "approval_stage": "ceo",
+                "assigned_to_user_id": owner_id,
+                "status": "pending",
+                "payload": payload,
+            })
+            return self._approvals.get_by_id(approval_id, company_id)
 
         payload = dict(approval.get("payload") or {})
         workflow_run_id = payload.get("workflow_run_id")
 
         if status == "approved":
+            if stage != "ceo" and (approval.get("approval_stage") or "").lower() != "ceo":
+                return updated
             result = self._execute_approved(approval)
             payload["execution_result"] = result
             try:

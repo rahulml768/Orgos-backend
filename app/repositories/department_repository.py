@@ -39,9 +39,13 @@ class DepartmentEmployeeRepository(BaseRepository):
         return result.data or []
 
     def get_all_active_by_company(self, company_id: str) -> list:
+        # Joins to departments so we can scope by company (department_employees has
+        # no company_id column). Selects id/field/system_prompt too so callers can
+        # resolve an agent by its title and build routing capability descriptions.
         result = (
             self._db.table(self._table)
-            .select("name, role, department_id, departments!inner(company_id, name)")
+            .select("id, name, role, field, system_prompt, department_id, "
+                    "departments!inner(company_id, name)")
             .eq("departments.company_id", company_id)
             .eq("is_active", True)
             .execute()

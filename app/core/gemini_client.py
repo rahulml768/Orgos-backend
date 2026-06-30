@@ -33,10 +33,11 @@ class _TC:
         self.function = _Fn(d["function"])
 
 class _Msg:
-    __slots__ = ("role", "content", "tool_calls")
+    __slots__ = ("role", "content", "tool_calls", "reasoning_content")
     def __init__(self, d: dict):
         self.role = d.get("role", "assistant")
         self.content = d.get("content")
+        self.reasoning_content = d.get("reasoning_content")
         tcs = d.get("tool_calls") or []
         self.tool_calls = [_TC(t) for t in tcs] if tcs else None
 

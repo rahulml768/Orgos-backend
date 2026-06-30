@@ -9,7 +9,12 @@ class ApprovalRepository(BaseRepository):
     def get_by_company(self, company_id: str, status: str | None = None) -> list:
         query = (
             self._db.table(self._table)
-            .select("id, title, type, status, payload, created_by, created_at, departments(name)")
+            .select(
+                "id, title, type, status, payload, created_by, created_at, "
+                "approval_stage, assigned_to_user_id, reviewed_by_user_id, "
+                "revision_number, department_id, risk_level, feedback, "
+                "departments(name)"
+            )
             .eq("company_id", company_id)
             .order("created_at", desc=True)
             .limit(100)
@@ -65,14 +70,33 @@ class ApprovalRepository(BaseRepository):
         )
         return result.data[0] if result.data else None
 
-    def review(self, approval_id: str, company_id: str, status: str, feedback: str = None) -> dict | None:
+    def review(
+        self,
+        approval_id: str,
+        company_id: str,
+        status: str,
+        feedback: str = None,
+        reviewer_id: str | None = None,
+    ) -> dict | None:
         from datetime import datetime, timezone
         data = {"status": status, "reviewed_at": datetime.now(timezone.utc).isoformat()}
         if feedback is not None:
             data["feedback"] = feedback
+        if reviewer_id:
+            data["reviewed_by_user_id"] = reviewer_id
         result = (
             self._db.table(self._table)
             .update(data)
+            .eq("id", approval_id)
+            .eq("company_id", company_id)
+            .execute()
+        )
+        return result.data[0] if result.data else None
+
+    def update_routing(self, approval_id: str, company_id: str, fields: dict) -> dict | None:
+        result = (
+            self._db.table(self._table)
+            .update(fields)
             .eq("id", approval_id)
             .eq("company_id", company_id)
             .execute()
@@ -88,6 +112,59 @@ class ApprovalRepository(BaseRepository):
             .execute()
         )
         return result.count or 0
+
+    def for_workspace(
+        self,
+        company_id: str,
+        *,
+        task_id: str | None = None,
+        chat_session_id: str | None = None,
+    ) -> list[dict]:
+        rows: list[dict] = []
+        seen: set[str] = set()
+        if task_id:
+            result = (
+                self._db.table(self._table)
+                .select(
+                    "id, title, type, status, payload, created_by, created_at, "
+                    "approval_stage, assigned_to_user_id, reviewed_by_user_id, "
+                    "revision_number, department_id, risk_level, feedback, thread_id, task_id, "
+                    "departments(name)"
+                )
+                .eq("company_id", company_id)
+                .eq("task_id", task_id)
+                .order("created_at", desc=True)
+                .execute()
+            )
+            for r in result.data or []:
+                rid = r.get("id")
+                if rid and rid not in seen:
+                    seen.add(rid)
+                    dept = r.pop("departments", None)
+                    r["department_name"] = dept["name"] if dept else None
+                    rows.append(r)
+        if chat_session_id:
+            result = (
+                self._db.table(self._table)
+                .select(
+                    "id, title, type, status, payload, created_by, created_at, "
+                    "approval_stage, assigned_to_user_id, reviewed_by_user_id, "
+                    "revision_number, department_id, risk_level, feedback, thread_id, task_id, "
+                    "departments(name)"
+                )
+                .eq("company_id", company_id)
+                .eq("thread_id", chat_session_id)
+                .order("created_at", desc=True)
+                .execute()
+            )
+            for r in result.data or []:
+                rid = r.get("id")
+                if rid and rid not in seen:
+                    seen.add(rid)
+                    dept = r.pop("departments", None)
+                    r["department_name"] = dept["name"] if dept else None
+                    rows.append(r)
+        return rows
 
     def get_recent_rejections(self, company_id: str, thread_id: str = None, limit: int = 5) -> list:
         result = (

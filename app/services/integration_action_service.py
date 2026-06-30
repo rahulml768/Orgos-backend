@@ -52,6 +52,7 @@ PROVIDER_APP_PROP: dict[str, str] = {
     "wordpress": "wordpress_com",
     "google_sheets": "google_sheets",
     "google_drive": "google_drive",
+    "google_slides": "google_slides",
     "google_calendar": "google_calendar",
     "microsoft_excel": "microsoft_excel",
     "notion": "notion",
@@ -173,6 +174,7 @@ class IntegrationActionService:
                     headers={
                         "Authorization": f"Bearer {pd_token}",
                         "Content-Type": "application/json",
+                        "x-pd-environment": PIPEDREAM_ENVIRONMENT,
                     },
                     json=payload,
                 )

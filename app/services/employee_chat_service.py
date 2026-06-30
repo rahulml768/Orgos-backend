@@ -142,6 +142,16 @@ class EmployeeChatService:
             raise ValueError("Employee not found")
         return {**node, "department": dept}
 
+    def assert_access(
+        self, company_id: str, employee_id: str, rbac: dict | None = None,
+    ) -> dict:
+        emp = self._assert_employee(company_id, employee_id)
+        if rbac and not rbac.get("is_full_access"):
+            dept_id = emp.get("department_id") or (emp.get("department") or {}).get("id")
+            if dept_id not in (rbac.get("department_ids") or []):
+                raise ValueError("You can only access your department team")
+        return emp
+
     # ── Sessions (Phase 1) ────────────────────────────────────────────────────
 
     def find_or_create_session(self, company_id: str, employee_id: str) -> dict:

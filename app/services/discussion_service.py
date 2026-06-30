@@ -9,13 +9,19 @@ import re
 from app.repositories.discussion_repository import DiscussionRepository
 from app.repositories.agent_repository import AgentRepository
 from app.services import integration_gate as ig
-from app.core.groq_client import get_groq
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_FAST_MODEL = "llama-3.1-8b-instant"
 _MENTION = re.compile(r"@(\w+)", re.IGNORECASE)
+_STATUS_HINTS = (
+    "status", "report", "memory", "workflow", "live", "data", "doing", "working",
+    "progress", "update", "task", "busy", "free", "idle",
+)
+_WORK_HINTS = (
+    "write", "create", "draft", "make", "generate", "build", "design", "research",
+    "analyze", "plan", "send", "post", "publish",
+)
 
 
 class DiscussionService:
@@ -48,6 +54,23 @@ class DiscussionService:
         if not ch:
             raise ValueError("Channel not found")
         return self._repo.list_messages(channel_id, company_id)
+
+    def list_channel_members(self, company_id: str, channel_id: str) -> list[dict]:
+        ch = self._repo.get_channel(channel_id, company_id)
+        if not ch:
+            raise ValueError("Channel not found")
+        members = [{"name": "Alex", "role": "chief_of_staff", "mention": "alex"}]
+        for emp in self._employees_for_channel(company_id, ch):
+            name = (emp.get("name") or "").strip()
+            if not name:
+                continue
+            members.append({
+                "id": emp.get("id"),
+                "name": name,
+                "role": emp.get("role"),
+                "mention": name.split()[0].lower(),
+            })
+        return members
 
     def post_message(self, company_id: str, channel_id: str, content: str, *, user_name: str = "You") -> dict:
         ch = self._repo.get_channel(channel_id, company_id)
@@ -153,6 +176,34 @@ class DiscussionService:
             pass
         return out
 
+    @staticmethod
+    def _wants_work_reply(text: str) -> bool:
+        low = (text or "").lower()
+        return any(h in low for h in _WORK_HINTS)
+
+    @staticmethod
+    def _wants_factual_reply(text: str, mode: str) -> bool:
+        low = (text or "").lower()
+        if DiscussionService._wants_work_reply(text):
+            return False
+        if mode == "status":
+            return True
+        return any(h in low for h in _STATUS_HINTS)
+
+    def _factual_agent_reply(
+        self, company_id: str, svc, emp_full: dict, user_text: str,
+    ) -> str:
+        eid = emp_full.get("id")
+        if not eid:
+            return ""
+        low = (user_text or "").lower()
+        status = svc.get_status(company_id, eid)
+        if "report" in low:
+            raw = svc._llm_report(emp_full, status, fast=True)[:900]
+        else:
+            raw = svc._format_status_reply(emp_full, status)[:900]
+        return DiscussionService._sanitize_reply(company_id, emp_full, raw, user_text)
+
     def _agent_reply(self, company_id: str, emp: dict, user_text: str, channel: dict) -> str:
         try:
             from app.services.employee_chat_service import EmployeeChatService
@@ -163,32 +214,23 @@ class DiscussionService:
                 return ""
             emp_full = svc._assert_employee(company_id, eid)
             mode = svc._message_mode(user_text)
-            low = user_text.lower()
             role = emp_full.get("role")
 
             missing = ig.missing_for_task(svc._integrations, company_id, user_text, role)
             if missing and ig.implies_external_execution(user_text):
                 return ig.block_message(missing, emp_full.get("name"))
 
-            if mode == "status" or "status" in low or "report" in low or "memory" in low:
-                status = svc.get_status(company_id, eid)
-                if "report" in low:
-                    raw = svc._llm_report(emp_full, status, fast=True)[:900]
-                else:
-                    raw = svc._format_status_reply(emp_full, status)[:900]
-                return DiscussionService._sanitize_reply(company_id, emp_full, raw, user_text)
+            # Discussions default to DB-backed status — no open-ended LLM chat.
+            if self._wants_factual_reply(user_text, mode):
+                return self._factual_agent_reply(company_id, svc, emp_full, user_text)
 
-            gate_block = ig.format_integration_block(
-                svc._integrations, company_id, user_text, role,
+            status = svc.get_status(company_id, eid)
+            base = svc._format_status_reply(emp_full, status)[:700]
+            name = emp_full.get("name") or "I"
+            return (
+                f"{name}: I can't start new work from Discussions — use Agent Chat for that.\n\n"
+                f"Here's my live status:\n{base}"
             )
-            ctx = (
-                f"DISCUSSION in #{channel.get('name')}: reply in 1-3 short sentences.\n"
-                f"{gate_block}"
-            )
-            raw = svc._llm_in_character(
-                emp_full, user_text, ctx, max_tokens=220, model=_FAST_MODEL,
-            ) or ""
-            return DiscussionService._sanitize_reply(company_id, emp_full, raw, user_text)
         except Exception as e:
             log.warning(f"discussion agent reply failed: {e}")
             return ""
@@ -211,24 +253,32 @@ class DiscussionService:
             return reply
 
     def _alex_reply(self, company_id: str, user_text: str, channel: dict) -> str:
+        """Factual team snapshot from DB — no free-form LLM in discussions."""
         try:
-            resp = get_groq().chat.completions.create(
-                model=_FAST_MODEL,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are Alex, Chief of Staff, in a team discussion channel. "
-                            f"Channel: #{channel.get('name')}. Reply in 1-3 sentences, actionable, "
-                            "coordinate the team. Never say you are an AI."
-                        ),
-                    },
-                    {"role": "user", "content": user_text},
-                ],
-                temperature=0.4,
-                max_tokens=200,
-            )
-            return (resp.choices[0].message.content or "").strip()
+            from app.repositories.task_repository import TaskRepository
+            from app.services.workflow_service import WorkflowService
+
+            pending = TaskRepository().count_pending(company_id)
+            runs = WorkflowService().list_runs(company_id, limit=20)
+            active = [
+                r for r in runs
+                if (r.get("status") or "") in ("running", "pending", "waiting")
+            ]
+            parts: list[str] = [f"Alex here — #{channel.get('name') or 'channel'}."]
+            if active:
+                names = ", ".join(
+                    (r.get("template_slug") or r.get("template_name") or "workflow")
+                    .replace("_", " ")[:40]
+                    for r in active[:3]
+                )
+                extra = f" (+{len(active) - 3} more)" if len(active) > 3 else ""
+                parts.append(f"{len(active)} active workflow(s): {names}{extra}.")
+            else:
+                parts.append("No active workflows right now.")
+            if pending:
+                parts.append(f"{pending} open task(s) on the board.")
+            parts.append("Tag a specialist with @Name status for their live workload.")
+            return " ".join(parts)
         except Exception as e:
             log.warning(f"alex discussion reply failed: {e}")
             return ""

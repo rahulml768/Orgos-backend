@@ -9,6 +9,7 @@ All generated assets are stored and tracked for reuse across the team.
 from __future__ import annotations
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
+from app.agents.brief_checks import vague_visual_request
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.services.asset_generation_service import AssetGenerationService
 from app.core.logger import get_logger
@@ -44,17 +45,24 @@ class CreativeDesigner(ContentBaseAgent):
 
     def run(self, task: str, context: str = "") -> dict:
         self._generated_assets = []
+        if vague_visual_request(task):
+            q = (
+                "What should the image show, and where will you use it "
+                "(e.g. LinkedIn post, blog header, ad creative)? One line is enough."
+            )
+            return self._result(q, [{"type": "needs_clarification", "agent": self.ROLE}], [])
         return super().run(task, context)
 
     def _delegated_task_suffix(self) -> str:
         return (
-            "\n\nThis is a delegated visual-design subtask. You MUST call your generation tools "
-            "(generate_social_graphic, design_carousel, generate_blog_header, etc.) to produce "
-            "REAL image files. NEVER output text descriptions of images — only tool-generated assets count."
+            "\n\nThis is a delegated visual-design subtask. If the brief already says WHAT to show "
+            "and WHERE to use it, call your generation tools (generate_social_graphic, "
+            "design_carousel, generate_blog_header, etc.) to produce REAL image files. "
+            "If the brief is vague, ask ONE clarifying question — do not call generate tools yet."
         )
 
     def _force_tool_on_delegate(self) -> bool:
-        return True
+        return not vague_visual_request(getattr(self, "_task", "") or "")
 
     def _record_asset(self, *, asset_id: str, platform: str, prompt: str) -> None:
         self._generated_assets.append({

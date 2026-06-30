@@ -1,4 +1,5 @@
 from app.db.client import supabase
+from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 
 
 class DepartmentService:
@@ -39,6 +40,22 @@ class DepartmentService:
         )
         connected = {i["provider"] for i in (integrations_result.data or [])}
 
+        authorities = DepartmentAuthorityRepository().list_for_company(company_id)
+        managers_by_dept: dict[str, list[dict]] = {}
+        for auth_row in authorities:
+            dept_id = auth_row.get("department_id")
+            if not dept_id:
+                continue
+            first = (auth_row.get("first_name") or "").strip()
+            last = (auth_row.get("last_name") or "").strip()
+            name = f"{first} {last}".strip() or (auth_row.get("email") or "Manager")
+            managers_by_dept.setdefault(str(dept_id), []).append({
+                "user_id": auth_row.get("user_id"),
+                "name": name,
+                "email": auth_row.get("email"),
+                "authority_type": auth_row.get("authority_type") or "head",
+            })
+
         overview: list[dict] = []
         for d in departments:
             employees = d.pop("department_employees", []) or []
@@ -66,6 +83,7 @@ class DepartmentService:
                 **d,
                 "employees": employees,
                 "tools": all_tools,
+                "managers": managers_by_dept.get(str(d["id"]), []),
             })
         return overview
 

@@ -2,7 +2,7 @@
 Asset Generation & Storage Service.
 
 Handles:
-- AI image generation (Gemini Imagen 3)
+- AI image generation (Hugging Face FLUX / Stable Diffusion, or Gemini Imagen 3 fallback)
 - Asset storage on disk (storage/assets/{company_id}/)
 - Database tracking (creative_assets table) for reuse
 - Memory integration so agents can recall past visuals
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Optional
 
 import httpx
 
-from app.core.config import GEMINI_API_KEY
+from app.core.config import GEMINI_API_KEY, HF_TOKEN, IMAGE_PROVIDER, HF_IMAGE_MODEL
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -54,18 +55,39 @@ class AssetGenerationService:
         tags: list[str] | None = None,
         context: str = "",
     ) -> dict:
-        """Generate an image using Gemini Imagen and store it.
+        """Generate an image and store it.
 
-        Returns asset metadata dict with file path, URL, and DB record ID.
+        Provider order (IMAGE_PROVIDER=auto): Hugging Face if HF_TOKEN set,
+        else Gemini Imagen if GEMINI_API_KEY set.
         """
-        if not GEMINI_API_KEY:
-            return {"success": False, "error": "GEMINI_API_KEY not configured"}
+        provider = self._resolve_image_provider()
+        self._last_image_error = None
+        if not provider:
+            return {
+                "success": False,
+                "error": (
+                    "No image provider configured. Set HF_TOKEN (free tier at "
+                    "huggingface.co/settings/tokens) or GEMINI_API_KEY in .env"
+                ),
+            }
 
         full_prompt = self._build_image_prompt(prompt, style, platform, context)
 
-        image_bytes = self._call_imagen(full_prompt, aspect_ratio)
+        image_bytes = None
+        if provider == "huggingface":
+            image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
+            if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
+                log.info("HF image failed — falling back to Gemini Imagen")
+                image_bytes = self._call_imagen(full_prompt, aspect_ratio)
+        else:
+            image_bytes = self._call_imagen(full_prompt, aspect_ratio)
+            if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
+                log.info("Imagen failed — falling back to Hugging Face")
+                image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
+
         if not image_bytes:
-            return {"success": False, "error": "Image generation failed"}
+            detail = getattr(self, "_last_image_error", None) or "Image generation failed"
+            return {"success": False, "error": detail}
 
         asset_id = str(uuid.uuid4())
         file_path = self._store_image(company_id, asset_id, image_bytes)
@@ -232,6 +254,97 @@ class AssetGenerationService:
             return []
 
     # ── Internal ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _resolve_image_provider() -> str | None:
+        if IMAGE_PROVIDER == "huggingface":
+            return "huggingface" if HF_TOKEN else None
+        if IMAGE_PROVIDER == "gemini":
+            return "gemini" if GEMINI_API_KEY else None
+        # auto
+        if HF_TOKEN:
+            return "huggingface"
+        if GEMINI_API_KEY:
+            return "gemini"
+        return None
+
+    @staticmethod
+    def _aspect_to_pixels(aspect_ratio: str) -> tuple[int, int]:
+        mapping = {
+            "1:1": (1024, 1024),
+            "16:9": (1344, 768),
+            "9:16": (768, 1344),
+            "4:5": (896, 1120),
+            "3:4": (896, 1152),
+        }
+        return mapping.get(aspect_ratio, (1024, 1024))
+
+    def _call_huggingface(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
+        """Hugging Face Inference API — free monthly credits on HF account."""
+        err, image = self._call_huggingface_detailed(prompt, aspect_ratio)
+        self._last_image_error = err
+        return image
+
+    def _call_huggingface_detailed(
+        self, prompt: str, aspect_ratio: str = "1:1",
+    ) -> tuple[str | None, bytes | None]:
+        """Returns (error_message, image_bytes)."""
+        if not HF_TOKEN:
+            return "HF_TOKEN not set in .env", None
+        model = HF_IMAGE_MODEL or "black-forest-labs/FLUX.1-schnell"
+        width, height = self._aspect_to_pixels(aspect_ratio)
+        headers = {"Authorization": f"Bearer {HF_TOKEN}"}
+        payload = {
+            "inputs": prompt,
+            "parameters": {
+                "width": width,
+                "height": height,
+                "num_inference_steps": 4 if "schnell" in model.lower() else 28,
+            },
+        }
+        endpoints = [
+            f"https://router.huggingface.co/hf-inference/models/{model}",
+            f"https://api-inference.huggingface.co/models/{model}",
+        ]
+        last_err = "Hugging Face image request failed"
+        for url in endpoints:
+            try:
+                with httpx.Client(timeout=120) as client:
+                    resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code == 503:
+                    log.info(f"HF model loading ({model}), retrying once…")
+                    time.sleep(12)
+                    with httpx.Client(timeout=120) as client:
+                        resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code >= 400:
+                    body = resp.text[:300]
+                    log.warning(f"HF image error {resp.status_code} ({url}): {body}")
+                    if resp.status_code == 402:
+                        last_err = (
+                            "Hugging Face inference credits exhausted. Add a payment method at "
+                            "huggingface.co/settings/billing and buy credits, or set "
+                            "IMAGE_PROVIDER=gemini with a valid GEMINI_API_KEY (Google AI Studio)."
+                        )
+                    elif resp.status_code in (401, 403):
+                        last_err = (
+                            "Hugging Face token rejected. Create a new token at "
+                            "huggingface.co/settings/tokens with 'Make calls to Inference Providers' "
+                            "enabled, then update HF_TOKEN in .env."
+                        )
+                    else:
+                        last_err = f"Hugging Face error {resp.status_code}: {body[:160]}"
+                    continue
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if ctype.startswith("image/"):
+                    return None, resp.content
+                if resp.content[:4] in (b"\x89PNG", b"\xff\xd8\xff"):
+                    return None, resp.content
+                last_err = f"Hugging Face returned unexpected response ({ctype or 'unknown'})"
+                log.warning(f"HF unexpected response type {ctype}: {resp.text[:200]}")
+            except Exception as e:
+                last_err = f"Hugging Face request failed: {e}"
+                log.warning(f"HF image request failed ({url}): {e}")
+        return last_err, None
 
     def _build_image_prompt(self, prompt: str, style: str, platform: str, context: str) -> str:
         """Enhance the prompt with style and platform-specific guidance."""

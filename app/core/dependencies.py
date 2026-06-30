@@ -3,10 +3,12 @@ import time as _time
 from fastapi import Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.core.jwt_utils import decode_access_token
-from app.core.exceptions import UnauthorizedException
+from app.core.exceptions import UnauthorizedException, ForbiddenException
 from app.db.client import supabase
+from app.services.rbac_service import RbacService
 
 bearer = HTTPBearer()
+optional_bearer = HTTPBearer(auto_error=False)
 
 # ── Per-request auth caches ────────────────────────────────────────────────────
 # Profile and session data almost never change between requests in the same
@@ -127,3 +129,46 @@ def get_current_user_with_session(auth: dict = Depends(get_current_user)) -> dic
         raise UnauthorizedException("No active workspace. Please complete onboarding.")
 
     return {**auth, "user_id": user_id, "profile": profile_data, "session": session_data}
+
+
+async def get_optional_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(optional_bearer),
+) -> dict | None:
+    if not credentials:
+        return None
+    payload = decode_access_token(credentials.credentials)
+    user_id = payload.get("sub")
+    if not user_id:
+        return None
+    return {
+        "user_id": user_id,
+        "email": payload.get("email", ""),
+        "token": credentials.credentials,
+    }
+
+
+def get_rbac_context(auth: dict = Depends(get_current_user_with_session)) -> dict:
+    company_id = auth["session"]["active_company_id"]
+    user_id = auth["user_id"]
+    ctx = RbacService().get_access_context(company_id, user_id)
+    return RbacService().enrich_context(ctx, user_id)
+
+
+def require_permission(ctx: dict, slug: str) -> None:
+    if not RbacService().has_permission(ctx, slug):
+        raise ForbiddenException(f"Permission required: {slug}")
+
+
+def require_full_access(ctx: dict) -> None:
+    if not ctx.get("is_full_access"):
+        raise ForbiddenException("Full workspace access required")
+
+
+def require_full_access_ctx(rbac: dict = Depends(get_rbac_context)) -> dict:
+    require_full_access(rbac)
+    return rbac
+
+
+def require_alex_chat(rbac: dict = Depends(get_rbac_context)) -> dict:
+    require_permission(rbac, "chat.alex")
+    return rbac

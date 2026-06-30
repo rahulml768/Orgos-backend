@@ -21,6 +21,14 @@ CONNECTOR_CATALOG: list[dict] = [
         "brand_color": "#4285F4",
     },
     {
+        "id": "google_slides",
+        "name": "Google Slides",
+        "description": "Create and edit presentations — decks get a shareable link and ID.",
+        "pipedream_app": "google_slides",
+        "icon_slug": "googleslides",
+        "brand_color": "#F4B400",
+    },
+    {
         "id": "microsoft_excel",
         "name": "Microsoft 365 Excel",
         "description": "Read and update Excel workbooks in OneDrive.",
@@ -439,6 +447,13 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
         {"id": "google_drive-download-file", "name": "Download File", "description": "Download a file by ID", "default_permission": "allow"},
         {"id": "google_drive-create-folder", "name": "Create Folder", "description": "Create a new folder in Drive", "default_permission": "ask"},
         {"id": "google_drive-share-file", "name": "Share File", "description": "Share a file with a user or make public", "default_permission": "ask"},
+    ],
+    "google_slides": [
+        {"id": "google_slides-create-presentation", "name": "Create Presentation", "description": "Create a new Google Slides deck", "default_permission": "ask"},
+        {"id": "google_slides-replace-all-text", "name": "Replace All Text", "description": "Find and replace text across slides", "default_permission": "ask"},
+        {"id": "google_slides-insert-text", "name": "Insert Text", "description": "Insert text into a slide", "default_permission": "ask"},
+        {"id": "google_slides-append-slide", "name": "Append Slide", "description": "Add a new slide to a presentation", "default_permission": "ask"},
+        {"id": "google_slides-get-presentation", "name": "Get Presentation", "description": "Read presentation metadata and slides", "default_permission": "allow"},
     ],
     "google_calendar": [
         {"id": "google_calendar-create-event", "name": "Create Event", "description": "Add an event or meeting to a calendar", "default_permission": "ask"},

@@ -49,7 +49,11 @@ class TaskRepository(BaseRepository):
 
         query = (
             self._db.table(self._table)
-            .select("id, title, description, status, due_date, assigned_to, department_id, created_at, updated_at, departments(name)")
+            .select(
+                "id, title, description, status, due_date, assigned_to, department_id, "
+                "created_at, updated_at, thread_id, chat_session_id, source, workspace_status, "
+                "output, departments(name)"
+            )
             .eq("company_id", company_id)
             .order("created_at", desc=True)
             .limit(100)
@@ -84,8 +88,11 @@ class TaskRepository(BaseRepository):
     def get_by_id(self, task_id: str, company_id: str) -> dict | None:
         result = (
             self._db.table(self._table)
-            .select("id, title, description, status, due_date, assigned_to, "
-                    "department_id, output, created_at, updated_at, departments(name)")
+            .select(
+                "id, title, description, status, due_date, assigned_to, "
+                "department_id, output, thread_id, chat_session_id, source, workspace_status, "
+                "created_at, updated_at, departments(name)"
+            )
             .eq("id", task_id)
             .eq("company_id", company_id)
             .limit(1)
@@ -97,6 +104,38 @@ class TaskRepository(BaseRepository):
         dept = row.pop("departments", None)
         row["department_name"] = dept["name"] if dept else None
         return _annotate(row)
+
+    def list_workspaces(self, company_id: str, *, tab: str = "active") -> list[dict]:
+        """Tasks that can appear in the Work hub (delegation output or open status)."""
+        query = (
+            self._db.table(self._table)
+            .select(
+                "id, title, description, status, due_date, assigned_to, department_id, "
+                "created_at, updated_at, thread_id, chat_session_id, source, workspace_status, "
+                "output, departments(name)"
+            )
+            .eq("company_id", company_id)
+            .neq("workspace_status", "archived")
+            .order("updated_at", desc=True)
+            .limit(80)
+        )
+        if tab == "done":
+            query = query.eq("workspace_status", "done")
+        result = query.execute()
+        rows = result.data or []
+        enriched: list[dict] = []
+        for r in rows:
+            dept = r.pop("departments", None)
+            r["department_name"] = dept["name"] if dept else None
+            _annotate(r)
+            output = r.get("output")
+            has_output = isinstance(output, dict) and (
+                output.get("deliverable") or output.get("assets") or output.get("delegations")
+            )
+            is_delegation = (r.get("source") or "") == "delegation" or bool(has_output)
+            if tab == "all" or is_delegation or r.get("status") in _OPEN_STATUSES:
+                enriched.append(r)
+        return enriched
 
     def count_pending(self, company_id: str) -> int:
         result = (

@@ -29,12 +29,13 @@ import re
 from dataclasses import dataclass
 
 from app.agents.ceo_agent import _llm_call, _default_use_gemini, GROQ_MODEL
+from app.agents.brief_checks import vague_visual_request
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
 # Valid routing actions.
-ACTIONS = ("propose_workflow", "delegate", "ask_media", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "provision_agent", "chat")
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
@@ -44,6 +45,7 @@ ROLE_CATALOG: dict[str, str] = {
     "email_ops": "email — sequences, newsletters, drip campaigns, email copy",
     "creative_designer": "visuals — images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested)",
     "social_manager": "scheduling / publishing a post to social platforms",
+    "presentation_specialist": "slide decks — Google Slides create AND update (edit title, slides, copy)",
 }
 # ^ Fallback only. Live routing uses DB agent nodes — see _roles_from_agents().
 
@@ -75,6 +77,18 @@ _ACTION_KW = ("create", "write", "make", "draft", "upload", "publish", "post",
 _MEDIA_KW = ("image", "images", "video", "carousel", "graphic", "graphics", "photo",
              "reel", "visual", "text only", "text-only", "just text", "no image",
              "no media", "with image", "with video")
+_DECK_UPDATE_KW = (
+    "update", "change", "edit", "fix", "rename", "modify", "replace", "tweak", "adjust",
+    "swap", "revise", "correct",
+)
+_DECK_REF_KW = (
+    "deck", "slides", "presentation", "slide", "title", "subtitle", "webinar", "ppt",
+    "powerpoint", "google slides",
+)
+_NEW_DECK_KW = (
+    "new deck", "new presentation", "from scratch", "brand new", "another deck",
+    "start over", "fresh deck",
+)
 
 
 @dataclass
@@ -91,7 +105,7 @@ class RouteDecision:
     @property
     def force_first_tool(self) -> bool:
         """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
-        return self.action in ("delegate", "propose_workflow")
+        return self.action in ("delegate", "propose_workflow", "provision_agent")
 
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
@@ -113,6 +127,14 @@ class RouteDecision:
                 f"You MUST call {call} immediately. Do NOT write the content yourself, "
                 "do NOT reference or reuse past work, and do NOT reply with text first. "
                 "Delegate fresh now."
+            )
+        if self.action == "provision_agent":
+            return (
+                f"[SYSTEM — ADD TEAM MEMBER] The user wants to CREATE/ADD a new agent on the "
+                f"{self.department or 'right'} team — not run work. You MUST call "
+                f"delegate_to_department('{self.department or ''}', <their exact request>) immediately. "
+                "Do NOT write content, do NOT start a campaign, do NOT delegate work to existing "
+                "specialists. The system will create (or recognise) the agent and confirm."
             )
         if self.action == "ask_media":
             return (
@@ -154,9 +176,29 @@ class IntentRouter:
         if cached is not None:
             return cached
 
+        # After Zoom connects — confirm hosting only; slides are already done.
+        if re.search(r"\[system:\s*zoom is now connected", message, re.I):
+            decision = RouteDecision(action="chat", source="keyword", reason="zoom post-connect")
+            self._memo[key] = decision
+            return decision
+
         decision = self._route_llm(message, history or [], dept_names, roles_table)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
+
+        msg_low = message.lower()
+        if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
+            marketing = self._match_department("marketing", dept_names)
+            if marketing:
+                decision = RouteDecision(
+                    action="delegate",
+                    department=marketing,
+                    role="presentation_specialist",
+                    task=message.strip(),
+                    source=decision.source,
+                    reason="slides create",
+                )
+
         log.info(
             f"IntentRouter[{decision.source}] action={decision.action} "
             f"dept={decision.department} role={decision.role} — {decision.reason}"
@@ -194,8 +236,16 @@ class IntentRouter:
             "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
             "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"
-            "  • \"delegate\" — ONE quick task for ONE specialist (simple blog, research snippet) "
-            "without a full multi-step pipeline.\n"
+            "  • \"delegate\" — ONE quick task for ONE specialist (simple blog, research snippet, "
+            "slide deck create/update) without a full multi-step pipeline. For slide/presentation/"
+            "deck requests (including 'just slides', 'only create slides'), set role to "
+            "presentation_specialist.\n"
+            "  • \"provision_agent\" — the user's intent is to CREATE / ADD / HIRE a new team member "
+            "or agent ITSELF (set up the role), NOT to have work performed yet. Tell it apart from "
+            "delegate/propose_workflow by what is being asked for: here the thing to create IS an "
+            "agent / specialist / teammate / role; there it is a deliverable or work. Set "
+            "\"department\" to the team they named or the best fit. This only ADDS the specialist — "
+            "it does NOT run any work.\n"
             "  • \"ask_media\" — social post requested but image/video/carousel/text-only not specified.\n\n"
             "When action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
             "Use conversation context (e.g. user asked how to grow, then said 'ok do meta campaign').\n\n"
@@ -246,6 +296,15 @@ class IntentRouter:
                 source="llm", reason=reason,
             )
 
+        if action == "provision_agent":
+            # Keep the team they named even if it's not installed yet (a new team is
+            # created on confirm); don't downgrade to chat on an unknown department.
+            dept = self._match_department(data.get("department"), dept_names) \
+                or (data.get("department") or "").strip() or None
+            task = (data.get("task") or "").strip() or None
+            return RouteDecision(action="provision_agent", department=dept,
+                                 task=task, source="llm", reason=reason)
+
         if action != "delegate":
             return RouteDecision(action=action, source="llm", reason=reason)
 
@@ -284,7 +343,108 @@ class IntentRouter:
             return RouteDecision(action="ask_media", source="keyword",
                                  reason="social post, media type unspecified")
 
+        # Fast path — clear marketing visual request (skip Alex tool loop).
+        visual_hint = any(k in msg for k in (
+            "image", "graphic", "visual", "thumbnail", "thumb", "picture",
+            "banner", "photo", "artwork",
+        )) or "thna" in msg
+        marketing_ctx = any(k in msg for k in (
+            "linkedin", "instagram", "social", "marketing", "markting",
+            "post", "ad ", "blog", "orgos",
+        ))
+        if visual_hint and marketing_ctx and has_action and not vague_visual_request(message):
+            return RouteDecision(
+                action="delegate", department=marketing, role="creative_designer",
+                task=message.strip(), source="keyword", reason="marketing visual create",
+            )
+
+        # Fast path — edit an existing deck (title, slide copy, etc.) — not a full rebuild.
+        if self._is_deck_update(msg, history):
+            return RouteDecision(
+                action="delegate", department=marketing,
+                role="presentation_specialist",
+                task=self._deck_update_task(message.strip()),
+                source="keyword", reason="update existing deck",
+            )
+
+        # Fast path — user only wants slides built (skip Alex tool loop).
+        if self._is_slides_create(msg):
+            return RouteDecision(
+                action="delegate", department=marketing,
+                role="presentation_specialist",
+                task=message.strip(),
+                source="keyword", reason="create slides only",
+            )
+
+        # Webinar / launch event — user gave enough context to start Marketing.
+        if any(k in msg for k in ("webinar", "workshop", "live session", "live demo")):
+            has_brief = any(k in msg for k in (
+                "smb", "founder", "lead gen", "leadgen", "next week", "audience",
+                "goal", "launch", "product launch", "orgos",
+            ))
+            if has_brief or follow_up:
+                return RouteDecision(
+                    action="delegate", department=marketing,
+                    task=message.strip(), source="keyword", reason="webinar brief ready",
+                )
+
         return RouteDecision(action="chat", source="keyword", reason="llm fallback — safe chat")
+
+    @staticmethod
+    def _recent_thread_has_deck(history: list[dict]) -> bool:
+        blob = ""
+        for h in history[-14:]:
+            blob += (h.get("content") or "") + " "
+            meta = h.get("metadata") or {}
+            for a in meta.get("actions") or []:
+                blob += (a.get("deliverable") or "") + " "
+                for f in a.get("files") or []:
+                    url = (f.get("url") or "").lower()
+                    if f.get("format") == "slides" or "docs.google.com/presentation" in url:
+                        return True
+        low = blob.lower()
+        return any(k in low for k in (
+            "google slides", "slide deck", "docs.google.com/presentation",
+            "presentation:", "open in google slides", "webinar launch",
+        ))
+
+    @staticmethod
+    def _is_slides_create(msg: str) -> bool:
+        """User wants a slide deck built — not advice, not a full campaign."""
+        if not any(k in msg for k in (
+            "slide", "slides", "deck", "presentation", "ppt", "powerpoint", "google slides",
+        )):
+            return False
+        if any(k in msg for k in _NEW_DECK_KW):
+            return True
+        wants_build = any(k in msg for k in (
+            "create", "make", "build", "generate", "need", "want", "just", "only", "no just",
+        ))
+        if not wants_build:
+            return False
+        if any(k in msg for k in _DECK_UPDATE_KW) and not any(
+            k in msg for k in ("create", "make", "build", "generate", "just", "only")
+        ):
+            return False
+        return True
+
+    @staticmethod
+    def _is_deck_update(msg: str, history: list[dict]) -> bool:
+        if any(k in msg for k in _NEW_DECK_KW):
+            return False
+        if not any(k in msg for k in _DECK_UPDATE_KW):
+            return False
+        if any(k in msg for k in _DECK_REF_KW):
+            return True
+        return IntentRouter._recent_thread_has_deck(history)
+
+    @staticmethod
+    def _deck_update_task(user_message: str) -> str:
+        return (
+            "UPDATE the existing Google Slides deck from this conversation — "
+            "do NOT create a new presentation. "
+            f"User change request: {user_message}"
+        )
 
     @staticmethod
     def _is_follow_up(history: list[dict]) -> bool:
@@ -295,6 +455,7 @@ class IntentRouter:
                 return any(x in last for x in (
                     "image", "video", "carousel", "text-only", "text only",
                     "what kind of", "linkedin", "instagram", "social post", "graphic",
+                    "google slides", "slide deck", "presentation",
                 ))
         return False
 

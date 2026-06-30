@@ -6,11 +6,25 @@ log = get_logger(__name__)
 
 class DashboardService:
 
-    def get_dashboard(self, company_id: str) -> dict:
+    def get_dashboard(self, company_id: str, *, rbac: dict | None = None, user_id: str | None = None) -> dict:
         departments = self._get_departments(company_id)
         pending_approvals = self._get_pending_approvals(company_id)
         recent_tasks = self._get_recent_tasks(company_id)
         ai_employees = self._count_ai_employees(company_id)
+
+        if rbac and not rbac.get("is_full_access"):
+            allowed = set(rbac.get("department_ids") or [])
+            allowed_str = {str(x) for x in allowed}
+            departments = [d for d in departments if str(d.get("id")) in allowed_str]
+            pending_approvals = [
+                a for a in pending_approvals
+                if a.get("department_id") and str(a.get("department_id")) in allowed_str
+            ]
+            recent_tasks = [
+                t for t in recent_tasks
+                if t.get("department_id") and str(t.get("department_id")) in allowed_str
+            ]
+            ai_employees = self._count_ai_employees(company_id, department_ids=list(allowed))
 
         active_departments = [d for d in departments if d.get("status") == "active"]
 
@@ -18,7 +32,10 @@ class DashboardService:
             "active_departments": len(active_departments),
             "ai_employees": ai_employees,
             "pending_approvals": len(pending_approvals),
-            "tasks_in_progress": self._count_tasks_in_progress(company_id),
+            "tasks_in_progress": self._count_tasks_in_progress(
+                company_id,
+                department_ids=None if (not rbac or rbac.get("is_full_access")) else list(rbac.get("department_ids") or []),
+            ),
         }
 
         log.info(f"Dashboard loaded for company {company_id}: {len(departments)} depts, {ai_employees} employees")
@@ -74,15 +91,19 @@ class DashboardService:
             task["department_name"] = dept["name"] if dept else None
         return tasks
 
-    def _count_ai_employees(self, company_id: str) -> int:
-        # Two-step: get dept IDs first, then count employees
-        dept_result = (
-            supabase.table("departments")
-            .select("id")
-            .eq("company_id", company_id)
-            .execute()
-        )
-        dept_ids = [d["id"] for d in (dept_result.data or [])]
+    def _count_ai_employees(self, company_id: str, department_ids: list | None = None) -> int:
+        if department_ids is not None:
+            dept_ids = [str(d) for d in department_ids]
+            if not dept_ids:
+                return 0
+        else:
+            dept_result = (
+                supabase.table("departments")
+                .select("id")
+                .eq("company_id", company_id)
+                .execute()
+            )
+            dept_ids = [d["id"] for d in (dept_result.data or [])]
         if not dept_ids:
             return 0
         emp_result = (
@@ -94,12 +115,17 @@ class DashboardService:
         )
         return len(emp_result.data or [])
 
-    def _count_tasks_in_progress(self, company_id: str) -> int:
-        result = (
+    def _count_tasks_in_progress(self, company_id: str, department_ids: list | None = None) -> int:
+        query = (
             supabase.table("tasks")
             .select("id")
             .eq("company_id", company_id)
             .eq("status", "in_progress")
-            .execute()
         )
+        if department_ids is not None:
+            ids = [str(d) for d in department_ids]
+            if not ids:
+                return 0
+            query = query.in_("department_id", ids)
+        result = query.execute()
         return len(result.data or [])

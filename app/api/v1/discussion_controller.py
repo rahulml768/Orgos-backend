@@ -30,6 +30,19 @@ def create_channel(
     return success(data=ch, status_code=201)
 
 
+@router.get("/channels/{channel_id}/members")
+def list_members(
+    channel_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        members = container.discussion.list_channel_members(company_id, channel_id)
+    except ValueError as e:
+        return error(str(e), status_code=404)
+    return success(data=members)
+
+
 @router.get("/channels/{channel_id}/messages")
 def list_messages(
     channel_id: str = Path(...),

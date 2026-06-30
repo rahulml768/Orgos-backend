@@ -7,7 +7,7 @@ from app.schemas.chat_schema import (
     ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, WorkflowPlanApproveRequest,
 )
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, require_alex_chat
 from app.core.response import success, error
 from app.core.logger import get_logger
 
@@ -16,14 +16,20 @@ log = get_logger(__name__)
 
 
 @router.get("/sessions")
-def list_sessions(auth: dict = Depends(get_current_user_with_session)):
+def list_sessions(
+    auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_alex_chat),
+):
     company_id = auth["session"]["active_company_id"]
     sessions = container.chat.get_sessions(company_id)
     return success(data=sessions)
 
 
 @router.post("/sessions")
-def create_session(auth: dict = Depends(get_current_user_with_session)):
+def create_session(
+    auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_alex_chat),
+):
     company_id = auth["session"]["active_company_id"]
     session = container.chat.create_session(company_id)
     return success(data=session, status_code=201)
@@ -73,6 +79,7 @@ def save_memory(
 async def send_message_stream(
     body: SendMessageRequest,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_alex_chat),
 ):
     """SSE endpoint — streams tokens one by one via text/event-stream."""
     company_id = auth["session"]["active_company_id"]

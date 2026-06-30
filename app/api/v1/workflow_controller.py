@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Path, Query
+from pydantic import BaseModel
 from app.schemas.workflow_schema import (
     StartWorkflowRequest,
     SyncWorkflowTemplatesRequest,
@@ -8,6 +9,10 @@ from app.schemas.workflow_schema import (
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success, error
+
+
+class TakeoverRunRequest(BaseModel):
+    note: str | None = None
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
@@ -185,6 +190,39 @@ def advance_workflow_run(
     except ValueError as e:
         return error(str(e), status_code=400)
     return success(data=run)
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_workflow_run(
+    run_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    user = auth.get("user") or {}
+    cancelled_by = user.get("email") or user.get("id")
+    try:
+        run = container.workflow.cancel_run(company_id, run_id, cancelled_by=cancelled_by)
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    return success(data=run, message="Workflow cancelled")
+
+
+@router.post("/runs/{run_id}/takeover")
+def takeover_workflow_run(
+    body: TakeoverRunRequest,
+    run_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    user = auth.get("user") or {}
+    taken_over_by = user.get("email") or user.get("id")
+    try:
+        result = container.workflow.takeover_run(
+            company_id, run_id, note=body.note, taken_over_by=taken_over_by,
+        )
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    return success(data=result, message="Workflow taken over")
 
 
 @router.get("/graph/{department_id}")

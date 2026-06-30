@@ -34,12 +34,26 @@ class AgentRepository(BaseRepository):
             return None
 
     def get_all_by_company(self, company_id: str) -> list:
-        """All active agent nodes for a company across every department — single query."""
+        """All active agent nodes for a company across every department.
+
+        department_employees has NO company_id column, so we resolve via the
+        company's departments (a prior version filtered company_id directly and
+        always errored → empty list)."""
         try:
+            depts = (
+                self._db.table("departments")
+                .select("id")
+                .eq("company_id", company_id)
+                .execute()
+                .data or []
+            )
+            dept_ids = [d["id"] for d in depts if d.get("id")]
+            if not dept_ids:
+                return []
             return (
                 self._db.table(self._table)
                 .select(self._select())
-                .eq("company_id", company_id)
+                .in_("department_id", dept_ids)
                 .eq("is_active", True)
                 .execute()
                 .data or []

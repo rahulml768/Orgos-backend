@@ -1,4 +1,5 @@
 from app.agents.ceo_agent import CeoAgent
+from app.agents.reply_fallback import fallback_reply_from_actions
 import json
 import re
 from app.repositories.chat_repository import ChatSessionRepository, ChatMessageRepository
@@ -144,6 +145,28 @@ def _augment_user_message(user_message: str, history: list) -> str:
     )
 
 
+def _slide_deck_delivered(actions: list) -> bool:
+    """True when this turn already produced slide image assets."""
+    import re
+    slide_re = re.compile(r"slide[_-]?\d", re.I)
+
+    def has_slide_asset(assets: list | None) -> bool:
+        for asset in assets or []:
+            if slide_re.search((asset.get("platform") or "")):
+                return True
+        return False
+
+    for a in actions:
+        if a.get("type") != "department_delegated":
+            continue
+        if has_slide_asset(a.get("assets")):
+            return True
+        for d in a.get("delegations") or []:
+            if has_slide_asset(d.get("assets")):
+                return True
+    return False
+
+
 def _build_assistant_metadata(
     actions: list,
     integrations,
@@ -208,6 +231,13 @@ def _build_assistant_metadata(
             "original_message": user_message,
             "providers_needed": [c["provider"] for c in connect_suggestions],
             "providers_connected": [],
+            "slide_deck_complete": _slide_deck_delivered(completed_actions),
+            "deliverable_complete": any(
+                a.get("type") == "department_delegated"
+                and a.get("outcome") in ("delivered", "completed", None)
+                and (a.get("deliverable") or a.get("assets"))
+                for a in completed_actions
+            ),
         }
     if workflow_started:
         meta["workflow_started"] = workflow_started
@@ -233,6 +263,28 @@ def _build_resume_prompt(
 ) -> str:
     original = (pending_resume or {}).get("original_message") or ""
     label = provider.replace("_", " ")
+    slides_done = bool((pending_resume or {}).get("slide_deck_complete"))
+    deliverable_done = bool((pending_resume or {}).get("deliverable_complete"))
+
+    if provider == "zoom":
+        return (
+            f"[System: {label} is now connected.]\n"
+            "SCOPE — Zoom setup ONLY. The slide deck for this webinar is ALREADY built in this "
+            "chat (see earlier messages). Do NOT rebuild slides, do NOT delegate to "
+            "presentation_specialist, do NOT generate new slide images or a new deck outline.\n"
+            "Your only job: confirm Zoom is connected and briefly explain the user can schedule "
+            "or host the webinar on Zoom using the deck already created. One short reply.\n"
+            f"Original context (for event title/topic only):\n{original}"
+        )
+
+    if provider == "google_slides" and slides_done:
+        return (
+            f"[System: {label} is now connected.]\n"
+            "The slide visuals already exist in this thread. UPDATE the existing deck in Google "
+            "Slides — do NOT create a brand-new outline or regenerate all slide images.\n"
+            f"Original request:\n{original}"
+        )
+
     if not original:
         return (
             f"[System: {label} is now connected.] "
@@ -249,6 +301,14 @@ def _build_resume_prompt(
             f"[System: {label} is now connected. Still need: {need_str}.]\n\n"
             f"Continue my original request (do NOT ask me to connect {label} again):\n{original}"
         )
+
+    if deliverable_done:
+        return (
+            f"[System: {label} is now connected. Primary deliverable is already done.]\n"
+            f"Finish any remaining {label} integration step only — do NOT redo completed work.\n"
+            f"Original request:\n{original}"
+        )
+
     return (
         f"[System: All required tools are now connected (including {label}).]\n\n"
         f"Continue and complete my original request:\n{original}"
@@ -511,6 +571,16 @@ class ChatService:
                 )
                 self._messages.add(session_id, "assistant", full_reply, metadata=meta)
                 self._maybe_link_workflow_session(company_id, session_id, meta)
+            elif actions:
+                fallback = fallback_reply_from_actions(actions)
+                if not fallback.strip():
+                    fallback = "Done — see the details below."
+                meta = _build_assistant_metadata(
+                    actions, self._integrations, company_id, metadata_source,
+                )
+                self._messages.add(session_id, "assistant", fallback, metadata=meta)
+                self._maybe_link_workflow_session(company_id, session_id, meta)
+                full_reply = fallback
 
             self._sessions.touch(session_id)
             if is_new_session or len(history) == 0:

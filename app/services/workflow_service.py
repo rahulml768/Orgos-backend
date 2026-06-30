@@ -230,6 +230,135 @@ class WorkflowService:
         self._engine.advance_async(run_id, company_id, template)
         return self.get_run(company_id, run_id) or run
 
+    def cancel_run(
+        self,
+        company_id: str,
+        run_id: str,
+        *,
+        cancelled_by: str | None = None,
+    ) -> dict:
+        from app.workflows.types import RUN_TERMINAL
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            raise ValueError("Run not found")
+        if (run.get("status") or "") in RUN_TERMINAL:
+            raise ValueError(f"Run already finished with status: {run.get('status')}")
+        updated = self._repo.update_run(run_id, company_id, {"status": "cancelled"})
+        from app.services.audit_service import AuditService
+        AuditService().log(
+            company_id, "workflow_cancelled",
+            f"Workflow cancelled by {cancelled_by or 'user'}",
+            actor_type="user", actor_name=cancelled_by,
+            entity_type="workflow_run", entity_id=run_id,
+            workflow_run_id=run_id, department_id=run.get("department_id"),
+        )
+        return updated or run
+
+    def takeover_run(
+        self,
+        company_id: str,
+        run_id: str,
+        *,
+        note: str | None = None,
+        taken_over_by: str | None = None,
+    ) -> dict:
+        """Human claims the workflow — stops AI execution and returns full context
+        so the human can continue the work manually.  A task is created to track it."""
+        from app.workflows.types import RUN_TERMINAL, RUN_TAKEN_OVER, STEP_DONE
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            raise ValueError("Run not found")
+        if (run.get("status") or "") in RUN_TERMINAL:
+            raise ValueError(f"Run already finished with status: {run.get('status')}")
+
+        state = dict(run.get("state") or {})
+        steps_state = dict(state.get("steps") or {})
+
+        # Build ordered context from completed steps
+        template = self._engine._load_template_for_run(run)
+        all_steps: list[dict] = []
+        if template:
+            defn = (template.get("definition") or {})
+            all_steps = defn.get("steps") or []
+
+        context_steps: list[dict] = []
+        pending_step: dict | None = None
+        for step in all_steps:
+            sid = step.get("id") or ""
+            ss = steps_state.get(sid) or {}
+            status = ss.get("status") or "pending"
+            if status == STEP_DONE:
+                context_steps.append({
+                    "step_id": sid,
+                    "kind": step.get("kind", "agent"),
+                    "role": ss.get("role") or step.get("role"),
+                    "output": (ss.get("output") or "")[:2000],
+                    "summary": (ss.get("summary") or ss.get("output") or "")[:400],
+                    "status": "done",
+                })
+            elif status in ("running", "waiting_approval") and not pending_step:
+                pending_step = {
+                    "step_id": sid,
+                    "kind": step.get("kind", "agent"),
+                    "role": step.get("role"),
+                    "title": step.get("title") or step.get("task"),
+                    "status": status,
+                }
+
+        # Persist taken-over status
+        self._repo.update_run(run_id, company_id, {"status": RUN_TAKEN_OVER})
+
+        # Create a task so the human has a trackable item with all AI context
+        context_text = "\n\n".join(
+            f"**[{cs['step_id']}]** ({cs.get('role') or cs['kind']})\n{cs['summary']}"
+            for cs in context_steps
+        ) or "No steps were completed before takeover."
+        workflow_name = run.get("template_name") or run.get("template_slug") or "Workflow"
+        task_data = {
+            "title": f"Manual continuation: {workflow_name}",
+            "description": (
+                f"You took over the **{workflow_name}** workflow"
+                + (f"\n\n**Note:** {note}" if note else "")
+                + (f"\n\n**Stopped at:** {pending_step['step_id']} ({pending_step.get('role') or pending_step['kind']})"
+                   if pending_step else "")
+                + f"\n\n---\n\n**AI work completed before takeover:**\n\n{context_text}"
+            ),
+            "status": "pending",
+            "department_id": run.get("department_id"),
+            "created_by": taken_over_by or "takeover",
+            "metadata": {
+                "source": "workflow_takeover",
+                "workflow_run_id": run_id,
+                "takeover_note": note,
+            },
+        }
+        task = None
+        try:
+            from app.services.task_service import TaskService
+            task = TaskService().create_task(company_id, task_data)
+        except Exception as e:
+            log.warning(f"takeover task creation failed: {e}")
+
+        from app.services.audit_service import AuditService
+        AuditService().log(
+            company_id, "workflow_taken_over",
+            f"Workflow taken over by {taken_over_by or 'user'} at step "
+            f"{pending_step['step_id'] if pending_step else 'N/A'}",
+            actor_type="user", actor_name=taken_over_by,
+            entity_type="workflow_run", entity_id=run_id,
+            workflow_run_id=run_id, department_id=run.get("department_id"),
+            payload={"note": note, "pending_step": pending_step},
+        )
+
+        return {
+            "run_id": run_id,
+            "workflow_name": workflow_name,
+            "context_steps": context_steps,
+            "pending_step": pending_step,
+            "task": task,
+            "status": RUN_TAKEN_OVER,
+        }
+
     def list_runs(self, company_id: str, department_id: str | None = None) -> list:
         return self._repo.list_runs(company_id, department_id)
 

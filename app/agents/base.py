@@ -13,15 +13,16 @@ import uuid
 import time
 from typing import Callable
 from app.agents.ceo_agent import (
-    _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed,
+    _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
-from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, LLM_PROVIDER
+from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, LLM_PROVIDER
 from app.services.contextual_search import ContextualSearch
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.news_repository import NewsRepository
 from app.core.logger import get_logger
+from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 
 log = get_logger(__name__)
 
@@ -36,6 +37,30 @@ MEM_AGENT_K = 3         # this agent's own recent work
 MEM_SNIPPET_CHARS = 160 # truncate each memory line
 MEM_SAVE_OUTPUT_CHARS = 320  # how much of the deliverable to remember
 
+# ── Opt-in capability catalog ────────────────────────────────────────────────
+# Tools every agent ALWAYS has (memory/recall, save_learning, web_search,
+# get_news, request_approval) are NOT listed here. These are the EXTRA, role-
+# specific capabilities a dynamically-created agent can be granted. Each key maps
+# to REAL tools the agent receives in _tools(). _generate_role lets the LLM pick
+# from this catalog per role — it can't invent a capability that isn't built here.
+OPTIN_CAPABILITIES: dict[str, str] = {
+    "shell": (
+        "run/write/read code and files in a private sandbox — for ANY coding, "
+        "scripting, data work, compiling, CLI tools, or generating files like a "
+        ".pptx / .xlsx / .pdf (e.g. via python-pptx)."
+    ),
+    "image_generation": (
+        "generate REAL image/graphic files (slide visuals, diagrams, headers, "
+        "illustrations, mockups, thumbnails) stored as reusable assets."
+    ),
+    "integrations": (
+        "use the user's connected EXTERNAL apps via the integration layer "
+        "(Google Slides/Drive, Zoom, Notion, Calendar, Sheets, Slack, etc.) — for "
+        "work that lives in a real third-party tool rather than code. The agent "
+        "checks availability, asks the user to connect if needed, then uses it."
+    ),
+}
+
 
 def tool(name: str, desc: str, props: dict, required: list | None = None) -> dict:
     params: dict = {"type": "object", "properties": props}
@@ -48,39 +73,49 @@ def tool(name: str, desc: str, props: dict, required: list | None = None) -> dic
 def llm(messages: list, tools: list | None, temperature: float,
         max_tokens: int | None = None, *, tool_choice: str = "auto"):
     """Sync LLM call. Provider order follows LLM_PROVIDER:
-      - 'groq': Groq primary, Gemini fallback on rate-limit / malformed tool call.
+      - 'groq': Groq primary, primary-provider fallback on rate-limit / malformed tool call.
+      - 'deepseek': DeepSeek primary, Groq fallback.
       - anything else (default 'gemini'): Gemini primary, Groq fallback.
-    Gemini-first skips Groq entirely so we don't burn its rate limit (no 10s wait).
+    Primary-first skips Groq entirely so we don't burn its rate limit (no 10s wait).
     Pass a larger max_tokens for structured-JSON / long deliverables so output
     isn't truncated mid-string."""
     kwargs = {"model": GROQ_MODEL, "messages": messages,
               "temperature": temperature, "max_tokens": max_tokens or GROQ_MAX_TOKENS}
     if tools:
         kwargs["tools"] = tools
-        kwargs["tool_choice"] = tool_choice
+        # DeepSeek V4 thinking mode rejects tool_choice="required".
+        if LLM_PROVIDER == "deepseek" and tool_choice == "required":
+            kwargs["tool_choice"] = "auto"
+        else:
+            kwargs["tool_choice"] = tool_choice
 
-    def _gemini():
-        gemini_kwargs = dict(kwargs)
-        gemini_kwargs["max_tokens"] = max(gemini_kwargs.get("max_tokens") or 0, 4096)
-        return _llm_call(True, **gemini_kwargs)
+    # The primary (non-Groq) provider and whether its key is configured.
+    primary_key = DEEPSEEK_API_KEY if LLM_PROVIDER == "deepseek" else GEMINI_API_KEY
 
-    # Gemini-first (default): primary path, Groq only as a fallback.
-    if LLM_PROVIDER != "groq" and GEMINI_API_KEY:
+    def _primary():
+        # _llm_call(use_gemini=True) routes to the configured primary (Gemini or
+        # DeepSeek). Bump the token floor so long deliverables aren't truncated.
+        pk = dict(kwargs)
+        pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
+        return _llm_call(True, **pk)
+
+    # Primary-first (default gemini, or deepseek): Groq only as a fallback.
+    if LLM_PROVIDER != "groq" and primary_key:
         try:
-            return _gemini()
+            return _primary()
         except Exception as e:
-            if (_is_rate_limit(e) or _is_tool_malformed(e)) and GROQ_API_KEY:
-                log.info("Gemini unavailable — falling back to Groq")
+            if (_is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e)) and GROQ_API_KEY:
+                log.info("Primary LLM unavailable — falling back to Groq")
                 return _llm_call(False, **kwargs)
             raise
 
-    # Groq-first (LLM_PROVIDER=groq): primary path, Gemini fallback.
+    # Groq-first (LLM_PROVIDER=groq): primary path, primary-provider fallback.
     try:
         return _llm_call(False, **kwargs)
     except Exception as e:
-        if (_is_rate_limit(e) or _is_tool_malformed(e)) and GEMINI_API_KEY:
-            log.info("Groq unavailable — falling back to Gemini")
-            return _gemini()
+        if (_is_rate_limit(e) or _is_tool_malformed(e)) and primary_key:
+            log.info("Groq unavailable — falling back to primary LLM")
+            return _primary()
         raise
 
 
@@ -103,6 +138,8 @@ def _tool_activity_label(name: str, args: dict) -> str:
         return "fetching industry news"
     if name.startswith("write_") or "content" in name or "blog" in name:
         return "writing content"
+    if name == "generate_image" or "graphic" in name or "image" in name:
+        return "generating image"
     if "email" in name:
         return "drafting email copy"
     if "social" in name or "post" in name:
@@ -226,11 +263,12 @@ class EmployeeAgent:
         except Exception:
             pass
         memory_block = self._load_memory(task)
+        self._memory_preloaded = bool(memory_block)
         tools = self._tools()
         max_iters = MAX_ITERATIONS if self.depth == 0 else MAX_ITERATIONS_DELEGATED
         agent_name = self.node.get("name") or "Agent"
         agent_role = (self.node.get("role") or "specialist").replace("_", " ")
-        if self._orch_emit:
+        if self._orch_emit and self.depth == 0:
             self._emit_orch(
                 event="activity",
                 message=f"{agent_name} ({agent_role}) started on the task…",
@@ -274,7 +312,26 @@ class EmployeeAgent:
 
             msg = resp.choices[0].message
             if not msg.tool_calls:
-                text = (msg.content or "").strip()
+                salvaged = parse_embedded_tool_calls(msg.content or "")
+                if salvaged:
+                    log.warning(
+                        f"Agent[{self.node.get('role')}] DSML salvage -> "
+                        f"{[s[0] for s in salvaged]}"
+                    )
+                    messages.append({
+                        "role": "assistant",
+                        "content": strip_embedded_tool_markup(msg.content or ""),
+                    })
+                    for i, (fn_name, fn_args) in enumerate(salvaged):
+                        result, action = self._execute(fn_name, fn_args, delegations)
+                        actions.append(action)
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": f"dsml-salvage-{iteration}-{i}",
+                            "content": json.dumps(result)[:4000],
+                        })
+                    continue
+                text = strip_embedded_tool_markup(msg.content or "").strip()
                 if not text and iteration < 2:
                     log.warning(f"Agent[{self.node.get('role')}] empty response iter {iteration} — retrying")
                     nudge = ("You have tools available. Use them NOW to complete the task. "
@@ -454,11 +511,43 @@ class EmployeeAgent:
                 tool("read_file", "Read a file back from your sandbox workspace.",
                      {"path": {"type": "string"}}, ["path"]),
             ]
+        # Image/graphic generation — for agents whose role needs visuals (design,
+        # presentation, social, branding). Produces a REAL stored asset.
+        if self._has_capability("image_generation"):
+            tools.append(tool(
+                "generate_image",
+                "Generate a REAL image/graphic file and store it as a reusable asset "
+                "(returns an asset id + file path). Use for slide visuals, diagrams, "
+                "headers, illustrations, mockups — any visual your deliverable needs. "
+                "Describe clearly what the image should show.",
+                {"concept": {"type": "string", "description": "What the image should show/communicate"},
+                 "style": {"type": "string", "description": "Visual style, e.g. minimal, photographic, 3d, flat, corporate (optional)"},
+                 "dimensions": {"type": "string", "description": "WxH, e.g. 1920x1080 or 1080x1080 (optional)"},
+                 "text_overlay": {"type": "string", "description": "Text to render in the image (optional)"},
+                 "platform": {"type": "string", "description": "Asset label, e.g. slide_01, slide_02, linkedin (optional)"}},
+                ["concept"]))
+        # External-tool access via the integration layer (Pipedream connectors).
+        # The agent names the provider it needs; the system handles availability,
+        # the connect prompt, and (once connected) running the real action.
+        if self._has_capability("integrations"):
+            tools.append(tool(
+                "use_external_tool",
+                "Use one of the user's external apps to actually DO work that lives in a "
+                "third-party tool (e.g. Google Slides for a deck, Zoom for a webinar, "
+                "Notion/Sheets/Calendar). Name the provider and your goal. If it isn't "
+                "connected the user gets a connect prompt; if we don't support it you'll "
+                "be told so you can offer an alternative. Prefer this over faking output.",
+                {"provider": {"type": "string", "description": "App/provider, e.g. google_slides, zoom, notion, google_calendar"},
+                 "goal": {"type": "string", "description": "What you want to accomplish in that tool"}},
+                ["provider", "goal"]))
         tools.extend(self._extra_tools())
         return tools
 
     def _emit_tool_activity(self, name: str, args: dict) -> None:
         if not self._orch_emit:
+            return
+        # Memory is already injected in the system prompt — don't spam "checking memory".
+        if name == "recall" and getattr(self, "_memory_preloaded", False):
             return
         agent = self.node.get("name") or "Agent"
         role = (self.node.get("role") or "specialist").replace("_", " ")
@@ -487,6 +576,10 @@ class EmployeeAgent:
             return self._write_file(args)
         if name == "read_file":
             return self._read_file(args)
+        if name == "generate_image":
+            return self._generate_image(args)
+        if name == "use_external_tool":
+            return self._use_external_tool(args)
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled
@@ -725,6 +818,176 @@ class EmployeeAgent:
             log.warning(f"read_file failed: {e}")
             return {"error": str(e)}, {"type": "error", "tool": "read_file"}
 
+    def _generate_image(self, args: dict) -> tuple[dict, dict]:
+        """Generic image/graphic generation for any agent granted the
+        'image_generation' capability (e.g. presentation/design specialists)."""
+        concept = (args.get("concept") or "").strip()
+        if not concept:
+            return {"error": "concept required"}, {"type": "error", "tool": "generate_image"}
+        style = (args.get("style") or "clean").strip()
+        dimensions = (args.get("dimensions") or "1024x1024").strip()
+        text_overlay = (args.get("text_overlay") or "").strip()
+        platform = (args.get("platform") or "").strip().lower()
+        if not platform:
+            role = (self.node.get("role") or "").lower()
+            if role == "presentation_specialist":
+                existing = len(getattr(self, "_generated_assets", []) or [])
+                platform = f"slide_{existing + 1:02d}"
+            else:
+                platform = "image"
+        prompt = concept + (f". Include text: '{text_overlay}'" if text_overlay else "")
+        try:
+            from app.services.asset_generation_service import AssetGenerationService
+            result = AssetGenerationService().generate_image(
+                self.company_id,
+                prompt=prompt,
+                platform=platform,
+                style=style,
+                dimensions=dimensions,
+                agent_role=self.node.get("role") or "",
+                department_id=self._dept_id,
+                tags=["generated", style],
+                context=concept[:120],
+            )
+        except Exception as e:
+            log.warning(f"generate_image failed: {e}")
+            return {"error": str(e)}, {"type": "error", "tool": "generate_image"}
+        if not result.get("success"):
+            return (
+                {"error": result.get("error", "image generation failed"),
+                 "fallback": "Describe what you need — adjust the concept and retry."},
+                {"type": "error", "tool": "generate_image"},
+            )
+        # Record so _result surfaces it to the chat (harvested as a displayed asset).
+        if not hasattr(self, "_generated_assets"):
+            self._generated_assets = []
+        self._generated_assets.append({
+            "asset_id": result.get("asset_id"),
+            "platform": platform,
+            "prompt": concept[:120],
+            "url": f"/api/v1/assets/{result.get('asset_id')}/file",
+        })
+        return (
+            {"success": True, "asset_id": result.get("asset_id"),
+             "file_path": result.get("relative_path"), "dimensions": dimensions,
+             "style": style, "prompt_used": prompt[:200], "reusable": True,
+             "instruction": "Image generated and stored. Tell the user the image is shown "
+                            "below in the chat — do NOT replace it with a text description."},
+            {"type": "image_generated", "asset_id": result.get("asset_id"),
+             "agent": self.node.get("role")},
+        )
+
+    def _use_external_tool(self, args: dict) -> tuple[dict, dict]:
+        """Use a real external app via the integration layer. Three outcomes:
+          - provider we don't support      → tell the user it's unavailable
+          - supported but not connected     → emit a connect prompt (bubbles up)
+          - connected                       → queue the action for confirmation
+        """
+        from app.utils.provider_utils import normalize_provider
+        provider = normalize_provider((args.get("provider") or "").strip())
+        goal = (args.get("goal") or "").strip()
+        if not provider:
+            return {"error": "provider required"}, {"type": "error", "tool": "use_external_tool"}
+
+        # Availability — only providers OrgOS can actually connect/run.
+        try:
+            from app.data.integration_catalog import CONNECTOR_CATALOG
+            from app.services.integration_action_service import PROVIDER_APP_PROP
+            available = {c.get("id") for c in CONNECTOR_CATALOG if c.get("id")} | set(PROVIDER_APP_PROP)
+        except Exception:
+            available = set()
+        label = provider.replace("_", " ")
+        if available and provider not in available:
+            return (
+                {"available": False, "provider": provider,
+                 "instruction": f"Tell the user that {label} isn't available in our integrations "
+                                "right now, so you can't do it through that tool. Offer the closest "
+                                "thing you CAN do (e.g. produce the content/file directly) instead. "
+                                "Be honest and brief — do NOT pretend it worked."},
+                {"type": "tool_unavailable", "provider": provider, "agent": self.node.get("role")},
+            )
+
+        # Not connected → surface a connect prompt (harvested into a connect card).
+        if not self.provider_connected(provider):
+            reason = goal or f"To use {label}"
+            if provider == "google_slides":
+                reason = "Connect Google Slides — we'll create your deck and save the link to Documents right after."
+            return (
+                {"needs_connect": True, "provider": provider,
+                 "instruction": f"Tell the user {label} must be connected before the deck can be built — "
+                                "a Connect button is shown below. Do NOT say 'Here's the draft' or that a "
+                                "presentation already exists. One short friendly sentence is enough."},
+                {"type": "connect_tool_suggestion", "provider": provider,
+                 "reason": reason, "agent": self.node.get("role")},
+            )
+
+        # Connected → discover the right action dynamically (from what the app
+        # actually exposes) and run it, returning any link it produced.
+        try:
+            from app.services.integration_discovery_service import IntegrationDiscoveryService
+            out = IntegrationDiscoveryService().run_for_goal(
+                self.company_id, provider, goal, context=getattr(self, "_task", "")
+            )
+        except Exception as e:
+            log.warning(f"use_external_tool discovery failed: {e}")
+            out = {"success": False, "error": str(e)}
+
+        if out.get("success"):
+            link = out.get("link")
+            resource_id = out.get("resource_id")
+            edited = bool(out.get("edited"))
+            did = "updated your existing" if edited else "created a new"
+            title = self._presentation_title_from_goal(goal)
+            if link:
+                try:
+                    from app.core.container import container
+                    container.document.register_external_link(
+                        self.company_id,
+                        name=title,
+                        url=link,
+                        resource_id=resource_id,
+                        provider=provider,
+                        department_id=self.node.get("department_id"),
+                        summary=goal[:200],
+                    )
+                except Exception as e:
+                    log.warning(f"document register external link failed: {e}")
+                if hasattr(self, "record_external_presentation"):
+                    try:
+                        self.record_external_presentation(
+                            link=link,
+                            resource_id=resource_id,
+                            title=title,
+                            provider=provider,
+                            edited=edited,
+                        )
+                    except Exception:
+                        pass
+            return (
+                {"success": True, "provider": provider, "link": link,
+                 "resource_id": resource_id, "title": title,
+                 "edited": edited, "message": out.get("message"),
+                 "instruction": (
+                     f"You {did} item in {label}. Tell the user what changed and "
+                     + (f"give them this link: {link}. " if link else "")
+                     + (f"Presentation ID: {resource_id}. " if resource_id else "")
+                     + "Summarise the result — do NOT fabricate details or links."
+                 )},
+                {"type": "external_action_done", "provider": provider, "link": link,
+                 "resource_id": resource_id, "title": title,
+                 "edited": edited, "agent": self.node.get("role")},
+            )
+        return (
+            {"success": False, "provider": provider, "error": out.get("error"),
+             "instruction": (
+                 f"You could NOT complete this via {label} right now "
+                 f"({out.get('error', 'unknown issue')}). Tell the user honestly and offer to "
+                 "produce the content/file directly instead. Do NOT pretend it worked or invent a link."
+             )},
+            {"type": "external_action_failed", "provider": provider,
+             "agent": self.node.get("role")},
+        )
+
     def _close_sandbox(self) -> None:
         """Tear down the sandbox session (stops billing). Safe to call always."""
         if not self._sandbox_started:
@@ -781,12 +1044,14 @@ class EmployeeAgent:
             event="activity",
             message=f"{child_name} finished ({elapsed / 1000:.1f}s) — passing back to the team lead…",
         )
+        child_output = strip_embedded_tool_markup(out.get("output") or "")
         delegations.append({"to": child.get("role"), "name": child.get("name"),
-                            "subtask": subtask, "output": out["output"],
+                            "subtask": subtask, "output": child_output,
                             "actions": out.get("actions") or [],
                             "delegations": out.get("delegations") or [],
                             "assets": out.get("assets") or [],
-                            "artifacts": out.get("artifacts") or []})
+                            "artifacts": out.get("artifacts") or [],
+                            "presentations": out.get("presentations") or []})
         return ({"delegated_to": child.get("role"), "output": out["output"]},
                 {"type": "delegated", "to": child.get("role"), "subtask": subtask})
 
@@ -833,6 +1098,28 @@ class EmployeeAgent:
             return is_provider_connected(self._integrations_repo, self.company_id, provider)
         except Exception:
             return False
+
+    @staticmethod
+    def _presentation_title_from_goal(goal: str) -> str:
+        g = (goal or "").strip()
+        if not g:
+            return "Presentation"
+        for prefix in (
+            "create a presentation about",
+            "create presentation about",
+            "create a deck about",
+            "create deck for",
+            "update presentation",
+            "update the presentation",
+            "marketing plan",
+        ):
+            if g.lower().startswith(prefix):
+                g = g[len(prefix):].strip(" :—-")
+                break
+        title = g.split(".")[0].split("\n")[0].strip()
+        if len(title) > 80:
+            title = title[:77] + "…"
+        return title[:1].upper() + title[1:] if title else "Presentation"
 
     # ── 3-level memory (company > department > agent), token-bounded ──────────
 
@@ -882,7 +1169,8 @@ class EmployeeAgent:
         if not blocks:
             return ""
         return ("MEMORY (use it — build on past work, don't repeat or contradict it):\n"
-                + "\n".join(blocks))
+                + "\n".join(blocks)
+                + "\n\nDo NOT call recall — the memory above is already loaded for this task.")
 
     def _save_memory(self, task: str, output: str) -> None:
         """Remember this task's outcome at agent + department scope (one compact
@@ -948,11 +1236,18 @@ class EmployeeAgent:
         # Single choke point for every run() exit path → tear down the sandbox
         # here so a session is never left running (stops e2b/docker billing).
         self._close_sandbox()
-        self._save_memory(getattr(self, "_task", ""), output)
-        return {
+        clean_output = strip_embedded_tool_markup(output or "")
+        self._save_memory(getattr(self, "_task", ""), clean_output)
+        result = {
             "agent": self.node.get("name"),
             "role": self.node.get("role"),
-            "output": output,
+            "output": clean_output,
             "actions": actions,
             "delegations": delegations,
         }
+        # Surface any images this agent generated (via the generic image_generation
+        # capability) so they're harvested and shown in the chat.
+        assets = getattr(self, "_generated_assets", None)
+        if assets:
+            result["assets"] = list(assets)
+        return result

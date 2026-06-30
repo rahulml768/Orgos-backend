@@ -20,6 +20,7 @@ from app.agents.marketing.email_marketing_manager import EmailMarketingManager
 from app.agents.marketing.account_manager import AccountManager
 from app.agents.marketing.social_media_manager import SocialMediaManager
 from app.agents.marketing.creative_designer import CreativeDesigner
+from app.agents.marketing.presentation_specialist import PresentationSpecialist
 
 # role (as stored in department_employees.role) -> agent class
 #
@@ -41,6 +42,7 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "account_manager": AccountManager,
     "social_media_manager": SocialMediaManager,
     "creative_designer": CreativeDesigner,
+    "presentation_specialist": PresentationSpecialist,
 }
 
 

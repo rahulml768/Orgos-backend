@@ -43,4 +43,4 @@ class CompanyMemberRepository(BaseRepository):
             .maybe_single()
             .execute()
         )
-        return result.data
+        return result.data if result else None

@@ -1,15 +1,21 @@
 from fastapi import APIRouter, Depends, Body
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, get_rbac_context, require_permission
 from app.core.response import success
 
 router = APIRouter(prefix="/departments", tags=["departments"])
 
 
 @router.get("/")
-def get_departments(auth: dict = Depends(get_current_user_with_session)):
+def get_departments(
+    auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
+):
     company_id = auth["session"]["active_company_id"]
     data = container.department.get_departments_overview(company_id)
+    if not rbac.get("is_full_access"):
+        allowed = set(rbac.get("department_ids") or [])
+        data = [d for d in data if d.get("id") in allowed]
     return success(data=data)
 
 

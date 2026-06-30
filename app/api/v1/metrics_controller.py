@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from typing import Optional
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, require_full_access_ctx
 from app.core.response import success, error
 from app.services.metrics_service import MetricsService
 
@@ -34,6 +34,7 @@ def get_agent_usage(
     agent_id: Optional[str] = Query(default=None),
     department_id: Optional[str] = Query(default=None),
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """
     Per-agent token usage, LLM call count, cost, and task outcomes.
@@ -56,6 +57,7 @@ def get_agent_usage(
 @router.get("/budget")
 def get_budget_status(
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """
     Current month token/cost usage vs budget limits.
@@ -81,6 +83,7 @@ class BudgetRequest(BaseModel):
 def set_budget(
     body: BudgetRequest,
     auth: dict = Depends(get_current_user_with_session),
+    _rbac: dict = Depends(require_full_access_ctx),
 ):
     """
     Set or update the company's monthly token / cost budget.

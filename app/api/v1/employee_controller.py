@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Path
 from app.schemas.employee_schema import EmployeeChatMessageRequest, DepartmentStandupRequest
 from app.core.container import container
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import get_current_user_with_session, get_rbac_context, require_permission
 from app.core.response import success, error
 from app.core.logger import get_logger
 
@@ -13,9 +13,12 @@ log = get_logger(__name__)
 def create_employee_chat_session(
     employee_id: str = Path(...),
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
+    require_permission(rbac, "chat.employees")
     company_id = auth["session"]["active_company_id"]
     try:
+        container.employee_chat.assert_access(company_id, employee_id, rbac)
         session = container.employee_chat.find_or_create_session(company_id, employee_id)
     except ValueError as e:
         return error(str(e), status_code=404)
@@ -53,9 +56,12 @@ def send_employee_message(
     body: EmployeeChatMessageRequest,
     employee_id: str = Path(...),
     auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
 ):
+    require_permission(rbac, "chat.employees")
     company_id = auth["session"]["active_company_id"]
     try:
+        container.employee_chat.assert_access(company_id, employee_id, rbac)
         result = container.employee_chat.send_message(
             company_id, employee_id, body.message, session_id=body.session_id,
         )

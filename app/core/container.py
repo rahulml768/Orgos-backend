@@ -15,6 +15,9 @@ from app.services.audit_service import AuditService
 from app.services.employee_chat_service import EmployeeChatService
 from app.services.calendar_service import CalendarService
 from app.services.discussion_service import DiscussionService
+from app.services.invitation_service import InvitationService
+from app.services.rbac_service import RbacService
+from app.services.workspace_service import WorkspaceService
 
 
 class Container:
@@ -35,6 +38,9 @@ class Container:
     employee_chat: EmployeeChatService = EmployeeChatService()
     calendar: CalendarService = CalendarService()
     discussion: DiscussionService = DiscussionService()
+    invitation: InvitationService = InvitationService()
+    rbac: RbacService = RbacService()
+    workspace: WorkspaceService = WorkspaceService()
 
 
 container = Container()
