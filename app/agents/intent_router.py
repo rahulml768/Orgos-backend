@@ -8,7 +8,7 @@ Why this exists:
   and fought the LLM it was wrapping.
 
   This class replaces that with a single small LLM call that UNDERSTANDS intent — the
-  same pattern already proven in CeoAgent._llm_required_platforms. A trimmed keyword
+  same pattern already proven in CeoAgent._llm_task_platforms. A trimmed keyword
   heuristic remains as a fallback for when the LLM is unavailable (rate-limited / down),
   so routing degrades gracefully instead of hard-failing.
 
@@ -35,7 +35,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Valid routing actions.
-ACTIONS = ("propose_workflow", "delegate", "ask_media", "provision_agent", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "chat")
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
@@ -53,16 +53,23 @@ ROLE_CATALOG: dict[str, str] = {
 def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
     """Build role→capability from live DB agent nodes. Directors are excluded
     (they coordinate; they're never a direct delegate target). Falls back to
-    ROLE_CATALOG when the agent list is empty or yields nothing usable."""
+    ROLE_CATALOG when the agent list is empty or yields nothing usable.
+
+    Prefer the agent's `field` (its concrete specialty, e.g. 'Prospecting, lead
+    research & qualification') — the system_prompt's first line is just an intro
+    ('You are Jordan, the Sales Development Rep') and tells the router NOTHING
+    about what the role actually does, which made it mis-route tasks (an ICP went
+    to the 'analyst' by name association instead of the SDR who builds ICPs)."""
     roles: dict[str, str] = {}
     for node in agents:
         role = (node.get("role") or "").strip().lower()
         if not role or "director" in role:
             continue
-        raw = (node.get("system_prompt") or node.get("name") or "").strip()
-        # First sentence / line as a short capability description
-        short = raw.split(".")[0].split("\n")[0].strip()
-        roles[role] = short[:120] if short else role.replace("_", " ")
+        field = (node.get("field") or "").strip()
+        if not field:
+            raw = (node.get("system_prompt") or node.get("name") or "").strip()
+            field = raw.split(".")[0].split("\n")[0].strip()
+        roles[role] = field[:140] if field else role.replace("_", " ")
     return roles if roles else ROLE_CATALOG
 
 # ── Keyword-fallback vocabulary (used ONLY when the LLM call fails) ──────────────
@@ -101,15 +108,27 @@ class RouteDecision:
     task: str | None = None          # clean restatement of the work to delegate
     reason: str = ""
     source: str = "llm"              # "llm" | "keyword" — for telemetry/logging
+    options: list[str] | None = None  # ask_owner: candidate teams/specialists to offer
+    departments: list[str] | None = None  # coordinate: the teams that must work together
 
     @property
     def force_first_tool(self) -> bool:
         """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
-        return self.action in ("delegate", "propose_workflow", "provision_agent")
+        return self.action in ("delegate", "propose_workflow", "provision_agent", "coordinate")
 
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
         (None when no steering is needed, e.g. plain chat)."""
+        if self.action == "coordinate":
+            teams = ", ".join(self.departments or []) or "the relevant teams"
+            return (
+                f"[SYSTEM — COORDINATE TEAMS] This task genuinely spans multiple teams ({teams}) "
+                "working TOGETHER on one deliverable. You MUST call "
+                f"coordinate_departments(task, [{', '.join(repr(d) for d in (self.departments or []))}]) "
+                "immediately — it runs all these teams and lets their specialists consult each "
+                "other so the parts fit. Do NOT call propose_workflow or delegate_to_department "
+                "(those are single-team and would drop the other team's side)."
+            )
         if self.action == "propose_workflow":
             return (
                 f"[SYSTEM — PROPOSE WORKFLOW] Multi-step {self.department or 'team'} work detected. "
@@ -143,6 +162,26 @@ class RouteDecision:
                 "question offering these four options. Do NOT delegate yet, do NOT write the post "
                 "yourself, and do NOT reference past drafts."
             )
+        if self.action == "ask_owner":
+            opts = " or ".join(o for o in (self.options or []) if o)
+            who = (
+                f"({opts})" if opts else
+                "— pick the 2-3 most plausible candidates yourself from your Active AI teams list"
+            )
+            return (
+                "[SYSTEM — ASK WHO] The user asked for work WITHOUT naming who should do it, and "
+                f"more than one of your teams/specialists could own it {who}. Reply with ONE short "
+                "friendly question asking which one they'd like to handle it, naming the options. "
+                "You may fold in AT MOST one essential scoping question in the same line. "
+                "Do NOT delegate yet, do NOT gather full requirements, and do NOT do the work — "
+                "first confirm the owner."
+            )
+        # NOTE: team-not-installed is deliberately NOT forced here. Alex already has
+        # the full "Active AI teams" list (with rosters) in its snapshot plus a
+        # plain principle in its system prompt, and decides for itself whether a
+        # named team exists. A rigid router-side string match kept mis-firing on
+        # multi-team requests ("marketing and sales") and every new phrasing — the
+        # LLM handles this far better from context than a deterministic gate.
         return None
 
 
@@ -231,11 +270,19 @@ class IntentRouter:
             "    'how can I grow', 'what should I do for marketing', 'give me ideas', 'how to improve',\n"
             "    'what do you suggest', general learning. Alex answers with helpful suggestions in text.\n"
             "    Do NOT propose_workflow or delegate for pure advice questions.\n"
-            "  • \"propose_workflow\" — user wants the Marketing TEAM TO DO multi-step work NOW:\n"
+            "  • \"propose_workflow\" — ONE team (Marketing) does multi-step work NOW:\n"
             "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for OrgOS',\n"
             "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
             "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"
+            "    IMPORTANT: use this ONLY for a single team. If the task involves 2+ teams, use "
+            "\"coordinate\" instead.\n"
+            "  • \"coordinate\" — the task genuinely needs TWO OR MORE installed teams working "
+            "TOGETHER on one outcome (e.g. 'Marketing AND Sales joint launch plan', a Marketing→Sales "
+            "lead-handoff, 'Legal reviews the Marketing campaign'). Signals: the message names 2+ "
+            "teams, or one team's part must fit another's (handoff, alignment, shared plan). List "
+            "every needed installed team in \"departments\". Do NOT downgrade a clearly multi-team "
+            "task to propose_workflow or delegate — that drops the other team.\n"
             "  • \"delegate\" — ONE quick task for ONE specialist (simple blog, research snippet, "
             "slide deck create/update) without a full multi-step pipeline. For slide/presentation/"
             "deck requests (including 'just slides', 'only create slides'), set role to "
@@ -246,12 +293,35 @@ class IntentRouter:
             "agent / specialist / teammate / role; there it is a deliverable or work. Set "
             "\"department\" to the team they named or the best fit. This only ADDS the specialist — "
             "it does NOT run any work.\n"
-            "  • \"ask_media\" — social post requested but image/video/carousel/text-only not specified.\n\n"
+            "  • \"ask_media\" — social post requested but image/video/carousel/text-only not specified.\n"
+            "  • \"ask_owner\" — the task is clearly WORK to do, but the user did NOT name a team, "
+            "AND two or more installed teams/specialists could each reasonably own it and would "
+            "approach it DIFFERENTLY (e.g. an ICP / buyer personas / a report / competitive "
+            "analysis — a Marketing research analyst vs the Sales SDR would each do it their own "
+            "way). DECISIVE RULE: if the user did NOT name a team and 2+ roles fit, choose "
+            "ask_owner — do NOT pick one yourself just because a role's description mentions the "
+            "topic. Put the 2-3 realistic candidate teams/roles in \"options\" so Alex asks who "
+            "should handle it. ONLY skip ask_owner (use delegate) when the user NAMED a team/role, "
+            "OR genuinely just one role fits (e.g. 'write a cold email' → outreach only).\n\n"
             "When action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
             "Use conversation context (e.g. user asked how to grow, then said 'ok do meta campaign').\n\n"
+            "\"department\": ALWAYS report the team the user is referring to, whatever its name — "
+            "even when that team is NOT in the installed list above and even when action is "
+            "\"chat\". This tells Alex which team to explain is missing. Set null ONLY when no "
+            "specific team is implied at all (greetings, general advice with no team mentioned).\n\n"
+            "\"user_named_team\": true ONLY if the user (in the latest message or by answering an "
+            "earlier 'who should do this' question in the context) explicitly named a team, role or "
+            "person to do the work ('sales team se', 'SDR se', 'Blake ko bolo', 'marketing walo se'). "
+            "A generic word like 'team'/'someone'/'get it done' is NOT naming a team → false.\n"
+            "\"options\": whenever user_named_team is false and the work could plausibly be owned by "
+            "more than one installed team/role, list those 2-3 candidates here (even if you chose "
+            "delegate).\n"
+            "\"departments\": for action=coordinate, the list of installed teams that must work "
+            "together (e.g. [\"Marketing\", \"Sales\"]).\n\n"
             "Return ONLY JSON: "
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
-            '"task": "..."|null, "reason": "short"}'
+            '"task": "..."|null, "user_named_team": true|false, '
+            '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, "reason": "short"}'
         )
         convo = self._recent_context(history)
         user = (f"Recent context:\n{convo}\n\n" if convo else "") + f"Latest user message:\n{message[:1500]}"
@@ -263,7 +333,7 @@ class IntentRouter:
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": user}],
                 temperature=0,
-                max_tokens=220,
+                max_tokens=800,
             )
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
@@ -285,9 +355,47 @@ class IntentRouter:
             action = "chat"
         reason = (data.get("reason") or "")[:160]
 
+        named = bool(data.get("user_named_team"))
+        options = [str(o).strip() for o in (data.get("options") or []) if str(o).strip()][:3]
+
+        if action == "coordinate":
+            # Keep only installed teams; need 2+ to genuinely coordinate.
+            raw_depts = [str(d).strip() for d in (data.get("departments") or []) if str(d).strip()]
+            matched = []
+            for d in raw_depts:
+                m = self._match_department(d, dept_names)
+                if m and m not in matched:
+                    matched.append(m)
+            if len(matched) >= 2:
+                task = (data.get("task") or "").strip() or None
+                return RouteDecision(action="coordinate", departments=matched,
+                                     task=task, source="llm", reason=reason)
+            # Fewer than 2 installed teams resolved → fall through so it's handled
+            # as a normal single-team request rather than a broken coordinate.
+            action = "delegate" if matched else "chat"
+            if matched:
+                data = {**data, "department": matched[0]}
+
+        if action == "ask_owner":
+            # Even with <2 extracted options, the router judged the owner unclear —
+            # Alex picks the plausible candidates itself from its Active AI teams.
+            return RouteDecision(action="ask_owner", options=options,
+                                 source="llm", reason=reason)
+
+        # POLICY (user's explicit preference, applied deterministically here because
+        # the raw action choice is stochastic turn-to-turn): the router's own semantic
+        # judgment says the user did NOT name an owner AND 2+ teams could own the
+        # work → ask who should do it instead of silently picking one. The LLM makes
+        # every judgment (named? plausible owners?); code only enforces the policy.
+        if action == "delegate" and not named and len(options) >= 2:
+            return RouteDecision(action="ask_owner", options=options,
+                                 source="llm", reason=reason or "owner ambiguous")
+
         if action == "propose_workflow":
             dept = self._match_department(data.get("department"), dept_names)
             if not dept:
+                # Not an installed team → let Alex handle it in plain chat; it decides
+                # from its snapshot whether/how the team exists.
                 return RouteDecision(action="chat", source="llm",
                                      reason=reason or "no matching department")
             task = (data.get("task") or "").strip() or None
@@ -311,9 +419,17 @@ class IntentRouter:
         # Resolve the department against what's actually installed (case-insensitive).
         dept = self._match_department(data.get("department"), dept_names)
         if not dept:
-            # Hallucinated / missing department → let Alex handle it in text.
+            if not named:
+                # Work to do, but no installed team resolved AND the user never named
+                # one ("team se X bana do") → ask who should own it rather than letting
+                # Alex silently pick a team (options may be empty; Alex then picks the
+                # plausible candidates from its Active AI teams snapshot).
+                return RouteDecision(action="ask_owner", options=options,
+                                     source="llm", reason=reason or "no owner named")
+            # User DID name a team but it isn't installed → let Alex handle it in
+            # plain chat (its TEAM EXISTENCE CHECK principle covers not-installed).
             return RouteDecision(action="chat", source="llm",
-                                 reason=reason or "no matching department")
+                                 reason=reason or "department not installed")
 
         role = self._normalize_role(data.get("role"), roles_table)
         task = (data.get("task") or "").strip() or None

@@ -93,8 +93,27 @@ class OnboardingService:
                 wire_marketing_hierarchy(dept["id"])
                 WorkflowService().sync_marketing_templates()
 
+            if template.get("name") == "Sales":
+                from app.services.sales_graph import wire_sales_hierarchy
+                from app.services.workflow_service import WorkflowService
+                wire_sales_hierarchy(dept["id"])
+                WorkflowService().sync_sales_templates()
+
+            if template.get("name") == "HR & People":
+                from app.services.hr_graph import wire_hr_hierarchy
+                wire_hr_hierarchy(dept["id"])
+
             log.info(f"Installed department '{template['name']}' for company {company_id}")
             installed.append(dept)
+
+        if installed:
+            # Bust Alex's cached company snapshot so newly-installed teams show up
+            # immediately (his 120s TTL only self-busts on his own mutations).
+            try:
+                from app.agents.ceo_agent import _invalidate_snapshot
+                _invalidate_snapshot(company_id)
+            except Exception:
+                pass
 
         return installed
 

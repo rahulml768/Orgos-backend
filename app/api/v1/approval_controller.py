@@ -38,6 +38,7 @@ def review_approval(
             body.feedback,
             reviewer_id=auth["user_id"],
             rbac=rbac,
+            edited_inputs=body.edited_inputs,
         )
     except ForbiddenException as e:
         from app.core.response import error

@@ -4,6 +4,10 @@
 def fallback_reply_from_actions(actions: list[dict]) -> str:
     """User-visible reply when the Phase-2 LLM streams nothing useful."""
     for a in actions:
+        if a.get("type") == "cross_department_coordinated":
+            synthesis = (a.get("deliverable") or "").strip()
+            if len(synthesis) > 60:
+                return synthesis[:12000]
         if a.get("type") == "department_delegated":
             deliverable = (a.get("deliverable") or "").strip()
             if len(deliverable) > 60:

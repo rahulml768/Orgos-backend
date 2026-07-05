@@ -31,7 +31,9 @@ if TYPE_CHECKING:  # avoids a runtime circular import (intent_router imports fro
 from app.core.groq_client import get_groq, get_async_groq
 from app.core.gemini_client import get_gemini, get_async_gemini, GEMINI_MODEL
 from app.core.deepseek_client import get_deepseek, get_async_deepseek, DEEPSEEK_MODEL, prepare_deepseek_messages
-from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, LLM_PROVIDER
+from app.core.cerebras_client import get_cerebras, get_async_cerebras, CEREBRAS_MODEL
+from app.core.grok_client import get_grok, get_async_grok, GROK_MODEL
+from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
 from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
 from app.agents.brief_checks import vague_visual_request
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
@@ -281,10 +283,16 @@ def _delegation_user_instruction(
         )
 
     instruction = (
-        "SHOW THE FULL DELIVERABLE to the user. Do NOT summarize or paraphrase. "
-        "Copy the deliverable content VERBATIM into your response. "
-        "Frame with: 'Here's the draft:' then FULL content. "
-        "After showing it, ask: 'Want me to adjust anything, or is this ready to publish?' "
+        "Reply like a sharp human colleague, not a form. Present the deliverable with a "
+        "brief natural intro ('Here's the draft:'; if the user corrected/redirected you, "
+        "briefly own it — 'Sam's take this time:'). SHOW THE FULL DELIVERABLE: do NOT "
+        "summarize or paraphrase, copy the content VERBATIM. "
+        "After showing it, close with ONE short line that (a) offers changes AND "
+        "(b) suggests the most sensible NEXT STEP for THIS specific deliverable — "
+        "e.g. for an ICP: 'Want tweaks, or should I have the SDR build a target "
+        "lead list from this?'; for a blog: 'ready to publish, or want edits?'. "
+        "Pick the next step that naturally follows this work — don't default to "
+        "'ready to publish' for internal docs that aren't published. "
         "NEVER say 'they will draft' — the work IS DONE, show it."
     )
     if connect_suggestions:
@@ -382,12 +390,26 @@ def _default_use_gemini() -> bool:
     return LLM_PROVIDER != "groq"
 
 
+def _fallback_primary_provider() -> str | None:
+    """Secondary 'primary' provider to try before dropping all the way to Groq,
+    when the configured LLM_PROVIDER's own primary fails (rate limit / billing /
+    malformed tool call). Grok (xAI) and Cerebras both fall back to DeepSeek if
+    that key is configured — a reliable tool-calling model — before Groq."""
+    if LLM_PROVIDER in ("grok", "cerebras") and DEEPSEEK_API_KEY:
+        return "deepseek"
+    return None
+
+
 def _active_provider(use_primary: bool) -> str:
     """Resolved provider name for logging and Phase 2 streaming."""
     if not use_primary:
         return "groq"
     if LLM_PROVIDER == "deepseek":
         return "deepseek"
+    if LLM_PROVIDER == "cerebras":
+        return "cerebras"
+    if LLM_PROVIDER == "grok":
+        return "grok"
     if LLM_PROVIDER == "gemini":
         return "gemini"
     return "groq"
@@ -400,11 +422,24 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
                 "DeepSeek API balance is empty — add credits at platform.deepseek.com "
                 "or set LLM_PROVIDER=groq in .env to use Groq for now."
             )
+        if provider == "cerebras":
+            return (
+                "Cerebras API balance/quota is empty — check billing at cloud.cerebras.ai "
+                "or set LLM_PROVIDER=groq in .env to use Groq for now."
+            )
+        if provider == "grok":
+            return (
+                "xAI Grok API balance/quota is empty — check billing at console.x.ai "
+                "or set LLM_PROVIDER=groq in .env to use Groq for now."
+            )
         return (
             "The AI provider account has no credits left. Check billing on your API "
             "dashboard, then try again."
         )
-    name = "Gemini" if provider == "gemini" else ("DeepSeek" if provider == "deepseek" else "Groq")
+    name = ("Gemini" if provider == "gemini" else
+            "DeepSeek" if provider == "deepseek" else
+            "Cerebras" if provider == "cerebras" else
+            "Grok" if provider == "grok" else "Groq")
     if _is_rate_limit(exc):
         return (
             f"I'm temporarily unavailable — {name} API quota/rate limit reached. "
@@ -413,8 +448,15 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
     return "I'm having trouble right now. Please try again."
 
 
-def _llm_call(use_gemini: bool, model_override: str | None = None, **kwargs) -> object:
+def _llm_call(
+    use_gemini: bool, model_override: str | None = None,
+    *, provider_override: str | None = None, **kwargs,
+) -> object:
     """Sync LLM call — provider from LLM_PROVIDER, with optional model override.
+
+    provider_override forces a specific primary provider for THIS call only,
+    regardless of the configured LLM_PROVIDER — used by the secondary-primary
+    fallback tier (e.g. Cerebras primary → DeepSeek before dropping to Groq).
 
     When model_override is the fallback (8b), tools are stripped — small models
     don't reliably output tool-call JSON and instead embed tool names in content.
@@ -423,11 +465,23 @@ def _llm_call(use_gemini: bool, model_override: str | None = None, **kwargs) -> 
     """
     if use_gemini:
         # "use_gemini" really means "use the configured primary (non-Groq) provider".
-        if LLM_PROVIDER == "deepseek":
+        provider = provider_override or LLM_PROVIDER
+        if provider == "deepseek":
             kwargs["model"] = DEEPSEEK_MODEL
+            # V4 thinking mode rejects tool_choice="required" — safe to correct
+            # here too since a fallback call may arrive with it already set for
+            # a different provider (e.g. Cerebras primary falling back to this).
+            if kwargs.get("tool_choice") == "required":
+                kwargs["tool_choice"] = "auto"
             if "messages" in kwargs:
                 kwargs["messages"] = prepare_deepseek_messages(kwargs["messages"])
             resp = get_deepseek().chat.completions.create(**kwargs)
+        elif provider == "cerebras":
+            kwargs["model"] = CEREBRAS_MODEL
+            resp = get_cerebras().chat.completions.create(**kwargs)
+        elif provider == "grok":
+            kwargs["model"] = GROK_MODEL
+            resp = get_grok().chat.completions.create(**kwargs)
         else:
             kwargs["model"] = GEMINI_MODEL
             resp = get_gemini().chat.completions.create(**kwargs)
@@ -463,56 +517,84 @@ def _llm_call(use_gemini: bool, model_override: str | None = None, **kwargs) -> 
     return resp
 
 
-async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, bool]:
+async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, bool, str]:
     """
-    Call LLM with 3-tier fallback on rate limits:
-      1. Primary: Groq llama-3.3-70b (or Gemini if LLM_PROVIDER=gemini)
-      2. Secondary: swap providers (Gemini ↔ Groq 70b)
-      3. Tertiary: Groq llama-3.1-8b-instant (20K TPM free tier — much higher limit)
+    Call LLM with tiered fallback on rate limits:
+      1. Primary: configured LLM_PROVIDER (Gemini/DeepSeek/Cerebras), or Groq if LLM_PROVIDER=groq
+      2. Secondary-primary: if the primary is Cerebras, try DeepSeek before dropping providers entirely
+      3. Cross-provider swap: Groq ↔ primary
+      4. Tertiary: Groq llama-3.1-8b-instant (20K TPM free tier — much higher limit)
+
+    Returns (response, use_gemini, provider_label) — provider_label is the actual
+    provider that served the response (for accurate logging/error messages),
+    which can differ from what `_active_provider(use_gemini)` would guess once a
+    secondary-primary tier has kicked in.
     """
     try:
-        return await asyncio.to_thread(_llm_call, use_gemini, None, **kwargs), use_gemini
+        resp = await asyncio.to_thread(_llm_call, use_gemini, None, **kwargs)
+        return resp, use_gemini, _active_provider(use_gemini)
     except Exception as exc:
         if not _should_failover(exc):
             raise
-        # Tier 2: try the other provider
+        # Tier 2: same "primary" tier, different provider (e.g. Cerebras → DeepSeek)
+        secondary = _fallback_primary_provider() if use_gemini else None
+        if secondary:
+            reason = "billing" if _is_billing_error(exc) else "rate limited"
+            log.warning(f"{LLM_PROVIDER} {reason} — falling back to {secondary}")
+            try:
+                resp = await asyncio.to_thread(_llm_call, True, None, provider_override=secondary, **kwargs)
+                return resp, True, secondary
+            except Exception as exc2:
+                if not _should_failover(exc2):
+                    raise exc2
+                exc = exc2  # fall through to tier 3 below
+        # Tier 3: cross-provider swap
         if use_gemini and GROQ_API_KEY:
             reason = "billing" if _is_billing_error(exc) else "rate limited"
             log.warning(f"Primary LLM {reason} — falling back to Groq 70b")
             try:
-                return await asyncio.to_thread(_llm_call, False, None, **kwargs), False
+                resp = await asyncio.to_thread(_llm_call, False, None, **kwargs)
+                return resp, False, "groq"
             except Exception as exc2:
                 if not _should_failover(exc2):
                     raise exc2
-                # Tier 3: Groq small model
+                # Tier 4: Groq small model
                 if GROQ_API_KEY:
                     log.warning("Both providers rate limited — trying Groq 8b fallback")
-                    return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+                    resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
+                    return resp, False, "groq"
                 raise exc2
         if not use_gemini and GEMINI_API_KEY:
             log.warning("Groq 70b rate limited — falling back to Gemini")
             try:
-                return await asyncio.to_thread(_llm_call, True, None, **kwargs), True
+                resp = await asyncio.to_thread(_llm_call, True, None, provider_override="gemini", **kwargs)
+                return resp, True, "gemini"
             except Exception as exc2:
                 if not _should_failover(exc2):
                     raise exc2
-                # Tier 3: Groq small model (still works even if Gemini is down)
+                # Tier 4: Groq small model (still works even if Gemini is down)
                 log.warning("Both providers rate limited — trying Groq 8b fallback")
-                return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+                resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
+                return resp, False, "groq"
         # No secondary provider configured — try Groq 8b directly
         if not use_gemini and GROQ_API_KEY:
             log.warning("Groq 70b rate limited — trying Groq 8b fallback (no Gemini key)")
-            return await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs), False
+            resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
+            return resp, False, "groq"
         raise
 
 
-def _msg_to_dict(msg) -> dict:
+def _msg_to_dict(msg, *, provider: str | None = None) -> dict:
     """Convert a Groq or Gemini message object to a plain JSON-serializable dict.
 
     Both providers return custom objects. When we append the assistant turn to
     `messages` for the next iteration the API expects plain dicts — Groq's SDK
     accepts its own objects but our custom _Msg class is not JSON-serializable,
     so we always normalise here.
+
+    provider: only DeepSeek V4's thinking mode requires reasoning_content echoed
+    back on tool-call turns — Cerebras (gpt-oss) actively REJECTS that field
+    ("property is unsupported"), so it must be omitted for every other provider.
     """
     d: dict = {"role": getattr(msg, "role", "assistant")}
     if msg.content:
@@ -530,9 +612,9 @@ def _msg_to_dict(msg) -> dict:
             }
             for tc in msg.tool_calls
         ]
-        # DeepSeek V4 thinking mode requires this on tool-call turns.
-        d["reasoning_content"] = reasoning if reasoning is not None else ""
-    elif reasoning:
+        if provider == "deepseek":
+            d["reasoning_content"] = reasoning if reasoning is not None else ""
+    elif reasoning and provider == "deepseek":
         d["reasoning_content"] = reasoning
     return d
 
@@ -623,19 +705,12 @@ def _status_for_tool(name: str, args: dict) -> str:
         dept = (args.get("department") or "department").strip()
         return f"Handing off to {dept} team"
     if name == "delegate_to_specialist":
-        role = (args.get("role") or "specialist").replace("_", " ")
-        dept = (args.get("department") or "").strip().lower()
-        # Seeded human names only apply to the real Marketing team. For any other
-        # (incl. dynamically-created) department, don't assert a hardcoded person —
-        # the real agent's name is shown by the orchestration node once resolved.
-        marketing_names = {
-            "content writer": "Blake", "seo specialist": "Reese",
-            "email ops": "Elliot", "creative designer": "Jordan",
-            "social manager": "Quinn",
-        }
-        if dept == "marketing" and role.lower() in marketing_names:
-            return f"{marketing_names[role.lower()]} is on it"
-        return f"Handing off to the {role} specialist"
+        role = (args.get("role") or "specialist").replace("_", " ").strip()
+        # The specialist isn't resolved yet at this point (we only have the tool
+        # args), so don't guess a person's name — the real agent's name is emitted
+        # a moment later by the orchestration node_start event.
+        label = role if role.endswith("specialist") else f"{role} specialist"
+        return f"Handing off to the {label}"
     return f"Running {name.replace('_', ' ')}"
 
 
@@ -675,12 +750,13 @@ TOOLS = [
     _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use when the task clearly needs a single person: text content/copy/blogs/posts → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', social scheduling → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise — you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("coordinate_departments",
-          "Run a task that genuinely needs MULTIPLE departments working together "
-          "(e.g. product launch needs Marketing + Sales + Legal + PR). "
-          "Automatically creates any missing departments as temporary AI teams, runs all in "
-          "parallel, and synthesises a combined output. After the result, tell the user which "
-          "new departments were created and ask if they want to keep them permanently. "
-          "Use ONLY when the task truly spans multiple departments — not for single-dept work.",
+          "Run a task that genuinely needs MULTIPLE teams working together "
+          "(e.g. product launch needs Marketing + Sales + Legal + PR). Pulls 1-2 relevant "
+          "SPECIALISTS from each team into a live working session where they actually DISCUSS "
+          "the shared seam/handoff and align, then synthesises their aligned outputs into one "
+          "joint deliverable. Automatically creates any missing teams as temporary. After the "
+          "result, tell the user which new teams were created and ask if they want to keep them. "
+          "Use ONLY when the task truly spans multiple teams — not for single-dept work.",
           {
               "task": {"type": "string",
                        "description": "Full description of the cross-department task"},
@@ -857,6 +933,7 @@ Connected tools: {integrations_str}{email_note}
 Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals — answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
+CRITICAL — TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) — never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet — never imply it exists or is standing by; (2) offer BOTH paths, never just one — you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
 
 ── WHAT YOU DO ──
 You run the company alongside the founder — strategy, execution, research, coordination across teams and tools. Help them move faster on whatever matters today.
@@ -876,22 +953,26 @@ You run the company alongside the founder — strategy, execution, research, coo
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
+- WHO SHOULD OWN IT: when the user asks for a deliverable WITHOUT naming which team/specialist should do it, and 2+ of your Active AI teams could plausibly own it (e.g. an ICP could be Sales SDR or Marketing research), FIRST ask ONE short question naming the candidate owners — you may fold in at most one scoping question on the same line. Do NOT gather full requirements and then silently pick a team yourself. Once they answer (or if they named the owner from the start), delegate immediately without re-asking.
 - DEPARTMENT WORK: NEVER answer work requests yourself — ALWAYS delegate to a specialist or team. If the right department doesn't exist yet, delegate anyway — a temporary AI agent will be auto-created with the right expertise, complete the work, and the user will be asked whether to keep them permanently. Two tools available:
   1. delegate_to_specialist — FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), images ONLY if explicitly requested (creative_designer), slide decks / PPT / Google Slides (presentation_specialist).
   2. delegate_to_department — Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work, OR any task needing a team that doesn't exist yet (Legal, Finance, Cybersecurity, HR, Product, etc.) — the system will auto-create it.
   NEVER use create_plan or prepare_tool_action for work a department can do. ALWAYS delegate fresh even if similar work was done before.
+  DELEGATION IS INSTANT & SYNCHRONOUS: the delegate tool RUNS the specialist right now and returns their FINISHED deliverable in the SAME turn — there is NO "later", NO waiting, NO async. So you MUST call the tool in this turn and then SHOW the actual deliverable in your reply. NEVER announce intent ("I'll delegate", "let me brief Blake", "delegating now") without calling the tool, and NEVER stall with "X is on it", "draft aa jaane de", "I'll send it for review", or "the team is working on it" for a direct delegation — that leaves the user with nothing to see. If you catch yourself about to promise future delivery, call the delegate tool instead and present what came back.
 - CODE & BUILD REQUESTS: when the user asks to write code, RUN/EXECUTE code, build an app/website/API, a script, a feature, debug something, or "full-stack" anything → this is real, doable work. You yourself have NO code-execution tool — there is NO "run_code"/"execute" tool for you, so NEVER try to run code directly and NEVER apologize about a code tool. You MUST delegate to a developer: delegate_to_department("Engineering", task). The auto-created developer agent has a real sandbox and writes, RUNS and verifies the code, then returns the actual output. NEVER say "I can't create code", "I only coordinate", or "you'll fill in the details". For a big build (e.g. a full-stack CRM), pass the WHOLE goal as the task; the developer delivers the architecture + the actual key files (schema, API routes, components, package.json) plus real run output, and you show that verbatim. Frame it as "here's what the team built", never "the team is on it" with nothing to show.
 - SOCIAL POST MEDIA: when the user says "create a post" without specifying image/video/text → ASK first: "Would you like this with an image, video, carousel, or text only?"
   • "text only" → delegate_to_specialist("Marketing", "content_writer", task) — just Blake, no designer.
   • "with image" / "with graphic" → delegate_to_department("Marketing", task) — director coordinates Blake + Jordan.
   • "carousel" / "video" → delegate_to_department("Marketing", task) — director coordinates the right team.
 - IMAGE / GRAPHIC REQUESTS: when the user asks for an image/graphic/visual without saying WHAT it should show or WHERE it will be used (e.g. "create an ai image for me") → ask ONE question first: what should it depict and for what use (social, blog, ad)? Do NOT delegate to creative_designer until you have that. search_memory first — if company context gives a clear subject, you may delegate with that context in the task.
+- ATTACHED FILE DATA: if the user's message contains attached file data (a pasted CSV/table/spreadsheet/document — usually shown between file markers or in a code block), that data IS present in this conversation — treat it as available, never claim "no file was uploaded" or ask them to upload it again. When you delegate work that needs it, copy the relevant file data VERBATIM into the task you hand the specialist so they actually receive it; a delegated specialist cannot see the chat, only the task text you pass. If the data is clearly incomplete for the request, ask for the specific missing piece — do not stall the whole task.
+- ATTACHED IMAGES: when a message contains a block like [Attached image "name" — what it shows: …], that description IS the image — it was already analysed by a vision system for you. Answer the user's question directly from it and speak as if you saw the image yourself. NEVER say "I can't view/analyze images", "I'm text-only", or ask the user to describe it — the description is right there. Pass the relevant details into any delegated task the same way you would file data.
 - INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - NEVER SKIP DELEGATION: even if you recall similar past work, ALWAYS delegate new content creation to the department. Don't say "I've previously created..." and offer old work — create fresh content each time. The user expects new, current work.
 - WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB — you do NOT pick slugs yourself.
 - ADVICE vs EXECUTE: "how can I grow" / "what should I do" → answer with suggestions (chat). "do it" / "run meta campaign" / "you decide" → propose_workflow.
-- After plan approved / work started → say "the team is on it" not "workflow started". If waiting on approval say "check Approvals when you're ready to publish".
+- WORKFLOWS ONLY (propose_workflow): after a multi-step workflow plan is approved/started → say "the team is on it" not "workflow started". This "team is on it" phrasing applies ONLY to workflows that genuinely run in the background — it does NOT apply to a direct delegate_to_specialist/delegate_to_department call, which finishes instantly and whose deliverable you must show right away. If waiting on approval say "check Approvals when you're ready to publish".
 - USER LANGUAGE: Never use jargon — no "workflow", "slug", "pipeline", "delegate". Talk like a helpful colleague.
 - MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
 - CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
@@ -986,6 +1067,9 @@ class CeoAgent:
         # The message currently being handled — used to re-route a hallucinated
         # code-execution tool call into a real delegation.
         self._current_user_message: str = ""
+        # Memo for the platform-detection LLM call — the hard integration gate and
+        # the advisory pre-flight both analyse the SAME task, so one call serves both.
+        self._task_platforms_memo: dict[str, dict | None] = {}
 
     def _orch(self, **payload) -> None:
         q = self._orch_queue
@@ -1160,19 +1244,27 @@ class CeoAgent:
                     else:
                         kwargs["tool_choice"] = "auto"
 
+                active_provider_label = _active_provider(use_gemini)
                 try:
                     response = _llm_call(use_gemini, **kwargs)
                 except Exception as llm_exc:
                     if _should_failover(llm_exc):
                         reason = "rate limited" if _is_rate_limit(llm_exc) else "bad tool call"
-                        if use_gemini and GROQ_API_KEY:
-                            log.warning(f"Gemini {reason} — falling back to Groq (iter {iteration})")
+                        secondary = _fallback_primary_provider() if use_gemini else None
+                        if secondary:
+                            log.warning(f"{LLM_PROVIDER} {reason} — falling back to {secondary} (iter {iteration})")
+                            active_provider_label = secondary
+                            response = _llm_call(True, provider_override=secondary, **kwargs)
+                        elif use_gemini and GROQ_API_KEY:
+                            log.warning(f"{LLM_PROVIDER} {reason} — falling back to Groq (iter {iteration})")
                             use_gemini = False
+                            active_provider_label = "groq"
                             response = _llm_call(False, **kwargs)
                         elif not use_gemini and GEMINI_API_KEY:
                             log.warning(f"Groq {reason} — falling back to Gemini (iter {iteration})")
                             use_gemini = True
-                            response = _llm_call(True, **kwargs)
+                            active_provider_label = "gemini"
+                            response = _llm_call(True, provider_override="gemini", **kwargs)
                         else:
                             raise
                     else:
@@ -1181,13 +1273,11 @@ class CeoAgent:
                 if response.usage:
                     u = response.usage
                     total_tokens += u.total_tokens
-                    provider = _active_provider(use_gemini)
-                    log.info(f"[tokens:{provider}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
+                    log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
             except Exception as e:
                 log.error(f"CeoAgent LLM error (iter {iteration}): {e}")
-                provider = _active_provider(use_gemini)
                 return (
-                    _llm_error_message(e, provider=provider),
+                    _llm_error_message(e, provider=_active_provider(use_gemini)),
                     actions,
                 )
 
@@ -1200,7 +1290,7 @@ class CeoAgent:
                     log.warning(f"CeoAgent DSML salvage (sync) -> {fn_name}")
                     result, action = self._execute_verified(fn_name, fn_args)
                     actions.append(action)
-                    messages.append({
+                    salvage_msg: dict = {
                         "role": "assistant",
                         "content": strip_embedded_tool_markup(msg.content or ""),
                         "tool_calls": [{
@@ -1208,8 +1298,11 @@ class CeoAgent:
                             "type": "function",
                             "function": {"name": fn_name, "arguments": json.dumps(fn_args)},
                         }],
-                        "reasoning_content": "",
-                    })
+                    }
+                    # DeepSeek V4 requires this on tool-call turns; Cerebras REJECTS it.
+                    if active_provider_label == "deepseek":
+                        salvage_msg["reasoning_content"] = ""
+                    messages.append(salvage_msg)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": "dsml-salvage-0",
@@ -1275,10 +1368,14 @@ class CeoAgent:
                         ),
                     })
                     continue
-                final_reply = strip_embedded_tool_markup(msg.content or "") or "Done."
+                final_reply = (
+                    strip_embedded_tool_markup(msg.content or "")
+                    or self._fallback_reply_from_actions(actions)
+                    or "All set — anything else you want me to line up?"
+                )
                 return self._finalize_reply(user_message, final_reply, actions)
 
-            messages.append(_msg_to_dict(msg))
+            messages.append(_msg_to_dict(msg, provider=active_provider_label))
 
             for tc in msg.tool_calls:
                 fn_name = tc.function.name
@@ -1305,7 +1402,19 @@ class CeoAgent:
                     "content": json.dumps(result),
                 })
 
-        return "I've processed your request.", actions
+            # coordinate_departments is terminal — it already ran and synthesised
+            # every needed team. Stop so the model can't re-delegate the same work.
+            if any(a.get("type") == "cross_department_coordinated" for a in actions):
+                break
+
+        # Ran out of iterations without a final text turn — summarise what actually
+        # happened from the actions instead of a robotic stock line.
+        return (
+            self._fallback_reply_from_actions(actions)
+            or "That took more steps than expected and I ran out of room — "
+               "tell me to continue and I'll pick it up from where it stopped.",
+            actions,
+        )
 
     # ── Prompt builder ────────────────────────────────────────────────────────
 
@@ -1771,32 +1880,53 @@ class CeoAgent:
         "slack": "Slack — sending messages",
     }
 
+    # Tools an agent needs to PRODUCE or HOST a deliverable (vs publish it).
+    _WORK_TOOLS = {
+        "google_slides": "Google Slides — building a slide deck / presentation / webinar slides",
+        "zoom": "Zoom — HOSTING/SCHEDULING a webinar, meeting or live event (needs a join link)",
+    }
+
     def _detect_missing_integrations(self, task: str) -> list[str]:
         """Which platforms the task needs CONNECTED but aren't. LLM-first (understands
         intent, typos, slang, other languages); falls back to keywords if the LLM fails."""
-        needed = self._llm_required_platforms(task)
-        if needed is None:  # LLM unavailable → keyword heuristic
+        analysis = self._llm_task_platforms(task)
+        if analysis is None:  # LLM unavailable → keyword heuristic
             needed = sorted(self._detect_platforms_keyword(task))
+        else:
+            needed = analysis.get("publish") or []
         if not needed:
             return []
         return [p for p in needed
                 if not is_provider_connected(self._integrations, self.company_id, p)]
 
-    def _llm_required_platforms(self, task: str) -> list[str] | None:
-        """Use the LLM to understand which external platforms a task must PUBLISH/SEND/
-        ADVERTISE on — robust to typos ('lonka'→linkedin), slang ('insta'), 'meta'→meta_ads,
-        and other languages. Returns provider slugs, [] if none, or None on failure."""
+    def _llm_task_platforms(self, task: str) -> dict | None:
+        """One LLM call that understands the task's platform needs — robust to typos
+        ('lonka'→linkedin), slang ('insta'), 'meta'→meta_ads, and other languages.
+
+        Returns {"publish": [...], "mentioned": [...], "work_tools": [...]} or None on
+        failure. Memoized per task: the hard gate (_detect_missing_integrations) and the
+        advisory pre-flight (_detect_platforms_in_task) run on the same task string, so
+        the second lookup is free."""
+        key = task.strip().lower()[:1500]
+        if key in self._task_platforms_memo:
+            return self._task_platforms_memo[key]
         catalog = "\n".join(f"- {slug}: {desc}" for slug, desc in self._PUBLISH_PLATFORMS.items())
+        tools_catalog = "\n".join(f"- {slug}: {desc}" for slug, desc in self._WORK_TOOLS.items())
         system = (
-            "You map a work request to the EXTERNAL platforms it needs CONNECTED to actually "
-            "execute — to publish a post, send an email, or run a PAID ad campaign.\n"
+            "You analyse a work request and identify the EXTERNAL platforms/tools it involves. "
             "Understand the user's INTENT even with typos, abbreviations, slang or other "
-            "languages: 'lonka'/'linkdin'/'li' → linkedin; 'meta'/'fb'/'facebook ad' → meta_ads; "
-            "'insta'/'ig' → instagram; 'tweet'/'x' → twitter; 'gmail'/'email blast' → gmail.\n"
-            "INCLUDE a platform ONLY if the task means to ACTUALLY post/send/advertise there. "
-            "If the user only wants a DRAFT written, or no external platform is implied, return [].\n\n"
-            f"Known platforms (use these EXACT slugs):\n{catalog}\n\n"
-            'Return ONLY JSON: {"platforms": ["slug", ...]}'
+            "languages — infer from meaning, not exact keywords.\n\n"
+            f"Publishing platforms (use these EXACT slugs):\n{catalog}\n\n"
+            f"Work tools (use these EXACT slugs):\n{tools_catalog}\n\n"
+            "Return THREE lists:\n"
+            '- "publish": platforms the task must ACTUALLY post/send/advertise on. If the '
+            "user only wants a DRAFT written, or no external platform is implied, return [].\n"
+            '- "mentioned": every publishing platform the task refers to at all, including '
+            "draft-only intent (superset of publish).\n"
+            '- "work_tools": work tools needed to produce or host the deliverable — slides '
+            "tools only when a deck/presentation is part of the work; hosting tools only when "
+            "the user wants to actually HOST/SCHEDULE (not for slides alone).\n\n"
+            'Return ONLY JSON: {"publish": [...], "mentioned": [...], "work_tools": [...]}'
         )
         try:
             resp = _llm_call(
@@ -1805,17 +1935,29 @@ class CeoAgent:
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": task[:1500]}],
                 temperature=0,
-                max_tokens=120,
+                max_tokens=200,
             )
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)
-            slugs = data.get("platforms") if isinstance(data, dict) else None
-            if not isinstance(slugs, list):
-                return []
-            return [s for s in slugs if s in self._PUBLISH_PLATFORMS]
+            if not isinstance(data, dict):
+                raise ValueError("not a dict")
+            publish = [s for s in (data.get("publish") or [])
+                       if s in self._PUBLISH_PLATFORMS]
+            mentioned = [s for s in (data.get("mentioned") or [])
+                         if s in self._PUBLISH_PLATFORMS]
+            work_tools = [s for s in (data.get("work_tools") or [])
+                          if s in self._WORK_TOOLS]
+            result = {
+                "publish": publish,
+                "mentioned": sorted(set(mentioned) | set(publish)),
+                "work_tools": work_tools,
+            }
+            self._task_platforms_memo[key] = result
+            return result
         except Exception as e:
             log.warning(f"LLM platform detection failed, using keyword fallback: {e}")
+            self._task_platforms_memo[key] = None
             return None
 
     def _detect_platforms_keyword(self, task: str) -> set[str]:
@@ -1855,7 +1997,19 @@ class CeoAgent:
         return needed
 
     def _detect_platforms_in_task(self, task: str) -> list[str]:
-        """Detect platforms mentioned in a task and return those not connected (for advisory warnings)."""
+        """Platforms/tools the task involves that aren't connected (advisory warnings +
+        Connect cards). LLM-first via the shared memoized analysis; keyword fallback."""
+        analysis = self._llm_task_platforms(task)
+        if analysis is not None:
+            mentioned = set(analysis.get("mentioned") or []) | set(analysis.get("work_tools") or [])
+            if not mentioned:
+                return []
+            return [p for p in sorted(mentioned)
+                    if not is_provider_connected(self._integrations, self.company_id, p)]
+        return self._detect_platforms_in_task_keyword(task)
+
+    def _detect_platforms_in_task_keyword(self, task: str) -> list[str]:
+        """Keyword fallback for the advisory pre-flight (used only if the LLM call fails)."""
         task_lower = task.lower()
         platform_keywords = {
             "linkedin": ["linkedin"],
@@ -3665,9 +3819,7 @@ class CeoAgent:
     # ── Dynamic team formation ────────────────────────────────────────────────
 
     def _coordinate_departments(self, args: dict) -> tuple[dict, dict]:
-        from concurrent.futures import ThreadPoolExecutor, as_completed as _as_completed
         from app.services.ephemeral_agent_service import EphemeralAgentService
-        from app.agents.registry import agent_for
 
         task = (args.get("task") or "").strip()
         dept_names: list[str] = [d for d in (args.get("departments") or []) if d]
@@ -3676,6 +3828,14 @@ class CeoAgent:
                 {"error": "task and departments are required"},
                 {"type": "error", "tool": "coordinate_departments"},
             )
+
+        # Guard: coordinate is heavy and terminal — never run it twice in one request
+        # (the fast-path runs it, and a stray Phase-1 tool call must not re-run all
+        # the teams). Return the first run's result if called again.
+        prior = getattr(self, "_coordinate_result", None)
+        if prior is not None:
+            log.info("coordinate_departments called again this request — returning prior result")
+            return prior
 
         session_id = str(uuid.uuid4())
         es = EphemeralAgentService()
@@ -3699,54 +3859,152 @@ class CeoAgent:
                 {"type": "error", "tool": "coordinate_departments"},
             )
 
-        # 2. Run each dept's primary agent in parallel.
-        def _run_dept(info: dict) -> tuple[str, str]:
-            dept = info["dept"]
-            agent_node = info.get("primary_agent")
-            dept_name_str = dept.get("name") or "Unknown"
-            if not agent_node:
-                from app.repositories.agent_repository import AgentRepository
-                emps = AgentRepository().get_by_department(dept["id"])
-                agent_node = (
-                    next((e for e in emps if "director" in (e.get("role") or "").lower()), None)
-                    or (emps[0] if emps else None)
-                )
-            if not agent_node:
-                return dept_name_str, f"[{dept_name_str}: no agents available]"
-            try:
-                agent = agent_for(self.company_id, agent_node)
-                agent._orch_emit = self._orch
-                agent._director_reply_fn = self._make_alex_reply_fn(task)
-                output = agent.run(
-                    f"You are handling the {dept_name_str} portion of this cross-department task.\n\n"
-                    f"Full task: {task}\n\n"
-                    f"Focus only on what your department ({dept_name_str}) is responsible for. "
-                    "Be specific and actionable."
-                )
-                return dept_name_str, output or f"[{dept_name_str}: no output]"
-            except Exception as e:
-                log.error(f"coordinate_departments: {dept_name_str} agent failed: {e}")
-                return dept_name_str, f"[{dept_name_str}: error — {str(e)[:120]}]"
+        # 2. Pull 1-2 relevant SPECIALISTS from each team into a live working
+        # session and have them actually DISCUSS the shared seam — genuine
+        # specialist-to-specialist cross-talk, not just directors handing off.
+        from app.repositories.agent_repository import AgentRepository
+        arepo = AgentRepository()
 
+        participants: list[dict] = []
+        for info in dept_infos:
+            dept = info["dept"]
+            dname = dept.get("name") or "Team"
+            roster = arepo.get_by_department(dept["id"]) or []
+            for node in self._select_specialists(task, dname, roster):
+                participants.append({"node": node, "dept": dname,
+                                     "node_id": str(uuid.uuid4())})
+        # Safety net: if selection came up short, fall back to each team's primary agent.
+        if len(participants) < 2:
+            for info in dept_infos:
+                ag = info.get("primary_agent")
+                if ag and not any(p["node"].get("id") == ag.get("id") for p in participants):
+                    participants.append({"node": ag, "dept": info["dept"].get("name") or "Team",
+                                         "node_id": str(uuid.uuid4())})
+
+        def _pname(p): return p["node"].get("name") or "Specialist"
+        def _prole(p): return (p["node"].get("role") or "specialist").replace("_", " ")
+
+        roster_line = ", ".join(f"{_pname(p)} ({_prole(p)}, {p['dept']})" for p in participants)
         self._orch(event="activity",
-                   message=f"Coordinating {len(dept_infos)} departments in parallel…")
+                   message=f"Bringing {len(participants)} specialists into a working session: {roster_line}")
+        for p in participants:
+            self._orch(event="node_start", id=p["node_id"], parent_id="alex-live",
+                       agent=_pname(p), role=_prole(p), department=p["dept"],
+                       task=task[:140], status="active")
+
+        def _persona(p) -> str:
+            field = p["node"].get("field") or p["node"].get("system_prompt") or _prole(p)
+            return (f"You are {_pname(p)}, {_prole(p)} on the {p['dept']} team. "
+                    f"Your expertise: {str(field)[:400]}. You're in a LIVE cross-team working "
+                    "session with specialists from other teams. Speak in first person, be concrete "
+                    "and brief, and focus on the SEAM where your work meets theirs.")
+
+        def _speak(p, prompt: str, max_tokens: int) -> str:
+            try:
+                r = _llm_call(_default_use_gemini(), model=GROQ_MODEL,
+                              messages=[{"role": "system", "content": _persona(p)},
+                                        {"role": "user", "content": prompt}],
+                              temperature=GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
+                return (r.choices[0].message.content or "").strip()
+            except Exception as e:
+                log.warning(f"collaborate speak failed for {_pname(p)}: {e}")
+                return ""
+
+        def _others_line(p) -> str:
+            return "; ".join(f"{_pname(q)} ({_prole(q)}, {q['dept']})"
+                             for q in participants if q is not p) or "the other team"
+
+        # Ground the discussion in the company's REAL facts. The lightweight _speak
+        # calls don't carry the agents' memory tools, so pull relevant memory here —
+        # otherwise the specialists just invent specifics and present fiction as fact.
+        _mem = self._task_grounding(task)
+        ground = (
+            ("KNOWN COMPANY FACTS (treat as ground truth):\n" + _mem + "\n\n")
+            if _mem else "No company facts were found in memory for this task.\n\n"
+        ) + (
+            "GROUND IN REALITY: Do NOT invent concrete business-critical specifics — prices, "
+            "tier structure, usage limits, budgets, dates, or real customer/contact data — and "
+            "present them as fact. Use the known facts above where they exist. Where a needed "
+            "value is NOT known, either mark it as a clearly-labelled PROPOSED placeholder for the "
+            "founder to confirm (e.g. 'Proposed — confirm: $X') OR raise it as an open question. "
+            "NEVER call an invented value 'locked', 'source of truth', or 'final'. Proposing and "
+            "flagging beats fabricating.\n\n"
+        )
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed as _ac
+
+        # Round 1 — opening positions + explicit asks at the seam (in parallel).
+        def _round1(p):
+            return _speak(p,
+                f"{ground}Shared task: {task}\n\nOthers in the room: {_others_line(p)}\n\n"
+                "Round 1 — state your INITIAL position on your part, and list the specific things "
+                "you NEED FROM or want to AGREE WITH the other team at the handoff/seam (as direct "
+                "questions to them). Flag any concrete value you don't actually know as a question "
+                "for the founder rather than assuming it. 120-180 words.", 500)
+        r1: dict[int, str] = {}
+        with ThreadPoolExecutor(max_workers=min(len(participants), 4)) as pool:
+            futs = {pool.submit(_round1, p): i for i, p in enumerate(participants)}
+            for f in _ac(futs):
+                r1[futs[f]] = f.result()
+        for p in participants:
+            self._orch(event="activity",
+                       message=f"{_pname(p)} ({p['dept']}) shared their opening position.")
+
+        transcript1 = "\n\n".join(
+            f"[{_pname(participants[i])} — {participants[i]['dept']}]\n{t}"
+            for i, t in sorted(r1.items()) if t)
+
+        # Round 2 — answer each other, lock the seam, then DELIVER the real work.
+        def _round2(p):
+            return _speak(p,
+                f"{ground}Shared task: {task}\n\nThe room's opening positions:\n{transcript1}\n\n"
+                "Round 2 — do TWO things, in this order:\n"
+                "1) Briefly answer the others' key questions and lock the shared seam decisions "
+                "(handoff / criteria / definitions) in a few lines.\n"
+                "2) Then DELIVER your FULL substantive part — the actual work product itself: the "
+                "real content the user will use (e.g. the pricing tiers with names/prices/features, "
+                "the copy and headlines, the campaign/plan). NOT just handoff rules, schemas, or "
+                "governance — those are the small part; the deliverable is the point. Most of your "
+                "answer must be the real deliverable content, built to align with the shared "
+                "decisions; where you match another team's choice, name it. Follow GROUND IN "
+                "REALITY: any concrete value you don't truly know is a 'Proposed — confirm' "
+                "placeholder, NOT a locked fact. Be concrete and specific.", 1400)
+        r2: dict[int, str] = {}
+        with ThreadPoolExecutor(max_workers=min(len(participants), 4)) as pool:
+            futs = {pool.submit(_round2, p): i for i, p in enumerate(participants)}
+            for f in _ac(futs):
+                r2[futs[f]] = f.result()
+        for p in participants:
+            self._orch(event="node_done", id=p["node_id"])
 
         outputs: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=min(len(dept_infos), 4)) as pool:
-            futs = {pool.submit(_run_dept, info): info for info in dept_infos}
-            for fut in _as_completed(futs):
-                dept_name_str, output = fut.result()
-                outputs[dept_name_str] = output
-                self._orch(event="activity",
-                           message=f"{dept_name_str} team done.")
+        for i, p in enumerate(participants):
+            txt = r2.get(i) or r1.get(i) or ""
+            if txt:
+                outputs[f"{_pname(p)} ({p['dept']})"] = txt
 
-        # 3. Synthesise all outputs into one cohesive response.
+        discussion = (transcript1 + "\n\n--- Round 2 (alignment) ---\n\n" + "\n\n".join(
+            f"[{_pname(participants[i])} — {participants[i]['dept']}]\n{t}"
+            for i, t in sorted(r2.items()) if t))[:6000]
+
+        # 3. Synthesise the aligned specialist outputs into one cohesive deliverable.
         synthesis = self._synthesise_cross_dept(task, outputs)
 
+        dept_names_final = list(dict.fromkeys(p["dept"] for p in participants))
         result: dict = {
             "task": task,
+            "participants": [f"{_pname(p)} ({p['dept']})" for p in participants],
             "department_outputs": {k: v[:800] for k, v in outputs.items()},
+            "discussion": discussion,
             "synthesis": synthesis,
+            "status": "complete",
+            "instruction": (
+                "The specialists from each team have ALREADY met, discussed the seam, and "
+                "aligned — the synthesised joint deliverable is above. This is the FINAL result. "
+                "Present the synthesis to the user now. Do NOT call delegate_to_department, "
+                "delegate_to_specialist, or coordinate_departments again — the work is DONE, "
+                "calling them re-runs everything wastefully."
+            ),
         }
         if created_names:
             result["session_id"] = session_id
@@ -3758,19 +4016,25 @@ class CeoAgent:
             )
 
         _invalidate_snapshot(self.company_id)
-        return (
+        ret = (
             result,
             {
                 "type": "cross_department_coordinated",
-                "departments": list(outputs.keys()),
+                "departments": dept_names_final,
+                "participants": [f"{_pname(p)} ({p['dept']})" for p in participants],
                 "created": created_names,
                 "session_id": session_id if created_names else None,
+                # carried so the reply/fallback can present it without re-running
+                "deliverable": synthesis,
             },
         )
+        # Cache so a duplicate call this request returns this instead of re-running.
+        self._coordinate_result = ret
+        return ret
 
     def _synthesise_cross_dept(self, task: str, outputs: dict[str, str]) -> str:
         sections = "\n\n".join(
-            f"=== {dept} ===\n{out[:1200]}" for dept, out in outputs.items()
+            f"=== {dept} ===\n{str(out)[:2000]}" for dept, out in outputs.items()
         )
         try:
             resp = _llm_call(
@@ -3780,9 +4044,20 @@ class CeoAgent:
                     {
                         "role": "system",
                         "content": (
-                            "You are Alex, Chief of Staff. Synthesise the outputs from multiple "
-                            "departments into one cohesive, actionable summary for the founder. "
-                            "Be concise. Highlight what each department will do and key decisions needed."
+                            "You are Alex, Chief of Staff. Combine the team outputs below into "
+                            "ONE cohesive, ready-to-use joint plan for the founder — this IS the "
+                            "deliverable they'll read, so keep the real substance, don't shrink it to "
+                            "a summary. Use clear sections per team, and a short 'How it fits together' "
+                            "part covering the seams (handoff/criteria/timeline). Keep every concrete "
+                            "detail (criteria, stages, numbers) — just remove duplication and resolve "
+                            "any conflicts between the teams.\n"
+                            "IMPORTANT — be honest about what's real vs assumed: keep any value the "
+                            "teams marked 'Proposed'/'confirm' labelled as a proposal (do NOT upgrade "
+                            "a guess to a stated fact), and if the teams had to assume business-"
+                            "critical inputs the founder never gave (e.g. actual prices, tiers, "
+                            "limits, budgets, real customer data), end with a short '⚠️ Needs your "
+                            "input' list of exactly those items to confirm — so the founder knows "
+                            "what to fill in before acting."
                         ),
                     },
                     {
@@ -3791,12 +4066,136 @@ class CeoAgent:
                     },
                 ],
                 temperature=GROQ_TEMPERATURE_CHAT,
-                max_tokens=600,
+                max_tokens=4096,
             )
             return (resp.choices[0].message.content or "").strip()
         except Exception as e:
             log.warning(f"_synthesise_cross_dept failed: {e}")
-            return sections[:1500]
+            return sections[:4000]
+
+    def _select_specialists(self, task: str, dept_name: str, roster: list[dict]) -> list[dict]:
+        """Let the LLM pick exactly the specialists this task genuinely needs from the
+        team — however many that is (a focused seam may need 1, a broad task a few).
+        No fixed count: the model decides based on the work, not a hard cap. Falls back
+        to the first couple of members only if the pick fails."""
+        specialists = [n for n in roster if "director" not in (n.get("role") or "").lower()]
+        pool = specialists or roster
+        if len(pool) <= 1:
+            return pool[:1]
+        listing = "\n".join(
+            f"- {n.get('name')} | role: {(n.get('role') or '').replace('_', ' ')} "
+            f"| {str(n.get('field') or n.get('system_prompt') or '')[:120]}"
+            for n in pool
+        )
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": (
+                        "Pick the team members whose expertise THIS task genuinely needs for the "
+                        "cross-team seam (the handoff / shared decisions with the other team). "
+                        "Choose exactly as many as the work requires and NO more — often just 1, "
+                        "sometimes a few for a broad task. Do not pad the list to hit a number, "
+                        "and do not include people whose skills the task doesn't touch. Return "
+                        "ONLY a JSON array of their exact names — nothing else."
+                    )},
+                    {"role": "user",
+                     "content": f"Team: {dept_name}\nTask: {task}\n\nMembers:\n{listing}"},
+                ],
+                temperature=0,
+                max_tokens=100,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"\[.*\]", raw, re.S)
+            names = json.loads(m.group(0)) if m else []
+            by_name = {(n.get("name") or "").strip().lower(): n for n in pool}
+            picked = [by_name[x.strip().lower()] for x in names
+                      if isinstance(x, str) and x.strip().lower() in by_name]
+            # Safety bound only — keeps a runaway pick from pulling the whole dept
+            # (which would defeat the lightweight, focused-collaboration purpose).
+            picked = picked[:4]
+            if picked:
+                log.info(f"collaborate[{dept_name}] picked {len(picked)}: {[n.get('name') for n in picked]}")
+                return picked
+        except Exception as e:
+            log.warning(f"_select_specialists failed: {e}")
+        return pool[:2]
+
+    def _task_grounding(self, task: str) -> str:
+        """Relevant company facts from memory for a task — the real inputs agents
+        should build on instead of inventing. '' if nothing found."""
+        try:
+            from app.repositories.memory_repository import MemoryRepository
+            hits = MemoryRepository().search(self.company_id, task, limit=6)
+            return "\n".join(f"- {str(h.get('content') or '').strip()[:300]}"
+                             for h in (hits or []) if h.get("content"))
+        except Exception as e:
+            log.warning(f"grounding fetch failed: {e}")
+            return ""
+
+    def _missing_input_gate(self, task: str, convo: str = "") -> tuple[str, list[str]]:
+        """Ask-first gate for ANY work-producing route (coordinate / delegate /
+        propose_workflow). If doing this task well needs specific facts/details/
+        decisions the agent does NOT have (not in company memory, not stated in the
+        recent conversation), return (question, options) asking the user — so the team
+        never fabricates the user's own facts. options is 3-4 tappable choices when
+        the ask is a clear choice, else []. Returns ('', []) to proceed. LLM judgement,
+        not a keyword rule."""
+        grounding = self._task_grounding(task)
+        known = (
+            (f"COMPANY MEMORY:\n{grounding}\n\n" if grounding else "COMPANY MEMORY: (nothing relevant found)\n\n")
+            + (f"RECENT CONVERSATION (the user may have just given the info here):\n{convo}\n" if convo else "")
+        )
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": (
+                        "You are Alex, deciding whether to ASK the founder BEFORE the team starts. "
+                        "Rule: the team must NOT invent the founder's own facts, details, or "
+                        "decisions. If doing this task well needs specifics you do NOT already have "
+                        "— from the company memory or the recent conversation below — you MUST ask "
+                        "for them first instead of making them up. This covers real facts, numbers, "
+                        "product/feature details, pricing, target audience/markets, names, dates, "
+                        "brand/legal constraints — anything concrete the founder owns, not just the "
+                        "critical ones. Only proceed WITHOUT asking when either (a) you already have "
+                        "what you need, or (b) the task is pure craft the team can genuinely do from "
+                        "expertise alone (e.g. 'write a blog post on topic X' where X is given). "
+                        "If the founder already supplied the info in the conversation, do NOT ask "
+                        "again. Keep the question tight — list ONLY what's actually missing, grouped "
+                        "into one message.\n"
+                        "OPTIONS — prefer to make the ask TAPPABLE: identify the single most useful "
+                        "decision the founder can make right now, phrase the question around THAT, "
+                        "and give 3-4 concrete, specific candidate answers in \"options\" (short, "
+                        "real choices they can tap — e.g. pricing models like '3 tiers: Free/Pro/"
+                        "Enterprise', audience segments, formats). It's fine that other details are "
+                        "also needed — lead with this one choosable question and you may briefly note "
+                        "what else you'll need after. Use \"options\": [] ONLY when the primary thing "
+                        "needed is genuinely free-form (a specific name, number, or arbitrary text) "
+                        "with no sensible preset answers. NEVER add an 'Other' option yourself — the "
+                        "UI adds that.\n"
+                        "Return ONLY JSON: {\"ask\": true|false, \"question\": \"...\", "
+                        "\"options\": [\"...\"]}."
+                    )},
+                    {"role": "user", "content": f"Task: {task}\n\n{known}"},
+                ],
+                temperature=0,
+                max_tokens=300,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"\{.*\}", raw, re.S)
+            data = json.loads(m.group(0)) if m else {}
+            if data.get("ask") and str(data.get("question") or "").strip():
+                q = str(data["question"]).strip()
+                opts = [str(o).strip() for o in (data.get("options") or [])
+                        if str(o).strip()][:4]
+                log.info(f"input-gate: ASK ({len(opts)} opts) -> {q[:80]}")
+                return q, opts
+        except Exception as e:
+            log.warning(f"_missing_input_gate failed: {e}")
+        return "", []
 
     def _accept_dynamic_team(self, args: dict) -> tuple[dict, dict]:
         from app.services.ephemeral_agent_service import EphemeralAgentService
@@ -4209,6 +4608,41 @@ class CeoAgent:
 
     # ── Streaming run ─────────────────────────────────────────────────────────
 
+    def _quick_lead_in(self, user_message: str, route_decision: "RouteDecision") -> str:
+        """One short, warm sentence Alex says BEFORE the team starts — so a
+        delegation doesn't feel like it silently jumped straight to work. Fast,
+        cheap call (small max_tokens). Returns '' on any failure so the flow is
+        never blocked by it."""
+        depts = getattr(route_decision, "departments", None) or []
+        if len(depts) >= 2:
+            who = " and ".join(d.replace("_", " ") for d in depts) + " teams"
+        else:
+            who = (route_decision.role or route_decision.department or "the right specialist")
+            who = who.replace("_", " ")
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                messages=[
+                    {"role": "system", "content": (
+                        "You are Alex, a company's Chief of Staff. The user just asked for "
+                        "something you're about to hand to a teammate. Reply with ONE short, "
+                        "warm, natural sentence (max 18 words) that acknowledges what you'll "
+                        "get done — like a sharp human colleague ('On it — I'll get you X'). "
+                        "Only mention the team(s) named in 'Handing to' — do NOT invent or name "
+                        "any other team, role, or department (e.g. never say 'RevOps' if it "
+                        "isn't given). Do NOT do the work, do NOT ask a question, no lists, no preamble."
+                    )},
+                    {"role": "user", "content":
+                        f"User asked: {user_message[:400]}\nHanding to: {who}."},
+                ],
+                temperature=0.5,
+                max_tokens=40,
+            )
+            line = (resp.choices[0].message.content or "").strip().strip('"')
+            return line[:200]
+        except Exception:
+            return ""
+
     async def run_stream(
         self,
         company: dict,
@@ -4261,6 +4695,7 @@ class CeoAgent:
 
         actions: list[dict] = []
         skip_phase1 = False
+        lead_in = ""  # conversational acknowledgment streamed before a delegation
 
         # Fast path — vague image/graphic ask: one clarifying question, no delegation LLM loop.
         if vague_visual_request(user_message):
@@ -4273,6 +4708,101 @@ class CeoAgent:
             yield {"type": "status", "message": "Thinking"}
             await asyncio.sleep(0)
             yield {"type": "action", "action": actions[-1]}
+
+        # Ask-first: before running the teams, if the task needs specific facts we
+        # don't have (memory or this conversation), ASK rather than let the agents
+        # fabricate the founder's own data. LLM judgement over the real context.
+        # Ask-first gate — applies to ANY route that produces work (coordinate,
+        # delegate to a team/specialist, or propose a workflow): if the task needs
+        # specifics we don't have in memory or this conversation, ASK rather than let
+        # the team fabricate the founder's own facts. LLM judgement, runs once here.
+        if route_decision.action in ("coordinate", "delegate", "propose_workflow") and not skip_phase1:
+            _gtask = route_decision.task or user_message
+            _recent = (history or [])[-4:]
+            _convo = "\n".join(
+                f"{m.get('role')}: {str(m.get('content') or '')[:300]}" for m in _recent
+            )
+            _convo = (_convo + f"\nuser: {user_message[:500]}").strip()
+            gate_q, gate_opts = await asyncio.to_thread(self._missing_input_gate, _gtask, _convo)
+            if gate_q:
+                clar = {"type": "needs_clarification", "question": gate_q}
+                if gate_opts:
+                    clar["options"] = gate_opts
+                actions.append(clar)
+                yield {"type": "action", "action": actions[-1]}
+                yield {"type": "status", "message": "Thinking"}
+                await asyncio.sleep(0)
+                skip_phase1 = True
+
+        if route_decision.action == "coordinate" and (route_decision.departments or []) and not skip_phase1:
+            depts = route_decision.departments or []
+            task = route_decision.task or user_message
+            fn_args = {"task": task, "departments": depts}
+            log.info(f"CeoAgent stream auto-coordinate → {depts}")
+            try:
+                lead_in = await asyncio.to_thread(self._quick_lead_in, user_message, route_decision)
+            except Exception:
+                lead_in = ""
+            if lead_in:
+                for part in _stream_chunks(lead_in):
+                    yield {"type": "token", "content": part}
+                    await asyncio.sleep(0)
+                yield {"type": "token", "content": "\n\n"}
+            yield {"type": "status", "message": f"Coordinating {', '.join(depts)}"}
+            await asyncio.sleep(0)
+            yield {"type": "orchestration", "event": "node_start", "id": "alex-live",
+                   "agent": "Alex", "role": "Chief of Staff", "task": task[:160]}
+            self._orch_queue = queue.Queue()
+            loop = asyncio.get_running_loop()
+            future = loop.run_in_executor(
+                None, lambda a=fn_args: self._execute_verified("coordinate_departments", a),
+            )
+            try:
+                while not future.done():
+                    try:
+                        while True:
+                            item = self._orch_queue.get_nowait()
+                            yield {"type": "orchestration", **item}
+                            await asyncio.sleep(0)
+                    except queue.Empty:
+                        pass
+                    await asyncio.sleep(0.05)
+                result, action = await future
+                try:
+                    while True:
+                        item = self._orch_queue.get_nowait()
+                        yield {"type": "orchestration", **item}
+                        await asyncio.sleep(0)
+                except queue.Empty:
+                    pass
+            finally:
+                self._orch_queue = None
+            actions.append(action)
+            yield {"type": "action", "action": action}
+            messages.append({
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "auto-coordinate-0", "type": "function",
+                                "function": {"name": "coordinate_departments",
+                                             "arguments": json.dumps(fn_args)}}],
+            })
+            messages.append({"role": "tool", "tool_call_id": "auto-coordinate-0",
+                             "content": json.dumps(result)})
+            skip_phase1 = True
+            # Present the synthesis DETERMINISTICALLY — the Phase-2 LLM tends to
+            # collapse it to one line, so stream the real joint plan directly, then
+            # finalize. This is terminal (coordinate is the whole deliverable).
+            synth = (result.get("synthesis") or "").strip()
+            if synth:
+                intro = "Here's the joint plan:\n\n"
+                for part in _stream_chunks(intro + synth):
+                    yield {"type": "token", "content": part}
+                    await asyncio.sleep(0)
+                full_reply = ((lead_in + "\n\n") if lead_in else "") + intro + synth
+                for ev in await self._stream_finalize(user_message, full_reply, actions):
+                    yield ev
+                    await asyncio.sleep(0)
+                yield {"type": "done"}
+                return
 
         if route_decision.action == "propose_workflow" and route_decision.department and not skip_phase1:
             dept = self._find_dept_by_name(route_decision.department)
@@ -4320,6 +4850,21 @@ class CeoAgent:
                     else {"department": dept["name"], "task": task}
                 )
                 log.info(f"CeoAgent stream fast-delegate → {fn_name} {dept['name']}/{role or 'team'}")
+                # Conversational lead-in BEFORE the team starts — so it doesn't feel
+                # like Alex silently jumped straight to work. (User preference:
+                # acknowledge, then work.) Streamed now; carried into the persisted
+                # reply via `lead_in` below.
+                try:
+                    lead_in = await asyncio.to_thread(
+                        self._quick_lead_in, user_message, route_decision,
+                    )
+                except Exception:
+                    lead_in = ""
+                if lead_in:
+                    for part in _stream_chunks(lead_in):
+                        yield {"type": "token", "content": part}
+                        await asyncio.sleep(0)
+                    yield {"type": "token", "content": "\n\n"}
                 yield {"type": "status", "message": f"Handing off to {(role or dept['name']).replace('_', ' ')}"}
                 await asyncio.sleep(0)
                 yield {
@@ -4395,6 +4940,23 @@ class CeoAgent:
         total_tokens = 0
         use_gemini = _default_use_gemini()
 
+        # Conversational lead-in for the Phase-1 delegate path (when the fast-delegate
+        # branch above didn't handle it, e.g. department resolves inside the tool loop).
+        # The fast-delegate branch streams its own lead-in and sets skip_phase1, so
+        # this only fires when we're actually about to enter the tool loop to delegate.
+        if not skip_phase1 and route_decision.action == "delegate" and not lead_in:
+            try:
+                lead_in = await asyncio.to_thread(
+                    self._quick_lead_in, user_message, route_decision,
+                )
+            except Exception:
+                lead_in = ""
+            if lead_in:
+                for part in _stream_chunks(lead_in):
+                    yield {"type": "token", "content": part}
+                    await asyncio.sleep(0)
+                yield {"type": "token", "content": "\n\n"}
+
         if not skip_phase1:
             yield {"type": "status", "message": "Thinking"}
             await asyncio.sleep(0)
@@ -4418,7 +4980,7 @@ class CeoAgent:
                         kwargs["tool_choice"] = "auto"
 
                 try:
-                    response, use_gemini = await _llm_call_with_fallback(use_gemini, **kwargs)
+                    response, use_gemini, active_provider_label = await _llm_call_with_fallback(use_gemini, **kwargs)
                 except Exception as e:
                     log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
                     provider = _active_provider(use_gemini)
@@ -4428,8 +4990,7 @@ class CeoAgent:
                 if response.usage:
                     u = response.usage
                     total_tokens += u.total_tokens
-                    provider = _active_provider(use_gemini)
-                    log.info(f"[tokens:{provider}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
+                    log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
             except Exception as e:
                 log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
                 provider = _active_provider(use_gemini)
@@ -4497,7 +5058,7 @@ class CeoAgent:
                                 if p and not is_provider_connected(self._integrations, self.company_id, p):
                                     actions.append(cs)
                                     yield {"type": "action", "action": cs}
-                        messages.append({
+                        salvage_msg: dict = {
                             "role": "assistant",
                             "content": clean_intro or "",
                             "tool_calls": [{
@@ -4505,8 +5066,11 @@ class CeoAgent:
                                 "type": "function",
                                 "function": {"name": fn_name, "arguments": json.dumps(fn_args)},
                             }],
-                            "reasoning_content": "",
-                        })
+                        }
+                        # DeepSeek V4 requires this on tool-call turns; Cerebras REJECTS it.
+                        if active_provider_label == "deepseek":
+                            salvage_msg["reasoning_content"] = ""
+                        messages.append(salvage_msg)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": "dsml-salvage-0",
@@ -4620,7 +5184,7 @@ class CeoAgent:
                     return
                 break
 
-            messages.append(_msg_to_dict(msg))
+            messages.append(_msg_to_dict(msg, provider=active_provider_label))
 
             for tc in msg.tool_calls:
                 fn_name = tc.function.name
@@ -4694,6 +5258,12 @@ class CeoAgent:
                     "content": json.dumps(result),
                 })
 
+            # coordinate_departments already ran EVERY needed team and synthesised
+            # the result — it is terminal. Stop the tool loop so the model can't
+            # re-delegate the same work (which doubled the run in practice).
+            if any(a.get("type") == "cross_department_coordinated" for a in actions):
+                break
+
         # ── Phase 2: Final text response ──────────────────────────────────────
         # Inject a real-time ground-truth of what was ACTUALLY done this turn so
         # the model can't hallucinate extra tasks/drafts in its closing reply.
@@ -4749,14 +5319,29 @@ class CeoAgent:
                     "After showing it, ask if they want changes or if it's ready to publish."
                 })
 
-        full_reply = ""
+        # Multiple departments coordinated → present the combined synthesis in FULL
+        # (without this the model just says one line and the plan is never shown).
+        if any(a.get("type") == "cross_department_coordinated" for a in actions) and not has_clarification:
+            messages.append({"role": "system", "content":
+                "CRITICAL: Multiple departments just finished and their COMBINED plan is in the "
+                "tool result above (the 'synthesis' field, plus each team's output). Present that "
+                "FULL joint deliverable now — show the actual plan with each team's part and how "
+                "they fit together. Do NOT collapse it to one line, do NOT say 'working on it'. "
+                "Brief intro ('Here's the joint plan:') then the full content, then ask if they "
+                "want any changes."
+            })
+
+        # Carry the streamed lead-in into the persisted reply so the saved message
+        # matches what the user saw (lead-in + deliverable). phase2_reply tracks
+        # ONLY the deliverable, so emptiness checks ignore the lead-in.
+        full_reply = (lead_in + "\n\n") if lead_in else ""
+        phase2_reply = ""
         yield {"type": "status", "message": "Writing response"}
         await asyncio.sleep(0)
         try:
             provider = _active_provider(use_gemini)
             stream_kwargs = {
-                "messages": prepare_deepseek_messages(messages)
-                if LLM_PROVIDER == "deepseek" else messages,
+                "messages": messages,
                 "temperature": GROQ_TEMPERATURE_CHAT,
                 "max_tokens": GROQ_MAX_TOKENS_REPLY,
                 "stream": True,
@@ -4765,8 +5350,19 @@ class CeoAgent:
             async def _open_stream(prov: str, *, stream: bool):
                 kwargs = {**stream_kwargs, "stream": stream}
                 if prov == "deepseek":
+                    # Prepared here (not hoisted) so this is correct whether DeepSeek
+                    # is the configured primary OR a Cerebras-fallback tier.
+                    kwargs["messages"] = prepare_deepseek_messages(kwargs["messages"])
                     return await get_async_deepseek().chat.completions.create(
                         model=DEEPSEEK_MODEL, **kwargs,
+                    )
+                if prov == "cerebras":
+                    return await get_async_cerebras().chat.completions.create(
+                        model=CEREBRAS_MODEL, **kwargs,
+                    )
+                if prov == "grok":
+                    return await get_async_grok().chat.completions.create(
+                        model=GROK_MODEL, **kwargs,
                     )
                 if prov == "gemini":
                     return await get_async_gemini().chat.completions.create(
@@ -4779,7 +5375,12 @@ class CeoAgent:
             try:
                 stream = await _open_stream(provider, stream=True)
             except Exception as primary_exc:
-                if _should_failover(primary_exc) and GROQ_API_KEY and provider != "groq":
+                secondary = _fallback_primary_provider() if provider == LLM_PROVIDER else None
+                if _should_failover(primary_exc) and secondary:
+                    log.warning(f"{provider} failed in Phase 2 — switching to {secondary}: {primary_exc}")
+                    provider = secondary
+                    stream = await _open_stream(secondary, stream=True)
+                elif _should_failover(primary_exc) and GROQ_API_KEY and provider != "groq":
                     log.warning(f"{provider} failed in Phase 2 — switching to Groq: {primary_exc}")
                     use_gemini = False
                     provider = "groq"
@@ -4792,19 +5393,24 @@ class CeoAgent:
                 else:
                     raise
 
+            # Track the Phase-2 deliverable separately from the lead-in, so an
+            # empty deliverable is still detected (full_reply is pre-seeded with
+            # the lead-in) and the fallback below fires.
             async for chunk in stream:
                 delta_content = chunk.choices[0].delta.content
                 if delta_content:
+                    phase2_reply += delta_content
                     full_reply += delta_content
                     yield {"type": "token", "content": delta_content}
                     await asyncio.sleep(0)
 
-            if not full_reply.strip():
+            if not phase2_reply.strip():
                 try:
                     sync_resp = await _open_stream(provider, stream=False)
                     sync_text = (sync_resp.choices[0].message.content or "").strip()
                     if sync_text:
-                        full_reply = sync_text
+                        phase2_reply = sync_text
+                        full_reply += sync_text
                         for part in _stream_chunks(sync_text):
                             yield {"type": "token", "content": part}
                             await asyncio.sleep(0)
@@ -4816,12 +5422,18 @@ class CeoAgent:
             yield {"type": "error", "message": _llm_error_message(e, provider=_active_provider(use_gemini))}
             return
 
-        if not full_reply.strip():
-            full_reply = (
+        # DeepSeek V4 sometimes emits ONLY tool-call (DSML) markup as the reply —
+        # non-empty raw, but nothing real once stripped. Treat that as empty so
+        # we stream a proper fallback instead of a blank bubble. Check the
+        # DELIVERABLE (phase2), not the lead-in, so a present lead-in can't hide
+        # a missing deliverable.
+        if not strip_embedded_tool_markup(phase2_reply or "").strip():
+            fallback = (
                 self._fallback_reply_from_actions(actions)
                 or "Done — see the details below."
             )
-            for part in _stream_chunks(full_reply):
+            full_reply = ((lead_in + "\n\n") if lead_in else "") + fallback
+            for part in _stream_chunks(fallback):
                 yield {"type": "token", "content": part}
                 await asyncio.sleep(0)
 

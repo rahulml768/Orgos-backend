@@ -113,6 +113,7 @@ class ApprovalService:
         *,
         reviewer_id: str | None = None,
         rbac: dict | None = None,
+        edited_inputs: dict | None = None,
     ) -> dict | None:
         """Approve/reject. On approve, execute the stored action and resume workflows."""
         approval = self._approvals.get_by_id(approval_id, company_id)
@@ -148,6 +149,10 @@ class ApprovalService:
                 "approved_by": reviewer_id,
                 "feedback": feedback,
             }
+            if edited_inputs:
+                # Manager's edits become the new baseline the CEO reviews/edits further.
+                payload["edited_inputs"] = {**(payload.get("edited_inputs") or {}), **edited_inputs}
+                payload["inputs"] = {**(payload.get("inputs") or {}), **edited_inputs}
             self._approvals.update_routing(approval_id, company_id, {
                 "approval_stage": "ceo",
                 "assigned_to_user_id": owner_id,
@@ -164,6 +169,10 @@ class ApprovalService:
                 return updated
             result = self._execute_approved(approval)
             payload["execution_result"] = result
+            # Combine any manager edits (stored earlier) with the CEO's own edits.
+            combined_edits = {**(payload.get("edited_inputs") or {}), **(edited_inputs or {})}
+            if combined_edits and stage == "ceo":
+                payload["edited_inputs"] = combined_edits
             try:
                 from app.services.audit_service import AuditService
                 AuditService().log(
@@ -188,12 +197,33 @@ class ApprovalService:
             if updated is not None:
                 updated["execution_result"] = result
 
-            if workflow_run_id:
+            if workflow_run_id and approval.get("type") == "human_task_review":
+                try:
+                    from app.services.workflow_service import WorkflowService
+                    output = (combined_edits or {}).get("output", payload.get("submitted_output"))
+                    task = {
+                        "id": payload.get("task_id"),
+                        "workflow_run_id": workflow_run_id,
+                        "workflow_step_id": payload.get("workflow_step_id"),
+                        "assigned_to": None,
+                        "output": output,
+                    }
+                    wf_run = WorkflowService().resume_from_human_task(task)
+                    if updated is not None:
+                        updated["workflow_run"] = wf_run
+                        if wf_run:
+                            updated["workflow_resumed"] = True
+                except Exception as e:
+                    log.error(f"Workflow resume (human_task_review) failed for approval {approval_id}: {e}")
+                    if updated is not None:
+                        updated["workflow_resume_error"] = str(e)[:200]
+            elif workflow_run_id:
                 try:
                     from app.services.workflow_service import WorkflowService
                     wf = WorkflowService()
                     wf_run = wf.resume_from_approval(
                         approval, approved=True, feedback=feedback,
+                        edited_inputs=combined_edits if stage == "ceo" else None,
                     )
                     if updated is not None:
                         updated["workflow_run"] = wf_run
@@ -206,6 +236,27 @@ class ApprovalService:
                     log.error(f"Workflow resume failed for approval {approval_id}: {e}")
                     if updated is not None:
                         updated["workflow_resume_error"] = str(e)[:200]
+
+        elif status == "rejected" and approval.get("type") == "human_task_review":
+            try:
+                from app.services.task_service import TaskService
+                task_id = payload.get("task_id")
+                if task_id:
+                    TaskService().update_task(task_id, company_id, {"status": "in_progress"})
+                from app.services.audit_service import AuditService
+                AuditService().log(
+                    company_id,
+                    "approval_reviewed",
+                    f"Rejected: {approval.get('title', 'request')}",
+                    actor_type="user",
+                    entity_type="approval",
+                    entity_id=approval_id,
+                    payload={"status": status, "feedback": feedback, "type": approval.get("type")},
+                    workflow_run_id=workflow_run_id,
+                    department_id=approval.get("department_id"),
+                )
+            except Exception as e:
+                log.warning(f"human_task_review reject handling failed: {e}")
 
         elif status == "rejected":
             try:
@@ -328,6 +379,12 @@ class ApprovalService:
                     "status": "agent_review_approved",
                     "message": "Human approved this agent action. The agent may proceed.",
                     "summary": payload.get("summary"),
+                }
+            if type_ == "human_task_review":
+                return {
+                    "status": "human_task_review_approved",
+                    "task_id": payload.get("task_id"),
+                    "workflow_run_id": payload.get("workflow_run_id"),
                 }
             return {"status": "no_executor", "message": f"No executor wired for type '{type_}'."}
         except Exception as e:

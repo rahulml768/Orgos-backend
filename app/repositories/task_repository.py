@@ -52,7 +52,7 @@ class TaskRepository(BaseRepository):
             .select(
                 "id, title, description, status, due_date, assigned_to, department_id, "
                 "created_at, updated_at, thread_id, chat_session_id, source, workspace_status, "
-                "output, departments(name)"
+                "output, workflow_run_id, estimated_minutes, used_ai_assistance, departments(name)"
             )
             .eq("company_id", company_id)
             .order("created_at", desc=True)
@@ -91,6 +91,7 @@ class TaskRepository(BaseRepository):
             .select(
                 "id, title, description, status, due_date, assigned_to, "
                 "department_id, output, thread_id, chat_session_id, source, workspace_status, "
+                "workflow_run_id, workflow_step_id, estimated_minutes, used_ai_assistance, "
                 "created_at, updated_at, departments(name)"
             )
             .eq("id", task_id)

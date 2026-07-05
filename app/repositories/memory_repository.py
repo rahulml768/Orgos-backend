@@ -277,6 +277,24 @@ class MemoryRepository(BaseRepository):
             log.warning(f"delete_ids failed: {e}")
             return 0
 
+    def purge_agent(self, company_id: str, agent_id: str) -> int:
+        """Delete EVERY memory row belonging to one agent — used when an external
+        (paid third-party) agent is removed: nothing it learned is retained."""
+        if not agent_id:
+            return 0
+        try:
+            res = (
+                self._db.table(self._table)
+                .delete()
+                .eq("company_id", company_id)
+                .eq("agent_id", agent_id)
+                .execute()
+            )
+            return len(res.data or [])
+        except Exception as e:
+            log.warning(f"purge_agent failed: {e}")
+            return 0
+
     def get_recent(self, company_id: str, limit: int = 5) -> list:
         result = (
             self._db.table(self._table)

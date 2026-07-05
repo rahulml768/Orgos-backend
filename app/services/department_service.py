@@ -2,6 +2,16 @@ from app.db.client import supabase
 from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 
 
+def _invalidate_alex_snapshot(company_id: str) -> None:
+    """Bust the CEO agent's cached company snapshot so a UI-driven install/uninstall
+    is reflected immediately. Imported lazily to avoid a circular import at load."""
+    try:
+        from app.agents.ceo_agent import _invalidate_snapshot
+        _invalidate_snapshot(company_id)
+    except Exception:
+        pass
+
+
 class DepartmentService:
     def get_departments_overview(self, company_id: str) -> list[dict]:
         dept_result = (
@@ -54,6 +64,7 @@ class DepartmentService:
                 "name": name,
                 "email": auth_row.get("email"),
                 "authority_type": auth_row.get("authority_type") or "head",
+                "department_role": auth_row.get("department_role"),
             })
 
         overview: list[dict] = []
@@ -101,6 +112,24 @@ class DepartmentService:
             .execute()
         )
         return result.data[0] if result.data else None
+
+    def uninstall_department(self, company_id: str, department_id: str) -> None:
+        dept = (
+            supabase.table("departments")
+            .select("id")
+            .eq("id", department_id)
+            .eq("company_id", company_id)
+            .maybe_single()
+            .execute()
+            .data
+        )
+        if not dept:
+            raise ValueError("Department not found")
+        supabase.table("departments").delete().eq("id", department_id).execute()
+        # Alex caches the company snapshot (which teams exist) with a 120s TTL and
+        # only busts it on his OWN mutations. Installing/uninstalling from the UI
+        # bypasses him, so bust it here or he keeps seeing the old team list.
+        _invalidate_alex_snapshot(company_id)
 
     def remove_department_tool(self, company_id: str, department_id: str, provider: str) -> None:
         (

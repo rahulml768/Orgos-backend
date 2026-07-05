@@ -62,6 +62,64 @@ async def send_verification_email(to: str, first_name: str, verification_url: st
         return False
 
 
+async def send_task_overdue_email(
+    to: str, task_title: str, days_overdue: int, *, draft: str | None = None,
+) -> bool:
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured — skipped task reminder email to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    message = MessageSchema(
+        subject=f"Reminder: \"{task_title}\" is waiting on you",
+        recipients=[to],
+        template_body={
+            "task_title": task_title,
+            "days_overdue": days_overdue,
+            "draft": (draft or "").strip()[:600] or None,
+        },
+        subtype=MessageType.html,
+    )
+    try:
+        await mail.send_message(message, template_name="task_overdue.html")
+        log.info(f"Task reminder email sent to {to}")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send task reminder email to {to}: {e}")
+        return False
+
+
+async def send_task_stuck_owner_email(
+    to: str, task_title: str, assignee_name: str, days_overdue: int,
+) -> bool:
+    """A workflow is blocked on one unresponsive teammate — let the owner know
+    right away so they can reassign it or take it over themselves."""
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured — skipped stuck-task owner alert to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    message = MessageSchema(
+        subject=f"A workflow is stuck on \"{task_title}\"",
+        recipients=[to],
+        template_body={
+            "task_title": task_title,
+            "assignee_name": assignee_name,
+            "days_overdue": days_overdue,
+        },
+        subtype=MessageType.html,
+    )
+    try:
+        await mail.send_message(message, template_name="task_stuck_owner.html")
+        log.info(f"Stuck-task owner alert sent to {to}")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send stuck-task owner alert to {to}: {e}")
+        return False
+
+
 async def send_invitation_email(
     to: str, invited_by: str, company_name: str, role: str, invite_url: str
 ) -> bool:

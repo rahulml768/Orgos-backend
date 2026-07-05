@@ -8,7 +8,8 @@ Add or edit workflows here; call sync_marketing_workflows() to upsert.
 from __future__ import annotations
 
 from app.workflows.types import (
-    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW,
+    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW, STEP_HUMAN_TASK,
+    STEP_SPLIT_TASK,
 )
 from app.workflows.phases import (
     infer_phase_for_role, PHASE_REVIEW, PHASE_STRATEGY, PHASE_CREATE,
@@ -66,6 +67,44 @@ def _approval(
         "title": title,
         "approval_type": approval_type,
         "risk_level": risk,
+        "phase": phase,
+    }
+    if depends:
+        s["depends_on"] = depends
+    return s
+
+
+def _human_task(
+    step_id: str, task: str, *,
+    depends: list[str] | None = None,
+    phase: str = PHASE_REVIEW,
+) -> dict:
+    """A real teammate does this manually — no AI agent call. `assigned_to` is
+    deliberately not set here: whoever runs/approves the workflow assigns it at
+    run time to a real member of the department (not baked into the template)."""
+    s = {
+        "id": step_id,
+        "kind": STEP_HUMAN_TASK,
+        "task": task,
+        "phase": phase,
+    }
+    if depends:
+        s["depends_on"] = depends
+    return s
+
+
+def _split_task(
+    step_id: str, task: str, *,
+    depends: list[str] | None = None,
+    phase: str = PHASE_REVIEW,
+) -> dict:
+    """Divisible bulk work (e.g. "10 blogs") shared across AI + real teammates.
+    Who does how much is decided at run time by a dynamic planner that reasons
+    over the department's actual AI agents and real people — not authored here."""
+    s = {
+        "id": step_id,
+        "kind": STEP_SPLIT_TASK,
+        "task": task,
         "phase": phase,
     }
     if depends:
@@ -151,7 +190,9 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                 depends=["research"],
             ),
             _agent("plan", "campaign_manager",
-                   "Structured campaign plan + channel mix. Agreed approach: {{discuss_angle.output}}",
+                   "Structured campaign plan + channel mix. Agreed approach: {{discuss_angle.output}}. "
+                   "Call out what still needs a real human's eyes before spend "
+                   "(e.g. confirming creative looks right live, checking a physical placement).",
                    depends=["discuss_angle"]),
             _parallel("content_brand", [
                 {"id": "copy", "role": "content_writer",
@@ -173,7 +214,12 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                 {"id": "google", "role": "google_ads_manager",
                  "task": "Google ads structure + keywords. Plan: {{plan.output}}"},
             ], depends=["review_copy"]),
-            _approval("approve_spend", "Approve campaign spend: {{goal}}", depends=["paid"]),
+            _human_task(
+                "field_check",
+                "Final field verification before spend, based on the plan: {{plan.output}}",
+                depends=["paid"],
+            ),
+            _approval("approve_spend", "Approve campaign spend: {{goal}}", depends=["field_check"]),
             _agent("report", "marketing_director",
                    "Synthesise launch package for the user. Plan: {{plan.output}}", depends=["approve_spend"]),
         ],
@@ -195,7 +241,9 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                    "Social publishing calendar. Content: {{copy.output}}", depends=["organic_core"]),
             _agent("email", "email_marketing_manager",
                    "Email cadence plan. Goal: {{goal}}", depends=["organic_core"]),
-            _agent("report", "marketing_director", "Organic launch summary.", depends=["social", "email"]),
+            _approval("approve_organic", "Approve organic campaign launch: {{goal}}",
+                      depends=["social", "email"], risk="medium"),
+            _agent("report", "marketing_director", "Organic launch summary.", depends=["approve_organic"]),
         ],
     ),
     _wf(
@@ -257,6 +305,8 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                    "Competitor moves during campaign.", depends=["performance"]),
             _agent("learnings", "marketing_director",
                    "Post-mortem + recommendations.", depends=["competitive"]),
+            _approval("approve_postmortem", "Approve post-mortem findings: {{campaign_name}}",
+                      depends=["learnings"], risk="low"),
         ],
     ),
     # ── Content & brand ───────────────────────────────────────────────────────
@@ -299,6 +349,8 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                    depends=["calendar"]),
             _agent("seo", "seo_specialist", "SEO topic priorities for calendar.",
                    depends=["calendar"]),
+            _approval("approve_calendar", "Approve weekly content calendar",
+                      depends=["social", "seo"], risk="low"),
         ],
     ),
     _wf(
@@ -343,6 +395,8 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
                    depends=["audit"]),
             _agent("priorities", "marketing_director", "SEO priority recommendations.",
                    depends=["briefs"]),
+            _approval("approve_seo_audit", "Approve SEO audit priorities: {{domain}}",
+                      depends=["priorities"], risk="low"),
         ],
     ),
     _wf(
@@ -357,6 +411,8 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
             _agent("distribute", "social_media_manager", "Distribution plan for article.",
                    depends=["article"]),
             _agent("track", "seo_specialist", "Ranking tracking plan.", depends=["distribute"]),
+            _approval("approve_keyword_article", "Approve article + distribution: {{keyword}}",
+                      depends=["track"], risk="medium"),
         ],
     ),
     # ── Paid ads ──────────────────────────────────────────────────────────────

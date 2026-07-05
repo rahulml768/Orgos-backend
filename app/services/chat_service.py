@@ -22,6 +22,32 @@ _CONNECT_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Frontend embeds attached images as "📷 Attached image: NAME\n⟦IMGDATA:<data-url>⟧".
+# We turn each into a text description up front so the (text-only) agent loop and
+# any delegated specialist can actually act on the image.
+_IMG_MARKER_RE = re.compile(r"📷 Attached image: (.+?)\n⟦IMGDATA:(.+?)⟧", re.S)
+
+
+def _process_image_attachments(user_message: str) -> str:
+    """Replace embedded image markers with a text description (via Gemini vision).
+    Blocking — call via asyncio.to_thread. No-op when no image is attached."""
+    if "⟦IMGDATA:" not in (user_message or ""):
+        return user_message
+    from app.core.vision import describe_image
+
+    def _repl(m: "re.Match") -> str:
+        name = (m.group(1) or "image").strip()
+        data = (m.group(2) or "").strip()
+        desc = describe_image(data)
+        return f'[Attached image "{name}" — what it shows: {desc}]'
+
+    try:
+        return _IMG_MARKER_RE.sub(_repl, user_message)
+    except Exception as e:
+        log.warning(f"image attachment processing failed: {e}")
+        # Strip the huge data URL so it never reaches the model / DB.
+        return _IMG_MARKER_RE.sub(lambda m: f'[Attached image "{m.group(1).strip()}"]', user_message)
+
 
 def _connect_command_fast_path(
     user_message: str,
@@ -51,9 +77,20 @@ def _connect_command_fast_path(
     )
 
 
+# Bare greetings/acks shouldn't become the literal chat title (used to produce
+# sidebar entries literally named "hi", "hy", "ok" — indistinguishable from
+# each other). Only used when the LLM title call itself is unavailable.
+_GREETING_TITLES = {
+    "hi", "hey", "hii", "hiii", "hy", "hyy", "hello", "yo", "sup",
+    "ok", "okay", "thanks", "thank you", "test",
+}
+
+
 def _fallback_title(user_message: str) -> str:
     t = (user_message or "").strip().replace("\n", " ")
-    return (t[:50] + "…") if len(t) > 50 else (t or "New chat")
+    if not t or t.strip("!.? ").lower() in _GREETING_TITLES:
+        return "New Chat"
+    return (t[:50] + "…") if len(t) > 50 else t
 
 
 def _generate_session_title(user_message: str, reply: str) -> str:
@@ -83,7 +120,13 @@ def _generate_session_title(user_message: str, reply: str) -> str:
             max_tokens=20,
         )
         title = (resp.choices[0].message.content or "").strip().strip('"').strip("'")
-        if title and title.lower() != "new chat":
+        if title:
+            # The LLM explicitly flags "just a greeting, no real topic yet" by
+            # returning this literal string — respect that signal instead of
+            # falling through to the raw message text below (which produced
+            # sidebar entries literally titled "hi", "hy", etc.).
+            if title.lower() == "new chat":
+                return "New Chat"
             return title[:60]
     except Exception:
         pass
@@ -325,8 +368,9 @@ class ChatService:
 
     # ── Sessions ──────────────────────────────────────────────────────────────
 
-    def get_sessions(self, company_id: str) -> list:
-        return self._sessions.get_by_company(company_id)
+    def get_sessions(self, company_id: str, *, limit: int = 20, offset: int = 0) -> dict:
+        rows, total = self._sessions.get_by_company(company_id, limit=limit, offset=offset)
+        return {"sessions": rows, "total": total, "has_more": offset + len(rows) < total}
 
     def create_session(self, company_id: str) -> dict:
         return self._sessions.create_session(company_id)
@@ -391,6 +435,11 @@ class ChatService:
                 user_message,
                 session_id=session_id,
             )
+
+        # Convert any attached images to text descriptions (keeps base64 out of the
+        # DB/agent — same as the streaming path).
+        if "⟦IMGDATA:" in (user_message or ""):
+            user_message = _process_image_attachments(user_message)
 
         # 2. Load history (agent compacts older turns into a summary itself)
         history = self._messages.get_by_session(session_id)
@@ -493,6 +542,14 @@ class ChatService:
             return
 
         yield {"type": "session", "session_id": session_id}
+
+        # Turn any attached images into text descriptions BEFORE the agent runs or
+        # we store the turn — keeps base64 out of the DB and lets the text-only
+        # agent (and delegates) act on the image content.
+        if "⟦IMGDATA:" in (user_message or ""):
+            import asyncio
+            yield {"type": "status", "message": "Looking at your image…"}
+            user_message = await asyncio.to_thread(_process_image_attachments, user_message)
 
         if persist_user_message and not resume_source_message:
             fast = _connect_command_fast_path(

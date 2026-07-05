@@ -107,9 +107,21 @@ def sync_workflow_templates(
     body: SyncWorkflowTemplatesRequest,
     auth: dict = Depends(get_current_user_with_session),
 ):
-    if body.department != "Marketing":
-        return error("Only Marketing template sync is supported currently", status_code=400)
-    count = container.workflow.sync_marketing_templates()
+    if body.department == "Marketing":
+        count = container.workflow.sync_marketing_templates()
+    elif body.department == "Sales":
+        count = container.workflow.sync_sales_templates()
+        # Also (re)wire the agent hierarchy for already-installed Sales departments,
+        # so delegation works for installs that predate the Sales agent classes.
+        from app.services.sales_graph import wire_sales_hierarchy
+        from app.repositories.department_repository import DepartmentRepository
+        company_id = auth["session"]["active_company_id"]
+        for d in DepartmentRepository().get_by_company(company_id) or []:
+            if (d.get("name") or "").lower() == "sales":
+                wire_sales_hierarchy(d["id"])
+    else:
+        return error("Only Marketing and Sales template sync are supported currently",
+                     status_code=400)
     return success(data={"synced": count}, message=f"Synced {count} workflow templates")
 
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from app.workflows.engine import WorkflowEngine
 from app.workflows.seeds.marketing_workflows import MARKETING_WORKFLOW_SEEDS
-from app.workflows.validator import normalize_role
+from app.workflows.seeds.sales_workflows import SALES_WORKFLOW_SEEDS
+from app.workflows.validator import normalize_role, validate_workflow_seed
 from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.agent_repository import AgentRepository
 from app.core.logger import get_logger
@@ -21,17 +22,27 @@ class WorkflowService:
 
     # ── Template sync (dynamic catalog — not hardcoded in executor) ───────────
 
-    def sync_marketing_templates(self) -> int:
-        tpl_id = self._repo.department_template_id_for_name("Marketing")
+    def _sync_department_templates(self, dept_name: str, seeds: list[dict]) -> int:
+        tpl_id = self._repo.department_template_id_for_name(dept_name)
         if not tpl_id:
-            log.warning("Marketing department template not found — skip workflow seed")
+            log.warning(f"{dept_name} department template not found — skip workflow seed")
             return 0
         count = 0
-        for seed in MARKETING_WORKFLOW_SEEDS:
-            if self._repo.upsert_template(tpl_id, seed):
+        for seed in seeds:
+            cleaned, errors = validate_workflow_seed(seed)
+            if not cleaned:
+                log.error(f"Skipping invalid workflow seed '{seed.get('slug')}': {errors}")
+                continue
+            if self._repo.upsert_template(tpl_id, cleaned):
                 count += 1
-        log.info(f"Synced {count} Marketing workflow templates")
+        log.info(f"Synced {count} {dept_name} workflow templates")
         return count
+
+    def sync_marketing_templates(self) -> int:
+        return self._sync_department_templates("Marketing", MARKETING_WORKFLOW_SEEDS)
+
+    def sync_sales_templates(self) -> int:
+        return self._sync_department_templates("Sales", SALES_WORKFLOW_SEEDS)
 
     def _dept_template_id(self, department_id: str) -> str | None:
         dept = self._agents.get_department(department_id)
@@ -410,12 +421,18 @@ class WorkflowService:
         *,
         approved: bool,
         feedback: str | None = None,
+        edited_inputs: dict | None = None,
     ) -> dict | None:
         payload = approval.get("payload") or {}
         run_id = payload.get("workflow_run_id")
         if not run_id:
             return None
         company_id = approval.get("company_id")
+        if approved and edited_inputs:
+            run = self._repo.get_run(run_id, company_id)
+            if run:
+                inputs = {**(run.get("inputs") or {}), **edited_inputs}
+                self._repo.update_run(run_id, company_id, {"inputs": inputs})
         self._engine.resume_after_approval(
             run_id,
             company_id,
@@ -423,6 +440,16 @@ class WorkflowService:
             feedback=feedback,
             approval_id=approval.get("id"),
         )
+        return self.get_run(company_id, run_id)
+
+    def resume_from_human_task(self, task: dict) -> dict | None:
+        """A workflow-linked task was marked done — resume the paused run with
+        the teammate's submitted output as that step's result."""
+        run_id = task.get("workflow_run_id")
+        company_id = task.get("company_id")
+        if not run_id or not company_id:
+            return None
+        self._engine.resume_after_human_task(run_id, company_id, task=task)
         return self.get_run(company_id, run_id)
 
     def replan_after_rejection(
@@ -628,19 +655,16 @@ class WorkflowService:
     def upsert_generated_template(
         self, company_id: str, department_id: str, seed: dict,
     ) -> dict:
-        """Save an AI-generated workflow definition (idempotent upsert by slug)."""
+        """Save an AI-generated or user-edited workflow definition (idempotent upsert by slug)."""
+        from app.workflows.validator import validate_workflow_seed
+
         self._assert_dept_access(company_id, department_id)
         tpl_id = self._dept_template_id(department_id)
         if not tpl_id:
             raise ValueError("Department has no workflow templates")
-        cleaned_seed = {
-            "slug": seed["slug"],
-            "name": seed["name"],
-            "description": seed.get("description") or "",
-            "version": seed.get("version") or 1,
-            "inputs": seed.get("inputs") or [],
-            "steps": seed.get("steps") or [],
-        }
+        cleaned_seed, errors = validate_workflow_seed(seed)
+        if not cleaned_seed:
+            raise ValueError("; ".join(errors) or "Invalid workflow definition")
         row = self._repo.upsert_template(tpl_id, cleaned_seed)
         if not row:
             raise ValueError("Could not save generated workflow")

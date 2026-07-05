@@ -12,12 +12,21 @@ from app.workflows.engine import WorkflowEngine
 from app.workflows.phases import build_phases_for_run
 
 
+class _StubAgents:
+    """Minimal AgentRepository stand-in: discussion/review steps resolve a lead
+    or reviewer node for its persona/name; the actual run goes through the faked
+    `_invoke_agent`, so a name-only node is enough."""
+    def find_in_department(self, department_id, role_or_name):
+        return {"name": (role_or_name or "agent").replace("_", " ").title(), "role": role_or_name}
+
+
 def make_engine(responder):
     """An engine whose `_invoke_agent` is scripted by `responder(role, task) -> output`."""
     eng = WorkflowEngine.__new__(WorkflowEngine)
+    eng._agents = _StubAgents()
     calls: list[dict] = []
 
-    def fake_invoke(self, company_id, department_id, role, task, context):
+    def fake_invoke(self, company_id, department_id, role, task, context, director_reply_fn=None):
         calls.append({"role": role, "task": task, "context": context})
         node = {"name": role.replace("_", " ").title()}
         return node, responder(role, task)
@@ -78,9 +87,9 @@ def test_discussion_passes_prior_context():
     # capture context handed to participants
     orig = eng._invoke_agent
 
-    def capture(self, company_id, department_id, role, task, context):
+    def capture(self, company_id, department_id, role, task, context, director_reply_fn=None):
         seen.setdefault(role, context)
-        return orig(company_id, department_id, role, task, context)
+        return orig(company_id, department_id, role, task, context, director_reply_fn=director_reply_fn)
 
     eng._invoke_agent = types.MethodType(capture, eng)
 

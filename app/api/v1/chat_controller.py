@@ -1,6 +1,6 @@
 import json
 import asyncio
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import StreamingResponse
 from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
@@ -17,12 +17,14 @@ log = get_logger(__name__)
 
 @router.get("/sessions")
 def list_sessions(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     auth: dict = Depends(get_current_user_with_session),
     _rbac: dict = Depends(require_alex_chat),
 ):
     company_id = auth["session"]["active_company_id"]
-    sessions = container.chat.get_sessions(company_id)
-    return success(data=sessions)
+    page = container.chat.get_sessions(company_id, limit=limit, offset=offset)
+    return success(data=page)
 
 
 @router.post("/sessions")

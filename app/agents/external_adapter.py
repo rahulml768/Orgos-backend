@@ -1,0 +1,150 @@
+"""
+ExternalAgentAdapter — runs a hired, PAID third-party agent inside our fabric.
+
+An external agent is a normal department_employees row whose capabilities
+include "external". The registry routes it here instead of to a native class.
+The adapter enforces the containment rules that make renting a stranger's agent
+safe:
+
+  1. SCOPED MEMORY ONLY. It sees its own department's memory and its own past
+     work — NEVER the company-wide tier. (Native agents get three tiers in
+     base._recall; here the company `search` tier is deliberately absent.)
+  2. ENTITLEMENT GATE. If the subscription behind it is paused or cancelled,
+     the agent refuses to run. No active entitlement record → no execution.
+  3. NO SIDE-EFFECT TOOLS. It gets no shell, no integrations, no delegation —
+     it receives a task + scoped context, returns work. Anything risky it wants
+     done goes through a human approval like everyone else.
+  4. REMOVAL = FORGETTING. HiringService.remove_external_agent purges every
+     memory row it wrote; re-hiring later starts blank.
+
+The vendor call itself is a plain HTTPS POST to the endpoint configured on the
+entitlement ({url, auth_header?, timeout_s?}). We send the task and the scoped
+context; we expect JSON back with an `output` field (falls back to raw text).
+"""
+
+from app.agents.base import EmployeeAgent
+from app.repositories.entitlement_repository import EntitlementRepository
+from app.repositories.memory_repository import MemoryRepository
+from app.core.http_client import get_client
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_MEM_LINES = 4          # scoped memory lines per tier (dept / own)
+_SNIPPET = 200          # chars per memory line shared with the vendor
+_DEFAULT_TIMEOUT_S = 90
+
+
+class ExternalAgentAdapter(EmployeeAgent):
+
+    ROLE = "external_agent"
+
+    # ── Scoped memory (department + own; company-wide tier removed) ──────────
+
+    def _scoped_memory(self) -> str:
+        mem = MemoryRepository()
+        dept = mem.get_department_memory(self.company_id, self._dept_id, _MEM_LINES)
+        mine = mem.get_agent_memory(self.company_id, self._agent_id, _MEM_LINES)
+        lines = []
+        for label, rows in (("team", dept), ("yours", mine)):
+            for r in rows:
+                c = (r.get("content") or "").strip()
+                if c:
+                    lines.append(f"[{label}] {c[:_SNIPPET]}")
+        return "\n".join(lines)
+
+    def _recall(self, args: dict):
+        """Override: external agents never search company-wide memory."""
+        query = (args.get("query") or "").strip()
+        mem = MemoryRepository()
+        dept = mem.get_department_memory(self.company_id, self._dept_id, 3)
+        mine = mem.get_agent_memory(self.company_id, self._agent_id, 3)
+        def snip(rows):
+            return [(r.get("content") or "")[:160] for r in rows if r.get("content")]
+        hits = {"team": snip(dept), "mine": snip(mine)}
+        return ({"query": query, "found": sum(len(v) for v in hits.values()),
+                 "memory": hits, "scope": "department-only (external agent)"},
+                {"type": "memory_recalled", "query": query, "agent": self.ROLE})
+
+    # ── No native tool surface ────────────────────────────────────────────────
+
+    def _has_capability(self, cap: str) -> bool:
+        return False  # no shell, no integrations, no image gen — containment
+
+    # ── Run = entitlement gate → vendor call → record ─────────────────────────
+
+    def run(self, task: str, context: str = "") -> dict:
+        self._task = task
+        name = self.node.get("name") or "External agent"
+
+        ent = EntitlementRepository().get_for_employee(self._agent_id) if self._agent_id else None
+        if not ent:
+            return self._refuse(f"{name} has no entitlement record — it can't run until the "
+                                "subscription is set up (deploy creates it).")
+        if ent.get("status") != "active":
+            return self._refuse(f"{name}'s subscription is {ent.get('status')} — resume it in "
+                                "Team settings to use this agent again.")
+
+        endpoint = ent.get("endpoint") or {}
+        url = (endpoint.get("url") or "").strip()
+        if not url:
+            return self._refuse(f"{name} has no adapter endpoint configured. Add the vendor URL "
+                                "on its entitlement to activate it.")
+
+        scoped = self._scoped_memory()
+        payload = {
+            "task": task,
+            "context": (context or "")[:2000],
+            "memory": scoped,                       # dept + own ONLY — by design
+            "agent": {"name": name, "role": self.node.get("role"),
+                      "field": self.node.get("field")},
+        }
+        headers = {"Content-Type": "application/json"}
+        auth = (endpoint.get("auth_header") or "").strip()
+        if auth:
+            headers["Authorization"] = auth
+        timeout = float(endpoint.get("timeout_s") or _DEFAULT_TIMEOUT_S)
+
+        try:
+            resp = get_client().post(url, json=payload, headers=headers, timeout=timeout)
+            resp.raise_for_status()
+            try:
+                data = resp.json()
+                output = (data.get("output") or data.get("result") or data.get("text") or "").strip() \
+                    if isinstance(data, dict) else ""
+            except Exception:
+                output = ""
+            output = output or (resp.text or "").strip()
+        except Exception as e:
+            log.warning(f"external agent call failed ({name}): {e}")
+            return self._refuse(f"{name} (vendor: {ent.get('vendor') or 'unknown'}) couldn't be "
+                                f"reached: {str(e)[:160]}. The task was not performed.")
+
+        if not output:
+            return self._refuse(f"{name} returned an empty response. The task was not performed.")
+
+        # Persist what it produced — scoped to ITS department + itself, never company-wide.
+        try:
+            MemoryRepository().save(
+                company_id=self.company_id, memory_type="agent_learning",
+                title=f"{self.node.get('role')} output",
+                content=output[:320], source=f"external:{ent.get('vendor') or 'vendor'}",
+                department_id=self._dept_id, agent_id=self._agent_id,
+            )
+        except Exception as e:
+            log.info(f"external memory save failed: {e}")
+
+        return {
+            "agent": name,
+            "role": self.node.get("role"),
+            "output": output,
+            "actions": [{"type": "external_agent_ran", "vendor": ent.get("vendor"),
+                         "agent": self.ROLE}],
+            "delegations": [],
+            "external": True,
+        }
+
+    def _refuse(self, reason: str) -> dict:
+        return {"agent": self.node.get("name"), "role": self.node.get("role"),
+                "output": reason, "actions": [{"type": "external_agent_blocked"}],
+                "delegations": [], "external": True, "blocked": True}

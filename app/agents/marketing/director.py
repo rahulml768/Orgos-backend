@@ -10,7 +10,7 @@ this class only adds capabilities and judgement framing.
 
 import json
 
-from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
+from app.agents.base import EmployeeAgent, tool, llm, _consolidate_by_role, GROQ_TEMPERATURE_CHAT
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
 
@@ -285,6 +285,7 @@ class MarketingDirector(EmployeeAgent):
 
         sub_tasks = plan.get("sub_tasks") or []
         gaps = plan.get("gaps") or []
+        sub_tasks = _consolidate_by_role(sub_tasks)
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
         if gaps:

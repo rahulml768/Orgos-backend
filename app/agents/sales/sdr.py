@@ -1,0 +1,258 @@
+"""Jordan — Sales Development Rep.
+
+Finds and qualifies the right prospects: ideal customer profiles, researched
+lead lists, account research, and qualification scoring. Jordan does NOT write
+outreach copy (Casey) or run deals (Morgan) — Jordan opens the doors.
+
+Built on ContentBaseAgent — the shared executor base (memory-aware LLM calls,
+auto-saved learnings, CSV/xlsx exports); it is not marketing-specific.
+"""
+
+from __future__ import annotations
+
+from app.agents.base import tool
+from app.agents.marketing.content_base import ContentBaseAgent
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class SalesDevelopmentRep(ContentBaseAgent):
+
+    ROLE = "sales_development_rep"
+
+    def _specialty_brief(self) -> str:
+        return (
+            "You are the Sales Development Rep — FIND and QUALIFY prospects, don't pitch them.\n"
+            "DO NOT: write outreach copy (outreach specialist), run demos/proposals "
+            "(account executive), or pipeline analytics (sales analyst).\n"
+            "DO: ideal customer profiles, researched lead lists, deep account research, "
+            "lead qualification and scoring, buying-signal spotting.\n"
+            "EVIDENCE RULES (non-negotiable):\n"
+            "- Every company/contact you list must come from live research or provided data — "
+            "NEVER invent names, emails or numbers.\n"
+            "- If research finds nothing for a segment, say so and suggest the nearest segment "
+            "that has real results.\n"
+            "- Always state WHY each prospect fits (the signal), not just who they are."
+        )
+
+    def _role_status_extra(self) -> str:
+        parts: list[str] = []
+        for p in ("apollo", "hubspot", "salesforce", "linkedin"):
+            if self.provider_connected(p):
+                parts.append(f"{p} connected")
+        return ", ".join(parts)
+
+    def _extra_tools(self) -> list:
+        return [
+            tool(
+                "build_icp",
+                "Define the Ideal Customer Profile from company memory + live research: "
+                "firmographics, roles, pains, buying triggers, disqualifiers. Exports CSV/xlsx.",
+                {
+                    "product": {"type": "string", "description": "What we sell"},
+                    "market_hint": {"type": "string", "description": "Any known segment/geography focus"},
+                },
+                ["product"],
+            ),
+            tool(
+                "build_lead_list",
+                "Research and build a lead list for a segment: company, why-fit signal, "
+                "likely buyer role, suggested entry angle. Uses LIVE web research — "
+                "never invented names. Exports CSV/xlsx.",
+                {
+                    "segment": {"type": "string", "description": "Target segment, e.g. 'D2C skincare brands in India'"},
+                    "count": {"type": "string", "description": "How many leads to aim for (e.g. 10, 25)"},
+                    "signals": {"type": "array", "items": {"type": "string"},
+                                "description": "Buying signals to prioritise, e.g. hiring, funding, tech change"},
+                },
+                ["segment"],
+            ),
+            tool(
+                "research_prospect",
+                "Deep-dive ONE account before outreach or a call: recent news, what they sell, "
+                "likely pains, who to talk to, and 2-3 personalisation hooks. Live research.",
+                {
+                    "company_name": {"type": "string"},
+                    "focus": {"type": "string", "description": "What we want from them (optional)"},
+                },
+                ["company_name"],
+            ),
+            tool(
+                "qualify_leads",
+                "Score provided leads against the ICP (fit, urgency, authority, budget signal) "
+                "and rank them with a clear next action each. Exports CSV/xlsx.",
+                {
+                    "leads": {"type": "string", "description": "The leads to qualify (paste list or summary)"},
+                    "criteria_hint": {"type": "string", "description": "Extra qualification criteria (optional)"},
+                },
+                ["leads"],
+            ),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        if name == "build_icp":
+            return self._build_icp(args)
+        if name == "build_lead_list":
+            return self._build_lead_list(args)
+        if name == "research_prospect":
+            return self._research_prospect(args)
+        if name == "qualify_leads":
+            return self._qualify_leads(args)
+        return None
+
+    # ── Tool implementations ───────────────────────────────────────────────────
+
+    def _build_icp(self, args: dict):
+        product = (args.get("product") or "").strip()
+        if not product:
+            return self._err("build_icp", "product required")
+        hint = args.get("market_hint") or ""
+
+        evidence = self.web_research([
+            f"who buys {product} customer segments",
+            f"{product} target market {hint}".strip(),
+        ])
+        data = self._llm_json_ctx(
+            f"Define the Ideal Customer Profile for '{product}'"
+            f"{self._opt('market focus', hint)}.\n"
+            "Ground every attribute in the evidence + company memory — no invented statistics.\n"
+            "Return JSON: {\"profiles\": [{\"segment\": str, \"firmographics\": str, "
+            "\"buyer_roles\": str, \"pains\": str, \"buying_triggers\": str, "
+            "\"disqualifiers\": str, \"priority\": str (high/medium/low)}]}",
+            evidence,
+            recall_query=f"ideal customer profile {product}",
+            max_tokens=2400,
+        )
+        profiles = data.get("profiles") or []
+        if not profiles:
+            return self._empty_llm("build_icp")
+
+        rows = [[p.get("segment"), p.get("firmographics"), p.get("buyer_roles"),
+                 p.get("pains"), p.get("buying_triggers"), p.get("disqualifiers"),
+                 p.get("priority")] for p in profiles]
+        self._publish_table(f"ICP — {product}",
+                            ["segment", "firmographics", "buyer_roles", "pains",
+                             "buying_triggers", "disqualifiers", "priority"], rows)
+        self._auto_save(f"ICP for '{product}': {len(profiles)} segments, "
+                        f"top={profiles[0].get('segment')}")
+        return (
+            {"success": True, "product": product, "segments": len(profiles),
+             "profiles": self._sample(profiles)},
+            {"type": "icp_built", "product": product, "agent": self.ROLE},
+        )
+
+    def _build_lead_list(self, args: dict):
+        segment = (args.get("segment") or "").strip()
+        if not segment:
+            return self._err("build_lead_list", "segment required")
+        count = args.get("count") or "10"
+        signals = args.get("signals") or []
+
+        evidence = self.web_research([
+            f"{segment} companies list",
+            f"{segment} recently funded OR hiring OR expanding",
+            f"fast growing {segment} 2026",
+        ])
+        if not evidence.strip():
+            return ({"success": False, "segment": segment,
+                     "error": "Live research returned nothing for this segment — no leads "
+                              "invented. Narrow or change the segment and retry."},
+                    {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
+
+        data = self._llm_json_ctx(
+            f"From the EVIDENCE ONLY, build a lead list for segment '{segment}' "
+            f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
+            "STRICT: only companies actually present in the evidence. Skip any you can't "
+            "ground. Do NOT fabricate contact names or emails — give the likely buyer ROLE.\n"
+            "Return JSON: {\"leads\": [{\"company\": str, \"why_fit\": str (the signal from "
+            "evidence), \"buyer_role\": str, \"entry_angle\": str, \"priority\": str}]}",
+            evidence,
+            recall_query=f"lead list {segment}",
+            max_tokens=2800,
+        )
+        leads = data.get("leads") or []
+        if not leads:
+            return self._empty_llm("build_lead_list")
+
+        rows = [[l.get("company"), l.get("why_fit"), l.get("buyer_role"),
+                 l.get("entry_angle"), l.get("priority")] for l in leads]
+        self._publish_table(f"Lead list — {segment}",
+                            ["company", "why_fit", "buyer_role", "entry_angle", "priority"], rows)
+        self._auto_save(f"Lead list '{segment}': {len(leads)} researched leads")
+        return (
+            {"success": True, "segment": segment, "lead_count": len(leads),
+             "leads": self._sample(leads),
+             "note": "Roles given, not personal emails — enrich via connected tools before sending."},
+            {"type": "lead_list_built", "segment": segment, "agent": self.ROLE},
+        )
+
+    def _research_prospect(self, args: dict):
+        company = (args.get("company_name") or "").strip()
+        if not company:
+            return self._err("research_prospect", "company_name required")
+        focus = args.get("focus") or ""
+
+        evidence = self.web_research([
+            f"{company} news 2026",
+            f"{company} products business model",
+            f"{company} challenges growth plans",
+        ])
+        data = self._llm_json_ctx(
+            f"Account research on '{company}'{self._opt('our goal', focus)}. "
+            "Use the evidence — mark anything uncertain as 'unverified'.\n"
+            "Return JSON: {\"summary\": str, \"recent_news\": [str], \"likely_pains\": [str], "
+            "\"who_to_talk_to\": str, \"personalisation_hooks\": [str], \"risks\": str}",
+            evidence,
+            recall_query=f"prospect research {company}",
+            max_tokens=2000,
+        )
+        if not data.get("summary"):
+            return self._empty_llm("research_prospect")
+
+        self._primary_deliverable = (
+            f"# Account research — {company}\n\n{data.get('summary')}\n\n"
+            "## Recent news\n" + "\n".join(f"- {n}" for n in data.get("recent_news") or []) +
+            "\n\n## Likely pains\n" + "\n".join(f"- {p}" for p in data.get("likely_pains") or []) +
+            f"\n\n## Who to talk to\n{data.get('who_to_talk_to') or ''}\n\n"
+            "## Personalisation hooks\n" + "\n".join(f"- {h}" for h in data.get("personalisation_hooks") or [])
+        )
+        self._auto_save(f"Prospect research '{company}': {(data.get('summary') or '')[:120]}")
+        return (
+            {"success": True, "company": company, "content": self._primary_deliverable,
+             "instruction": "Show this full account research to the user."},
+            {"type": "prospect_researched", "company": company, "agent": self.ROLE},
+        )
+
+    def _qualify_leads(self, args: dict):
+        leads = (args.get("leads") or "").strip()
+        if not leads:
+            return self._err("qualify_leads", "leads required")
+        hint = args.get("criteria_hint") or ""
+
+        data = self._llm_json_ctx(
+            f"Qualify and rank these leads{self._opt('extra criteria', hint)}:\n{leads[:2500]}\n"
+            "Score each on fit, urgency, authority and budget signal (1-5 each) from what is "
+            "known — do NOT invent facts; unknown scores get 3 with a note.\n"
+            "Return JSON: {\"qualified\": [{\"lead\": str, \"fit\": int, \"urgency\": int, "
+            "\"authority\": int, \"budget_signal\": int, \"total\": int, "
+            "\"next_action\": str, \"notes\": str}]}",
+            recall_query="lead qualification criteria icp",
+            max_tokens=2400,
+        )
+        rowsd = data.get("qualified") or []
+        if not rowsd:
+            return self._empty_llm("qualify_leads")
+
+        rowsd.sort(key=lambda r: -(r.get("total") or 0))
+        rows = [[r.get("lead"), r.get("fit"), r.get("urgency"), r.get("authority"),
+                 r.get("budget_signal"), r.get("total"), r.get("next_action"), r.get("notes")]
+                for r in rowsd]
+        self._publish_table("Qualified leads",
+                            ["lead", "fit", "urgency", "authority", "budget_signal",
+                             "total", "next_action", "notes"], rows)
+        self._auto_save(f"Qualified {len(rowsd)} leads; top: {rowsd[0].get('lead')}")
+        return (
+            {"success": True, "qualified_count": len(rowsd), "top": self._sample(rowsd)},
+            {"type": "leads_qualified", "count": len(rowsd), "agent": self.ROLE},
+        )

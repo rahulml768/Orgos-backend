@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from app.workflows.types import (
-    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW,
+    STEP_AGENT, STEP_APPROVAL, STEP_PARALLEL, STEP_DISCUSSION, STEP_REVIEW, STEP_HUMAN_TASK,
+    STEP_SPLIT_TASK,
 )
 
 # Roles with specialised agent classes (registry.py). Unknown roles fall back to EmployeeAgent.
@@ -21,6 +22,13 @@ KNOWN_ROLES = frozenset({
     "social_media_manager",
     "social_manager",  # alias used by intent router
     "creative_designer",
+    "presentation_specialist",
+    # Sales department
+    "sales_director",
+    "sales_development_rep",
+    "outreach_specialist",
+    "account_executive",
+    "sales_analyst",
 })
 
 ROLE_ALIASES = {
@@ -28,9 +36,14 @@ ROLE_ALIASES = {
     "writer": "content_writer",
     "designer": "creative_designer",
     "director": "marketing_director",
+    "sdr": "sales_development_rep",
+    "ae": "account_executive",
 }
 
-STEP_KINDS = frozenset({STEP_AGENT, STEP_PARALLEL, STEP_APPROVAL, STEP_DISCUSSION, STEP_REVIEW})
+STEP_KINDS = frozenset({
+    STEP_AGENT, STEP_PARALLEL, STEP_APPROVAL, STEP_DISCUSSION, STEP_REVIEW, STEP_HUMAN_TASK,
+    STEP_SPLIT_TASK,
+})
 
 
 def normalize_role(role: str | None) -> str | None:
@@ -65,6 +78,9 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
 
     seen_ids: set[str] = set()
     cleaned_steps: list[dict] = []
+    # step id -> department NAME override (cross-department workflows: a step can
+    # run in another installed department, e.g. marketing output hands off to Sales).
+    dept_overrides: dict[str, str] = {}
 
     for i, step in enumerate(steps):
         if not isinstance(step, dict):
@@ -78,6 +94,8 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
         if sid in seen_ids:
             errors.append(f"duplicate step id '{sid}'")
         seen_ids.add(sid)
+        if (step.get("department") or "").strip():
+            dept_overrides[sid] = str(step["department"]).strip()
 
         if kind == STEP_AGENT:
             role = normalize_role(step.get("role"))
@@ -109,6 +127,41 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
                 "approval_type": step.get("approval_type") or "workflow_gate",
                 "risk_level": step.get("risk_level") or "high",
             }
+            if step.get("depends_on"):
+                cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
+            cleaned_steps.append(cleaned)
+
+        elif kind == STEP_HUMAN_TASK:
+            task = (step.get("task") or step.get("title") or "").strip()
+            if not task:
+                errors.append(f"step '{sid}': human_task needs a task/title")
+            cleaned = {
+                "id": sid,
+                "kind": STEP_HUMAN_TASK,
+                "task": task,
+            }
+            # assigned_to is intentionally omitted here — chosen at run time by
+            # whoever is running/approving the workflow, from real department members.
+            if step.get("depends_on"):
+                cleaned["depends_on"] = list(step["depends_on"])
+            if step.get("phase"):
+                cleaned["phase"] = str(step["phase"]).strip()
+            cleaned_steps.append(cleaned)
+
+        elif kind == STEP_SPLIT_TASK:
+            task = (step.get("task") or step.get("title") or "").strip()
+            if not task:
+                errors.append(f"step '{sid}': split_task needs a task/title")
+            cleaned = {
+                "id": sid,
+                "kind": STEP_SPLIT_TASK,
+                "task": task,
+            }
+            # Who does which share (AI persona vs a real teammate, and how much
+            # each) is decided at run time from a preceding step's own output
+            # (e.g. "Split: Blake: 5, Jordan: 5") — not authored in the template.
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
             if step.get("phase"):
@@ -202,6 +255,12 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
     for step in cleaned_steps:
         deps = step.get("depends_on") or []
         step["depends_on"] = [d for d in deps if d in seen_ids]
+        dept = dept_overrides.get(step["id"])
+        if dept:
+            step["department"] = dept
+
+    if not any(s["kind"] == STEP_APPROVAL for s in cleaned_steps):
+        errors.append("workflow needs at least one approval step (human sign-off)")
 
     if errors:
         return None, errors

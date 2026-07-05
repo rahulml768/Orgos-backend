@@ -50,3 +50,17 @@ def update_task(
     company_id = auth["session"]["active_company_id"]
     task = container.task.update_task(task_id, company_id, body.model_dump(exclude_none=True))
     return success(data=task)
+
+
+@router.post("/{task_id}/assist")
+def assist_task(
+    task_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Draft a response from an AI agent for the assignee to review/edit."""
+    company_id = auth["session"]["active_company_id"]
+    try:
+        draft = container.task.request_assistance(task_id, company_id)
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    return success(data={"draft": draft})

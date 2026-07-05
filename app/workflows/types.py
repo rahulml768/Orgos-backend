@@ -7,10 +7,13 @@ STEP_PARALLEL = "parallel"
 STEP_APPROVAL = "approval"
 STEP_DISCUSSION = "discussion"  # roundtable: agents propose, a lead synthesises one approach
 STEP_REVIEW = "review"          # critique loop: a reviewer critiques, the worker revises
+STEP_HUMAN_TASK = "human_task"  # a real teammate (not an AI agent) does the work manually
+STEP_SPLIT_TASK = "split_task"  # divisible bulk work shared across AI + real teammates
 
 RUN_PENDING = "pending"
 RUN_RUNNING = "running"
 RUN_WAITING_APPROVAL = "waiting_approval"
+RUN_WAITING_TASK = "waiting_task"
 RUN_COMPLETED = "completed"
 RUN_FAILED = "failed"
 RUN_CANCELLED = "cancelled"

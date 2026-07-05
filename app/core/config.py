@@ -6,6 +6,8 @@ load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
+XAI_API_KEY = os.getenv("XAI_API_KEY")  # xAI Grok
 HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY")
 # Image generation: "huggingface" | "gemini" | "auto" (HF first if token set, else Gemini)
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto").strip().lower()
@@ -13,8 +15,9 @@ HF_IMAGE_MODEL = os.getenv(
     "HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell",
 ).strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
-# "gemini" (default), "deepseek", or "groq". gemini/deepseek are the primary
-# (non-Groq) providers; Groq is the rate-limit fallback in either case.
+# "gemini" (default), "deepseek", "cerebras", "grok" (xAI), or "groq".
+# gemini/deepseek/cerebras/grok are the primary (non-Groq) providers;
+# Groq is the rate-limit fallback in each case.
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
 
 # Real AI-content detector (replaces the heuristic AI-likeness score when set).

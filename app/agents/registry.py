@@ -21,6 +21,19 @@ from app.agents.marketing.account_manager import AccountManager
 from app.agents.marketing.social_media_manager import SocialMediaManager
 from app.agents.marketing.creative_designer import CreativeDesigner
 from app.agents.marketing.presentation_specialist import PresentationSpecialist
+from app.agents.sales.director import SalesDirector
+from app.agents.sales.sdr import SalesDevelopmentRep
+from app.agents.sales.outreach_specialist import OutreachSpecialist
+from app.agents.sales.account_executive import AccountExecutive
+from app.agents.sales.sales_analyst import SalesAnalyst
+from app.agents.hr.director import HRDirector
+from app.agents.hr.specialists import (
+    TalentSourcer,
+    ScreeningSpecialist,
+    InterviewSpecialist,
+    PeopleOpsSpecialist,
+    OnboardingSpecialist,
+)
 
 # role (as stored in department_employees.role) -> agent class
 #
@@ -43,9 +56,28 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "social_media_manager": SocialMediaManager,
     "creative_designer": CreativeDesigner,
     "presentation_specialist": PresentationSpecialist,
+    "sales_director": SalesDirector,
+    "sales_development_rep": SalesDevelopmentRep,
+    "sdr": SalesDevelopmentRep,  # legacy slug from the original seed (049 normalises it)
+    "outreach_specialist": OutreachSpecialist,
+    "account_executive": AccountExecutive,
+    "sales_analyst": SalesAnalyst,
+    "hr_director": HRDirector,
+    "talent_acquisition_specialist": TalentSourcer,
+    "screening_specialist": ScreeningSpecialist,
+    "interview_specialist": InterviewSpecialist,
+    "people_ops_specialist": PeopleOpsSpecialist,
+    "onboarding_specialist": OnboardingSpecialist,
 }
 
 
 def agent_for(company_id: str, node: dict, *, depth: int = 0) -> EmployeeAgent:
+    # Hired third-party agents (capabilities include "external") always run
+    # through the containment adapter — scoped memory, entitlement gate, no
+    # side-effect tools — regardless of what role slug they were hired into.
+    caps = node.get("capabilities")
+    if isinstance(caps, (list, tuple)) and "external" in caps:
+        from app.agents.external_adapter import ExternalAgentAdapter
+        return ExternalAgentAdapter(company_id, node, depth=depth)
     cls = _REGISTRY.get((node.get("role") or "").lower(), EmployeeAgent)
     return cls(company_id, node, depth=depth)

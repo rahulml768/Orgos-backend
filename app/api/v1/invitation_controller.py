@@ -47,6 +47,7 @@ async def create_invitation(
             first_name=body.first_name,
             last_name=body.last_name,
             authority_type=body.authority_type,
+            department_role=body.department_role,
         )
     except AppException as e:
         return error(e.message, code=e.code, status_code=e.status_code)

@@ -19,6 +19,20 @@ def get_departments(
     return success(data=data)
 
 
+@router.delete("/{department_id}")
+def uninstall_department(
+    department_id: str,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    try:
+        container.department.uninstall_department(company_id, department_id)
+    except ValueError as e:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail=str(e))
+    return success(message="Department uninstalled")
+
+
 @router.post("/{department_id}/tools")
 def add_department_tool(
     department_id: str,

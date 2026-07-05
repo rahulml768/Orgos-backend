@@ -66,6 +66,7 @@ class InvitationService:
             "department_id": inv.get("department_id"),
             "role_name": inv.get("role_name"),
             "authority_type": inv.get("authority_type"),
+            "department_role": inv.get("department_role"),
         }
 
     async def create_invitation(
@@ -78,10 +79,12 @@ class InvitationService:
         first_name: str = "",
         last_name: str = "",
         authority_type: str = "head",
+        department_role: str | None = None,
     ) -> dict:
         email = (email or "").strip().lower()
         if not email or not department_id:
             raise AppException(400, "INVALID_INVITE", "Email and department are required")
+        department_role = (department_role or "").strip().lower() or None
 
         manager_role = self._roles.get_by_name("manager")
         if not manager_role:
@@ -104,6 +107,7 @@ class InvitationService:
             "first_name": first_name.strip() or None,
             "last_name": last_name.strip() or None,
             "authority_type": authority_type,
+            "department_role": department_role,
             "status": "pending",
             "expires_at": expires,
         }
@@ -163,6 +167,10 @@ class InvitationService:
         except Exception:
             pass
 
+        role_label = (
+            department_role.replace("_", " ").title() if department_role
+            else "Department Manager"
+        )
         invite_url = f"{FRONTEND_URL}/invite/{row['token']}"
         email_sent = False
         try:
@@ -171,7 +179,7 @@ class InvitationService:
                     to=email,
                     invited_by=inviter_name,
                     company_name=company.get("name") or "OrgOS",
-                    role=f"Department authority — {dept_name}",
+                    role=f"{role_label} — {dept_name}",
                     invite_url=invite_url,
                 ),
                 timeout=_EMAIL_TIMEOUT,
@@ -245,6 +253,7 @@ class InvitationService:
                     "department_id": dept_id,
                     "user_id": user_id,
                     "authority_type": inv.get("authority_type") or "head",
+                    "department_role": inv.get("department_role"),
                     "invited_by": inv.get("invited_by"),
                     "is_active": True,
                 })

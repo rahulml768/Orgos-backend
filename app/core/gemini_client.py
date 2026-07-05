@@ -37,7 +37,9 @@ class _Msg:
     def __init__(self, d: dict):
         self.role = d.get("role", "assistant")
         self.content = d.get("content")
-        self.reasoning_content = d.get("reasoning_content")
+        # DeepSeek uses "reasoning_content"; Cerebras (gpt-oss) uses "reasoning".
+        # Both are reused via this shared shim, so accept either.
+        self.reasoning_content = d.get("reasoning_content") or d.get("reasoning")
         tcs = d.get("tool_calls") or []
         self.tool_calls = [_TC(t) for t in tcs] if tcs else None
 

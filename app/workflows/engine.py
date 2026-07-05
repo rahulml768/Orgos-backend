@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,14 +14,17 @@ from app.workflows.types import (
     RUN_FAILED,
     RUN_RUNNING,
     RUN_WAITING_APPROVAL,
+    RUN_WAITING_TASK,
     STEP_AGENT,
     STEP_APPROVAL,
     STEP_DISCUSSION,
     STEP_DONE,
     STEP_FAILED,
+    STEP_HUMAN_TASK,
     STEP_PARALLEL,
     STEP_REVIEW,
     STEP_RUNNING,
+    STEP_SPLIT_TASK,
     STEP_WAITING,
 )
 from app.workflows.phases import build_phases_for_run, current_phase_id
@@ -34,6 +38,12 @@ log = get_logger(__name__)
 _OUTPUT_CAP = 3500
 _MAX_STEPS_PER_TICK = 24
 _PARALLEL_WORKERS = 8
+
+# Step kinds that pause the entire run until an external actor (human reviewer,
+# or an assigned teammate) resolves them. split_task *may* pause (only if any
+# share of the work resolves to a real human) — treated the same as human_task
+# when it does; if every share resolves to an AI agent, it completes inline.
+_PAUSING_KINDS = (STEP_APPROVAL, STEP_HUMAN_TASK, STEP_SPLIT_TASK)
 
 # Reused pool — parallel branches + background run kicks avoid per-step pool spin-up.
 _WORKFLOW_POOL = ThreadPoolExecutor(max_workers=_PARALLEL_WORKERS, thread_name_prefix="orgos-wf-")
@@ -280,6 +290,130 @@ class WorkflowEngine:
         _WORKFLOW_POOL.submit(self._run_safe, run, company_id, template)
         return self._enrich_run({**run, "status": RUN_RUNNING}, template)
 
+    def resume_after_human_task(
+        self,
+        run_id: str,
+        company_id: str,
+        *,
+        task: dict,
+    ) -> dict | None:
+        """One real teammate's task completed. A step can have MORE THAN ONE
+        person working it at once (a split_task shared across several real
+        humans) — the run only resumes once every pending task for that step
+        is done; until then we just record this person's output and wait."""
+        run = self._repo.get_run(run_id, company_id)
+        if not run:
+            log.warning(f"resume_after_human_task: run {run_id} not found")
+            return None
+
+        state = run.get("state") or {}
+        pending_ids = list(state.get("pending_task_ids") or [])
+        status = run.get("status") or ""
+        task_id = task.get("id")
+
+        # Allow resume whenever the run is paused on this task (no time limit).
+        at_gate = status == RUN_WAITING_TASK
+        if task_id and pending_ids and task_id not in pending_ids:
+            log.warning(
+                f"resume_after_human_task: task {task_id} not in pending {pending_ids} "
+                f"on run {run_id}"
+            )
+            return run
+        elif not at_gate and not (pending_ids and task_id in pending_ids):
+            log.warning(
+                f"resume_after_human_task: run {run_id} not at task gate "
+                f"(status={status})"
+            )
+            return run
+
+        template = self._load_template_for_run(run)
+        if not template:
+            log.warning(f"resume_after_human_task: no template for run {run_id}")
+            return run
+
+        step_id = state.get("pending_step_id")
+        steps_state = state.setdefault("steps", {})
+
+        output = task.get("output")
+        output_text = (
+            json.dumps(output) if isinstance(output, dict) else str(output or "")
+        ).strip() or (task.get("description") or "Completed")
+
+        partials = state.setdefault("split_task_partial_outputs", {}).setdefault(step_id, {})
+        partials[str(task_id)] = f"{task.get('assigned_to')}: {output_text}"
+
+        remaining = [t for t in pending_ids if t != task_id]
+        if remaining:
+            # Other teammates are still working this same step — persist this
+            # person's output but don't resume the DAG yet.
+            state["pending_task_ids"] = remaining
+            run = self._repo.update_run(run_id, company_id, {"state": state}) or run
+            _audit(
+                company_id, "workflow_task_partial",
+                f"One of several teammates finished step: {step_id} "
+                f"({len(remaining)} still working)",
+                run_id=run_id, department_id=run.get("department_id"),
+                entity_type="task", entity_id=task_id,
+                payload={"step_id": step_id, "task_id": task_id, "remaining": remaining},
+                actor_type="user",
+            )
+            return self._enrich_run(run, template)
+
+        # Everyone assigned to this step is done — combine any AI shares (run
+        # inline before the pause) with every human's output into one result.
+        ai_output = (state.get("split_task_ai_output") or {}).pop(step_id, None)
+        human_output = "\n\n".join(partials.values())
+        combined = "\n\n".join(x for x in (ai_output, human_output) if x) or "Completed"
+        (state.get("split_task_partial_outputs") or {}).pop(step_id, None)
+
+        if step_id:
+            steps_state[step_id] = {
+                **steps_state.get(step_id, {}),
+                "status": STEP_DONE,
+                "role": "human_task",
+                "output": combined[:_OUTPUT_CAP],
+                "summary": combined[:800],
+            }
+        state.pop("pending_task_ids", None)
+        state.pop("pending_step_id", None)
+        # Accumulate the time parked at this gate so it never counts toward runtime.
+        _wait_started = state.pop("task_wait_started_at", None)
+        if _wait_started:
+            try:
+                _ws = datetime.fromisoformat(str(_wait_started).replace("Z", "+00:00"))
+                state["task_wait_seconds"] = float(state.get("task_wait_seconds") or 0) + max(
+                    0.0, (datetime.now(timezone.utc) - _ws).total_seconds()
+                )
+            except Exception:
+                pass
+
+        # With DAG execution current_step_index = number of completed steps.
+        definition = template.get("definition") or {}
+        _all_steps = definition.get("steps") or []
+        idx = self._done_count(_all_steps, steps_state)
+        run = self._repo.update_run(run_id, company_id, {
+            "status": RUN_RUNNING,
+            "current_step_index": idx,
+            "state": state,
+        })
+        if not run:
+            run = self._repo.get_run(run_id, company_id)
+        if not run:
+            return None
+        _audit(
+            company_id,
+            "workflow_task_resumed",
+            "Human task(s) completed — continuing workflow",
+            run_id=run_id,
+            department_id=run.get("department_id"),
+            entity_type="workflow_run",
+            entity_id=run_id,
+            payload={"task_id": task_id},
+            actor_type="user",
+        )
+        _WORKFLOW_POOL.submit(self._run_safe, run, company_id, template)
+        return self._enrich_run({**run, "status": RUN_RUNNING}, template)
+
     def _load_template_for_run(self, run: dict) -> dict | None:
         if run.get("template_id"):
             try:
@@ -364,12 +498,13 @@ class WorkflowEngine:
             if not frontier:
                 break  # all done or stuck (unresolvable deps / failed step)
 
-            # Approval gates pause EVERYTHING — run the gate first, then stop.
-            approval_steps = [(i, s, sid) for i, s, sid in frontier
-                              if (s.get("kind") or STEP_AGENT) == STEP_APPROVAL]
-            if approval_steps:
-                i, step, step_id = approval_steps[0]
-                steps_state[step_id] = {"status": STEP_RUNNING, "kind": STEP_APPROVAL}
+            # Approval/human-task gates pause EVERYTHING — run the gate first, then stop.
+            pausing_steps = [(i, s, sid) for i, s, sid in frontier
+                             if (s.get("kind") or STEP_AGENT) in _PAUSING_KINDS]
+            if pausing_steps:
+                i, step, step_id = pausing_steps[0]
+                kind = step.get("kind") or STEP_AGENT
+                steps_state[step_id] = {"status": STEP_RUNNING, "kind": kind}
                 self._repo.update_run(run_id, company_id, {"state": state})
                 outcome = self._run_step(
                     company_id, department_id, run_id, step, inputs, state, template
@@ -377,6 +512,24 @@ class WorkflowEngine:
                 if outcome.get("wait"):
                     steps_state[step_id]["status"] = STEP_WAITING
                     state["pending_step_id"] = step_id
+                    if kind in (STEP_HUMAN_TASK, STEP_SPLIT_TASK):
+                        task_ids = outcome.get("task_ids") or (
+                            [outcome["task_id"]] if outcome.get("task_id") else []
+                        )
+                        state["pending_task_ids"] = task_ids
+                        state["task_wait_started_at"] = datetime.now(timezone.utc).isoformat()
+                        _audit(
+                            company_id, "workflow_paused_task",
+                            f"Paused for {len(task_ids)} teammate(s) at step: {step_id}",
+                            run_id=run_id, department_id=department_id,
+                            entity_type="task", entity_id=task_ids[0] if task_ids else None,
+                            payload={"step_id": step_id, "task_ids": task_ids},
+                        )
+                        done = self._done_count(steps, steps_state)
+                        return self._repo.update_run(run_id, company_id, {
+                            "status": RUN_WAITING_TASK,
+                            "current_step_index": done, "state": state,
+                        })
                     state["pending_approval_id"] = outcome.get("approval_id")
                     state["approval_wait_started_at"] = datetime.now(timezone.utc).isoformat()
                     _audit(
@@ -391,10 +544,35 @@ class WorkflowEngine:
                         "status": RUN_WAITING_APPROVAL,
                         "current_step_index": done, "state": state,
                     })
+                # A split_task whose shares all resolved to AI agents doesn't
+                # pause — finalize it like a normal completed step, persist, and
+                # re-loop so downstream steps it unlocked get picked up (rather
+                # than falling through and possibly breaking on an empty frontier).
+                steps_state[step_id] = {
+                    "status": STEP_DONE,
+                    "role": outcome.get("role"),
+                    "agent": outcome.get("agent_name"),
+                    "output": (outcome.get("output") or "")[:_OUTPUT_CAP],
+                    "summary": (outcome.get("summary") or "")[:800],
+                }
+                _audit(
+                    company_id, "workflow_step_completed",
+                    f"Step completed: {step_id} (split_task, all AI)",
+                    run_id=run_id, department_id=department_id,
+                    entity_type="workflow_step", entity_id=step_id,
+                    payload={"kind": STEP_SPLIT_TASK},
+                )
+                done = self._done_count(steps, steps_state)
+                state["last_checkpoint_at"] = datetime.now(timezone.utc).isoformat()
+                self._repo.update_run(run_id, company_id, {
+                    "current_step_index": done, "state": state,
+                })
+                ticks += 1
+                continue
 
-            # Non-approval frontier — run ALL in parallel via the shared pool.
+            # Non-pausing frontier — run ALL in parallel via the shared pool.
             runnable = [(i, s, sid) for i, s, sid in frontier
-                        if (s.get("kind") or STEP_AGENT) != STEP_APPROVAL]
+                        if (s.get("kind") or STEP_AGENT) not in _PAUSING_KINDS]
             if not runnable:
                 break
 
@@ -506,6 +684,18 @@ class WorkflowEngine:
                 )
             except Exception as e:
                 log.warning(f"workflow learning capture failed: {e}")
+            # Requirement-driven cross-department handoff (e.g. finished campaign
+            # → sales builds pipeline, or the reverse — any installed department).
+            # Runs on the pool AFTER this result returns, so completion stays fast;
+            # when no other department needs to act, nothing happens.
+            try:
+                from app.workflows.handoff_router import WorkflowHandoffRouter
+                _WORKFLOW_POOL.submit(
+                    WorkflowHandoffRouter().maybe_handoff,
+                    company_id, {**run, "state": state}, template, state,
+                )
+            except Exception as e:
+                log.warning(f"handoff router submit failed: {e}")
 
         updated = self._repo.update_run(run_id, company_id, {
             "status": final_status, "current_step_index": done, "state": state,
@@ -575,6 +765,29 @@ class WorkflowEngine:
         steps_state = state.get("steps") or {}
         return all((steps_state.get(d) or {}).get("status") == STEP_DONE for d in deps)
 
+    def _resolve_step_department(
+        self, company_id: str, department_id: str, step: dict,
+    ) -> str:
+        """Cross-department steps: a step may name another installed department
+        (e.g. a Marketing workflow hands off to Sales once its part is done — no
+        CEO round-trip needed). Resolves the name to that department's id;
+        falls back to the run's own department if not found."""
+        target = (step.get("department") or "").strip()
+        if not target:
+            return department_id
+        try:
+            from app.repositories.department_repository import DepartmentRepository
+            for d in DepartmentRepository().get_by_company(company_id) or []:
+                if (d.get("name") or "").strip().lower() == target.lower():
+                    return d["id"]
+            log.warning(
+                f"Step department '{target}' not installed for company — "
+                "running in the workflow's own department instead"
+            )
+        except Exception as e:
+            log.warning(f"department override resolution failed: {e}")
+        return department_id
+
     def _run_step(
         self,
         company_id: str,
@@ -586,6 +799,7 @@ class WorkflowEngine:
         template: dict,
     ) -> dict:
         kind = step.get("kind")
+        department_id = self._resolve_step_department(company_id, department_id, step)
         if kind == STEP_AGENT:
             return self._run_agent_step(company_id, department_id, step, inputs, state)
         if kind == STEP_PARALLEL:
@@ -596,6 +810,10 @@ class WorkflowEngine:
             return self._run_review_step(company_id, department_id, step, inputs, state)
         if kind == STEP_APPROVAL:
             return self._run_approval_step(company_id, department_id, run_id, step, inputs, state, template)
+        if kind == STEP_HUMAN_TASK:
+            return self._run_human_task_step(company_id, department_id, run_id, step, inputs, state)
+        if kind == STEP_SPLIT_TASK:
+            return self._run_split_task_step(company_id, department_id, run_id, step, inputs, state)
         raise ValueError(f"Unknown step kind: {kind}")
 
     def _run_agent_step(
@@ -934,6 +1152,116 @@ class WorkflowEngine:
             raise RuntimeError("Could not create approval for workflow gate")
         return {"wait": True, "approval_id": approval["id"]}
 
+    def _run_human_task_step(
+        self,
+        company_id: str,
+        department_id: str,
+        run_id: str,
+        step: dict,
+        inputs: dict,
+        state: dict,
+    ) -> dict:
+        """Hand this step to a real teammate — no AI agent call. A dynamic
+        planner reads the department's ACTUAL people plus the task/context and
+        picks the best-suited person (and a realistic time estimate). If it
+        can't decide, `assigned_to` is left unset and the director/CEO assigns
+        at run time via PATCH /tasks/{id}."""
+        task_text = render_template(step.get("task") or "Manual step required", inputs, state)
+        context = self._prior_outputs_context(state)
+
+        plan = self._work_planner().plan(
+            company_id, department_id, task_text, context, allow_ai=False,
+        )
+        chosen = plan.humans[0] if plan.humans else None
+
+        from app.services.task_service import TaskService
+        task_data = {
+            "title": task_text[:200],
+            "description": task_text,
+            "department_id": department_id,
+            "status": "pending",
+            "source": "workflow_human_task",
+            "workflow_run_id": run_id,
+            "workflow_step_id": step.get("id"),
+        }
+        if chosen:
+            task_data["assigned_to"] = chosen.user_id
+        if plan.estimated_minutes:
+            task_data["estimated_minutes"] = plan.estimated_minutes
+        task = TaskService().create_task(company_id, task_data)
+        if not task:
+            raise RuntimeError("Could not create task for workflow human_task step")
+        return {"wait": True, "task_ids": [task["id"]]}
+
+    @staticmethod
+    def _work_planner():
+        from app.workflows.work_distribution import WorkDistributionPlanner
+        return WorkDistributionPlanner()
+
+    def _run_split_task_step(
+        self,
+        company_id: str,
+        department_id: str,
+        run_id: str,
+        step: dict,
+        inputs: dict,
+        state: dict,
+    ) -> dict:
+        """Divide bulk work across AI agents and real teammates. A dynamic
+        planner reads the department's ACTUAL AI agents + real people plus the
+        task/context and decides who does how much. AI shares run immediately
+        in-line; every distinct real person gets their own task, all created up
+        front, and the run waits until every one of them is done."""
+        task_text = render_template(step.get("task") or "Split task", inputs, state)
+        context = self._prior_outputs_context(state)
+
+        plan = self._work_planner().plan(
+            company_id, department_id, task_text, context, allow_ai=True,
+        )
+
+        from app.agents.registry import agent_for
+        ai_outputs: list[str] = []
+        for alloc in plan.ai:
+            agent = agent_for(company_id, alloc.node, depth=0)
+            sub_task = f"Do {alloc.count} of the following: {task_text}"
+            result = agent.run(sub_task, context)
+            ai_outputs.append(f"{alloc.name} ({alloc.count}): {(result.get('output') or '').strip()}")
+        combined_ai_output = "\n\n".join(ai_outputs)
+
+        # Merge by user_id so the same person named twice gets one task.
+        human_allocs: dict[str, tuple[str, int]] = {}
+        for alloc in plan.humans:
+            prev_name, prev_count = human_allocs.get(alloc.user_id, (alloc.name, 0))
+            human_allocs[alloc.user_id] = (prev_name, prev_count + alloc.count)
+
+        if not human_allocs:
+            output = combined_ai_output or "No workers resolved from the split."
+            return {
+                "role": "split_task", "agent_name": None,
+                "output": output[:_OUTPUT_CAP], "summary": output[:800],
+            }
+
+        from app.services.task_service import TaskService
+        task_ids: list[str] = []
+        for user_id, (name, count) in human_allocs.items():
+            human_task_text = f"Do {count} of the following: {task_text}"
+            task = TaskService().create_task(company_id, {
+                "title": human_task_text[:200],
+                "description": human_task_text,
+                "department_id": department_id,
+                "status": "pending",
+                "source": "workflow_human_task",
+                "workflow_run_id": run_id,
+                "workflow_step_id": step.get("id"),
+                "assigned_to": user_id,
+            })
+            if not task:
+                raise RuntimeError(f"Could not create task for split_task step (worker {name})")
+            task_ids.append(task["id"])
+
+        state.setdefault("split_task_ai_output", {})[step.get("id")] = combined_ai_output
+        return {"wait": True, "task_ids": task_ids}
+
     def _enrich_run(
         self,
         run: dict | None,
@@ -968,6 +1296,7 @@ class WorkflowEngine:
             role_names=role_names or {},
             discussions=state.get("discussions"),
             reviews=state.get("reviews"),
+            inputs=run.get("inputs") or {},
         )
         progress["total_phases"] = len(phases)
         progress["completed_phases"] = sum(1 for p in phases if p.get("status") == "done")

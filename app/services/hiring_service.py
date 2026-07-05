@@ -1,0 +1,453 @@
+"""
+HiringService — the engine behind the HR department's end-to-end pipeline.
+
+Requisition (job) → Listings/Candidates (pool) → screen → interview → offer
+(human approval gate) → deploy → onboard.
+
+Deploy forks by hire kind:
+  - native_agent   → creates a real department_employees row in the target team
+                     (born with base tools: memory/recall, web_search, approvals)
+  - human          → prepared, but the actual invite is a gated owner action
+                     (we never auto-email from an agent flow)
+  - external_agent → adapter + paid entitlement are Phase 3; pricing is whatever
+                     the user set on the listing — never invented here
+
+Comp / budget / price are NEVER fabricated. If an offer needs a number and none
+was provided, it is left blank and flagged for the human.
+"""
+
+from datetime import datetime, timezone
+
+from app.repositories.requisition_repository import RequisitionRepository
+from app.repositories.candidate_repository import CandidateRepository
+from app.repositories.listing_repository import ListingRepository
+from app.repositories.agent_repository import AgentRepository
+from app.repositories.memory_repository import MemoryRepository
+from app.repositories.entitlement_repository import EntitlementRepository
+from app.services.approval_service import ApprovalService
+from app.db.client import supabase
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_SHELL_HINTS = ("engineer", "developer", "coding", "code", "data", "security",
+                "devops", "backend", "ml", "analyst", "software")
+
+
+class HiringService:
+
+    def __init__(self):
+        self._reqs = RequisitionRepository()
+        self._cands = CandidateRepository()
+        self._listings = ListingRepository()
+        self._agents = AgentRepository()
+        self._memory = MemoryRepository()
+
+    # ── Requisition ───────────────────────────────────────────────────────────
+
+    def open_requisition(self, company_id: str, title: str, *, hr_department_id: str | None = None,
+                         target_department_id: str | None = None, role_spec: dict | None = None,
+                         hire_type: str = "either", role_slug: str | None = None,
+                         headcount: int = 1, created_by: str | None = None) -> dict | None:
+        return self._reqs.create_req({
+            "company_id": company_id,
+            "hr_department_id": hr_department_id,
+            "target_department_id": target_department_id,
+            "title": title,
+            "role_slug": role_slug,
+            "role_spec": role_spec or {},
+            "hire_type": hire_type if hire_type in ("human", "agent", "paid_external_agent", "either") else "either",
+            "headcount": max(1, int(headcount or 1)),
+            "status": "open",
+            "created_by": created_by,
+        })
+
+    def get_requisition(self, req_id: str) -> dict | None:
+        return self._reqs.get_by_id(req_id)
+
+    def list_requisitions(self, company_id: str, status: str | None = None) -> list:
+        return self._reqs.list_for_company(company_id, status)
+
+    # ── Listings (the pool / inbound) ───────────────────────────────────────────
+
+    def post_listing(self, company_id: str, title: str, kind: str, *, source: str = "manual",
+                     profile: dict | None = None, vendor: str | None = None,
+                     price_amount=None, price_currency: str = "USD",
+                     price_period: str = "month", endpoint: dict | None = None) -> dict | None:
+        if kind not in ("human", "native_agent", "external_agent"):
+            kind = "human"
+        row = {
+            "company_id": company_id, "title": title, "kind": kind,
+            "source": source, "profile": profile or {}, "status": "open",
+        }
+        if kind == "external_agent":
+            # Pricing is passed straight through from the user — never invented.
+            row.update({"vendor": vendor, "price_amount": price_amount,
+                        "price_currency": price_currency, "price_period": price_period,
+                        "endpoint": endpoint or {}})
+        return self._listings.create_listing(row)
+
+    def list_pool(self, company_id: str, kind: str | None = None) -> list:
+        return self._listings.list_open(company_id, kind)
+
+    # ── Candidates ──────────────────────────────────────────────────────────────
+
+    def add_candidate(self, company_id: str, requisition_id: str, *, name: str, kind: str,
+                      source: str = "inbound", profile: dict | None = None,
+                      listing_id: str | None = None) -> dict | None:
+        if kind not in ("human", "native_agent", "external_agent"):
+            kind = "human"
+        cand = self._cands.create_candidate({
+            "company_id": company_id, "requisition_id": requisition_id,
+            "listing_id": listing_id, "kind": kind, "name": name,
+            "source": source, "profile": profile or {}, "stage": "sourced",
+        })
+        if cand:
+            self._reqs.set_status(requisition_id, "sourcing")
+        return cand
+
+    def add_candidate_from_listing(self, requisition_id: str, listing_id: str) -> dict | None:
+        listing = self._listings.get_by_id(listing_id)
+        if not listing:
+            return None
+        return self.add_candidate(
+            listing["company_id"], requisition_id,
+            name=listing.get("title") or "Candidate", kind=listing.get("kind") or "human",
+            source=listing.get("source") or "listing", profile=listing.get("profile") or {},
+            listing_id=listing_id,
+        )
+
+    def list_candidates(self, requisition_id: str, stage: str | None = None) -> list:
+        return self._cands.list_for_requisition(requisition_id, stage)
+
+    def screen_candidate(self, candidate_id: str, *, score: float, passed: bool,
+                         notes: str = "") -> dict | None:
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        scorecard = dict(cand.get("scorecard") or {})
+        scorecard["screen"] = {"score": score, "notes": notes, "at": _now()}
+        patch = {"screen_score": score, "scorecard": scorecard,
+                 "stage": "screened" if passed else "rejected"}
+        if not passed:
+            patch["reject_reason"] = notes or "did not meet the role spec at screening"
+        row = self._cands.patch(candidate_id, patch)
+        if passed:
+            self._reqs.set_status(cand["requisition_id"], "screening")
+        return row
+
+    def interview_candidate(self, candidate_id: str, *, score: float, passed: bool,
+                            notes: str = "", evidence: dict | None = None) -> dict | None:
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        scorecard = dict(cand.get("scorecard") or {})
+        scorecard["interview"] = {"score": score, "notes": notes, "evidence": evidence or {}, "at": _now()}
+        patch = {"interview_score": score, "scorecard": scorecard,
+                 "stage": "interviewed" if passed else "rejected"}
+        if not passed:
+            patch["reject_reason"] = notes or "did not clear the interview bar"
+        row = self._cands.patch(candidate_id, patch)
+        if passed:
+            self._reqs.set_status(cand["requisition_id"], "interviewing")
+        return row
+
+    def make_offer(self, candidate_id: str, *, terms: dict | None = None,
+                   created_by: str | None = None) -> dict | None:
+        """Record an offer and raise the human hire-approval gate. terms may be
+        empty — comp is never fabricated; a blank number is flagged, not guessed."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        req = self._reqs.get_by_id(cand["requisition_id"]) or {}
+        row = self._cands.patch(candidate_id, {"stage": "offer", "offer_terms": terms or {}})
+        self._reqs.set_status(cand["requisition_id"], "offer")
+        # Human gate: the owner signs off before anyone is actually hired/deployed.
+        try:
+            approval = ApprovalService().request_approval(
+                company_id=cand["company_id"],
+                title=f"Approve hire: {cand.get('name')} for '{req.get('title')}'",
+                type="workflow_gate",
+                payload={"candidate_id": candidate_id, "requisition_id": cand["requisition_id"],
+                         "kind": cand.get("kind"), "terms": terms or {},
+                         "note": "Comp/price shown as provided; blank means it still needs your input."},
+                department_id=req.get("hr_department_id"),
+                risk_level="high",
+                created_by=created_by or "Devin",
+            )
+            if approval:
+                self._reqs.attach_approval(cand["requisition_id"], approval.get("id"))
+        except Exception as e:
+            log.warning(f"hire approval gate failed: {e}")
+        return row
+
+    def mark_hired(self, candidate_id: str) -> dict | None:
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        row = self._cands.patch(candidate_id, {"stage": "hired"})
+        if cand.get("listing_id"):
+            self._listings.set_status(cand["listing_id"], "hired")
+        return row
+
+    # ── Deploy (the fork) ───────────────────────────────────────────────────────
+
+    def deploy_hire(self, candidate_id: str) -> dict:
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return {"error": "candidate not found"}
+        req = self._reqs.get_by_id(cand["requisition_id"]) or {}
+
+        # Hard human gate: nobody is deployed until the owner approves the hire.
+        # "We do the hiring for now" — the agents can recommend, only a human commits.
+        approval_id = req.get("approval_id")
+        if approval_id:
+            try:
+                appr = supabase.table("approvals").select("status").eq("id", approval_id).maybe_single().execute()
+                status = ((appr.data or {}).get("status") if appr else None) or "pending"
+            except Exception:
+                status = "pending"
+            if status not in ("approved", "completed"):
+                return {"blocked": True, "reason": f"hire not approved yet (approval is '{status}')",
+                        "approval_id": approval_id,
+                        "next": "Wait for the owner to approve the hire in the Approvals queue, then deploy."}
+        else:
+            return {"blocked": True, "reason": "no offer/approval on record — make_offer first",
+                    "next": "Run make_offer to raise the hire-approval gate before deploying."}
+
+        kind = cand.get("kind")
+
+        if kind == "native_agent":
+            return self._deploy_native_agent(cand, req)
+        if kind == "human":
+            self._cands.patch(candidate_id, {"stage": "deployed",
+                                             "scorecard": _merge(cand, "deploy", {"status": "invite_pending"})})
+            return {"deployed": True, "kind": "human", "deploy_status": "invite_pending",
+                    "next": "Human hire approved — send the invitation from the Team page (email is an owner action, not auto-sent)."}
+        return self._deploy_external_agent(cand, req)
+
+    def _deploy_native_agent(self, cand: dict, req: dict) -> dict:
+        target_dept = req.get("target_department_id")
+        if not target_dept:
+            return {"error": "requisition has no target department to deploy into"}
+        name = cand.get("name") or "New Agent"
+        role = req.get("role_slug") or _slugify(req.get("title") or "specialist")
+        spec = req.get("role_spec") or {}
+        dept_name = _dept_name(target_dept)
+        mission = (spec.get("mission") or req.get("title") or "").strip()
+        role_title = role.replace("_", " ").title()
+        persona = (f"You are {name}, the {role_title} on the {dept_name} team. "
+                   f"{mission + '.' if mission and not mission.endswith('.') else mission} "
+                   f'You never say "I am an AI." You are {name}.').replace("  ", " ").strip()
+
+        blob = f"{role} {req.get('title','')} {mission}".lower()
+        caps = ["integrations"] + (["shell"] if any(h in blob for h in _SHELL_HINTS) else [])
+
+        agent = self._agents.create_agent(
+            target_dept, name, role, persona,
+            node_type="specialist", field=spec.get("mission") or role_title, tools=None,
+        )
+        if not agent:
+            return {"error": "failed to create the agent in the target department"}
+        try:
+            self._agents._db.table("department_employees").update(
+                {"capabilities": caps}).eq("id", agent["id"]).execute()
+        except Exception as e:
+            log.info(f"deployed agent caps not persisted: {e}")
+
+        self._cands.patch(cand["id"], {"stage": "deployed", "hired_employee_id": agent["id"],
+                                       "scorecard": _merge(cand, "deploy", {"status": "live", "employee_id": agent["id"]})})
+        return {"deployed": True, "kind": "native_agent", "deploy_status": "live",
+                "employee_id": agent["id"], "department": dept_name, "capabilities": caps,
+                "next": f"{name} is live on {dept_name} with base tools (memory, web, approvals). Hand to onboarding."}
+
+    def _deploy_external_agent(self, cand: dict, req: dict) -> dict:
+        """Deploy a PAID third-party agent: employee row flagged 'external' (routed
+        to ExternalAgentAdapter — scoped memory, no side-effect tools) + an
+        entitlement carrying the user-set pricing and the vendor endpoint."""
+        target_dept = req.get("target_department_id")
+        if not target_dept:
+            return {"error": "requisition has no target department to deploy into"}
+        listing = (self._listings.get_by_id(cand["listing_id"]) if cand.get("listing_id") else None) or {}
+        name = cand.get("name") or listing.get("title") or "External Agent"
+        role = req.get("role_slug") or _slugify(req.get("title") or "external_specialist")
+        vendor = listing.get("vendor")
+
+        agent = self._agents.create_agent(
+            target_dept, name, role,
+            f"External vendor agent ({vendor or 'third-party'}) hired for: "
+            f"{(req.get('role_spec') or {}).get('mission') or req.get('title') or role}. "
+            "Runs via the containment adapter with department-scoped memory.",
+            node_type="specialist", field=(req.get("role_spec") or {}).get("mission"), tools=None,
+        )
+        if not agent:
+            return {"error": "failed to create the external agent's employee row"}
+        try:
+            self._agents._db.table("department_employees").update(
+                {"capabilities": ["external"]}).eq("id", agent["id"]).execute()
+        except Exception as e:
+            log.info(f"external caps not persisted: {e}")
+
+        # Entitlement: pricing copied from the listing the user created — never invented.
+        ent = EntitlementRepository().create_entitlement({
+            "company_id": cand["company_id"], "employee_id": agent["id"],
+            "listing_id": cand.get("listing_id"), "candidate_id": cand["id"],
+            "vendor": vendor,
+            "price_amount": listing.get("price_amount"),
+            "price_currency": listing.get("price_currency") or "USD",
+            "price_period": listing.get("price_period") or "month",
+            "endpoint": listing.get("endpoint") or {},
+            "status": "active",
+        })
+        has_endpoint = bool(((listing.get("endpoint") or {}).get("url") or "").strip())
+        status = "live" if has_endpoint else "endpoint_pending"
+        self._cands.patch(cand["id"], {"stage": "deployed", "hired_employee_id": agent["id"],
+                                       "scorecard": _merge(cand, "deploy",
+                                                           {"status": status, "employee_id": agent["id"],
+                                                            "entitlement_id": (ent or {}).get("id")})})
+        price_note = (f"{listing.get('price_amount')} {listing.get('price_currency') or 'USD'}/"
+                      f"{listing.get('price_period') or 'month'}" if listing.get("price_amount") is not None
+                      else "no price on the listing — needs your input")
+        return {"deployed": True, "kind": "external_agent", "deploy_status": status,
+                "employee_id": agent["id"], "entitlement_id": (ent or {}).get("id"),
+                "pricing": price_note,
+                "next": ("Live with scoped (department-only) memory." if has_endpoint else
+                         "Deployed but idle: add the vendor endpoint URL on its entitlement to activate. "
+                         "Nothing is charged by this system — the price is what you agreed with the vendor.")}
+
+    # ── External-agent lifecycle: pause / resume / remove-and-forget ───────────
+
+    def set_external_agent_status(self, employee_id: str, status: str) -> dict:
+        """Pause or resume a paid external agent (adapter refuses to run unless active)."""
+        ents = EntitlementRepository()
+        ent = ents.get_for_employee(employee_id)
+        if not ent:
+            return {"error": "no entitlement found for this agent"}
+        row = ents.set_status(ent["id"], status)
+        return {"employee_id": employee_id, "status": (row or {}).get("status") or status}
+
+    def remove_external_agent(self, company_id: str, employee_id: str) -> dict:
+        """Remove a hired external agent: cancel the subscription, deactivate the
+        employee row, and PURGE every memory row it wrote. Next hire starts blank."""
+        ents = EntitlementRepository()
+        ent = ents.get_for_employee(employee_id)
+        if ent:
+            ents.set_status(ent["id"], "cancelled")
+        try:
+            self._agents._db.table("department_employees").update(
+                {"is_active": False}).eq("id", employee_id).execute()
+        except Exception as e:
+            log.warning(f"external deactivate failed: {e}")
+        purged = self._memory.purge_agent(company_id, employee_id)
+        return {"removed": True, "employee_id": employee_id,
+                "entitlement": "cancelled" if ent else "none",
+                "memories_purged": purged,
+                "note": "Nothing this agent learned is retained."}
+
+    # ── Onboard ─────────────────────────────────────────────────────────────────
+
+    def onboard_hire(self, candidate_id: str, *, ramp_plan: str = "", first_task: str = "") -> dict:
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return {"error": "candidate not found"}
+        req = self._reqs.get_by_id(cand["requisition_id"]) or {}
+        scorecard = _merge(cand, "onboard", {"ramp_plan": ramp_plan, "first_task": first_task, "at": _now()})
+        self._cands.patch(candidate_id, {"stage": "onboarded", "scorecard": scorecard})
+
+        # Seed the hire's onboarding memory — SCOPED to the target department, never
+        # company-wide (matches the scoped-memory rule for non-native hires too).
+        if ramp_plan:
+            try:
+                self._memory.save(
+                    company_id=cand["company_id"], memory_type="onboarding",
+                    title=f"Onboarding: {cand.get('name')}",
+                    content=(ramp_plan + (f"\nFirst task: {first_task}" if first_task else ""))[:600],
+                    source="agent:onboarding_specialist",
+                    department_id=req.get("target_department_id"),
+                    agent_id=cand.get("hired_employee_id"),
+                )
+            except Exception as e:
+                log.info(f"onboarding memory seed failed: {e}")
+
+        # If the requisition's headcount is met by onboarded hires, mark it filled.
+        try:
+            onboarded = [c for c in self._cands.list_for_requisition(cand["requisition_id"])
+                         if c.get("stage") == "onboarded"]
+            if len(onboarded) >= int(req.get("headcount") or 1):
+                self._reqs.set_status(cand["requisition_id"], "filled")
+        except Exception:
+            pass
+
+        return {"onboarded": True, "candidate": cand.get("name"),
+                "next": "Hire is onboarded. Requisition updated."}
+
+    # ── Read model for the director / dashboard ─────────────────────────────────
+
+    def company_report(self, company_id: str) -> dict:
+        """ATS reporting/hygiene: every open requisition with candidate counts by stage."""
+        reqs = self._reqs.list_for_company(company_id)
+        out = []
+        for r in reqs:
+            if r.get("status") in ("closed", "cancelled"):
+                continue
+            cands = self._cands.list_for_requisition(r["id"])
+            counts: dict[str, int] = {}
+            for c in cands:
+                counts[c.get("stage") or "sourced"] = counts.get(c.get("stage") or "sourced", 0) + 1
+            out.append({"id": r["id"], "title": r.get("title"), "status": r.get("status"),
+                        "hire_type": r.get("hire_type"), "headcount": r.get("headcount"),
+                        "total_candidates": len(cands), "by_stage": counts})
+        return {"open_requisitions": len(out), "requisitions": out}
+
+    def import_candidates(self, company_id: str, requisition_id: str, rows: list) -> dict:
+        """Bulk-add candidates into a requisition (e.g. an ATS export the agent pulled
+        via use_external_tool). Each row: {name, kind, source?, profile?}."""
+        added = 0
+        for row in rows or []:
+            if not isinstance(row, dict) or not (row.get("name") or "").strip():
+                continue
+            c = self.add_candidate(company_id, requisition_id, name=row["name"],
+                                   kind=row.get("kind") or "human",
+                                   source=row.get("source") or "ats_import",
+                                   profile=row.get("profile") or {})
+            if c:
+                added += 1
+        return {"requisition_id": requisition_id, "imported": added, "received": len(rows or [])}
+
+    def pipeline(self, requisition_id: str) -> dict:
+        req = self._reqs.get_by_id(requisition_id) or {}
+        cands = self._cands.list_for_requisition(requisition_id)
+        by_stage: dict[str, list] = {}
+        for c in cands:
+            by_stage.setdefault(c.get("stage") or "sourced", []).append(
+                {"id": c["id"], "name": c.get("name"), "kind": c.get("kind"),
+                 "screen": c.get("screen_score"), "interview": c.get("interview_score")})
+        return {"requisition": {"id": req.get("id"), "title": req.get("title"),
+                                "status": req.get("status"), "hire_type": req.get("hire_type"),
+                                "headcount": req.get("headcount")},
+                "candidates_by_stage": by_stage, "total": len(cands)}
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _merge(cand: dict, key: str, value: dict) -> dict:
+    sc = dict(cand.get("scorecard") or {})
+    sc[key] = value
+    return sc
+
+
+def _slugify(text: str) -> str:
+    return "_".join((text or "").lower().split())[:60] or "specialist"
+
+
+def _dept_name(dept_id: str) -> str:
+    try:
+        row = supabase.table("departments").select("name").eq("id", dept_id).maybe_single().execute()
+        name = (row.data or {}).get("name") if row else None
+        return name or "the target"
+    except Exception:
+        return "the target"

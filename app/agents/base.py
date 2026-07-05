@@ -14,9 +14,10 @@ import time
 from typing import Callable
 from app.agents.ceo_agent import (
     _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
+    _fallback_primary_provider,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
-from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, LLM_PROVIDER
+from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
 from app.services.contextual_search import ContextualSearch
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
@@ -70,6 +71,27 @@ def tool(name: str, desc: str, props: dict, required: list | None = None) -> dic
         "name": name, "description": desc, "parameters": params}}
 
 
+def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
+    """Merge sub-tasks that map to the SAME role into one, so a director never
+    delegates to (and re-runs) the same specialist multiple times in one pass —
+    the specialist handles all its items in a single run instead."""
+    by_role: dict[str, dict] = {}
+    order: list[str] = []
+    for s in sub_tasks or []:
+        role = (s.get("role") or "").strip().lower()
+        if not role:
+            continue
+        if role not in by_role:
+            by_role[role] = {"role": s.get("role"), "task": (s.get("task") or "").strip(),
+                             "reason": s.get("reason", "")}
+            order.append(role)
+        else:
+            extra = (s.get("task") or "").strip()
+            if extra:
+                by_role[role]["task"] += f"\nAlso: {extra}"
+    return [by_role[r] for r in order]
+
+
 def llm(messages: list, tools: list | None, temperature: float,
         max_tokens: int | None = None, *, tool_choice: str = "auto"):
     """Sync LLM call. Provider order follows LLM_PROVIDER:
@@ -90,23 +112,41 @@ def llm(messages: list, tools: list | None, temperature: float,
             kwargs["tool_choice"] = tool_choice
 
     # The primary (non-Groq) provider and whether its key is configured.
-    primary_key = DEEPSEEK_API_KEY if LLM_PROVIDER == "deepseek" else GEMINI_API_KEY
+    primary_key = (
+        DEEPSEEK_API_KEY if LLM_PROVIDER == "deepseek" else
+        CEREBRAS_API_KEY if LLM_PROVIDER == "cerebras" else
+        XAI_API_KEY if LLM_PROVIDER == "grok" else
+        GEMINI_API_KEY
+    )
 
     def _primary():
-        # _llm_call(use_gemini=True) routes to the configured primary (Gemini or
-        # DeepSeek). Bump the token floor so long deliverables aren't truncated.
+        # _llm_call(use_gemini=True) routes to the configured primary (Gemini,
+        # DeepSeek, or Cerebras). Bump the token floor so long deliverables aren't
+        # truncated.
         pk = dict(kwargs)
         pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
         return _llm_call(True, **pk)
 
-    # Primary-first (default gemini, or deepseek): Groq only as a fallback.
+    # Primary-first (default gemini, or deepseek/cerebras): Groq only as a fallback,
+    # except Cerebras which tries DeepSeek first if that key is also configured.
     if LLM_PROVIDER != "groq" and primary_key:
         try:
             return _primary()
         except Exception as e:
-            if (_is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e)) and GROQ_API_KEY:
-                log.info("Primary LLM unavailable — falling back to Groq")
-                return _llm_call(False, **kwargs)
+            if _is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e):
+                secondary = _fallback_primary_provider()
+                if secondary:
+                    log.info(f"{LLM_PROVIDER} unavailable — falling back to {secondary}")
+                    try:
+                        pk = dict(kwargs)
+                        pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
+                        return _llm_call(True, provider_override=secondary, **pk)
+                    except Exception as e2:
+                        if not ((_is_rate_limit(e2) or _is_tool_malformed(e2) or _is_billing_error(e2)) and GROQ_API_KEY):
+                            raise
+                if GROQ_API_KEY:
+                    log.info("Primary LLM unavailable — falling back to Groq")
+                    return _llm_call(False, **kwargs)
             raise
 
     # Groq-first (LLM_PROVIDER=groq): primary path, primary-provider fallback.
@@ -302,13 +342,26 @@ class EmployeeAgent:
                     log.warning(f"Agent[{self.node.get('role')}] bad tool call — writing text deliverable instead")
                     try:
                         resp = llm(messages, None, GROQ_TEMPERATURE_CHAT)
-                        final = (resp.choices[0].message.content or "").strip() or self._final_synthesis(messages)
+                        final = (resp.choices[0].message.content or "").strip() or self._final_synthesis(messages, delegations)
                         return self._result(final, actions, delegations)
                     except Exception as e2:
                         log.error(f"Agent[{self.node.get('role')}] recovery failed: {e2}")
-                        return self._result(self._final_synthesis(messages), actions, delegations)
-                log.error(f"Agent[{self.node.get('role')}] LLM error: {e}")
-                return self._result("I hit an error and couldn't complete the task.", actions, delegations)
+                        return self._result(self._final_synthesis(messages, delegations), actions, delegations)
+                # Rate limit (often when several agents run in parallel and all
+                # hit the provider at once) → back off briefly and retry ONCE
+                # before giving up, instead of returning an error deliverable.
+                if _is_rate_limit(e):
+                    log.warning(f"Agent[{self.node.get('role')}] rate-limited — backing off and retrying once")
+                    try:
+                        time.sleep(3)
+                        resp = llm(messages, tools, GROQ_TEMPERATURE_TOOL,
+                                   tool_choice="required" if force_tool else "auto")
+                    except Exception as e2:
+                        log.error(f"Agent[{self.node.get('role')}] LLM error after retry: {e2}")
+                        return self._result("I hit an error and couldn't complete the task.", actions, delegations)
+                else:
+                    log.error(f"Agent[{self.node.get('role')}] LLM error: {e}")
+                    return self._result("I hit an error and couldn't complete the task.", actions, delegations)
 
             msg = resp.choices[0].message
             if not msg.tool_calls:
@@ -340,7 +393,7 @@ class EmployeeAgent:
                     messages.append({"role": "assistant", "content": ""})
                     messages.append({"role": "user", "content": nudge})
                     continue
-                final = text or self._final_synthesis(messages)
+                final = text or self._final_synthesis(messages, delegations)
                 return self._result(final, actions, delegations)
 
             messages.append(_msg_to_dict(msg))
@@ -353,24 +406,51 @@ class EmployeeAgent:
                     args = {}
                 parsed.append((tc, tc.function.name, args if isinstance(args, dict) else {}))
 
-            if len(parsed) > 1:
+            # Dedupe delegate_to calls to the SAME specialist in one turn — merge
+            # their subtasks so that specialist runs ONCE (handles all its items in
+            # a single run) instead of being delegated to and re-run several times.
+            kept: list = []
+            merged_results: list = []  # (tc, synthetic result) for skipped duplicates
+            first_args_by_target: dict = {}
+            for tc, name, args in parsed:
+                if name == "delegate_to":
+                    tgt = (args.get("target") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                    if tgt and tgt in first_args_by_target:
+                        keep_args = first_args_by_target[tgt]
+                        extra = (args.get("subtask") or "").strip()
+                        if extra:
+                            keep_args["subtask"] = (keep_args.get("subtask") or "").strip() + f"\nAlso: {extra}"
+                        merged_results.append((tc, {
+                            "merged": True,
+                            "note": f"Merged into the earlier '{tgt}' delegation this turn — that "
+                                    "specialist handles all these items in one run (avoids double work).",
+                        }))
+                        continue
+                    if tgt:
+                        first_args_by_target[tgt] = args
+                kept.append((tc, name, args))
+
+            if len(kept) > 1:
                 # Multiple tool calls → run them concurrently (delegations to different
                 # specialists, parallel research, etc.). Safe: thread-local DB clients.
                 from concurrent.futures import ThreadPoolExecutor
                 def _run(item):
                     tc, name, args = item
                     return tc, self._execute(name, args, delegations)
-                with ThreadPoolExecutor(max_workers=min(len(parsed), 6)) as ex:
-                    done = list(ex.map(_run, parsed))
+                with ThreadPoolExecutor(max_workers=min(len(kept), 6)) as ex:
+                    done = list(ex.map(_run, kept))
             else:
-                done = [(tc, self._execute(name, args, delegations)) for tc, name, args in parsed]
+                done = [(tc, self._execute(name, args, delegations)) for tc, name, args in kept]
 
             for tc, (result, action) in done:
                 actions.append(action)
                 messages.append({"role": "tool", "tool_call_id": tc.id,
                                  "content": json.dumps(result)[:4000]})
+            for tc, result in merged_results:
+                messages.append({"role": "tool", "tool_call_id": tc.id,
+                                 "content": json.dumps(result)})
 
-        return self._result(self._final_synthesis(messages), actions, delegations)
+        return self._result(self._final_synthesis(messages, delegations), actions, delegations)
 
     # ── Prompt ────────────────────────────────────────────────────────────────
 
@@ -452,6 +532,8 @@ class EmployeeAgent:
                 f"Delegate a subtask to a team member. target = their role or name. Available: {roles}.",
                 {"target": {"type": "string"}, "subtask": {"type": "string"}},
                 ["target", "subtask"]))
+            if self.depth == 0:
+                tools.append(self._consult_department_tool())
             tools.extend(self._extra_tools())
             return tools
 
@@ -488,7 +570,21 @@ class EmployeeAgent:
                  "the company's whitelisted sources. PREFER this over web_search for 'latest news / "
                  "what's happening' — it's curated, dated and reliable (no random/fake results).",
                  {"days": {"type": "integer"}}),
+            tool("read_image", "Look at an image and get a text description or answer a question about "
+                 "it. Pass an image URL (http/https or a data: URL). Use for screenshots, charts, "
+                 "photos, mockups, scanned documents — anything you need to 'see' to do the work.",
+                 {"image_url": {"type": "string", "description": "http(s) URL or data: URL of the image"},
+                  "question": {"type": "string", "description": "Optional — what to look for; omit for a full description"}},
+                 ["image_url"]),
         ]
+        # Cross-department discussion: top-level agents AND director-delegated
+        # specialists (depth 1) can consult another team, so real coordination
+        # happens agent-to-agent — not only director-to-director. The consulted
+        # agent runs capped (MAX depth: answers only, can't consult/delegate back),
+        # so this can never loop; deeper agents (depth >= 2) don't get it to keep
+        # the call tree bounded.
+        if self.depth <= 1:
+            tools.append(self._consult_department_tool())
         # Generic, language-agnostic execution tools — given to any agent whose
         # persona implies coding/technical work. The shell is the universal
         # interface to every toolchain, so ONE tool covers every language and
@@ -568,6 +664,8 @@ class EmployeeAgent:
             return self._request_approval(args)
         if name == "get_news":
             return self._get_news(args)
+        if name == "read_image":
+            return self._read_image(args)
         if name == "delegate_to":
             return self._delegate(args, delegations)
         if name == "run_command":
@@ -580,6 +678,8 @@ class EmployeeAgent:
             return self._generate_image(args)
         if name == "use_external_tool":
             return self._use_external_tool(args)
+        if name == "consult_department":
+            return self._consult_department(args)
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled
@@ -631,6 +731,89 @@ class EmployeeAgent:
             {"question": question, "director_answer": answer},
             {"type": "clarification", "question": question, "answer": answer, "agent": agent_role},
         )
+
+    # ── Cross-department consultation ─────────────────────────────────────────
+
+    @staticmethod
+    def _consult_department_tool():
+        return tool(
+            "consult_department",
+            "Ask a specialist in ANOTHER installed department for their input or a quick "
+            "deliverable when the task crosses team lines (e.g. sales asking marketing for "
+            "campaign context, marketing asking sales what objections prospects raise). "
+            "Give the department name and a specific, self-contained question — they don't "
+            "see your conversation. Use for genuine cross-team needs, not for work your own "
+            "team can do.",
+            {"department": {"type": "string", "description": "Target department name, e.g. Marketing, Sales"},
+             "question": {"type": "string", "description": "Specific, self-contained question or micro-task"},
+             "role_hint": {"type": "string", "description": "Preferred specialist role if known (optional)"}},
+            ["department", "question"],
+        )
+
+    def _consult_department(self, args: dict) -> tuple[dict, dict]:
+        """Run a bounded consultation with an agent from another department.
+        The consulted agent runs at max depth — it answers directly and cannot
+        delegate or consult further, so cross-team calls can never loop."""
+        dept_name = (args.get("department") or "").strip()
+        question = (args.get("question") or "").strip()
+        role_hint = (args.get("role_hint") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if not dept_name or not question:
+            return ({"error": "department and question required"},
+                    {"type": "error", "tool": "consult_department"})
+
+        try:
+            from app.repositories.department_repository import DepartmentRepository
+            target = None
+            for d in DepartmentRepository().get_by_company(self.company_id) or []:
+                if (d.get("name") or "").strip().lower() == dept_name.lower():
+                    target = d
+                    break
+            if not target:
+                return ({"error": f"No installed department named '{dept_name}'. "
+                                  "Ask the user, or answer from your own expertise."},
+                        {"type": "error", "tool": "consult_department"})
+            if str(target.get("id")) == str(self._dept_id):
+                return ({"error": "That is your own department — use delegate_to or answer yourself."},
+                        {"type": "error", "tool": "consult_department"})
+
+            node = None
+            if role_hint:
+                node = self._agents.find_in_department(target["id"], role_hint)
+            if not node:
+                candidates = self._agents.get_by_department(target["id"]) or []
+                node = next((a for a in candidates
+                             if "director" in (a.get("role") or "").lower()), None) \
+                    or (candidates[0] if candidates else None)
+            if not node:
+                return ({"error": f"No active agents in '{dept_name}'."},
+                        {"type": "error", "tool": "consult_department"})
+
+            self._emit_orch(
+                event="activity",
+                message=f"{self.node.get('name') or 'Agent'} → consulting "
+                        f"{node.get('name')} ({dept_name}): \"{question[:70]}\"",
+            )
+            from app.agents.registry import agent_for
+            consulted = agent_for(self.company_id, node, depth=MAX_DELEGATION_DEPTH)
+            asked_by = self.node.get("name") or "a colleague"
+            asked_role = (self.node.get("role") or "specialist").replace("_", " ")
+            result = consulted.run(
+                f"A teammate from another department ({asked_by}, {asked_role}) needs your "
+                f"input. Answer directly and concretely — this feeds their work:\n\n{question}",
+                context="",
+            )
+            answer = (result.get("output") or "").strip()[:2500]
+            return (
+                {"department": target.get("name"), "specialist": node.get("name"),
+                 "role": node.get("role"), "answer": answer or "(no answer produced)"},
+                {"type": "department_consulted", "department": target.get("name"),
+                 "specialist": node.get("name"), "question": question[:100],
+                 "agent": self.node.get("role")},
+            )
+        except Exception as e:
+            log.warning(f"consult_department failed: {e}")
+            return ({"error": f"Consultation failed: {str(e)[:150]}. Proceed with your own expertise."},
+                    {"type": "error", "tool": "consult_department"})
 
     def _make_director_reply_fn(self, delegated_task: str) -> Callable[[str], str]:
         """Returns a callable the specialist uses to ask one clarifying question.
@@ -817,6 +1000,19 @@ class EmployeeAgent:
         except Exception as e:
             log.warning(f"read_file failed: {e}")
             return {"error": str(e)}, {"type": "error", "tool": "read_file"}
+
+    def _read_image(self, args: dict) -> tuple[dict, dict]:
+        image_url = (args.get("image_url") or "").strip()
+        if not image_url:
+            return {"error": "image_url required"}, {"type": "error", "tool": "read_image"}
+        question = (args.get("question") or "").strip() or None
+        from app.core.vision import describe_image
+        description = describe_image(image_url, question)
+        return (
+            {"description": description,
+             "instruction": "Use this description as if you saw the image yourself."},
+            {"type": "image_read", "agent": self.node.get("role")},
+        )
 
     def _generate_image(self, args: dict) -> tuple[dict, dict]:
         """Generic image/graphic generation for any agent granted the
@@ -1168,9 +1364,15 @@ class EmployeeAgent:
             blocks.append("Your own past work:\n" + "\n".join(lines(mine)))
         if not blocks:
             return ""
-        return ("MEMORY (use it — build on past work, don't repeat or contradict it):\n"
+        return ("MEMORY (context only — for facts, decisions and continuity):\n"
                 + "\n".join(blocks)
-                + "\n\nDo NOT call recall — the memory above is already loaded for this task.")
+                + "\n\nUse memory for FACTS and to stay consistent, but produce THIS "
+                "deliverable fresh from YOUR OWN role's lens. If a teammate already "
+                "made something similar, do NOT reproduce their version — bring the angle "
+                "only your role would (e.g. a sales analyst weighs deal-fit, conversion and "
+                "numbers; a researcher weighs segments and evidence). Your output must be "
+                "meaningfully different from work another role already delivered."
+                "\n\nDo NOT call recall — the memory above is already loaded for this task.")
 
     def _save_memory(self, task: str, output: str) -> None:
         """Remember this task's outcome at agent + department scope (one compact
@@ -1215,7 +1417,18 @@ class EmployeeAgent:
             chunks = list(ex.map(one, qs))
         return "\n\n".join(c for c in chunks if c)
 
-    def _final_synthesis(self, messages: list) -> str:
+    def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:
+        # A director that handed the whole task to ONE specialist should present
+        # that specialist's deliverable AS-IS — re-writing it just duplicates the
+        # work (the "director gave the same as the specialist" problem) and burns
+        # an extra LLM call. Only genuinely synthesise when 2+ specialists
+        # contributed (there's actually something to merge).
+        dels = delegations or []
+        if len(dels) == 1:
+            single = strip_embedded_tool_markup(dels[0].get("output") or "").strip()
+            if len(single) >= 80:
+                return single
+
         trimmed = []
         for m in messages:
             if m.get("role") == "tool":
@@ -1237,6 +1450,15 @@ class EmployeeAgent:
         # here so a session is never left running (stops e2b/docker billing).
         self._close_sandbox()
         clean_output = strip_embedded_tool_markup(output or "")
+        # A director that handed the whole task to ONE specialist should present
+        # THAT specialist's deliverable — its own re-written version just duplicates
+        # the work (the "Taylor gave the same thing Morgan already gave" problem)
+        # and adds an extra LLM call. Only when 2+ specialists contributed is there
+        # something to actually synthesise.
+        if self._children and len(delegations) == 1:
+            single = strip_embedded_tool_markup(delegations[0].get("output") or "").strip()
+            if len(single) >= 80:
+                clean_output = single
         self._save_memory(getattr(self, "_task", ""), clean_output)
         result = {
             "agent": self.node.get("name"),

@@ -9,16 +9,22 @@ class ChatSessionRepository(BaseRepository):
     def __init__(self):
         super().__init__("chat_sessions")
 
-    def get_by_company(self, company_id: str) -> list:
+    def get_by_company(self, company_id: str, *, limit: int = 20, offset: int = 0) -> tuple[list, int]:
+        """Paged, most-recently-active first. Returns (rows, total_count) so the
+        sidebar can show a 'load more' affordance instead of fetching everything
+        (some workspaces have hundreds of chats) up front."""
         result = (
             self._db.table(self._table)
-            .select("id, title, created_at, updated_at, employee_id, department_id, session_kind")
+            .select(
+                "id, title, created_at, updated_at, employee_id, department_id, session_kind",
+                count="exact",
+            )
             .eq("company_id", company_id)
             .order("updated_at", desc=True)
-            .limit(50)
+            .range(offset, offset + limit - 1)
             .execute()
         )
-        return result.data or []
+        return result.data or [], result.count or 0
 
     def get_session(self, session_id: str, company_id: str) -> dict | None:
         result = (

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Reminder: {{ task_title }}</title>
+  <style>
+    body { margin: 0; padding: 0; background: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .wrapper { max-width: 560px; margin: 40px auto; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+    .header { background: #0f0f0f; padding: 32px; text-align: center; }
+    .header h1 { color: #ffffff; font-size: 22px; margin: 0; letter-spacing: -0.5px; }
+    .body { padding: 40px 36px; }
+    .body h2 { font-size: 20px; color: #111; margin: 0 0 12px; }
+    .body p { color: #555; font-size: 15px; line-height: 1.6; margin: 0 0 24px; }
+    .task-badge { background: #fff7ed; border-radius: 8px; padding: 16px 20px; margin-bottom: 28px; }
+    .task-badge p { margin: 0; font-size: 15px; color: #333; font-weight: 600; }
+    .task-badge span { font-weight: 400; color: #b45309; font-size: 13px; }
+    .footer { padding: 24px 36px; border-top: 1px solid #f0f0f0; }
+    .footer p { color: #999; font-size: 13px; margin: 0; }
+    .draft { background: #f9f9f9; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px; }
+    .draft p { color: #444; font-size: 13px; margin: 0 0 6px; white-space: pre-wrap; }
+    .draft span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #999; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header">
+      <h1>OrgOS</h1>
+    </div>
+    <div class="body">
+      <h2>A task is waiting on you</h2>
+      <p>A workflow is paused until you complete this — nothing else can move forward without it.</p>
+      <div class="task-badge">
+        <p>{{ task_title }} <br/><span>Waiting {{ days_overdue }} day(s)</span></p>
+      </div>
+      {% if draft %}
+      <div class="draft">
+        <span>An AI teammate already drafted a starting point for you</span>
+        <p>{{ draft }}</p>
+      </div>
+      <p>Open OrgOS, review/edit that draft, and submit it — or write your own from scratch.</p>
+      {% else %}
+      <p>Open OrgOS and go to your Work tasks to submit an update, or ask an AI teammate for help drafting it.</p>
+      {% endif %}
+    </div>
+    <div class="footer">
+      <p>OrgOS · You're receiving this because this task is assigned to you.</p>
+    </div>
+  </div>
+</body>
+</html>

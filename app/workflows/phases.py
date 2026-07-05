@@ -75,6 +75,14 @@ def infer_phase_for_role(role: str | None, task: str = "") -> str:
         return PHASE_PLAN
     if r == "account_manager":
         return PHASE_STRATEGY
+    # Sales department
+    if r in ("sales_development_rep", "sales_analyst"):
+        return PHASE_RESEARCH
+    if r == "sales_director":
+        if any(k in task_l for k in _WRAP_KEYWORDS):
+            return PHASE_WRAP_UP
+        return PHASE_PLAN
+    # outreach_specialist / account_executive produce deliverables → create (default)
     return PHASE_CREATE
 
 
@@ -262,6 +270,7 @@ def build_phases_for_run(
     role_names: dict[str, str],
     discussions: dict | None = None,
     reviews: dict | None = None,
+    inputs: dict | None = None,
 ) -> list[dict]:
     """Phases with live status for an active/completed workflow run.
 
@@ -270,6 +279,12 @@ def build_phases_for_run(
     what, who reviewed what, and which approach was followed."""
     discussions = discussions or {}
     reviews = reviews or {}
+    from app.workflows.renderer import render_template
+    _render_state = {"steps": steps_state, "context": {}}
+
+    def _fill(text: str) -> str:
+        return render_template(text or "", inputs or {}, _render_state)
+
     phase_defs = derive_phases(steps)
     step_by_id: dict[str, dict] = {}
     for s in steps:
@@ -295,7 +310,7 @@ def build_phases_for_run(
                 nested.append({
                     "id": sid,
                     "kind": "approval",
-                    "title": defn.get("title") or info.get("title") or "Your approval",
+                    "title": _fill(defn.get("title") or info.get("title") or "Your approval"),
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
                 })
             elif kind == STEP_DISCUSSION:
@@ -312,7 +327,7 @@ def build_phases_for_run(
                     "title": "Team discussion",
                     "participants": [role_names.get(r, r.replace("_", " ").title()) for r in parts],
                     "lead": role_names.get(lead, (lead or "").replace("_", " ").title()),
-                    "task_preview": (defn.get("question") or "")[:160] or None,
+                    "task_preview": _fill(defn.get("question") or "")[:160] or None,
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
                     "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
                     # full transcript for the UI (empty until the step runs)
@@ -336,7 +351,7 @@ def build_phases_for_run(
                     "role": role,
                     "agent_name": info.get("agent") or role_names.get(role, role.replace("_", " ").title()),
                     "reviewer": role_names.get(reviewer, (reviewer or "").replace("_", " ").title()),
-                    "task_preview": (defn.get("task") or "")[:160] or None,
+                    "task_preview": _fill(defn.get("task") or "")[:160] or None,
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
                     "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
                     # who reviewed, every round of feedback, and the final accepted work
@@ -354,7 +369,7 @@ def build_phases_for_run(
                     "kind": "agent",
                     "role": role,
                     "agent_name": info.get("agent") or role_names.get(role, role.replace("_", " ").title()),
-                    "task_preview": (defn.get("task") or "")[:160] or None,
+                    "task_preview": _fill(defn.get("task") or "")[:160] or None,
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
                     "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
                 })

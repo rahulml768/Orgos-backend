@@ -16,6 +16,7 @@ def test_discussion_validates():
                 ["campaign_manager", "content_writer"], "campaign_manager",
             ),
             _agent("plan", "campaign_manager", "Plan using {{angle.output}}", depends=["angle"]),
+            _approval("ok", "Approve", depends=["plan"]),
         ],
     )
     cleaned, errors = validate_workflow_seed(seed)
@@ -39,7 +40,10 @@ def test_discussion_needs_two_participants():
 def test_review_validates_and_clamps_rounds():
     seed = _wf(
         "gen-test-rev", "Rev", "d", [],
-        [_review("rc", "content_writer", "brand_voice_specialist", "Polish copy", rounds=5)],
+        [
+            _review("rc", "content_writer", "brand_voice_specialist", "Polish copy", rounds=5),
+            _approval("ok", "Approve", depends=["rc"]),
+        ],
     )
     cleaned, errors = validate_workflow_seed(seed)
     assert not errors, errors
