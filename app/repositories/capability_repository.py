@@ -124,6 +124,31 @@ class CapabilityRepository(BaseRepository):
             log.warning(f"best_for_tag failed: {e}")
             return None
 
+    def tags_for_company(self, company_id: str, limit: int = 40) -> list[str]:
+        """Distinct capability tags already in use for this company — used to keep
+        LLM-derived tags consistent over time (reuse before coining new ones)."""
+        try:
+            rows = (
+                self._db.table(self._table)
+                .select("capability_tag")
+                .eq("company_id", company_id)
+                .order("updated_at", desc=True)
+                .limit(200)
+                .execute()
+                .data or []
+            )
+            seen: list[str] = []
+            for r in rows:
+                t = (r.get("capability_tag") or "").strip()
+                if t and t not in seen:
+                    seen.append(t)
+                if len(seen) >= limit:
+                    break
+            return seen
+        except Exception as e:
+            log.warning(f"tags_for_company failed: {e}")
+            return []
+
     def for_agent(self, agent_id: str) -> list:
         """All capability scores for one agent (e.g. for a profile/debug view)."""
         if not agent_id:

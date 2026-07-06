@@ -505,7 +505,9 @@ class EmployeeAgent:
             "invent data. SEARCH WELL: make queries specific to our company, product and industry "
             "(not generic terms) and say 'latest'/'2026' when you need fresh info — results are "
             "scored for relevance and filtered, so a vague query wastes the search. recall past "
-            "work before redoing it; save_learning for anything the team should remember; "
+            "work before redoing it; save_learning for anything the team should remember — "
+            "especially when the brief shows the user had to re-ask, correct earlier work, or "
+            "rejected a previous version: save the SPECIFIC cause so nobody repeats it; "
             "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
             f"{exec_block}{brief_block}{mem_block}{team_block}{ctx}"
         )

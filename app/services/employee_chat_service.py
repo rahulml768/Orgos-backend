@@ -200,15 +200,23 @@ class EmployeeChatService:
         history = self._messages.get_by_session(session_id)
         convo = self._conversation_blob(history, user_message)
         role = emp.get("role")
-        mode = self._resolve_mode(history, user_message, convo)
+        # One LLM judgment decides mode/routing/friction; keywords only if it fails.
+        cls = self._classify_turn(emp, history, user_message, convo)
+        mode = cls["mode"] if cls else self._resolve_mode(history, user_message, convo)
         needs_status = (
             mode in ("status", "work")
             or ig.is_launch_confirmation(user_message, convo)
         )
         status = self.get_status(company_id, employee_id) if needs_status else None
         context = self._build_chat_context(history, status, emp, mode, company_id, user_message)
+        if cls and cls.get("friction"):
+            context += (
+                f"\nFRICTION NOTE (you noticed this yourself): {cls['friction']} — "
+                "address this FIRST: briefly own what missed, then fix it. "
+                "Do not repeat the approach that caused it."
+            )
 
-        referral = self._check_referral(emp, user_message, mode)
+        referral = self._check_referral(emp, user_message, mode, cls=cls)
         m_low = (user_message or "").lower()
         if ig.is_launch_confirmation(user_message, convo):
             missing = ig.missing_for_task(self._integrations, company_id, convo, role)
@@ -278,6 +286,8 @@ class EmployeeChatService:
         name = emp.get("name") or "Agent"
         history = self._messages.get_by_session(session_id) if session_id else []
         convo = self._conversation_blob(history, user_message)
+        # Keyword guess here is COSMETIC ONLY (picks the "is typing…" line without an
+        # extra LLM call) — the real decision happens in send_message via _classify_turn.
         mode = self._resolve_mode(history, user_message, convo)
 
         yield {"type": "session", "session_id": session_id}
@@ -304,8 +314,83 @@ class EmployeeChatService:
             "employee_name": result.get("employee_name"),
         }
 
+    def _classify_turn(self, emp: dict, history: list, user_message: str, convo: str) -> dict | None:
+        """ONE LLM judgment replaces the keyword gates: mode, colleague routing,
+        'just do it' urgency, and live friction — decided by principle, not by
+        string matching. Returns None on any failure; callers then fall back to
+        the legacy keyword heuristics (graceful degradation, never an override).
+        """
+        my_role = (emp.get("role") or "specialist").lower()
+        roster = []
+        try:
+            for n in self._agents.get_by_department(emp.get("department_id") or ""):
+                r = (n.get("role") or "").lower()
+                if r and r != my_role:
+                    sp = (n.get("system_prompt") or "").split(".")[0][:80]
+                    roster.append(f"{r}: {sp}")
+        except Exception:
+            pass
+        roster_text = "\n".join(f"  - {r}" for r in roster) or "  - (no colleagues)"
+
+        recent = "\n".join(
+            f"{'Founder' if m.get('role') == 'user' else 'Agent'}: {(m.get('content') or '')[:300]}"
+            for m in (history or [])[-8:]
+        )
+        prompt = (
+            f"You classify one turn of a 1:1 chat between a founder and their AI teammate "
+            f"(role: {my_role}).\n\n"
+            f"RECENT CONVERSATION:\n{recent or '(none)'}\n\n"
+            f"FOUNDER'S NEW MESSAGE: {user_message}\n\n"
+            f"TEAMMATE'S COLLEAGUES (same department):\n{roster_text}\n\n"
+            "Decide by judgment, not surface keywords:\n"
+            "- mode: 'casual' (greeting/thanks/small talk, no ask) | 'status' (asking what the "
+            "agent is doing / progress / a report on its work) | 'work' (wants a real deliverable "
+            "produced NOW — either enough context exists in the thread, or they're telling the "
+            "agent to use its own judgment and proceed) | 'chat' (everything else: scoping, "
+            "questions, discussion, answering the agent's intake questions when key info is "
+            "still missing).\n"
+            "- belongs_to_role: if the requested WORK clearly falls in a listed colleague's remit "
+            "and clearly outside the teammate's own, give that colleague's role slug; when in "
+            "doubt, null — the teammate keeps it. null unless mode is work.\n"
+            "- just_do_it: true only if the founder is telling the agent to stop asking questions "
+            "and proceed with its own judgment (any wording, any language).\n"
+            "- friction: if the founder seems frustrated, is repeating an earlier ask, or is "
+            "correcting something the agent got wrong — ONE short sentence naming the cause; "
+            "else null.\n\n"
+            'Return ONLY JSON: {"mode": str, "belongs_to_role": str|null, '
+            '"just_do_it": bool, "friction": str|null}'
+        )
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": "You are a precise conversation-turn classifier. Return only the JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                max_tokens=220,
+                response_format={"type": "json_object"},
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            data = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+            mode = str(data.get("mode") or "").lower()
+            if mode not in ("casual", "chat", "status", "work"):
+                return None
+            if data.get("just_do_it") and mode == "chat":
+                mode = "work"
+            needed = data.get("belongs_to_role")
+            return {
+                "mode": mode,
+                "belongs_to_role": (str(needed).lower().strip() or None) if needed else None,
+                "just_do_it": bool(data.get("just_do_it")),
+                "friction": (str(data.get("friction")).strip() or None) if data.get("friction") else None,
+            }
+        except Exception as e:
+            log.info(f"turn classification failed (falling back to keywords): {e}")
+            return None
+
     def _message_mode(self, user_message: str) -> str:
-        """casual | chat | status | work — single-turn only; prefer _resolve_mode."""
+        """LEGACY keyword fallback — only used when _classify_turn fails."""
         m = (user_message or "").lower().strip()
         bare = m.rstrip("!?.…")
         if bare in _CASUAL_GREETINGS or (len(bare) <= 12 and bare.split()[0] in {"hi", "hey", "heya", "hello", "yo"}):
@@ -390,21 +475,28 @@ class EmployeeChatService:
                 return node
         return None
 
-    def _check_referral(self, emp: dict, user_message: str, mode: str) -> str | None:
+    def _check_referral(self, emp: dict, user_message: str, mode: str,
+                        cls: dict | None = None) -> str | None:
         """If the work request belongs to another specialist, decline politely."""
         if mode != "work":
             return None
 
         my_role = (emp.get("role") or "").lower()
-        needed = self._infer_work_role(user_message)
-        m = (user_message or "").lower()
 
-        # Paid-ads specialists: generic "write content" without ad context → content writer
-        if not needed and my_role in _PAID_ADS_ROLES:
-            wants_content = any(h in m for h in _GENERIC_CONTENT_HINTS)
-            ads_context = any(h in m for h in _ADS_CONTEXT_HINTS)
-            if wants_content and not ads_context:
-                needed = "content_writer"
+        if cls is not None:
+            # The LLM already judged ownership against the live roster — trust it.
+            # null means "keep it"; keyword maps don't get to override that.
+            needed = cls.get("belongs_to_role")
+        else:
+            # Legacy keyword fallback (classification unavailable this turn).
+            needed = self._infer_work_role(user_message)
+            m = (user_message or "").lower()
+            # Paid-ads specialists: generic "write content" without ad context → content writer
+            if not needed and my_role in _PAID_ADS_ROLES:
+                wants_content = any(h in m for h in _GENERIC_CONTENT_HINTS)
+                ads_context = any(h in m for h in _ADS_CONTEXT_HINTS)
+                if wants_content and not ads_context:
+                    needed = "content_writer"
 
         if not needed or needed == my_role:
             return None
@@ -420,19 +512,13 @@ class EmployeeChatService:
                 "LANGUAGE: Reply in Hindi but use Roman/English letters (Hinglish), "
                 "same casual style as the founder — e.g. 'ye mera kaam nahi hai, Blake se baat karo.'"
             )
-        low = m.lower()
-        if any(phrase in low for phrase in ("likh de", "kar do", "bana do", "kya hai", "mujhe chahiye")):
-            return (
-                "LANGUAGE: Reply in Hinglish (Hindi in Roman letters), natural and casual — "
-                "match how the founder wrote, not formal English."
-            )
-        tokens = set(re.sub(r"[^\w\s]", " ", low).split())
-        if len(tokens & _HINGLISH_WORDS) >= 2:
-            return (
-                "LANGUAGE: Reply in Hinglish (Hindi in Roman letters), natural and casual — "
-                "match how the founder wrote."
-            )
-        return "LANGUAGE: Reply in natural English — match the founder's tone (casual if they are casual)."
+        # No keyword sniffing beyond the deterministic script check above — the
+        # reply model can mirror language by principle better than a word list.
+        return (
+            "LANGUAGE: Mirror the founder's language and register. If they wrote Hinglish "
+            "(Hindi in Roman letters), reply in natural Hinglish; if English, natural English. "
+            "Match their casual/formal tone."
+        )
 
     def _llm_in_character(
         self,
@@ -451,9 +537,15 @@ class EmployeeChatService:
             f"{persona}\n\nYou are {name}, the {role}, talking 1:1 with your founder.\n"
             f"{extra_instruction}\n{lang}\n"
             "Sound human — your own personality, not a policy bot. "
-            "No markdown, no **bold**, no bullet lists. Never say 'I am an AI.'"
+            "No markdown, no **bold**, no bullet lists. Never say 'I am an AI.'\n"
+            "Read the room: if the founder is repeating an ask, correcting you, or sounding "
+            "frustrated, that means your last answer missed — stop, name what you got wrong, "
+            "and fix THAT (one clarifying question or a changed approach). Never plough on "
+            "with more of the same."
         )
-        llm_model = model or _FAST_MODEL
+        # 1:1 replies carry the read-the-room burden — default to the strong model;
+        # callers may still pass the fast model for cosmetic/report paths.
+        llm_model = model or _GROQ_MODEL
         try:
             resp = get_groq().chat.completions.create(
                 model=llm_model,

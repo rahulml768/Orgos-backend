@@ -83,6 +83,13 @@ async def _heartbeat_loop():
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     task = asyncio.create_task(_heartbeat_loop())
+    # Make the active LLM provider unmissable on boot — so a restart visibly confirms
+    # which provider is live (e.g. after switching LLM_PROVIDER for speed).
+    try:
+        from app.core.config import LLM_PROVIDER
+        log.info(f"LLM_PROVIDER active = {LLM_PROVIDER}")
+    except Exception:
+        pass
     log.info("Proactive heartbeat started")
     try:
         yield

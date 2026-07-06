@@ -33,27 +33,8 @@ _MAX_OUTCOME_CHARS = 600
 _PATTERN_SCORE_THRESHOLD = 2.5
 _PATTERN_MIN_SAMPLES = 3
 
-# Maps task text → a fine-grained capability tag (finer than role, so two writers
-# can differ on 'blog' vs 'ad_copy'). First match wins; falls back to the role.
-_CAPABILITY_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
-    ("blog",         ("blog", "article", "long-form", "long form", "ebook", "whitepaper")),
-    ("ad_copy",      ("ad copy", "ad creative", "advert", "ad headline", "google ad", "meta ad")),
-    ("email",        ("email", "newsletter", "drip", "sequence")),
-    ("social_post",  ("caption", "social post", "linkedin post", "tweet", "instagram", "reel")),
-    ("seo",          ("seo", "keyword", "meta tag", "on-page", "search ranking", "serp")),
-    ("video_script", ("video script", "video", "reel script", "youtube script")),
-    ("image",        ("image", "graphic", "carousel", "visual", "thumbnail", "banner")),
-    ("research",     ("research", "competitor analysis", "market analysis", "audit")),
-    ("strategy",     ("strategy", "plan", "roadmap", "positioning")),
-]
-
-
-def _derive_capability_tag(text: str, role: str = "") -> str:
-    """Pick a capability tag from task/output text, defaulting to the role."""
-    t = (text or "").lower()
-    for tag, kws in _CAPABILITY_KEYWORDS:
-        if any(k in t for k in kws):
-            return tag
+def _fallback_capability_tag(role: str = "") -> str:
+    """Last-resort tag when LLM classification is unavailable: the agent's role."""
     return (role or "general").strip().lower().replace(" ", "_")
 
 
@@ -64,6 +45,55 @@ class LearningService:
         self._preferences = PreferenceRepository()
         self._capabilities = CapabilityRepository()
         self._agents = AgentRepository()
+
+    # ── Capability tagging (LLM judgment, anchored to tags already in use) ────
+
+    def classify_capability_tags(self, company_id: str, items: list[dict]) -> list[str]:
+        """Tag each item {'text','role'} with a fine-grained capability via ONE
+        batched LLM call. Existing company tags are provided so the model reuses
+        them (scores stay consolidated) and only coins a new snake_case tag when
+        nothing fits. Falls back to the role slug per item on any failure —
+        never a keyword map."""
+        if not items:
+            return []
+        existing = self._capabilities.tags_for_company(company_id)
+        existing_text = ", ".join(existing) if existing else "(none yet)"
+        numbered = "\n".join(
+            f"{i + 1}. role={it.get('role') or 'unknown'} | work: {(it.get('text') or '')[:280]}"
+            for i, it in enumerate(items)
+        )
+        prompt = (
+            "Tag each piece of agent work below with ONE fine-grained capability tag "
+            "(finer than the agent's role — e.g. a writer's blog work and ad-copy work "
+            "are different capabilities).\n\n"
+            f"Tags already in use at this company (STRONGLY prefer reusing one that fits, "
+            f"so performance scores stay consolidated): {existing_text}\n\n"
+            f"Work items:\n{numbered}\n\n"
+            "If no existing tag fits an item, coin a short new snake_case tag (1-2 words). "
+            'Return ONLY JSON: {"tags": ["tag_for_item_1", "tag_for_item_2", ...]} '
+            "with exactly one tag per item, in order."
+        )
+        try:
+            resp = get_groq().chat.completions.create(
+                model=_GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": "You classify work into capability tags. Return only the JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                max_tokens=30 + 15 * len(items),
+                response_format={"type": "json_object"},
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            tags = json.loads(raw[raw.index("{"): raw.rindex("}") + 1]).get("tags") or []
+            out = []
+            for i, it in enumerate(items):
+                t = str(tags[i]).strip().lower().replace(" ", "_") if i < len(tags) and tags[i] else ""
+                out.append(t or _fallback_capability_tag(it.get("role") or ""))
+            return out
+        except Exception as e:
+            log.info(f"capability tag classification failed (falling back to roles): {e}")
+            return [_fallback_capability_tag(it.get("role") or "") for it in items]
 
     # ── Capture ───────────────────────────────────────────────────────────────
 
@@ -102,7 +132,9 @@ class LearningService:
 
         # Gap 1: Record capability score hit for the rejection.
         if agent_id:
-            tag = _derive_capability_tag(title + " " + fb, agent_role)
+            tag = self.classify_capability_tags(
+                company_id, [{"text": f"{title} {fb}", "role": agent_role}],
+            )[0]
             try:
                 result = self._capabilities.record_outcome(
                     company_id, agent_id, tag, "rejected", department_id=dept_id,
@@ -155,6 +187,9 @@ class LearningService:
         steps = (state or {}).get("steps") or {}
         if not department_id:
             return
+        # Collect scoreable steps first, then tag them all in ONE batched LLM call.
+        scoreable: list[tuple[str, str]] = []  # (agent_id, role)
+        items: list[dict] = []
         for sid, info in steps.items():
             if info.get("status") != "done":
                 continue
@@ -165,9 +200,12 @@ class LearningService:
             agent_id = (node or {}).get("id")
             if not agent_id:
                 continue
-            tag = _derive_capability_tag(
-                info.get("summary") or info.get("output") or "", role,
-            )
+            scoreable.append((agent_id, role))
+            items.append({"text": info.get("summary") or info.get("output") or "", "role": role})
+        if not scoreable:
+            return
+        tags = self.classify_capability_tags(company_id, items)
+        for (agent_id, role), tag in zip(scoreable, tags):
             try:
                 self._capabilities.record_outcome(
                     company_id, agent_id, tag, "completed", department_id=department_id,

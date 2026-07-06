@@ -20,7 +20,7 @@ from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.capability_repository import CapabilityRepository
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.approval_repository import ApprovalRepository
-from app.services.learning_service import _derive_capability_tag
+from app.services.learning_service import LearningService, _fallback_capability_tag
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -95,6 +95,7 @@ class OpsForecastService:
         self._caps = CapabilityRepository()
         self._agents = AgentRepository()
         self._approvals = ApprovalRepository()
+        self._learning = LearningService()
 
     # ── Task Forecasting ──────────────────────────────────────────────────────
 
@@ -105,7 +106,9 @@ class OpsForecastService:
         task_text: str,
     ) -> TaskForecast:
         """Estimate effort, likely agent, and risk for a single natural-language task."""
-        tag = _derive_capability_tag(task_text)
+        tag = self._learning.classify_capability_tags(
+            company_id, [{"text": task_text, "role": ""}],
+        )[0]
 
         # Find the best-performing agent for this capability tag.
         best = self._caps.best_for_tag(company_id, tag, min_samples=1)
@@ -199,6 +202,20 @@ class OpsForecastService:
         # Rejection rate (from approvals tied to this template slug).
         rejection_rate = self._rejection_rate(company_id, template_slug)
 
+        # Tag every agent step (incl. parallel branches) in ONE batched LLM call —
+        # judgment instead of a keyword map, without N calls in the loop below.
+        agent_steps: list[dict] = []
+        for step in steps_def:
+            if step.get("kind", "agent") == "parallel":
+                agent_steps.extend(step.get("branches") or [])
+            elif step.get("kind", "agent") != "approval":
+                agent_steps.append(step)
+        step_tags = self._learning.classify_capability_tags(
+            company_id,
+            [{"text": (s.get("task") or "")[:200], "role": s.get("role") or ""} for s in agent_steps],
+        ) if agent_steps else []
+        tag_by_step = {id(s): t for s, t in zip(agent_steps, step_tags)}
+
         step_forecasts: list[StepForecast] = []
         total_minutes = 0
         bottleneck_role: str | None = None
@@ -225,7 +242,7 @@ class OpsForecastService:
                 branches = step.get("branches") or []
                 branch_max = 0
                 for branch in branches:
-                    b_sf = self._one_step_forecast(department_id, branch)
+                    b_sf = self._one_step_forecast(department_id, branch, tag=tag_by_step.get(id(branch)))
                     step_forecasts.append(b_sf)
                     branch_max = max(branch_max, b_sf.estimated_minutes)
                     score = b_sf.agent_score
@@ -235,7 +252,7 @@ class OpsForecastService:
                 total_minutes += branch_max
 
             else:
-                sf = self._one_step_forecast(department_id, step)
+                sf = self._one_step_forecast(department_id, step, tag=tag_by_step.get(id(step)))
                 step_forecasts.append(sf)
                 total_minutes += sf.estimated_minutes
                 score = sf.agent_score
@@ -260,7 +277,8 @@ class OpsForecastService:
             confidence=confidence,
         )
 
-    def _one_step_forecast(self, department_id: str, step: dict) -> StepForecast:
+    def _one_step_forecast(self, department_id: str, step: dict,
+                           tag: str | None = None) -> StepForecast:
         role = step.get("role") or "unknown"
         task = (step.get("task") or "")[:120]
         step_id = step.get("id") or role
@@ -269,7 +287,9 @@ class OpsForecastService:
         agent_id = (node or {}).get("id")
         agent_name = (node or {}).get("name")
 
-        tag = _derive_capability_tag(task, role)
+        # Tag comes pre-classified (batched LLM call in forecast_workflow);
+        # role slug is the no-LLM fallback, never a keyword map.
+        tag = tag or _fallback_capability_tag(role)
         scores = self._caps.for_agent(agent_id) if agent_id else []
         tag_row = next((s for s in scores if s.get("capability_tag") == tag), None)
         agent_score = float(tag_row["score"]) if tag_row else (

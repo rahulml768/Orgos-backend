@@ -90,6 +90,48 @@ class HiringService:
     def list_pool(self, company_id: str, kind: str | None = None) -> list:
         return self._listings.list_open(company_id, kind)
 
+    # ── Marketplace (verified third-party agents — Model A) ──────────────────────
+
+    def list_marketplace_agents(self) -> list:
+        """The verified global registry of external agents any company can hire.
+        (Lazy import — marketplace_service imports HiringService.)"""
+        from app.services.marketplace_service import MarketplaceService
+        return MarketplaceService().catalog()
+
+    def add_marketplace_candidate(self, company_id: str, requisition_id: str,
+                                  marketplace_agent_id: str) -> dict:
+        """Import a verified marketplace agent into this company's pool and drop it into
+        a requisition as a sourced candidate. The vendor endpoint + publisher pricing
+        ride along, so offer→deploy→entitlement→adapter runs it with no extra setup."""
+        from app.services.marketplace_service import MarketplaceService
+        res = MarketplaceService().import_to_company(company_id, marketplace_agent_id)
+        if res.get("error"):
+            return res
+        listing = res.get("listing") or {}
+        cand = self.add_candidate_from_listing(requisition_id, listing.get("id"))
+        if not cand:
+            return {"error": "imported the listing but failed to add it as a candidate",
+                    "listing_id": listing.get("id")}
+        return {"candidate": cand, "listing_id": listing.get("id"), "vendor": listing.get("vendor")}
+
+    def live_test_external_candidate(self, candidate_id: str, task: str) -> dict:
+        """Run a test task against an external candidate's LIVE endpoint (the one on its
+        marketplace listing) so the interview judges ACTUAL output, not just claims.
+        Returns {ran, ok, output|error, vendor}. ran=False when the candidate isn't an
+        external agent with an endpoint — the caller then falls back to a profile review."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand or cand.get("kind") != "external_agent":
+            return {"ran": False}
+        listing = self._listings.get_by_id(cand["listing_id"]) if cand.get("listing_id") else None
+        endpoint = (listing or {}).get("endpoint") or {}
+        if not ((endpoint.get("url") or "").strip()):
+            return {"ran": False}
+        from app.services.marketplace_service import probe_agent_endpoint
+        ok, result = probe_agent_endpoint(endpoint, name=cand.get("name") or "candidate",
+                                          role="external_agent", task=task)
+        return {"ran": True, "ok": ok, ("output" if ok else "error"): result,
+                "vendor": (listing or {}).get("vendor")}
+
     # ── Candidates ──────────────────────────────────────────────────────────────
 
     def add_candidate(self, company_id: str, requisition_id: str, *, name: str, kind: str,

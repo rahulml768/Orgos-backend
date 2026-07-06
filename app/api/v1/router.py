@@ -22,6 +22,7 @@ from app.api.v1.forecast_controller import router as forecast_router
 from app.api.v1.metrics_controller import router as metrics_router
 from app.api.v1.workspace_controller import router as workspace_router
 from app.api.v1.hiring_controller import router as hiring_router
+from app.api.v1.marketplace_controller import router as marketplace_router
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -48,3 +49,4 @@ api_router.include_router(forecast_router)
 api_router.include_router(metrics_router)
 api_router.include_router(workspace_router)
 api_router.include_router(hiring_router)
+api_router.include_router(marketplace_router)

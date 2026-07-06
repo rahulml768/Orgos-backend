@@ -108,13 +108,19 @@ class ExternalAgentAdapter(EmployeeAgent):
         try:
             resp = get_client().post(url, json=payload, headers=headers, timeout=timeout)
             resp.raise_for_status()
+            # A JSON object → honour ONLY the contract fields (an empty output field
+            # means empty; don't fall back to the raw JSON string and pass '{"output":""}'
+            # through as if it were real work). Raw body is used only for a non-JSON reply.
+            output, is_json_obj = "", False
             try:
                 data = resp.json()
-                output = (data.get("output") or data.get("result") or data.get("text") or "").strip() \
-                    if isinstance(data, dict) else ""
+                if isinstance(data, dict):
+                    is_json_obj = True
+                    output = (data.get("output") or data.get("result") or data.get("text") or "").strip()
             except Exception:
-                output = ""
-            output = output or (resp.text or "").strip()
+                is_json_obj = False
+            if not is_json_obj:
+                output = (resp.text or "").strip()
         except Exception as e:
             log.warning(f"external agent call failed ({name}): {e}")
             return self._refuse(f"{name} (vendor: {ent.get('vendor') or 'unknown'}) couldn't be "

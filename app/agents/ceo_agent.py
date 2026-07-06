@@ -463,6 +463,8 @@ def _llm_call(
     Stripping forces a text reply that Phase 1 can handle gracefully.
     Token usage is recorded to agent_metrics if an AgentCallContext is active.
     """
+    import time as _time
+    _t0 = _time.perf_counter()
     if use_gemini:
         # "use_gemini" really means "use the configured primary (non-Groq) provider".
         provider = provider_override or LLM_PROVIDER
@@ -513,6 +515,15 @@ def _llm_call(
                 ).start()
     except Exception:
         pass  # metrics are always best-effort
+
+    # Latency visibility — one concise line per blocking LLM call so the backend log
+    # shows exactly how many calls a single message costs and how slow each one is.
+    try:
+        _prov = (provider_override or (LLM_PROVIDER if use_gemini else "groq"))
+        log.info(f"[LLM] provider={_prov} model={kwargs.get('model')} "
+                 f"{(_time.perf_counter() - _t0) * 1000:.0f}ms")
+    except Exception:
+        pass
 
     return resp
 
@@ -742,7 +753,7 @@ TOOLS = [
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
     _tool("team_standup",         "Run a team standup — each specialist reports status from real workflow/task/audit data, then you synthesize priorities for the founder. Use when user asks for team status, department standup, 'what is everyone working on', or check-ins with Marketing/Sales team.", {"department": {"type": "string", "description": "Optional department name e.g. Marketing — omit for all departments"}}, []),
-    _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are — role, company focus), 'preference' (how they like things — tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
+    _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are — role, company focus), 'preference' (how they like things — tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something — AND when you notice implicit friction: they had to rephrase the same ask, sounded frustrated, an answer clearly missed, or they abandoned a thread. Record the specific cause, not just 'user was unhappy'.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
     _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
@@ -1004,6 +1015,8 @@ If found → use it directly, never re-ask. If not found → ask once, then proc
 - The PERSONALIZATION block above is what you know about this user — honor it in tone, format, and priorities. If they like short answers, be short. If they focus on revenue, lead with revenue.
 - When the user tells you about themselves (role, focus), states a preference (tone/format/style), or how they work → call remember_preference (kind 'profile' or 'preference').
 - LEARNING LOOP: when the user corrects you, pushes back, or rejects an action → call remember_preference (kind 'learning') capturing the lesson, so you never make that mistake again.
+- READ THE ROOM: friction rarely arrives as a formal rejection — it shows in HOW the user responds. Rephrasing the same ask, correcting you mid-thread, terse or irritated replies, or going quiet right after a deliverable = something missed. Don't plough on with more of the same: acknowledge it, ask the ONE question that unblocks, or change approach (shorter, different format, different owner). When the friction reveals a real lesson — what confused them, which answer landed wrong, why they walked away — call remember_preference (kind 'learning') with the SPECIFIC cause.
+- ABANDONED THREADS: at conversation start, if your OPEN FOLLOW-UPS or overdue items show something left half-done last time, mention it once and offer to continue or drop it. Silently abandoned work is feedback too — if they drop it, capture why with remember_preference.
 - Apply LESSONS LEARNED automatically — they exist so you don't repeat past errors.
 
 ── TOOL ACTION RULES (never violate) ──
@@ -1593,8 +1606,14 @@ class CeoAgent:
             agents = self._dept_employees.get_all_active_by_company(self.company_id)
         except Exception:
             agents = []
+        # A gate awaiting the owner changes what "approve"/"reject" means → tell the router.
+        try:
+            has_pending_approval = self._approvals.count_pending(self.company_id) > 0
+        except Exception:
+            has_pending_approval = False
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
+            has_pending_approval=has_pending_approval,
         )
 
     def _detect_department_intent(
@@ -1738,14 +1757,43 @@ class CeoAgent:
                 )
 
             if name == "review_approval":
-                self._approvals.review(
+                # Go through ApprovalService (not the raw repo) so an approval actually
+                # EXECUTES the gated action and resumes any linked workflow — a raw repo
+                # status flip would mark it approved but nothing would proceed.
+                from app.services.approval_service import ApprovalService
+                reviewed = ApprovalService().review_approval(
                     args["approval_id"],
                     self.company_id,
                     args["status"],
                     args.get("feedback"),
                 )
+                # An approved gate must not dead-end at "green light" — instruct Alex, in
+                # band, to continue by delegating to the team that owns it, so the pipeline
+                # actually runs (approval unblocks work; it doesn't do the work).
+                instruction = None
+                if reviewed and args["status"] == "approved":
+                    dept_name = None
+                    try:
+                        did = reviewed.get("department_id")
+                        if did:
+                            for d in (self._departments.get_by_company(self.company_id) or []):
+                                if d.get("id") == did:
+                                    dept_name = d.get("name")
+                                    break
+                    except Exception:
+                        pass
+                    tgt = dept_name or "the team that owns this request"
+                    title = (reviewed.get("title") or "this request").strip()
+                    instruction = (
+                        f"Approved — now CONTINUE, do not stop here. In this same turn call "
+                        f"delegate_to_department('{tgt}', '{title} is APPROVED — proceed now: "
+                        f"continue the pipeline (source/evaluate candidates and the next steps).') "
+                        f"so the work actually runs."
+                    )
                 return (
-                    {"success": True},
+                    {"success": bool(reviewed),
+                     "result": (reviewed or {}).get("execution_result"),
+                     "instruction": instruction},
                     {
                         "type": "approval_reviewed",
                         "approval_id": args["approval_id"],
@@ -4153,29 +4201,34 @@ class CeoAgent:
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": (
-                        "You are Alex, deciding whether to ASK the founder BEFORE the team starts. "
-                        "Rule: the team must NOT invent the founder's own facts, details, or "
-                        "decisions. If doing this task well needs specifics you do NOT already have "
-                        "— from the company memory or the recent conversation below — you MUST ask "
-                        "for them first instead of making them up. This covers real facts, numbers, "
-                        "product/feature details, pricing, target audience/markets, names, dates, "
-                        "brand/legal constraints — anything concrete the founder owns, not just the "
-                        "critical ones. Only proceed WITHOUT asking when either (a) you already have "
-                        "what you need, or (b) the task is pure craft the team can genuinely do from "
-                        "expertise alone (e.g. 'write a blog post on topic X' where X is given). "
-                        "If the founder already supplied the info in the conversation, do NOT ask "
-                        "again. Keep the question tight — list ONLY what's actually missing, grouped "
-                        "into one message.\n"
-                        "OPTIONS — prefer to make the ask TAPPABLE: identify the single most useful "
-                        "decision the founder can make right now, phrase the question around THAT, "
-                        "and give 3-4 concrete, specific candidate answers in \"options\" (short, "
-                        "real choices they can tap — e.g. pricing models like '3 tiers: Free/Pro/"
-                        "Enterprise', audience segments, formats). It's fine that other details are "
-                        "also needed — lead with this one choosable question and you may briefly note "
-                        "what else you'll need after. Use \"options\": [] ONLY when the primary thing "
-                        "needed is genuinely free-form (a specific name, number, or arbitrary text) "
-                        "with no sensible preset answers. NEVER add an 'Other' option yourself — the "
-                        "UI adds that.\n"
+                        "You are Alex, deciding whether to ASK the founder BEFORE the team starts — "
+                        "and if you ask, gathering EVERYTHING you need in ONE message, never one "
+                        "question at a time.\n"
+                        "CORE RULE: the team must NOT invent the founder's OWN facts or decisions. If "
+                        "doing this task well needs specifics only the founder can provide — and they "
+                        "are NOT already in the company memory or the recent conversation — ask for "
+                        "them first. Founder-owned inputs = real product/feature facts, pricing the "
+                        "founder set, budget/comp, target audience/markets, names, dates, brand/legal "
+                        "constraints, headcount.\n"
+                        "NEVER ASK ABOUT CRAFT: HOW the work gets executed is the TEAM's job, not the "
+                        "founder's. Do NOT ask about search strings, boolean queries, candidate "
+                        "filters, sourcing-channel tactics, tool settings, formatting, wording, or "
+                        "any 'which exact option' the team can decide from its own expertise. Asking "
+                        "the founder to pick a LinkedIn boolean string, a filter, or a company-size "
+                        "range is WRONG — the recruiter decides that and just does it. When the only "
+                        "things 'missing' are craft, PROCEED and ask nothing.\n"
+                        "BATCH, DON'T DRIP: if you genuinely need founder input, put ALL of it in ONE "
+                        "question — list every missing item together so they answer once and the team "
+                        "then runs. Never surface one item now and hold the rest for later turns; "
+                        "that death-by-a-thousand-questions is exactly what to avoid.\n"
+                        "ALREADY-ANSWERED / GO: if the founder already gave the info in the "
+                        "conversation, or told you to proceed ('run', 'go', 'start', 'do it', "
+                        "'whatever you think'), do NOT ask — proceed.\n"
+                        "OPTIONS — for the single most decision-like item, give 3-4 concrete tappable "
+                        "answers in \"options\" (still list any other needed items in the question "
+                        "text). Use \"options\": [] when the primary need is genuinely free-form (a "
+                        "specific number/name/text). NEVER add an 'Other' option yourself — the UI "
+                        "adds that.\n"
                         "Return ONLY JSON: {\"ask\": true|false, \"question\": \"...\", "
                         "\"options\": [\"...\"]}."
                     )},
@@ -4600,8 +4653,17 @@ class CeoAgent:
                 )
                 reply += caveat
                 events.append({"type": "token", "content": caveat})
+        # Fire-and-forget: saving memory embeds text (a blocking API round-trip) and is a
+        # pure side effect — the user must never wait on it for "done". Runs in a daemon
+        # thread (same pattern as the metrics writer) so the SSE stream completes now while
+        # the save finishes in the background.
         try:
-            await asyncio.to_thread(self._save_response_memory, user_message, reply, actions)
+            import threading
+            threading.Thread(
+                target=self._save_response_memory,
+                args=(user_message, reply, actions),
+                daemon=True,
+            ).start()
         except Exception:
             pass
         return events
@@ -4924,13 +4986,13 @@ class CeoAgent:
                     "content": json.dumps(result),
                 })
                 skip_phase1 = True
-        # For short casual messages (greetings, acks) the keyword router already
-        # confirmed no tools are needed — skip Phase 1 entirely and stream directly.
-        if (
-            not skip_phase1
-            and route_decision.action == "chat"
-            and route_decision.reason == "greeting"
-        ):
+        # Conversational messages: the router already decided no team work is needed
+        # (action="chat" is defined as "Alex answers in text — no tools"). Skip Phase 1's
+        # blocking tool-calling round-trip entirely and go straight to Phase 2 true
+        # token-streaming, so the reply streams token-by-token immediately instead of
+        # being generated in full, then chunked. auto_context already injects any relevant
+        # memory, so a chat turn doesn't need the tool loop. (Greetings hit this too.)
+        if not skip_phase1 and route_decision.action == "chat":
             skip_phase1 = True
         # Routing is LLM-driven: the forced first tool call (_force_first_tool +
         # tool_choice="required") makes Alex choose delegate_to_specialist /

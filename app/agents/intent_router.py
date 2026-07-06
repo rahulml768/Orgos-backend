@@ -35,7 +35,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Valid routing actions.
-ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "hire", "review_approval", "chat")
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
@@ -110,15 +110,39 @@ class RouteDecision:
     source: str = "llm"              # "llm" | "keyword" — for telemetry/logging
     options: list[str] | None = None  # ask_owner: candidate teams/specialists to offer
     departments: list[str] | None = None  # coordinate: the teams that must work together
+    approval_decision: str | None = None  # review_approval: "approved" | "rejected"
 
     @property
     def force_first_tool(self) -> bool:
         """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
-        return self.action in ("delegate", "propose_workflow", "provision_agent", "coordinate")
+        return self.action in ("delegate", "propose_workflow", "provision_agent", "coordinate", "review_approval")
 
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
         (None when no steering is needed, e.g. plain chat)."""
+        if self.action == "review_approval":
+            decision = self.approval_decision or "approved"
+            if decision == "approved":
+                return (
+                    "[SYSTEM — APPROVE A PENDING GATE, THEN CONTINUE] The user is APPROVING the "
+                    "pending request this conversation is about (the hire/spend escalated for "
+                    "sign-off). Do BOTH steps, in order, in THIS turn:\n"
+                    "1) get_approvals(status='pending') to find the matching approval, then "
+                    "review_approval(approval_id, status='approved'). Do NOT create a new request or "
+                    "re-escalate — that spawns a duplicate.\n"
+                    "2) IMMEDIATELY AFTER it's approved, call delegate_to_department(<the team that "
+                    "owns this, e.g. 'HR & People' for a hire>, '<the hire/task> is APPROVED — "
+                    "proceed now: continue the pipeline (source/evaluate candidates and the next "
+                    "steps)') so the work ACTUALLY CONTINUES. Do NOT just say 'approved / green "
+                    "light' and stop — that leaves the user stuck asking 'what next?'. The approval "
+                    "unblocks the work; you must then set it running."
+                )
+            return (
+                "[SYSTEM — REJECT A PENDING GATE] The user is REJECTING the pending request this "
+                "conversation is about. Call get_approvals(status='pending') to find the matching "
+                "approval, then review_approval(approval_id, status='rejected'). Do NOT delegate or "
+                "escalate again. Then confirm and ask what they'd like to change."
+            )
         if self.action == "coordinate":
             teams = ", ".join(self.departments or []) or "the relevant teams"
             return (
@@ -205,12 +229,15 @@ class IntentRouter:
         *,
         departments: list[dict],
         agents: list[dict] | None = None,
+        has_pending_approval: bool = False,
     ) -> RouteDecision:
         message = (user_message or "").strip()
         dept_names = [d.get("name", "") for d in (departments or []) if d.get("name")]
         roles_table = _roles_from_agents(agents or [])
 
-        key = message.lower()
+        # A pending gate changes what an "approve"/"reject" message means, so it's part
+        # of the memo key — the same words route differently with vs without a gate open.
+        key = f"{int(bool(has_pending_approval))}|{message.lower()}"
         cached = self._memo.get(key)
         if cached is not None:
             return cached
@@ -221,7 +248,17 @@ class IntentRouter:
             self._memo[key] = decision
             return decision
 
-        decision = self._route_llm(message, history or [], dept_names, roles_table)
+        # Fast-path — a bare greeting/ack (exact match) is unambiguously chat, so skip
+        # the routing LLM call entirely and shave a full round-trip off "hi"/"thanks"/"ok".
+        # Guarded OFF when a gate is pending: then a bare "yes"/"no"/"ok"/"sure" means
+        # approve/reject, not small talk, so the LLM router must judge it.
+        if not has_pending_approval and message.strip("!.? ").lower() in _GREETINGS:
+            decision = RouteDecision(action="chat", source="keyword", reason="greeting")
+            self._memo[key] = decision
+            return decision
+
+        decision = self._route_llm(message, history or [], dept_names, roles_table,
+                                   has_pending_approval=has_pending_approval)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
 
@@ -250,6 +287,7 @@ class IntentRouter:
     def _route_llm(
         self, message: str, history: list[dict], dept_names: list[str],
         roles_table: dict[str, str] | None = None,
+        has_pending_approval: bool = False,
     ) -> RouteDecision | None:
         """One small LLM call that maps intent → a structured decision. Robust to typos,
         slang, Hinglish and paraphrase. Returns None on any failure so route() falls back."""
@@ -257,6 +295,19 @@ class IntentRouter:
             # No AI teams installed → nothing to delegate to; let Alex answer in text.
             return RouteDecision(action="chat", source="llm",
                                  reason="no departments installed")
+
+        # Only offer the review_approval action when a gate is actually open — otherwise
+        # a stray "approve"/"ok do it" (which usually means 'proceed') must NOT be read as
+        # reviewing a non-existent approval.
+        approval_block = (
+            "  • \"review_approval\" — a request is CURRENTLY PENDING the owner's sign-off (a hire "
+            "or spend was escalated), and THIS message is the owner approving or rejecting it "
+            "('approve', 'approve do it', 'aprive', 'yes sign off', 'go ahead approve' → approved; "
+            "'reject', 'no don't', 'cancel it' → rejected). Choose this INSTEAD of delegate/hire — "
+            "re-delegating just spawns a duplicate approval. Set \"approval_decision\" to 'approved' "
+            "or 'rejected'.\n"
+            if has_pending_approval else ""
+        )
 
         roles = "\n".join(f"  - {r}: {d}" for r, d in (roles_table or ROLE_CATALOG).items())
         system = (
@@ -287,12 +338,21 @@ class IntentRouter:
             "slide deck create/update) without a full multi-step pipeline. For slide/presentation/"
             "deck requests (including 'just slides', 'only create slides'), set role to "
             "presentation_specialist.\n"
-            "  • \"provision_agent\" — the user's intent is to CREATE / ADD / HIRE a new team member "
-            "or agent ITSELF (set up the role), NOT to have work performed yet. Tell it apart from "
-            "delegate/propose_workflow by what is being asked for: here the thing to create IS an "
-            "agent / specialist / teammate / role; there it is a deliverable or work. Set "
-            "\"department\" to the team they named or the best fit. This only ADDS the specialist — "
-            "it does NOT run any work.\n"
+            "  • \"provision_agent\" — the user wants to instantly SPIN UP / ADD an AI agent they'll "
+            "use directly (a tool-like teammate), with NO recruitment process. E.g. 'add a slides "
+            "agent to Marketing', 'spin up a backend dev'. The thing to create IS an agent, there is "
+            "no hiring/recruiting framing, and no work to run yet. Set \"department\" to the team they "
+            "named or the best fit. This ONLY adds the specialist. IMPORTANT: to HIRE or RECRUIT a "
+            "role or person is NOT this — use \"hire\".\n"
+            "  • \"hire\" — the user wants to HIRE / RECRUIT a person or role, or asks HR / People to "
+            "handle it ('hire a data analyst for Engineering', 'recruit an SDR', 'ask HR to run the "
+            "hiring', 'bring someone onto <team>'). This is a real recruitment PROCESS the People/HR "
+            "team owns end-to-end: scope the role, DECIDE human vs AI agent, open a requisition, then "
+            "source, screen, interview and offer. Never downgrade a hire to provision_agent — that "
+            "silently spawns a throwaway agent and skips the whole process. Set \"department\" to the "
+            "installed HR / People / Talent team that will RUN the hiring (the team whose job is "
+            "hiring), NOT the team the new hire will join — name that joining team inside \"task\". If "
+            "NO HR/People team is installed, use provision_agent instead.\n"
             "  • \"ask_media\" — social post requested but image/video/carousel/text-only not specified.\n"
             "  • \"ask_owner\" — the task is clearly WORK to do, but the user did NOT name a team, "
             "AND two or more installed teams/specialists could each reasonably own it and would "
@@ -302,8 +362,9 @@ class IntentRouter:
             "ask_owner — do NOT pick one yourself just because a role's description mentions the "
             "topic. Put the 2-3 realistic candidate teams/roles in \"options\" so Alex asks who "
             "should handle it. ONLY skip ask_owner (use delegate) when the user NAMED a team/role, "
-            "OR genuinely just one role fits (e.g. 'write a cold email' → outreach only).\n\n"
-            "When action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
+            "OR genuinely just one role fits (e.g. 'write a cold email' → outreach only).\n"
+            + approval_block +
+            "\nWhen action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
             "Use conversation context (e.g. user asked how to grow, then said 'ok do meta campaign').\n\n"
             "\"department\": ALWAYS report the team the user is referring to, whatever its name — "
             "even when that team is NOT in the installed list above and even when action is "
@@ -321,7 +382,8 @@ class IntentRouter:
             "Return ONLY JSON: "
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "user_named_team": true|false, '
-            '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, "reason": "short"}'
+            '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, '
+            '"approval_decision": "approved"|"rejected"|null, "reason": "short"}'
         )
         convo = self._recent_context(history)
         user = (f"Recent context:\n{convo}\n\n" if convo else "") + f"Latest user message:\n{message[:1500]}"
@@ -358,6 +420,13 @@ class IntentRouter:
         named = bool(data.get("user_named_team"))
         options = [str(o).strip() for o in (data.get("options") or []) if str(o).strip()][:3]
 
+        if action == "review_approval":
+            decision = str(data.get("approval_decision") or "approved").strip().lower()
+            if decision not in ("approved", "rejected"):
+                decision = "approved"
+            return RouteDecision(action="review_approval", approval_decision=decision,
+                                 source="llm", reason=reason or f"owner {decision} pending gate")
+
         if action == "coordinate":
             # Keep only installed teams; need 2+ to genuinely coordinate.
             raw_depts = [str(d).strip() for d in (data.get("departments") or []) if str(d).strip()]
@@ -381,6 +450,27 @@ class IntentRouter:
             # Alex picks the plausible candidates itself from its Active AI teams.
             return RouteDecision(action="ask_owner", options=options,
                                  source="llm", reason=reason)
+
+        if action == "hire":
+            # A real hire is a recruitment PROCESS the HR/People team owns end-to-end —
+            # never a silent temp-agent spawn. Route it to that team's director, which
+            # scopes the role, decides human-vs-agent, opens a requisition and runs the
+            # pipeline. We resolve HR from the LLM's pick, else the best HR-ish installed
+            # team. If there's genuinely no People function, fall back to a quick provision
+            # so the request still does something (with the team inferred from the task).
+            task = (data.get("task") or "").strip() or None
+            hr_dept = self._match_department(data.get("department"), dept_names) \
+                or self._find_hr_department(dept_names)
+            if hr_dept:
+                # Reuse the delegate path: Alex calls delegate_to_department(HR, need),
+                # which lands on the HR director (a seeded team WITH a director) and runs
+                # the hiring pipeline — no ceo_agent change needed.
+                return RouteDecision(action="delegate", department=hr_dept, role=None,
+                                     task=task, source="llm",
+                                     reason=reason or "hire → HR runs the pipeline")
+            return RouteDecision(action="provision_agent", department=None,
+                                 task=task, source="llm",
+                                 reason=reason or "hire, no HR team → provision")
 
         # POLICY (user's explicit preference, applied deterministically here because
         # the raw action choice is stochastic turn-to-turn): the router's own semantic
@@ -584,6 +674,17 @@ class IntentRouter:
         v = value.strip().lower()
         for name in dept_names:
             if name.lower() == v:
+                return name
+        return None
+
+    @staticmethod
+    def _find_hr_department(dept_names: list[str]) -> str | None:
+        """The installed team that owns hiring. The primary path is the LLM naming it
+        in the routing JSON; this is a small fallback for when it doesn't. Not a domain
+        map — just the handful of words a People function is ever called."""
+        for name in dept_names:
+            n = (name or "").strip().lower()
+            if any(k in n for k in ("hr", "human resource", "people", "talent", "recruit")):
                 return name
         return None
 

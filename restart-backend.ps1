@@ -1,7 +1,7 @@
 # restart-backend.ps1
 # Kills EVERY OrgOS backend process (port holders + any run.py / uvicorn, venv or
 # system python) and starts exactly ONE clean server. No --reload, so there is
-# never a duplicate reload-worker fighting for the port — one process, one server.
+# never a duplicate reload-worker fighting for the port - one process, one server.
 # Edit code -> run this script -> fresh clean server with the new code.
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -10,13 +10,13 @@ $root   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $venvPy = Join-Path $root 'venv\Scripts\python.exe'
 
 if (-not (Test-Path $venvPy)) {
-    Write-Host "venv python not found at $venvPy — create it with: python -m venv venv" -ForegroundColor Red
+    Write-Host "venv python not found at $venvPy - create it with: python -m venv venv" -ForegroundColor Red
     exit 1
 }
 
 function Kill-Tree($procId) {
     # kill children first (uvicorn --reload spawns a multiprocessing worker whose
-    # cmdline says only 'spawn_main' — the parent match below would miss it)
+    # cmdline says only 'spawn_main' - the parent match below would miss it)
     Get-CimInstance Win32_Process -Filter "ParentProcessId=$procId" -EA SilentlyContinue |
         ForEach-Object { Kill-Tree $_.ProcessId }
     Stop-Process -Id $procId -Force -EA SilentlyContinue
@@ -34,12 +34,12 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 
 Start-Sleep -Seconds 2
 
-# make sure the port is really free before we bind — sweep the owner + any leftover
+# make sure the port is really free before we bind - sweep the owner + any leftover
 # multiprocessing worker until it clears (max ~6s)
 for ($t = 0; $t -lt 6; $t++) {
     $held = Get-NetTCPConnection -LocalPort $port -State Listen -EA SilentlyContinue
     if (-not $held) { break }
-    Write-Host "Port $port still held by pid $($held.OwningProcess) — force killing" -ForegroundColor Red
+    Write-Host "Port $port still held by pid $($held.OwningProcess) - force killing" -ForegroundColor Red
     Kill-Tree $held.OwningProcess
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -match 'spawn_main|multiprocessing-fork' } |
@@ -69,6 +69,6 @@ if ($up) {
     Write-Host "Backend UP  ->  http://127.0.0.1:$port   (pid $($up.OwningProcess))" -ForegroundColor Green
     Write-Host "Logs are in the new window. Close it (or re-run this script) to stop." -ForegroundColor DarkGray
 } else {
-    Write-Host "Backend did NOT come up in time — check the new window for errors." -ForegroundColor Red
+    Write-Host "Backend did NOT come up in time - check the new window for errors." -ForegroundColor Red
     exit 1
 }

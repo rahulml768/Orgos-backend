@@ -31,6 +31,22 @@ class HRSpecialist(EmployeeAgent):
     def _hr_dept_id(self) -> str | None:
         return self.node.get("department_id")
 
+    def _role_brief(self) -> str:
+        # HR specialists inherit the base "produce the full deliverable directly" pressure,
+        # which — with no real candidates or comp — makes them fabricate names, scores,
+        # salaries and offers. This hard rule overrides that: ground in real records only.
+        return (
+            "YOU WORK ONLY FROM REAL RECORDS. Every candidate, screen/interview score, salary, "
+            "offer, and every job parameter (location, time zone, start date, headcount, seniority) "
+            "must come from ACTUAL pipeline data (the requisition and candidate rows your tools "
+            "return) or from what the owner explicitly stated — NEVER invent a candidate, a name, an "
+            "evaluation, a comp figure, a location/time zone, a start date, or an offer just to "
+            "produce a 'complete' deliverable. If a required input is missing (no real candidates in "
+            "the pipeline yet, or the owner hasn't set the budget / location / timeline), do NOT "
+            "fabricate it: state plainly what is missing and what you need. A grounded 'here is what "
+            "I need to proceed' is the correct deliverable — a fabricated hire is never acceptable."
+        )
+
     def _synth(self, instruction: str, system: str = "You are a sharp HR professional. Be concise and concrete.") -> str:
         try:
             resp = llm([{"role": "system", "content": system},
@@ -69,6 +85,30 @@ class HRSpecialist(EmployeeAgent):
 
 class TalentSourcer(HRSpecialist):
     ROLE = "talent_acquisition_specialist"
+
+    def _role_brief(self) -> str:
+        # Sourcing is fundamentally different per hire_type — check the requisition first.
+        # (Keeps the shared anti-fabrication rule from HRSpecialist.)
+        return super()._role_brief() + (
+            "\n\nHOW YOU SOURCE DEPENDS ON THE REQUISITION'S hire_type — check it FIRST:\n"
+            "  • HUMAN → draft_job_post and publish it to LinkedIn / boards (use_external_tool if "
+            "connected, else hand the draft to the owner to post). Real people reply; you "
+            "capture_listing / add_candidate from those replies. If the channel isn't connected, "
+            "say so and hand over the draft — never claim it was posted.\n"
+            "  • PAID EXTERNAL AGENT → do NOT post a job (you can't recruit a third-party AI product "
+            "on LinkedIn). FIRST call search_marketplace — these are agents vendors have PUBLISHED to "
+            "us and whose endpoint we already VERIFIED, so their vendor + price are real and they're "
+            "ready to run. For a good match, add_marketplace_candidate (it imports the agent, endpoint "
+            "and all, straight into the requisition). ONLY if the marketplace has nothing suitable, "
+            "fall back to web_search to find REAL, EXISTING external agent products / vendors, then "
+            "capture_listing for each with kind='external_agent', the vendor's real name, and the "
+            "ACTUAL price from the source (never invent a vendor or a price), and add_candidate them. "
+            "The interview specialist then tests the top options on a real task; the winner is "
+            "subscribed / integrated via an entitlement + endpoint, NOT an email offer. If you can't "
+            "find real options or prices, say so — don't fabricate a vendor.\n"
+            "  • NATIVE AGENT → there is nothing to source; it's generated directly, so skip sourcing "
+            "and go straight to evaluation/deploy.\n"
+        )
 
     def _extra_tools(self) -> list:
         return super()._extra_tools() + [
@@ -113,6 +153,19 @@ class TalentSourcer(HRSpecialist):
                  "You own ATS reporting/hygiene. Get every open requisition with candidate counts by "
                  "stage across the whole company — to spot stalls, thin pipelines and reqs that need a push.",
                  {}, []),
+            tool("search_marketplace",
+                 "Browse the VERIFIED marketplace of published third-party (external) agents — real "
+                 "vendors whose endpoints we already tested. Use this FIRST when sourcing a paid "
+                 "external agent, before web_search. Returns each agent's name, vendor, capabilities "
+                 "and real price.",
+                 {}, []),
+            tool("add_marketplace_candidate",
+                 "Hire a verified marketplace agent into a requisition: imports it into the pool "
+                 "(endpoint + price included) and adds it as a sourced candidate in ONE step. Use the "
+                 "marketplace_agent_id from search_marketplace.",
+                 {"requisition_id": {"type": "string"},
+                  "marketplace_agent_id": {"type": "string"}},
+                 ["requisition_id", "marketplace_agent_id"]),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -162,6 +215,24 @@ class TalentSourcer(HRSpecialist):
         if name == "pipeline_report":
             return (self._hiring.company_report(self.company_id),
                     {"type": "pipeline_reported", "agent": self.ROLE})
+        if name == "search_marketplace":
+            agents = self._hiring.list_marketplace_agents()
+            slim = [{"marketplace_agent_id": a.get("id"), "name": a.get("name"),
+                     "vendor": a.get("vendor"), "capabilities": a.get("capabilities"),
+                     "price_amount": a.get("price_amount"),
+                     "price_currency": a.get("price_currency"),
+                     "price_period": a.get("price_period")} for a in agents]
+            return ({"marketplace_agents": slim, "count": len(slim)},
+                    {"type": "marketplace_searched", "count": len(slim), "agent": self.ROLE})
+        if name == "add_marketplace_candidate":
+            rid = (args.get("requisition_id") or "").strip()
+            mid = (args.get("marketplace_agent_id") or "").strip()
+            if not rid or not mid:
+                return ({"error": "requisition_id and marketplace_agent_id required"},
+                        {"type": "error", "tool": "add_marketplace_candidate"})
+            result = self._hiring.add_marketplace_candidate(self.company_id, rid, mid)
+            return (result, {"type": "marketplace_candidate_added",
+                             "requisition": rid, "agent": self.ROLE})
         return super()._execute_extra(name, args)
 
 
@@ -223,6 +294,33 @@ class InterviewSpecialist(HRSpecialist):
                 return ({"error": "candidate_id and test_task required"},
                         {"type": "error", "tool": "evaluate_agent_candidate"})
             cand = self._hiring._cands.get_by_id(cid) or {}
+            # For an EXTERNAL agent we can test the REAL thing: send the task to its live
+            # endpoint and judge the ACTUAL output — not just its profile/claims.
+            live = self._hiring.live_test_external_candidate(cid, task)
+            if live.get("ran"):
+                if live.get("ok"):
+                    evaluation = self._synth(
+                        f"You are evaluating an external AI agent by the work it ACTUALLY produced on a "
+                        f"live test — not its claims.\nTest task: {task}\n\n"
+                        f"The agent's ACTUAL response:\n{live.get('output')}\n\n"
+                        "Judge how well this real output solves the task: concrete strengths, concrete "
+                        "gaps/risks, and a recommended 0-10 score with one line of reasoning. Be strict — "
+                        "a generic, off-topic or evasive answer scores low.",
+                        system="You are a rigorous technical interviewer who trusts evidence over pitches.")
+                    return ({"candidate_id": cid, "mode": "live_test", "live_output": live.get("output"),
+                             "evaluation": evaluation,
+                             "instruction": "Score from the ACTUAL output via interview_candidate."},
+                            {"type": "agent_candidate_evaluated", "candidate": cid,
+                             "mode": "live", "agent": self.ROLE})
+                # The live test itself failed — that IS the evidence: a paid agent that
+                # can't run a basic task now won't run once hired.
+                return ({"candidate_id": cid, "mode": "live_test", "error": live.get("error"),
+                         "evaluation": ("LIVE TEST FAILED — the agent's endpoint could not perform the "
+                                        f"task ({live.get('error')}). Recommend a low score / reject."),
+                         "instruction": "Score low via interview_candidate — the live test failed."},
+                        {"type": "agent_candidate_evaluated", "candidate": cid,
+                         "mode": "live_failed", "agent": self.ROLE})
+            # Native agent (or external without an endpoint) → judge the profile/claims.
             evaluation = self._synth(
                 f"You are evaluating an AI candidate for a role by its work, not its claims.\n"
                 f"Candidate profile: {cand.get('profile')}\n"
@@ -248,6 +346,21 @@ class InterviewSpecialist(HRSpecialist):
 
 class PeopleOpsSpecialist(HRSpecialist):
     ROLE = "people_ops_specialist"
+
+    def _role_brief(self) -> str:
+        # People ops OWNS offer + deploy — the deliverable is the ACTION (tool call + its
+        # real result), never a checklist/plan document narrating what would be done.
+        return super()._role_brief() + (
+            "\n\nYOUR DELIVERABLE IS THE ACTION, NOT A DOCUMENT. You own offer + deploy — carry them "
+            "out by CALLING your tools (make_offer, deploy_hire). Do NOT write a 'deployment "
+            "checklist', 'spin-up plan', or rubric instead of acting, and do NOT restate a candidate/"
+            "role/team from memory — use the real requisition + candidate the tools return (if it "
+            "says Content Creator / Marketing, it is NOT the old Data Analyst / Engineering).\n"
+            "For a NATIVE AGENT (free, generated by us) the goal is to INSTALL it: make_offer to raise "
+            "the single confirm gate, then — once the owner has approved — deploy_hire to actually "
+            "create it LIVE in the target team. Report the real result (agent live, or gate awaiting "
+            "approval). Never a plan of what you 'would' do."
+        )
 
     def _extra_tools(self) -> list:
         return super()._extra_tools() + [
