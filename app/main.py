@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from fastapi import FastAPI, Request
@@ -111,9 +112,20 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Allowed browser origins. Configure via env on the server:
+#   CORS_ORIGINS       comma-separated exact origins (default: local dev)
+#   CORS_ORIGIN_REGEX  optional regex (e.g. Vercel preview URLs)
+_cors_origins = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    if o.strip()
+]
+_cors_origin_regex = os.getenv("CORS_ORIGIN_REGEX") or None
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
