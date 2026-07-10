@@ -257,6 +257,9 @@ class HiringService:
             return {"blocked": True, "reason": "no offer/approval on record — make_offer first",
                     "next": "Run make_offer to raise the hire-approval gate before deploying."}
 
+        # Gate cleared — NOW commit the hire. (mark_hired must NOT run before this check,
+        # or a blocked deploy strands the candidate in 'hired' with no way forward.)
+        self.mark_hired(candidate_id)
         kind = cand.get("kind")
 
         if kind == "native_agent":

@@ -24,6 +24,7 @@ Flow:
 Pricing is ALWAYS the publisher's — never invented here.
 """
 
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from datetime import datetime, timezone
 from app.repositories.marketplace_repository import MarketplaceRepository
 from app.services.hiring_service import HiringService
 from app.core.http_client import get_client
+from app.core.webhook_signing import new_secret, signed_headers
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -72,7 +74,11 @@ class MarketplaceService:
         if price_period not in _PRICE_PERIODS:
             price_period = "month"
 
-        clean_endpoint = {"url": url}
+        # A per-agent signing secret. Lives inside `endpoint` so it flows automatically
+        # to the company listing and entitlement on hire — every outbound call (verify,
+        # interview, runtime) is then signed with it. Shown to the vendor ONCE, here.
+        secret = new_secret()
+        clean_endpoint = {"url": url, "signing_secret": secret}
         if (endpoint or {}).get("auth_header"):
             clean_endpoint["auth_header"] = str(endpoint["auth_header"]).strip()
         if (endpoint or {}).get("timeout_s"):
@@ -97,12 +103,18 @@ class MarketplaceService:
         if not row:
             return {"error": "failed to create the registry record"}
 
+        # Return the secret ONCE, at the top level, so the vendor can save it. It is
+        # NEVER returned again (verify/catalog/detail all strip it).
         if not auto_verify:
-            return {"agent": row, "verified": False, "detail": "registered — call verify to activate"}
+            return {"agent": _public_view(row), "verified": False, "signing_secret": secret,
+                    "detail": "registered — call verify to activate"}
         result = self.verify(row["id"])
-        return {"agent": result.get("agent") or row,
+        return {"agent": result.get("agent") or _public_view(row),
                 "verified": bool(result.get("verified")),
-                "detail": result.get("detail")}
+                "signing_secret": secret,
+                "detail": result.get("detail"),
+                "score": result.get("score"),
+                "sample_output": result.get("sample_output")}
 
     # ── Verify (the contract handshake) ─────────────────────────────────────────
 
@@ -138,7 +150,7 @@ class MarketplaceService:
                      "last_check": {"ok": False, "stage": "reachability", "at": now,
                                     "detail": output[:400]}}
             updated = self._repo.patch(agent_id, patch) or {**row, **patch}
-            return {"agent": updated, "verified": False, "detail": output}
+            return {"agent": _public_view(updated), "verified": False, "detail": output}
 
         # Stage 2 — does the OUTPUT prove the claimed capability?
         score, real, reason = _judge_capability(caps, task, output)
@@ -154,7 +166,7 @@ class MarketplaceService:
         updated = self._repo.patch(agent_id, patch) or {**row, **patch}
         detail = (f"capability check passed (score {score:.0f}/10)" if passed
                   else f"capability check failed (score {score:.0f}/10): {reason}")
-        return {"agent": updated, "verified": passed, "detail": detail,
+        return {"agent": _public_view(updated), "verified": passed, "detail": detail,
                 "score": score, "sample_output": output[:400]}
 
     # ── Read ─────────────────────────────────────────────────────────────────────
@@ -180,7 +192,15 @@ class MarketplaceService:
         if m.get("status") != "verified":
             return {"error": f"agent is '{m.get('status')}', not verified — it can't be hired yet"}
 
-        listing = HiringService().post_listing(
+        # Don't pile up duplicate pool entries — if this agent is already an open listing
+        # in the company's pool, reuse it instead of creating another CopyCraft/… row.
+        hiring = HiringService()
+        for existing in hiring.list_pool(company_id, "external_agent"):
+            if (existing.get("profile") or {}).get("marketplace_agent_id") == m["id"]:
+                return {"listing": existing, "already_in_pool": True,
+                        "next": "Already in your hiring pool — add it to a requisition."}
+
+        listing = hiring.post_listing(
             company_id, m.get("name") or "External Agent", "external_agent",
             source="marketplace",
             profile={
@@ -230,8 +250,12 @@ def probe_agent_endpoint(endpoint: dict, *, name: str, role: str,
         "agent": {"name": name, "role": role, "field": None},
         "verification": True,
     }
+    # Serialize once and sign THOSE exact bytes, so the vendor's HMAC over the raw body
+    # they receive matches ours. (No secret on the endpoint → sent unsigned.)
+    body = json.dumps(payload)
+    headers.update(signed_headers((endpoint or {}).get("signing_secret"), body))
     try:
-        resp = get_client().post(url, json=payload, headers=headers, timeout=timeout)
+        resp = get_client().post(url, content=body, headers=headers, timeout=timeout)
         resp.raise_for_status()
     except Exception as e:
         return False, f"endpoint unreachable or errored: {str(e)[:180]}"

@@ -390,7 +390,8 @@ class PeopleOpsSpecialist(HRSpecialist):
             cid = (args.get("candidate_id") or "").strip()
             if not cid:
                 return ({"error": "candidate_id required"}, {"type": "error", "tool": "deploy_hire"})
-            self._hiring.mark_hired(cid)
+            # deploy_hire marks hired itself, but only after the approval gate clears —
+            # so a not-yet-approved deploy can't strand the candidate in 'hired'.
             result = self._hiring.deploy_hire(cid)
             return (result, {"type": "hire_deployed", "candidate": cid, "agent": self.ROLE})
         return super()._execute_extra(name, args)

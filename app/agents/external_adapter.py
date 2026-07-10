@@ -22,10 +22,13 @@ entitlement ({url, auth_header?, timeout_s?}). We send the task and the scoped
 context; we expect JSON back with an `output` field (falls back to raw text).
 """
 
+import json
+
 from app.agents.base import EmployeeAgent
 from app.repositories.entitlement_repository import EntitlementRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.core.http_client import get_client
+from app.core.webhook_signing import signed_headers
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -105,8 +108,12 @@ class ExternalAgentAdapter(EmployeeAgent):
             headers["Authorization"] = auth
         timeout = float(endpoint.get("timeout_s") or _DEFAULT_TIMEOUT_S)
 
+        # Sign the exact bytes we send so the vendor can verify the call is really OrgOS.
+        body = json.dumps(payload)
+        headers.update(signed_headers(endpoint.get("signing_secret"), body))
+
         try:
-            resp = get_client().post(url, json=payload, headers=headers, timeout=timeout)
+            resp = get_client().post(url, content=body, headers=headers, timeout=timeout)
             resp.raise_for_status()
             # A JSON object → honour ONLY the contract fields (an empty output field
             # means empty; don't fall back to the raw JSON string and pass '{"output":""}'

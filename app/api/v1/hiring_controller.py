@@ -198,7 +198,8 @@ def deploy_hire(
     auth: dict = Depends(get_current_user_with_session),
 ):
     svc = _svc()
-    svc.mark_hired(candidate_id)
+    # deploy_hire commits the hire (mark_hired) itself, but ONLY after the approval gate
+    # passes — so a blocked deploy no longer strands the candidate in 'hired'.
     result = svc.deploy_hire(candidate_id)
     if result.get("blocked"):
         return error(result.get("reason") or "Deploy blocked", status_code=409)

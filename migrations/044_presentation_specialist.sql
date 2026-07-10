@@ -36,3 +36,4 @@ JOIN department_employees parent
 WHERE child.department_id = d.id
   AND d.name = 'Marketing'
   AND child.role = 'presentation_specialist';
+image.png
