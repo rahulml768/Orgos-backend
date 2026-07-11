@@ -11,7 +11,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash"
 
 _sync_instance = None
 _async_instance = None

@@ -16,8 +16,18 @@ from app.core.config import (
 )
 from app.repositories.integration_repository import IntegrationRepository
 from app.core.logger import get_logger
+from app.core.retry import arun_with_retries
 
 log = get_logger(__name__)
+
+
+class _TransientActionError(Exception):
+    """Wraps a failed-but-retryable Pipedream result so arun_with_retries can
+    retry it. Never raised for permanent failures (needs_reconnect / blocked)."""
+
+    def __init__(self, result: dict):
+        super().__init__(result.get("error") or "transient action failure")
+        self.result = result
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
@@ -152,7 +162,18 @@ class IntegrationActionService:
                 f"external_user={external_user_id} props={list(configured_props.keys())}"
             )
 
-            result = await self._run_pipedream_action(pd_token, payload, provider, props)
+            async def _attempt():
+                r = await self._run_pipedream_action(pd_token, payload, provider, props)
+                # needs_reconnect / permission-blocked are permanent — don't retry them.
+                if not r.get("success") and not r.get("needs_reconnect") and not r.get("permission"):
+                    raise _TransientActionError(r)
+                return r
+
+            try:
+                result = await arun_with_retries(_attempt, label=f"pipedream action '{action_name}'")
+            except _TransientActionError as e:
+                result = e.result
+
             if result.get("success"):
                 return result
             last_error = result

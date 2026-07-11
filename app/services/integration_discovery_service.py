@@ -58,6 +58,24 @@ class IntegrationDiscoveryService:
         so it EDITS the existing file instead of making a new one. Returns
         {"success": True, "message", "link", "edited"} or {"success": False, "error"}.
         """
+        # Check the connection FIRST — before spending two LLM calls and two Pipedream
+        # HTTP round-trips picking an action and filling its props, only to discover at
+        # the very end (inside IntegrationActionService.execute) that nothing is
+        # connected. Fail fast instead.
+        from app.utils.provider_utils import resolve_connected_integration, normalize_provider
+        from app.repositories.integration_repository import IntegrationRepository
+
+        norm_provider = normalize_provider(provider)
+        _, integration = resolve_connected_integration(IntegrationRepository(), company_id, norm_provider)
+        if not integration:
+            provider_label = provider.replace("_", " ").title()
+            return {
+                "success": False,
+                "needs_reconnect": True,
+                "provider": norm_provider,
+                "error": f"{provider_label} is not connected yet.",
+            }
+
         try:
             token = self._token()
         except Exception as e:

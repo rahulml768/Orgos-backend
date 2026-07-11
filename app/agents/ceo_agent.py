@@ -34,6 +34,7 @@ from app.core.deepseek_client import get_deepseek, get_async_deepseek, DEEPSEEK_
 from app.core.cerebras_client import get_cerebras, get_async_cerebras, CEREBRAS_MODEL
 from app.core.grok_client import get_grok, get_async_grok, GROK_MODEL
 from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
+from app.core.retry import arun_with_retries, run_with_retries
 from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
 from app.agents.brief_checks import vague_visual_request
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
@@ -362,6 +363,34 @@ def _is_rate_limit(exc: Exception) -> bool:
     return "429" in text or "rate_limit" in text or "rate limit" in text or "quota" in text or "daily" in text
 
 
+# Self-serve tool names Alex tends to *describe* using instead of actually calling
+# (weaker models — esp. Gemini Flash — narrate "I'll use the growth_insight tool"
+# in prose and never emit the function call, leaving the user with nothing).
+_ANNOUNCE_TOOL_NAMES = (
+    "growth_insight", "deep_research", "forecast", "create_plan",
+    "log_metric", "web_search", "verify",
+)
+_ANNOUNCE_PHRASES = (
+    "i'll call", "let me call", "i'll use the", "i will use the", "let me use the",
+    "i'll pull", "i'm pulling", "let me pull", "i'll get some", "let me get some",
+    "i'll run the", "let me run the", "i'll look at", "let me look at",
+    "i'll have that", "in a moment", "in just a moment", "actively working",
+    "i'm working on", "still working on", "generating those", "let me analyze",
+    "i'll analyze", "let me generate", "i'll generate",
+)
+
+
+def _looks_like_tool_announcement(content: str | None) -> bool:
+    """True when the reply narrates using a tool (or stalls) instead of actually
+    calling one — the signal to force a real tool call on retry."""
+    if not content:
+        return False
+    low = content.lower()
+    if any(name in low for name in _ANNOUNCE_TOOL_NAMES):
+        return True
+    return any(phrase in low for phrase in _ANNOUNCE_PHRASES)
+
+
 def _is_tool_malformed(exc: Exception) -> bool:
     """Groq's llama models sometimes emit malformed function-call syntax
     (e.g. '<function=name{...}' missing the '>'), which Groq rejects with a 400
@@ -382,8 +411,28 @@ def _is_billing_error(exc: Exception) -> bool:
     )
 
 
+def _is_transient(exc: Exception) -> bool:
+    """A momentary blip that a quick retry (or a swap to the other provider) is
+    likely to recover: timeouts, dropped connections, 5xx, 'overloaded'/'unavailable'.
+    NOT rate-limit/billing (those are handled by their own classifiers)."""
+    import httpx
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+        return True
+    text = str(exc).lower()
+    return (
+        "timeout" in text or "timed out" in text
+        or "connection" in text or "econnreset" in text or "reset by peer" in text
+        or "temporarily" in text or "unavailable" in text or "overloaded" in text
+        or "internal error" in text or "internal server error" in text
+        or " 500" in text or " 502" in text or " 503" in text or " 504" in text
+    )
+
+
 def _should_failover(exc: Exception) -> bool:
-    return _is_rate_limit(exc) or _is_tool_malformed(exc) or _is_billing_error(exc)
+    return (
+        _is_rate_limit(exc) or _is_tool_malformed(exc)
+        or _is_billing_error(exc) or _is_transient(exc)
+    )
 
 
 def _default_use_gemini() -> bool:
@@ -542,7 +591,16 @@ async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, b
     secondary-primary tier has kicked in.
     """
     try:
-        resp = await asyncio.to_thread(_llm_call, use_gemini, None, **kwargs)
+        # Retry the primary provider on a transient blip (timeout / 5xx / dropped
+        # connection) before dropping to the failover chain — most "having trouble"
+        # errors are momentary and clear on a quick retry.
+        resp = await arun_with_retries(
+            lambda: asyncio.to_thread(_llm_call, use_gemini, None, **kwargs),
+            max_retries=2,
+            backoff_seconds=1.0,
+            should_retry=_is_transient,
+            label="LLM primary call",
+        )
         return resp, use_gemini, _active_provider(use_gemini)
     except Exception as exc:
         if not _should_failover(exc):
@@ -961,6 +1019,8 @@ You run the company alongside the founder — strategy, execution, research, coo
 - delegate_to_department → hand work to any AI team — auto-creates a temporary team if the dept doesn't exist yet
 
 ── RULES ──
+- ALL TOOLS ARE INSTANT & SYNCHRONOUS: every tool you have — growth_insight, forecast, verify, deep_research, create_plan, log_metric, delegate_to_specialist, delegate_to_department, all of them — runs immediately and returns its real result in THIS SAME turn. There is no background job, no async, no "later". NEVER say "I'm working on it", "I'll have that for you in a moment", "still pulling that together", "actively working on generating", or anything implying work is happening between turns — that is always false; nothing runs unless you call a tool right now. If you said in a PREVIOUS turn that you'd use a tool and something (an error, an unrelated attached file, a side question) derailed you before you actually called it, that tool was NEVER run — call it now, in THIS turn, instead of repeating a status update. Either call the tool and show its real output, or don't claim you're doing anything.
+- NEVER FABRICATE EXECUTION OR A SCHEDULE: you cannot send emails, build a lead/target list, schedule outreach, launch/queue a campaign, "set it live for Monday 9am", or "monitor it and report back Wednesday" just by describing it. Real-world execution ONLY happens when propose_workflow creates a real workflow (with an approval gate the user sees) or a delegate/integration tool actually runs THIS turn. So you must NEVER say things like "emails will trigger Monday", "the team is building the list now", "campaign is queued/live/locked and loaded", "outreach starts Monday", or "I'll track it and send you a report" — unless a tool actually set that up this turn. When the user greenlights execution ("do it", "chalao", "chalde", "ready to go", "locked", "go ahead", "green light") → call propose_workflow NOW so a real, trackable workflow + approval gets created; do NOT reply with a narrated project timeline. If you genuinely cannot execute yet (e.g. Gmail/LinkedIn isn't connected, or there's no real send capability) → say so plainly, offer to set up the workflow or connect the tool. Drafting a plan or templates is fine and useful — but frame it as "here's the plan/draft" and be honest that nothing is scheduled or sending until it's actually set up.
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
@@ -1147,6 +1207,9 @@ class CeoAgent:
 
         actions: list[dict] = []
         skip_phase1 = False
+        # Force a real tool call if the model narrates one without emitting it.
+        force_tool_next = False
+        did_force_tool_retry = False
         if route_decision.action == "propose_workflow" and route_decision.department:
             dept = self._find_dept_by_name(route_decision.department)
             if dept:
@@ -1252,6 +1315,9 @@ class CeoAgent:
                     kwargs["tools"] = tools
                     if is_final:
                         kwargs["tool_choice"] = "none"
+                    elif force_tool_next:
+                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                        force_tool_next = False
                     elif iteration == 0 and _force_first_tool:
                         kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
                     else:
@@ -1259,7 +1325,14 @@ class CeoAgent:
 
                 active_provider_label = _active_provider(use_gemini)
                 try:
-                    response = _llm_call(use_gemini, **kwargs)
+                    # Retry the primary on a transient blip before failing over.
+                    response = run_with_retries(
+                        lambda: _llm_call(use_gemini, **kwargs),
+                        max_retries=2,
+                        backoff_seconds=1.0,
+                        should_retry=_is_transient,
+                        label="LLM primary call",
+                    )
                 except Exception as llm_exc:
                     if _should_failover(llm_exc):
                         reason = "rate limited" if _is_rate_limit(llm_exc) else "bad tool call"
@@ -1320,6 +1393,29 @@ class CeoAgent:
                         "role": "tool",
                         "tool_call_id": "dsml-salvage-0",
                         "content": json.dumps(result),
+                    })
+                    continue
+                # Model narrated a tool ("I'll use growth_insight") but emitted no
+                # call → nothing ran. Force ONE retry with tool_choice=required so it
+                # actually calls it, instead of streaming a hollow "working on it".
+                if (
+                    msg.content
+                    and not actions
+                    and not did_force_tool_retry
+                    and not skip_phase1
+                    and _looks_like_tool_announcement(msg.content)
+                ):
+                    did_force_tool_retry = True
+                    force_tool_next = True
+                    log.warning("CeoAgent: tool announced but not called — forcing tool_choice=required retry")
+                    messages.append({"role": "assistant", "content": msg.content})
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "[SYSTEM] You described using a tool but did NOT actually call it, so "
+                            "nothing ran and the user has nothing. Call the correct tool NOW as a "
+                            "real function call — do not reply with text describing it."
+                        ),
                     })
                     continue
                 if msg.content and iteration == 0 and _force_first_tool and not skip_phase1:
@@ -3454,26 +3550,52 @@ class CeoAgent:
         except Exception:
             pass
 
+        # Is there enough REAL company signal to ground a tailored answer, or
+        # would we just be dumping generic SaaS advice? A brand-new workspace with
+        # no logged KPIs/tasks/plans has nothing to analyse.
+        has_real_data = bool(all_tasks) or bool(relevant_contents or all_kpi_contents) or bool(plans)
+
         log.info(
             f"CeoAgent growth_insight: focus={focus} | "
-            f"velocity={velocity['completion_rate']}% | {len(kpi_trends)} KPI trends"
+            f"velocity={velocity['completion_rate']}% | {len(kpi_trends)} KPI trends | "
+            f"real_data={has_real_data}"
         )
+
+        if has_real_data:
+            instruction = (
+                f"Talk to the founder like their sharp Chief of Staff who actually knows this "
+                f"business — NOT a consulting deck. Ground everything in the COMPUTED ANALYTICS "
+                f"above (Python-calculated, use as truth) and their plans/research. "
+                f"Lead with the single most important read on '{focus}' right now — cite a real "
+                f"number. Then the 2-3 moves that actually matter given THIS company's state, and "
+                f"name what's blocking them. Flowing, human prose — a couple of tight paragraphs, "
+                f"not a numbered framework. Only bullet a short action list if it genuinely helps. "
+                f"Concrete and specific to this company; skip anything generic enough to "
+                f"apply to any SaaS. End by pointing at the one thing to do first."
+            )
+        else:
+            instruction = (
+                f"IMPORTANT: this workspace has NO logged metrics, tasks, or plans yet, so there is "
+                f"nothing real to analyse for '{focus}'. Do NOT invent a polished generic growth "
+                f"strategy — that reads like a chatbot and would be fabricated. Instead, as their "
+                f"Chief of Staff, be honest and human: say plainly that you can give a real, tailored "
+                f"read once you have their actual numbers, and ask for the 1-2 specific things you'd "
+                f"need to start (e.g. current revenue/users and the one goal that matters most this "
+                f"{period}). You may offer ONE genuinely useful starting thought, but keep it short, "
+                f"conversational, and clearly framed as a starting point — not a full plan. No long "
+                f"bullet frameworks."
+            )
+
         return (
             {
                 "focus_area":        focus,
                 "timeframe":         period,
                 "computed_analytics": analytics_block,
+                "has_real_data":      has_real_data,
                 "active_plans":       [p.get("content", "")[:250] for p in plans],
                 "recent_research":    [r.get("content", "")[:250] for r in research],
                 "industry_context":   web_benchmarks,
-                "instruction": (
-                    f"Use the COMPUTED ANALYTICS above as ground truth (Python-calculated). "
-                    f"Provide strategic growth insights for '{focus}' over '{period}': "
-                    f"(1) Current state — cite the computed numbers, "
-                    f"(2) Top 3 growth opportunities with specific actions, "
-                    f"(3) Biggest blockers (flag declining/blocked metrics by name), "
-                    f"(4) 5 actionable recommendations with suggested owners."
-                ),
+                "instruction":        instruction,
             },
             {
                 "type":            "growth_insight_done",
@@ -4380,6 +4502,16 @@ class CeoAgent:
         re.IGNORECASE,
     )
 
+    # A figure inside advice ("charge $100/month", "target 20% growth") is a
+    # suggestion, not a claim about the user's real numbers — those must NOT trip
+    # the "unverified data" caveat. Only figures that read as factual claims should.
+    _SUGGESTION_NEAR_FIGURE_RE = re.compile(
+        r"\b(charg\w*|pric\w*|target\w*|aim\w*|try|trying|consider\w*|start\w*|"
+        r"offer\w*|spend\w*|invest\w*|budget\w*|raise|around|about|roughly|up to|"
+        r"example|e\.g\.|say|maybe|could|should|typical\w*|usual\w*|per|/mo|/month|/yr|/year)\b",
+        re.IGNORECASE,
+    )
+
     # Tool outputs that count as "grounding" for a factual claim.
     _GROUNDING_TYPES = {
         "web_searched", "memory_searched", "research_done", "forecast_generated",
@@ -4393,6 +4525,16 @@ class CeoAgent:
         # Crawled site data (e.g. competitor pricing) is sourced, not hallucinated.
         "website_analyzed", "competitor_analyzed",
     }
+
+    def _has_ungrounded_claim_figure(self, reply: str) -> bool:
+        """True only when a money/percent figure reads like a factual CLAIM about
+        the user's own numbers — not an illustrative figure in advice (e.g. 'try
+        charging $100/month'). Illustrative figures must not trip the caveat."""
+        for m in self._FIGURE_RE.finditer(reply):
+            window = reply[max(0, m.start() - 45): m.end() + 25]
+            if not self._SUGGESTION_NEAR_FIGURE_RE.search(window):
+                return True
+        return False
 
     def _detect_anomalies(self, reply: str, actions: list) -> list[str]:
         """
@@ -4410,7 +4552,7 @@ class CeoAgent:
         has_draft = any(a.get("type") == "tool_action_draft" for a in actions)
         if not has_draft:
             had_grounding = any(a.get("type") in self._GROUNDING_TYPES for a in actions)
-            if self._FIGURE_RE.search(reply) and not had_grounding:
+            if not had_grounding and self._has_ungrounded_claim_figure(reply):
                 flags.append("ungrounded_figures")
 
         if self._has_placeholder_data({"reply": reply}):
@@ -4757,6 +4899,9 @@ class CeoAgent:
 
         actions: list[dict] = []
         skip_phase1 = False
+        # Force a real tool call if the model narrates one without emitting it.
+        force_tool_next = False
+        did_force_tool_retry = False
         lead_in = ""  # conversational acknowledgment streamed before a delegation
 
         # Fast path — vague image/graphic ask: one clarifying question, no delegation LLM loop.
@@ -5036,7 +5181,10 @@ class CeoAgent:
                 }
                 if tools is not None:
                     kwargs["tools"] = tools
-                    if iteration == 0 and _force_first_tool:
+                    if force_tool_next:
+                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                        force_tool_next = False
+                    elif iteration == 0 and _force_first_tool:
                         kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
                     else:
                         kwargs["tool_choice"] = "auto"
@@ -5225,6 +5373,27 @@ class CeoAgent:
                             "content": (
                                 "[SYSTEM OVERRIDE] You MUST call propose_workflow or delegate NOW. "
                                 "Do not reply with text. The user is waiting for work to start."
+                            ),
+                        })
+                        continue
+                    # Model narrated a tool without emitting the call → force ONE
+                    # retry with tool_choice=required instead of streaming a hollow
+                    # "I'll pull those insights…" that never delivers.
+                    if (
+                        not actions
+                        and not did_force_tool_retry
+                        and _looks_like_tool_announcement(msg.content)
+                    ):
+                        did_force_tool_retry = True
+                        force_tool_next = True
+                        log.warning("CeoAgent stream: tool announced but not called — forcing tool_choice=required retry")
+                        messages.append({"role": "assistant", "content": msg.content})
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                "[SYSTEM] You described using a tool but did NOT actually call it, so "
+                                "nothing ran and the user has nothing. Call the correct tool NOW as a "
+                                "real function call — do not reply with text describing it."
                             ),
                         })
                         continue

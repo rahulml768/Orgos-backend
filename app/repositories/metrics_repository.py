@@ -22,6 +22,9 @@ _PRICE_PER_M: dict[str, dict[str, float]] = {
     "gemini-1.5-flash":        {"prompt": 0.075,  "completion": 0.30},
     "gemini-2.0-flash":        {"prompt": 0.10,   "completion": 0.40},
     "gemini-2.5-flash":        {"prompt": 0.15,   "completion": 0.60},
+    "gemini-2.5-pro":          {"prompt": 1.25,   "completion": 10.00},
+    "gemini-3.5-flash":        {"prompt": 0.15,   "completion": 0.60},
+    "grok-4.3":                {"prompt": 3.00,   "completion": 15.00},  # estimate
 }
 _DEFAULT_PRICE = {"prompt": 0.59, "completion": 0.79}
 

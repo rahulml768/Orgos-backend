@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -714,11 +713,23 @@ class WorkflowEngine:
         state: dict,
         template: dict,
     ) -> tuple[str, object]:
-        """Run a single step; return (step_id, outcome_dict | Exception)."""
-        try:
-            outcome = self._run_step(
+        """Run a single step; return (step_id, outcome_dict | Exception).
+
+        Wrapped in the shared retry policy (app.core.retry) — the whole step
+        (agent / parallel / discussion / review) is retried up to 2 times on
+        any failure before being reported as failed. This is the single,
+        common retry point for step execution; individual agent calls
+        (_run_agent_step, _invoke_agent) no longer retry on their own.
+        """
+        from app.core.retry import run_with_retries
+
+        def _attempt():
+            return self._run_step(
                 company_id, department_id, run_id, step, inputs, state, template,
             )
+
+        try:
+            outcome = run_with_retries(_attempt, label=f"workflow step '{step_id}'")
             return step_id, outcome
         except Exception as e:
             return step_id, e
@@ -830,22 +841,9 @@ class WorkflowEngine:
         context = self._prior_outputs_context(state)
         log.info(f"Workflow agent step: {role} — {task[:80]}")
         agent = agent_for(company_id, node, depth=0)
-        last_err: Exception | None = None
-        for attempt in range(2):
-            try:
-                result = agent.run(task, context)
-                last_err = None
-                break
-            except Exception as e:
-                last_err = e
-                from app.agents.ceo_agent import _is_rate_limit
-                if attempt == 0 and _is_rate_limit(e):
-                    log.warning(f"Workflow step {role} rate-limited — retrying once")
-                    time.sleep(2)
-                    continue
-                raise
-        if last_err:
-            raise last_err
+        # Single attempt — retries are handled once, uniformly, by the caller
+        # (_run_one_dag_step wraps the whole step in the shared retry policy).
+        result = agent.run(task, context)
         output = (result.get("output") or "").strip()
         return {
             "role": role,
@@ -886,8 +884,9 @@ class WorkflowEngine:
         *,
         director_reply_fn=None,
     ) -> tuple[dict, str]:
-        """Resolve the department agent for `role` and run one task (with a single
-        rate-limit retry). Returns (node, output_text).
+        """Resolve the department agent for `role` and run one task. Returns
+        (node, output_text). Single attempt — retries are handled once,
+        uniformly, by the caller's step-level wrapper (_run_one_dag_step).
 
         director_reply_fn: optional callable(question) -> answer, enables the agent
         to call `clarify` before executing. Pass when a lead/director is available
@@ -902,22 +901,7 @@ class WorkflowEngine:
         agent = agent_for(company_id, node, depth=depth)
         if director_reply_fn:
             agent._director_reply_fn = director_reply_fn
-        last_err: Exception | None = None
-        for attempt in range(2):
-            try:
-                result = agent.run(task, context)
-                last_err = None
-                break
-            except Exception as e:
-                last_err = e
-                from app.agents.ceo_agent import _is_rate_limit
-                if attempt == 0 and _is_rate_limit(e):
-                    log.warning(f"Agent {role} rate-limited — retrying once")
-                    time.sleep(2)
-                    continue
-                raise
-        if last_err:
-            raise last_err
+        result = agent.run(task, context)
         return node, (result.get("output") or "").strip()
 
     def _run_discussion_step(
@@ -1310,4 +1294,5 @@ class WorkflowEngine:
             "template_name": template.get("name"),
             "progress": progress,
             "phases": phases,
+            "pending_approval_id": state.get("pending_approval_id"),
         }

@@ -1,7 +1,9 @@
-"""Parse tool calls embedded in LLM text (DeepSeek DSML leak)."""
+"""Parse tool calls embedded in LLM text (DeepSeek DSML leak, Gemini tool_code leak)."""
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 
 
@@ -33,13 +35,7 @@ _PARAM_PATTERNS = (
 )
 
 
-def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
-    """
-    When the model prints DSML/XML tool markup in content instead of tool_calls,
-    salvage (function_name, args) pairs so we can still execute them.
-    """
-    if not text:
-        return []
+def _parse_embedded_dsml(text: str) -> list[tuple[str, dict]]:
     norm = _normalize_dsml(text)
     if "invoke" not in norm.lower() and "tool_calls" not in norm.lower():
         return []
@@ -73,10 +69,7 @@ def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     return out
 
 
-def strip_embedded_tool_markup(text: str) -> str:
-    """Remove DSML / embedded tool blocks from text shown to the user."""
-    if not text:
-        return ""
+def _strip_embedded_dsml(text: str) -> str:
     norm = _normalize_dsml(text)
     cleaned = norm
     strip_patterns = (
@@ -93,5 +86,95 @@ def strip_embedded_tool_markup(text: str) -> str:
         if cleaned == prev:
             break
     cleaned = re.sub(_DSML_TAG + r"[^>]*>[\s\S]*", "", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+# ── Gemini "tool_code" leak ──────────────────────────────────────────────────
+# When Gemini isn't driven through native function-calling it sometimes falls
+# back to its code-execution convention and prints a fenced JSON block like:
+#   ```json
+#   {"tool_code": "print(growth_insight(focus_area='overall'))"}
+#   ```
+# instead of a real tool call. Salvage (fn_name, kwargs) from that text without
+# ever executing the embedded "code" — only literal keyword-argument values
+# (via ast.literal_eval) are accepted, never eval()/exec().
+
+_GEMINI_TOOL_CODE_FENCE = re.compile(
+    r"```(?:json|python|tool_code)?\s*(\{[\s\S]*?\"tool_code\"[\s\S]*?\})\s*```",
+    re.IGNORECASE,
+)
+
+
+def _parse_python_call(expr: str) -> tuple[str, dict] | None:
+    """Safely read a 'fn_name(kw=value, ...)' expression via the AST — never
+    eval()/exec(). Returns None for anything that isn't a simple call with
+    literal keyword arguments (positional args, **kwargs, or non-literal
+    values are rejected rather than guessed at)."""
+    expr = expr.strip()
+    m = re.fullmatch(r"print\((.*)\)\s*", expr, re.DOTALL)
+    if m:
+        expr = m.group(1).strip()
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+    call = tree.body
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return None
+    if call.args:
+        return None
+    args: dict = {}
+    for kw in call.keywords:
+        if kw.arg is None:
+            return None
+        try:
+            args[kw.arg] = ast.literal_eval(kw.value)
+        except (ValueError, SyntaxError):
+            return None
+    return call.func.id, args
+
+
+def _parse_gemini_tool_code(text: str) -> list[tuple[str, dict]]:
+    if "tool_code" not in text.lower():
+        return []
+    out: list[tuple[str, dict]] = []
+    seen: set[str] = set()
+    for m in _GEMINI_TOOL_CODE_FENCE.finditer(text):
+        try:
+            obj = json.loads(m.group(1))
+        except (json.JSONDecodeError, ValueError):
+            continue
+        code = obj.get("tool_code") if isinstance(obj, dict) else None
+        if not isinstance(code, str):
+            continue
+        parsed = _parse_python_call(code)
+        if not parsed or parsed[0] in seen:
+            continue
+        seen.add(parsed[0])
+        out.append(parsed)
+    return out
+
+
+def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
+    """
+    When the model prints tool markup in content instead of using tool_calls
+    (DeepSeek's DSML leak, Gemini's tool_code leak), salvage (function_name,
+    args) pairs so we can still execute them.
+    """
+    if not text:
+        return []
+    dsml = _parse_embedded_dsml(text)
+    if dsml:
+        return dsml
+    return _parse_gemini_tool_code(text)
+
+
+def strip_embedded_tool_markup(text: str) -> str:
+    """Remove DSML / Gemini tool_code / embedded tool blocks from text shown
+    to the user."""
+    if not text:
+        return ""
+    cleaned = _strip_embedded_dsml(text)
+    cleaned = _GEMINI_TOOL_CODE_FENCE.sub("", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
