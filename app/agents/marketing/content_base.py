@@ -59,6 +59,34 @@ class ContentBaseAgent(EmployeeAgent):
         # Full prose deliverable to show the user IN CHAT (not just a summary).
         self._primary_deliverable: str = ""
 
+    # ── Delegated work must go through a writing tool ──────────────────────────
+
+    def _force_tool_on_delegate(self) -> bool:
+        """Content deliverables MUST be produced by a write_* tool, never typed
+        straight into the reply.
+
+        The human-touch gate, the word-count enforcement and the file publishing all
+        live INSIDE those tools (see `_humanize_publish`). The base class tells a
+        delegated leaf specialist to "write the content directly; only call tools if
+        you need a live fact" — for a content specialist that instruction skips every
+        one of those, which is how un-humanised copy and a 762-word "1000-word" draft
+        shipped while the gate sat there working perfectly and never being called.
+        """
+        return True
+
+    def _delegated_task_suffix(self) -> str:
+        # Directors still delegate rather than write — keep the base behaviour.
+        if self._children:
+            return super()._delegated_task_suffix()
+        return (
+            "\n\nThis is a delegated subtask — produce the full deliverable NOW by CALLING the "
+            "right writing tool (write_blog_post, write_landing_page, write_social_posts, …). "
+            "Do NOT write the content directly in your reply. Those tools run the human-touch "
+            "gate, enforce the requested word count and publish the file; content typed straight "
+            "into a reply skips all of it and is not a deliverable. If a length was requested, "
+            "pass word_count — it is measured and enforced, not a hint."
+        )
+
     # ── Dynamic role brief (not static) ───────────────────────────────────────
 
     def _specialty_brief(self) -> str:

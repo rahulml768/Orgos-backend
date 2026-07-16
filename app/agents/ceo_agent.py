@@ -456,6 +456,42 @@ def _is_clarifying_question(low: str) -> bool:
     return "?" in low and any(m in low for m in _CLARIFY_MARKERS)
 
 
+# A link the user pasted is something Alex can READ. Interviewing them about their own
+# URL ("what does this company do?") is the one thing a Chief of Staff must never do — the
+# whole reason they handed over the link is so they wouldn't have to answer that.
+_URL_RE = re.compile(r"https?://[^\s<>\"'`)\]]+|\bwww\.[^\s<>\"'`)\]]+", re.IGNORECASE)
+
+
+def _first_url(text: str | None) -> str | None:
+    if not text:
+        return None
+    m = _URL_RE.search(text)
+    return m.group(0).rstrip(".,;:!?'\"") if m else None
+
+
+def _url_research_nudge(text: str | None) -> str | None:
+    """System steer for any turn carrying a link: read it, don't interview the user.
+
+    Deterministic on purpose. The prompt already says to research first, but a prompt
+    rule only works on a model that volunteers tool calls — and this one narrates or
+    asks instead unless it is forced. So detect the link in code and force the call.
+    """
+    url = _first_url(text)
+    if not url:
+        return None
+    return (
+        f"[SYSTEM] The user's message contains a link: {url}\n"
+        "You do NOT know what that site is, and you must NOT ask the user to describe it — "
+        "you can read it yourself. Call analyze_competitor on it NOW (or deep_research / "
+        "web_search) and work from what actually comes back.\n"
+        "Research FIRST, ask AFTER. The only questions worth asking are the ones the page "
+        "cannot answer — tone, priorities, deadline. Never 'what does this company do'.\n"
+        "If the research genuinely returns nothing usable, SAY THAT PLAINLY and then ask. "
+        "Never infer their services, clients, markets or numbers from the company's name: a "
+        "polished page describing a business that does not exist is worse than no page."
+    )
+
+
 def _looks_like_tool_announcement(content: str | None) -> bool:
     """True when the reply narrates using a tool (or stalls) instead of actually
     calling one — the signal to force a real tool call on retry.
@@ -1192,6 +1228,7 @@ This is a truth rule, not a phrasing rule — it holds in every form the lie can
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
+- RESEARCH BEFORE ASKING — a link is something you READ, not something you interview them about. If the user gives a URL or a company name and you don't know what they do, call analyze_competitor (or deep_research / web_search) on it NOW and work from what comes back. "What does this company do? Who is their audience?" about a site they just linked is the single most useless thing you can say — they came to you so they wouldn't have to do that. Research first; then ask ONLY what the page cannot tell you (tone, priorities, deadline). And if the research genuinely comes back empty, say so plainly and ask — never infer a company's services, clients or markets from its NAME. A polished page about a business that doesn't exist is worse than no page.
 - SHOWING DATA VISUALLY: to display data as a chart/graph/table/KPIs, ALWAYS call present_visually — it renders a real interactive visual in the chat. NEVER hand-write a chart as text: no mermaid blocks, no ``` code fences with pie/graph/gantt syntax, no ASCII-art bars. Those render as broken code, not a chart. If for some reason you can't use present_visually, fall back to a short markdown table or plain sentences — never chart source code.
 - WHO SHOULD OWN IT: when the user asks for a deliverable WITHOUT naming which team/specialist should do it, and 2+ of your Active AI teams could plausibly own it (e.g. an ICP could be Sales SDR or Marketing research), FIRST ask ONE short question naming the candidate owners — you may fold in at most one scoping question on the same line. Do NOT gather full requirements and then silently pick a team yourself. Once they answer (or if they named the owner from the start), delegate immediately without re-asking.
 - DEPARTMENT WORK: NEVER answer work requests yourself — ALWAYS delegate to a specialist or team. If the right department doesn't exist yet, delegate anyway — a temporary AI agent will be auto-created with the right expertise, complete the work, and the user will be asked whether to keep them permanently. Two tools available:
@@ -1381,6 +1418,12 @@ class CeoAgent:
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
+
+        # A pasted link is researchable — read it instead of interviewing the user.
+        url_nudge = _url_research_nudge(user_message)
+        if url_nudge:
+            messages.append({"role": "system", "content": url_nudge})
+            _force_first_tool = True
 
         actions: list[dict] = []
         skip_phase1 = False
@@ -5644,6 +5687,12 @@ class CeoAgent:
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
+
+        # A pasted link is researchable — read it instead of interviewing the user.
+        url_nudge = _url_research_nudge(user_message)
+        if url_nudge:
+            messages.append({"role": "system", "content": url_nudge})
+            _force_first_tool = True
 
         actions: list[dict] = []
         skip_phase1 = False
