@@ -46,7 +46,27 @@ def test_nudge_fires_on_a_link():
 def test_nudge_forbids_interviewing_the_user_about_their_own_link():
     n = _url_research_nudge("write copy for https://nucleoanalytics.com/")
     assert "must NOT ask the user to describe it" in n
-    assert "analyze_competitor" in n
+    assert "deep_research" in n
+
+
+def test_a_linked_site_is_the_subject_not_a_competitor():
+    """Regression: the first version of this nudge said "call analyze_competitor on it
+    NOW". That tool frames the URL as a RIVAL — so "write 1000 words for
+    nucleoanalytics.com" came back as a competitor takedown of nucleoanalytics.com,
+    complete with invented pricing and an invented patient-data security failure.
+    A link the user hands over is the SUBJECT of the work, not an opponent."""
+    n = _url_research_nudge("give me 1000 words for https://nucleoanalytics.com/")
+    assert "Call analyze_competitor on it NOW" not in n
+    assert "Do NOT" in n and "analyze_competitor" in n      # explicitly ruled out
+    assert "competitor review" in n                          # and the output banned
+    assert "deliver EXACTLY the thing that was requested" in n.replace("\n", " ")
+
+
+def test_nudge_forbids_inventing_facts_about_a_real_company():
+    """Invented specifics about a named third party aren't colour — they're defamatory."""
+    n = _url_research_nudge("write copy for https://nucleoanalytics.com/")
+    assert "NEVER INVENT FACTS ABOUT A REAL COMPANY" in n
+    assert "defamatory" in n
 
 
 def test_nudge_forbids_inventing_the_business_from_the_name():
