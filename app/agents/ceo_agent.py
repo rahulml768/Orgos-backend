@@ -392,51 +392,88 @@ _ANNOUNCE_TOOL_NAMES = (
     "present_visually", "propose_workflow",
 )
 # These must mirror the prompt's "NOTHING IS REAL UNLESS A TOOL DID IT THIS TURN"
-# rule. The rule bans the claim in every tense, so the detector has to catch it in
-# every tense — a first-person-future list alone misses the two forms that actually
-# cost the user the work:
-#   past-tense   "I've now delegated the task to Blake"
-#   third-person "Blake is working on it right now"
-# Both are gated by `not actions`, so a phrase only ever fires when no tool really
-# ran — i.e. when the claim is, by definition, false.
-_ANNOUNCE_PHRASES = (
-    # first-person future / in-progress
-    "i'll call", "let me call", "i'll use the", "i will use the", "let me use the",
-    "i'll pull", "i'm pulling", "let me pull", "i'll get some", "let me get some",
-    "i'll get the", "let me get the",
-    "i'll run the", "let me run the", "i'll look at", "let me look at",
-    "i'll have that", "in a moment", "in just a moment", "actively working",
-    "i'm working on", "still working on", "generating those", "let me analyze",
-    "i'll analyze", "let me generate", "i'll generate", "still pulling",
+# rule, which bans the claim in every tense — so the detector has to catch it in
+# every tense, not just first-person-future.
+#
+# Two tiers, because "I'm doing it now" and "tell me X and I'll do it" are not the
+# same statement:
+#
+# HARD — asserts work is happening or already happened. With `not actions` this is
+# false by definition, so it fires no matter what else the reply says.
+_ANNOUNCE_HARD_PHRASES = (
+    # past-tense: claims it already happened
+    "i've delegated", "i have delegated", "i've now delegated", "delegated the task",
+    "delegated it to", "task given to", "i've handed off", "handing off to",
+    "i've assigned", "i've briefed",
+    # third-person: someone else is supposedly on it
+    "is working on it", "are working on it", "is on it", "team is on it",
+    "is drafting", "is currently working", "he's working on", "she's working on",
+    "they're working on",
+    # first-person in-progress
+    "i'm working on", "still working on", "actively working", "still pulling",
+    "i'm pulling", "generating those",
+    # "wait for it" stalls — there is nothing to wait for; the turn is all there is
+    "stand by", "hang tight", "hold tight", "give me a sec", "give me a moment",
+    "in a moment", "in just a moment", "one moment", "bear with me",
+)
+# SOFT — future intent ("I'll research it"). Usually a stall, but it is legitimate
+# when Alex is asking the user for something in the same breath ("reply with those
+# details and I'll get it created") — there the promise is conditional on the user,
+# and nothing is claimed to be running. Those turns are exempted below.
+_ANNOUNCE_SOFT_PHRASES = (
+    "i'll call", "let me call", "i'll use the", "i'll use our", "i will use the",
+    "i will use our", "let me use the", "let me use our",
+    "i'll pull", "let me pull", "i'll get some", "let me get some",
+    "i'll get the", "let me get the", "i'll run the", "let me run the",
+    "i'll look at", "let me look at", "i'll look into", "let me look into",
+    "i'll research", "let me research", "i'll dig", "let me dig",
+    "i'll analyze", "let me analyze", "i'll generate", "let me generate",
+    "i'll have that", "i'm going to", "i am going to",
     # the delegation announcement itself — the single most common stall
     "i'll delegate", "i will delegate", "let me delegate", "delegating this",
     "delegating it", "i'll hand", "let me hand", "i'll brief", "let me brief",
     "will draft", "will get started",
-    # past-tense claims that work already happened (no tool ran ⇒ it didn't)
-    "i've delegated", "i have delegated", "i've now delegated", "delegated the task",
-    "delegated it to", "task given to", "i've handed off", "handing off to",
-    "i've assigned", "i've asked", "i've briefed",
-    # third-person "someone else is on it"
-    "is working on it", "are working on it", "is on it", "team is on it",
-    "is drafting", "is currently working", "he's working on", "she's working on",
-    "they're working on",
-    # promises to deliver later — there IS no later; the turn is all there is
+    # promises to deliver later
     "i'll share", "i will share", "i'll send", "i'll deliver", "i'll update you",
     "i'll report back", "report back", "as soon as he", "as soon as she",
     "as soon as they", "in the next response", "should be ready", "will be ready",
     "ready shortly", "coming shortly", "once he's done", "once she's done",
 )
+# Back-compat for anything importing the old flat name.
+_ANNOUNCE_PHRASES = _ANNOUNCE_HARD_PHRASES + _ANNOUNCE_SOFT_PHRASES
+
+# Alex is asking the user for input, so she is waiting — not stalling. Requires a
+# real question mark AND an explicit ask, so "Blake is on it. Anything else?" is not
+# excused (that one is HARD anyway).
+_CLARIFY_MARKERS = (
+    "reply with", "let me know", "just say which", "quick question", "which one",
+    "could you tell me", "tell me a bit", "a bit more context", "before i hand",
+    "want me to", "would you like", "do you want",
+)
+
+
+def _is_clarifying_question(low: str) -> bool:
+    return "?" in low and any(m in low for m in _CLARIFY_MARKERS)
 
 
 def _looks_like_tool_announcement(content: str | None) -> bool:
     """True when the reply narrates using a tool (or stalls) instead of actually
-    calling one — the signal to force a real tool call on retry."""
+    calling one — the signal to force a real tool call on retry.
+
+    Callers gate this on `not actions`, so it only ever sees turns where no tool
+    ran. A HARD phrase there is a false claim outright. A SOFT phrase is only a
+    stall if Alex isn't simultaneously asking the user for what she needs.
+    """
     if not content:
         return False
     low = content.lower()
-    if any(name in low for name in _ANNOUNCE_TOOL_NAMES):
+    if any(phrase in low for phrase in _ANNOUNCE_HARD_PHRASES):
         return True
-    return any(phrase in low for phrase in _ANNOUNCE_PHRASES)
+    soft = (
+        any(name in low for name in _ANNOUNCE_TOOL_NAMES)
+        or any(phrase in low for phrase in _ANNOUNCE_SOFT_PHRASES)
+    )
+    return soft and not _is_clarifying_question(low)
 
 
 def _is_tool_malformed(exc: Exception) -> bool:
