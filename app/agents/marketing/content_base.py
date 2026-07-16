@@ -45,6 +45,25 @@ def parse_target_words(value) -> int | None:
     return int(m.group()) if m else None
 
 
+# "write 1000 words", "a 1,200-word article", "~800 word page"
+_TASK_WORDS_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d{2,5})\s*[-–—]?\s*word", re.IGNORECASE)
+
+
+def words_from_task(task: str | None) -> int | None:
+    """Pull the requested length out of the delegated task text.
+
+    `word_count` is an OPTIONAL tool arg and the model routinely omits it — the user's
+    "1000 words" arrives in the task string instead, the arg comes through as None, and
+    the length silently degrades back into a suggestion (a 1000-word brief shipped at
+    476). If the brief says a number, that number is the target whether or not the model
+    bothered to fill the field.
+    """
+    if not task:
+        return None
+    m = _TASK_WORDS_RE.search(task)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
 class ContentBaseAgent(EmployeeAgent):
     """Shared executor base for content-side marketing specialists."""
 
@@ -104,6 +123,14 @@ class ContentBaseAgent(EmployeeAgent):
             f"STATUS: {status}\n"
             "MEMORY: recall before starting — build on past work, don't repeat. "
             "save_learning after every deliverable.\n"
+            "NEVER INVENT FACTS ABOUT THE CLIENT OR THEIR CUSTOMERS. No case studies, client "
+            "names, results, percentages, prices, timelines, headcounts or awards unless they are "
+            "in the research/context/memory you were given. \"A manufacturing supplier saw "
+            "qualified leads jump 68%\" on a page you cannot source is not persuasive copy — it is "
+            "a fabricated testimonial the client would publish as their own claim, and that is "
+            "false advertising they get sued for, not you. Sounding concrete is never worth "
+            "inventing a number: write the real benefit without the fake proof, or leave a clearly "
+            "marked [PLACEHOLDER — needs a real figure] for them to fill in.\n"
             "OUTPUT: produce the FULL finished deliverable as readable text the user can see in chat. "
             "Prose (blogs, landing pages, posts) → readable .md, never a spreadsheet. "
             "Structured data (calendars, email sequences, ad variants) → CSV/xlsx tables."
@@ -249,6 +276,11 @@ class ContentBaseAgent(EmployeeAgent):
         "website": "website", "website_post": "website", "landing": "website",
         "third_party": "third_party", "guest": "third_party", "guest_post": "third_party",
     }
+
+    def _target_words(self, arg_value=None) -> int | None:
+        """The length to enforce: the tool arg if the model passed one, else whatever the
+        delegated task asked for. Never trust the model to have filled the field."""
+        return parse_target_words(arg_value) or words_from_task(self._task)
 
     def _expand_to_word_count(self, text: str, target: int) -> tuple[str, int]:
         """Grow a short draft until it genuinely reaches `target` words.

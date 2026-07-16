@@ -12,7 +12,7 @@ auto-saved learnings, CSV/xlsx + .md exports, human-touch quality gate).
 from __future__ import annotations
 
 from app.agents.base import tool
-from app.agents.marketing.content_base import ContentBaseAgent, parse_target_words
+from app.agents.marketing.content_base import ContentBaseAgent
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
 
@@ -247,7 +247,7 @@ class AccountExecutive(ContentBaseAgent):
             body += "\n\n## Assumptions\n" + "\n".join(f"- {a}" for a in data.get("assumptions"))
 
         report = self._humanize_publish(f"Proposal — {client}", body, destination="website",
-                                        target_words=parse_target_words(args.get("word_count")))
+                                        target_words=self._target_words(args.get("word_count")))
         final_md = report["final"] if report else body
         self._primary_deliverable = f"# Proposal — {client}\n\n{final_md}"
         self._auto_save(f"Proposal for '{client}': {len(sections)} sections, "

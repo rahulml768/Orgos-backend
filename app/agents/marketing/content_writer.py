@@ -9,7 +9,7 @@ brand voice guidelines (Skylar) — but follows them when available.
 from __future__ import annotations
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
-from app.agents.marketing.content_base import ContentBaseAgent, parse_target_words
+from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -234,7 +234,9 @@ class ContentWriter(ContentBaseAgent):
             "- BANNED PHRASES: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
             "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
             "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day'.\n"
-            "- Include specific examples, numbers, opinions. Sound opinionated, not neutral.\n"
+            "- Be opinionated, not neutral. Use specific examples and numbers ONLY where they are "
+            "real — from the research/context/memory above. Never invent a client, a case study, "
+            "a percentage, a price or a timeline to sound concrete.\n"
             "- Content should feel like it was written by someone who actually knows the topic deeply.\n"
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"sections\": [{\"heading\": str, \"level\": str (H1/H2/H3), "
@@ -255,7 +257,7 @@ class ContentWriter(ContentBaseAgent):
         if data.get("cta"):
             body += f"\n\n---\n\n{data.get('cta')}"
         report = self._humanize_publish(title, body, destination=destination,
-                                        target_words=parse_target_words(wc))
+                                        target_words=self._target_words(wc))
 
         # Surface the FULL article so the user reads it in chat (not just a summary).
         final_md = report["final"] if report else body
@@ -340,7 +342,7 @@ class ContentWriter(ContentBaseAgent):
         audience = args.get("audience") or ""
         objective = args.get("objective") or "conversion"
         tone = args.get("tone") or "persuasive"
-        target_words = parse_target_words(args.get("word_count"))
+        target_words = self._target_words(args.get("word_count"))
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"
