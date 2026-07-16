@@ -49,6 +49,40 @@ def _process_image_attachments(user_message: str) -> str:
         return _IMG_MARKER_RE.sub(lambda m: f'[Attached image "{m.group(1).strip()}"]', user_message)
 
 
+# Frontend embeds a spreadsheet as "📊 Attached spreadsheet: NAME\n⟦SHEETDATA:<base64>⟧".
+# Same idea as images: the raw bytes must never reach the model or the DB — we parse them
+# server-side into a pandas-computed profile and leave only that in the message.
+_SHEET_MARKER_RE = re.compile(r"📊 Attached spreadsheet: (.+?)\n⟦SHEETDATA:(.+?)⟧", re.S)
+
+
+def _process_spreadsheet_attachments(user_message: str) -> str:
+    """Replace an embedded spreadsheet with a real profile (columns, exact stats, sample
+    rows) + a file_id the analyze_spreadsheet tool can query. Blocking — run in a thread."""
+    if "⟦SHEETDATA:" not in (user_message or ""):
+        return user_message
+    import base64
+    from app.services.spreadsheet_service import profile_bytes
+
+    def _repl(m: "re.Match") -> str:
+        name = (m.group(1) or "spreadsheet").strip()
+        b64 = (m.group(2) or "").strip()
+        try:
+            raw = base64.b64decode(b64)
+        except Exception:
+            return f'[Attached spreadsheet "{name}" — could not be decoded]'
+        res = profile_bytes(name, raw)
+        if not res.get("success"):
+            return f'[Attached spreadsheet "{name}" — {res.get("error")}]'
+        return f"[Attached spreadsheet — real data profile below]\n{res['profile']}"
+
+    try:
+        return _SHEET_MARKER_RE.sub(_repl, user_message)
+    except Exception as e:
+        log.warning(f"spreadsheet attachment processing failed: {e}")
+        return _SHEET_MARKER_RE.sub(
+            lambda m: f'[Attached spreadsheet "{m.group(1).strip()}"]', user_message)
+
+
 def _connect_command_fast_path(
     user_message: str,
     integrations,
@@ -440,6 +474,8 @@ class ChatService:
         # DB/agent — same as the streaming path).
         if "⟦IMGDATA:" in (user_message or ""):
             user_message = _process_image_attachments(user_message)
+        if "⟦SHEETDATA:" in (user_message or ""):
+            user_message = _process_spreadsheet_attachments(user_message)
 
         # 2. Load history (agent compacts older turns into a summary itself)
         history = self._messages.get_by_session(session_id)
@@ -550,6 +586,10 @@ class ChatService:
             import asyncio
             yield {"type": "status", "message": "Looking at your image…"}
             user_message = await asyncio.to_thread(_process_image_attachments, user_message)
+        if "⟦SHEETDATA:" in (user_message or ""):
+            import asyncio
+            yield {"type": "status", "message": "Reading your spreadsheet…"}
+            user_message = await asyncio.to_thread(_process_spreadsheet_attachments, user_message)
 
         if persist_user_message and not resume_source_message:
             fast = _connect_command_fast_path(
@@ -830,3 +870,69 @@ class ChatService:
         }
         result = supabase.table("memories").insert(record).execute()
         return result.data[0] if result.data else record
+
+    def record_feedback(
+        self,
+        company_id: str,
+        verdict: str,
+        content: str,
+        session_id: str | None = None,  # noqa: ARG002 — accepted for symmetry with save_to_memory
+    ) -> dict:
+        """Turn a thumbs up/down into something Alex can actually use next time.
+
+        Stored as a preference row — the same table remember_preference writes and the
+        agent loads into its prompt every turn — so the signal changes future answers
+        instead of sitting in an analytics table nobody reads.
+        """
+        from app.repositories.preference_repository import PreferenceRepository
+
+        thumbs_down = (verdict or "").strip().lower() == "down"
+        # "User disliked a message" is useless to a future turn. What's worth keeping is
+        # WHAT was wrong with it, so ask — one cheap call, and only on a thumbs-down.
+        lesson = self._feedback_lesson(content) if thumbs_down else None
+        if thumbs_down and not lesson:
+            return {"recorded": False}
+
+        text = lesson or (
+            "The user liked this answer — its depth, structure and tone landed. "
+            f"Keep answering like this:\n{content[:400]}"
+        )
+        saved = PreferenceRepository().add(
+            company_id=company_id,
+            kind="learning" if thumbs_down else "preference",
+            content=text,
+            source="message_feedback",
+        )
+        log.info(f"Feedback [{verdict}] recorded for company={company_id}: {text[:90]}")
+        return saved or {"recorded": True}
+
+    def _feedback_lesson(self, content: str) -> str | None:
+        """Name the specific defect in a reply the user just rejected."""
+        try:
+            from app.agents.ceo_agent import _llm_call, _default_use_gemini
+            resp = _llm_call(
+                _default_use_gemini(),
+                grok_fast=True,
+                messages=[
+                    {"role": "system", "content": (
+                        "A founder just marked the assistant reply below as unhelpful. Say, "
+                        "in ONE sentence written as an instruction to the assistant, what to "
+                        "do differently next time — name the concrete defect you can see in "
+                        "the reply itself (too shallow, too long, hedged, no structure, "
+                        "unsupported numbers, ignored the actual question, wrong format). "
+                        "Be specific enough to change a future answer; if the reply looks "
+                        "reasonable and you cannot identify a real defect, reply exactly "
+                        "NONE rather than inventing one."
+                    )},
+                    {"role": "user", "content": f"The rejected reply:\n{content[:2000]}"},
+                ],
+                temperature=0.2,
+                max_tokens=90,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if not text or text.upper().startswith("NONE"):
+                return None
+            return text
+        except Exception as e:
+            log.warning(f"Feedback lesson generation failed: {e}")
+            return None

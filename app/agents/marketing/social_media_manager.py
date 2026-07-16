@@ -385,8 +385,11 @@ class SocialMediaManager(ContentBaseAgent):
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]
         connected = self._connected_platforms()
         note = (
-            f"Connected: {', '.join(connected)} — use real metrics if in memory."
-            if connected else "No accounts connected — produce benchmark tracking template."
+            f"Connected: {', '.join(connected)} — use real metrics only if in memory; "
+            "otherwise a benchmark template, never invented numbers."
+            if connected else
+            "No accounts connected — produce a benchmark tracking template with EMPTY "
+            "values, never invented follower/engagement numbers."
         )
 
         data = self._llm_json_ctx(
@@ -487,10 +490,28 @@ class SocialMediaManager(ContentBaseAgent):
                 pass
         self._auto_save(f"Social post on {platform} queued for approval"
                         f"{f' ({campaign})' if campaign else ''}")
-        return (
-            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "platform": platform, "calendar_item_id": (calendar_row or {}).get("id"),
-             "instruction": "Tell the user the post is on the Marketing Calendar as scheduled "
-                            "and pending human approval — do NOT say it is live."},
-            {"type": "schedule_social_post", "platform": platform, "agent": self.ROLE},
-        )
+        # If the platform isn't linked, the post can be queued and approved but CANNOT
+        # publish — say so, and offer the connect. Silently scheduling to a dead platform
+        # is the same lie the ads managers used to tell about launching.
+        connected = self.provider_connected(platform)
+        extra_action = None
+        if not connected:
+            label = platform.title()
+            instruction = (
+                f"The post is queued on the Marketing Calendar pending approval — but "
+                f"{label} is NOT connected, so it CANNOT publish until it is linked in "
+                f"Integrations. Say both plainly: it's drafted and scheduled, and {label} "
+                "must be connected before it can go live. Do NOT imply it will post."
+            )
+            extra_action = {"type": "connect_tool_suggestion", "provider": platform,
+                            "reason": f"to actually publish the {label} post", "agent": self.ROLE}
+        else:
+            instruction = ("Tell the user the post is on the Marketing Calendar as scheduled "
+                           "and pending human approval — do NOT say it is live.")
+        result = {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+                  "platform": platform, "connected": connected,
+                  "calendar_item_id": (calendar_row or {}).get("id"),
+                  "instruction": instruction}
+        action = (extra_action or
+                  {"type": "schedule_social_post", "platform": platform, "agent": self.ROLE})
+        return result, action

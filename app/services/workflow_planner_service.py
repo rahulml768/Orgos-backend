@@ -8,6 +8,7 @@ selects the best existing template OR requests a custom pipeline.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 from app.agents.registry import _REGISTRY
@@ -158,17 +159,38 @@ class WorkflowPlannerService:
         )
 
         try:
-            resp = get_groq().chat.completions.create(
-                model=_GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                temperature=0.15,
-                max_tokens=500,
-                response_format={"type": "json_object"},
-            )
-            raw = (resp.choices[0].message.content or "").strip()
+            try:
+                resp = get_groq().chat.completions.create(
+                    model=_GROQ_MODEL,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    temperature=0.15,
+                    max_tokens=500,
+                    response_format={"type": "json_object"},
+                )
+                raw = (resp.choices[0].message.content or "").strip()
+            except Exception as groq_err:
+                # Groq's free tier has a daily token cap that testing alone can exhaust.
+                # This call used to be Groq-ONLY, so the whole "go" → plan → approve flow
+                # died with "Could not plan this right now" whenever Groq was out.
+                # Planning is the heart of the product — fall back to the fast primary.
+                log.warning(f"planner Groq call failed, falling back to primary: {groq_err}")
+                from app.agents.ceo_agent import _llm_call, _default_use_gemini
+                resp = _llm_call(
+                    _default_use_gemini(), grok_fast=True,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    temperature=0.15,
+                    max_tokens=500,
+                )
+                raw = (resp.choices[0].message.content or "").strip()
+                raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
+                m = re.search(r"\{.*\}", raw, re.S)
+                raw = m.group(0) if m else raw
             data = json.loads(raw)
             if not isinstance(data, dict):
                 return None

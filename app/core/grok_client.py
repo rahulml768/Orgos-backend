@@ -22,22 +22,39 @@ log = get_logger(__name__)
 
 _GROK_URL = "https://api.x.ai/v1/chat/completions"
 GROK_MODEL = "grok-4.3"
+# Non-reasoning sibling for the FINAL chat reply. grok-4.3 spends 3-4s in a hidden
+# reasoning phase before its first token; the non-reasoning model returns the first
+# token in ~1.4s with equal-or-better conversational quality (measured). Tool routing
+# still uses grok-4.3 — only the user-facing reply stream uses this.
+GROK_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
 
 _sync_instance = None
 _async_instance = None
 
 
-def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict:
+def _build(model, messages, temperature, max_tokens, tools, tool_choice,
+           response_format=None, reasoning_effort=None) -> dict:
     p: dict = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    # grok-4.3 spends most of its wall-clock in a hidden reasoning phase before the first
+    # token — measured at 5-9s on the chat snapshot. "minimal" cuts that roughly in half
+    # and still picks the right tool: choosing which of Alex's tools to call is a routing
+    # decision, not a proof. Only set it where that's true.
+    if reasoning_effort:
+        p["reasoning_effort"] = reasoning_effort
     if tools:
         p["tools"] = tools
         if tool_choice and tool_choice != "none":
             p["tool_choice"] = tool_choice
+    # Callers that need machine-readable output (the intent router) pass
+    # {"type": "json_object"}. Without forwarding it the model is free to answer the
+    # user's message in prose instead of returning the classification JSON.
+    if response_format:
+        p["response_format"] = response_format
     return p
 
 
@@ -59,9 +76,12 @@ class _CompletionsSync:
         max_tokens=500,
         tools=None,
         tool_choice=None,
+        response_format=None,
+        reasoning_effort=None,
         **_,
     ) -> _Completion:
-        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice,
+                         response_format, reasoning_effort)
         with httpx.Client(timeout=120) as c:
             res = c.post(_GROK_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:

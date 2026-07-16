@@ -23,13 +23,25 @@ from typing import Optional
 
 import httpx
 
-from app.core.config import GEMINI_API_KEY, HF_TOKEN, IMAGE_PROVIDER, HF_IMAGE_MODEL
+from app.core.config import (
+    GEMINI_API_KEY, HF_TOKEN, IMAGE_PROVIDER, HF_IMAGE_MODEL,
+    RECRAFT_API_KEY, RECRAFT_STYLE,
+)
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "assets"
 _IMAGEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+_RECRAFT_URL = "https://external.api.recraft.ai/v1/images/generations"
+# Recraft only accepts sizes from a fixed list — pick the one closest to each ratio.
+_RECRAFT_SIZES = {
+    "1:1": "1024x1024",
+    "16:9": "1820x1024",
+    "9:16": "1024x1820",
+    "4:5": "1024x1280",
+    "3:4": "1024x1365",
+}
 
 
 class AssetGenerationService:
@@ -49,7 +61,7 @@ class AssetGenerationService:
         platform: str = "general",
         style: str = "minimal",
         dimensions: str = "1080x1080",
-        aspect_ratio: str = "1:1",
+        aspect_ratio: str | None = None,
         agent_role: str = "",
         department_id: str | None = None,
         tags: list[str] | None = None,
@@ -57,24 +69,40 @@ class AssetGenerationService:
     ) -> dict:
         """Generate an image and store it.
 
-        Provider order (IMAGE_PROVIDER=auto): Hugging Face if HF_TOKEN set,
-        else Gemini Imagen if GEMINI_API_KEY set.
+        Provider order (IMAGE_PROVIDER=auto): Recraft V3 if RECRAFT_API_KEY is set (the
+        quality tier), else Hugging Face, else Gemini Imagen.
         """
+        # `dimensions` was only ever stored as metadata — the shape actually generated
+        # came from `aspect_ratio`, which most callers never passed. So a slide asking
+        # for 1920x1080 quietly came back as a 1:1 square. Read the ratio the caller
+        # clearly meant.
+        if aspect_ratio is None:
+            aspect_ratio = self._pixels_to_aspect(dimensions)
+
         provider = self._resolve_image_provider()
         self._last_image_error = None
         if not provider:
             return {
                 "success": False,
                 "error": (
-                    "No image provider configured. Set HF_TOKEN (free tier at "
-                    "huggingface.co/settings/tokens) or GEMINI_API_KEY in .env"
+                    "No image provider configured. Set RECRAFT_API_KEY (best quality — "
+                    "recraft.ai), or HF_TOKEN (free tier at "
+                    "huggingface.co/settings/tokens), or GEMINI_API_KEY in .env"
                 ),
             }
 
         full_prompt = self._build_image_prompt(prompt, style, platform, context)
 
+        # Each provider falls back down the chain, never up: dropping from Recraft to the
+        # free 4-step model is a visible quality cliff, so it only happens if Recraft
+        # actually failed — never as a silent default.
         image_bytes = None
-        if provider == "huggingface":
+        if provider == "recraft":
+            image_bytes = self._call_recraft(full_prompt, aspect_ratio, style)
+            if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
+                log.warning("Recraft failed — falling back to Hugging Face (lower quality)")
+                image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
+        elif provider == "huggingface":
             image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
             if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
                 log.info("HF image failed — falling back to Gemini Imagen")
@@ -257,16 +285,89 @@ class AssetGenerationService:
 
     @staticmethod
     def _resolve_image_provider() -> str | None:
+        if IMAGE_PROVIDER == "recraft":
+            return "recraft" if RECRAFT_API_KEY else None
         if IMAGE_PROVIDER == "huggingface":
             return "huggingface" if HF_TOKEN else None
         if IMAGE_PROVIDER == "gemini":
             return "gemini" if GEMINI_API_KEY else None
-        # auto
+        # auto — best available first.
+        if RECRAFT_API_KEY:
+            return "recraft"
         if HF_TOKEN:
             return "huggingface"
         if GEMINI_API_KEY:
             return "gemini"
         return None
+
+    @staticmethod
+    def _recraft_style(style: str) -> str:
+        """Map an agent's free-text style onto one of Recraft's four style families."""
+        s = (style or "").lower()
+        if any(k in s for k in ("photo", "realistic", "photograph", "lifestyle")):
+            return "realistic_image"
+        if any(k in s for k in ("vector", "logo", "flat", "line art")):
+            return "vector_illustration"
+        if "icon" in s:
+            return "icon"
+        # Decks, social graphics, brand visuals — what this product actually makes.
+        return RECRAFT_STYLE or "digital_illustration"
+
+    def _call_recraft(
+        self, prompt: str, aspect_ratio: str = "1:1", style: str = "",
+    ) -> bytes | None:
+        """Recraft V3 — design-grade images with legible text."""
+        if not RECRAFT_API_KEY:
+            self._last_image_error = "RECRAFT_API_KEY not set in .env"
+            return None
+        payload = {
+            "prompt": prompt[:1000],
+            "model": "recraftv3",
+            "style": self._recraft_style(style),
+            "size": _RECRAFT_SIZES.get(aspect_ratio, "1024x1024"),
+        }
+        try:
+            with httpx.Client(timeout=180) as client:
+                resp = client.post(
+                    _RECRAFT_URL,
+                    headers={"Authorization": f"Bearer {RECRAFT_API_KEY}"},
+                    json=payload,
+                )
+                if resp.status_code >= 400:
+                    self._last_image_error = f"Recraft {resp.status_code}: {resp.text[:180]}"
+                    log.error(self._last_image_error)
+                    return None
+                data = (resp.json().get("data") or [])
+                if not data:
+                    self._last_image_error = "Recraft returned no image"
+                    return None
+                # Recraft hands back a URL, not bytes — fetch it so the asset is stored
+                # locally like every other provider's (their URLs expire).
+                img = client.get(data[0]["url"])
+                img.raise_for_status()
+                self._last_image_error = None
+                return img.content
+        except Exception as e:
+            self._last_image_error = f"Recraft request failed: {e}"
+            log.error(self._last_image_error)
+            return None
+
+    @staticmethod
+    def _pixels_to_aspect(dimensions: str) -> str:
+        """"1920x1080" → "16:9". Falls back to square on anything unparseable."""
+        try:
+            w, h = (int(v) for v in str(dimensions).lower().split("x", 1))
+            if w <= 0 or h <= 0:
+                return "1:1"
+        except (ValueError, AttributeError):
+            return "1:1"
+        ratio = w / h
+        closest = min(
+            (("1:1", 1.0), ("16:9", 16 / 9), ("9:16", 9 / 16),
+             ("4:5", 0.8), ("3:4", 0.75)),
+            key=lambda pair: abs(pair[1] - ratio),
+        )
+        return closest[0]
 
     @staticmethod
     def _aspect_to_pixels(aspect_ratio: str) -> tuple[int, int]:

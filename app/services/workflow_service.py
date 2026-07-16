@@ -117,10 +117,31 @@ class WorkflowService:
         if not template:
             raise ValueError(f"Workflow template '{slug}' not found")
         self._validate_inputs(template, inputs)
+        # Same gate a delegated task gets: verify publish platforms are connected
+        # BEFORE any agent work runs, so the run can't die halfway on a missing tool.
+        from app.repositories.integration_repository import IntegrationRepository
+        from app.services.workflow_preflight import (
+            WorkflowIntegrationsMissing, missing_integrations_for_workflow,
+        )
+        missing = missing_integrations_for_workflow(
+            IntegrationRepository(), company_id, template, inputs,
+        )
+        if missing:
+            raise WorkflowIntegrationsMissing(missing)
         runner = self._engine.start_and_run_async if background else self._engine.start_and_run
-        return runner(
+        run = runner(
             company_id, department_id, template, inputs, started_by=started_by,
         )
+        # Let Slack know a workflow kicked off — a campaign going live is worth surfacing.
+        try:
+            from app.services.slack_service import notify
+            from app.core.config import SLACK_WORK_CHANNEL
+            name = template.get("name") or slug.replace("_", " ")
+            notify(company_id, f":rocket: *Workflow started:* {name} — the team is on it.",
+                   channel=SLACK_WORK_CHANNEL)
+        except Exception:
+            pass
+        return run
 
     def advance_run(self, company_id: str, run_id: str) -> dict:
         run = self._repo.get_run(run_id, company_id)

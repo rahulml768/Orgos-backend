@@ -39,6 +39,48 @@ class AdsChannelAgent(EmployeeAgent):
         self._artifacts: list[dict] = []
         self._targets_cache: dict[str, list[dict]] = {}
 
+    def run(self, task: str, context: str = "") -> dict:
+        result = super().run(task, context)
+        if not self.provider_connected(self.PLATFORM):
+            self._flag_platform_not_connected(result)
+        return result
+
+    def _flag_platform_not_connected(self, result: dict) -> None:
+        """Backstop: never let a plan for a disconnected platform read as launch-ready.
+
+        The role brief already tells the agent to say this itself, and usually it does.
+        But a founder approving a launch that cannot run is a failure that costs them a
+        campaign window, so this is not something to leave to a prompt: if the deliverable
+        never mentioned the missing connection, the deliverable is wrong, and we correct
+        it here. Also surfaces the connect prompt as a real action so the UI can offer the
+        one-click fix.
+        """
+        output = (result.get("output") or "")
+        low = output.lower()
+        label = self.PLATFORM_LABEL or self.PLATFORM
+        already_said = any(
+            phrase in low
+            for phrase in ("not connected", "isn't connected", "is not linked",
+                           "connect it in integrations", "must be connected")
+        )
+        if not already_said:
+            result["output"] = output.rstrip() + (
+                f"\n\n---\n**⚠️ {label} is not connected.** Everything above is ready to go, "
+                f"but nothing here can launch, spend, or report until {label} is linked in "
+                "Integrations. Connect it and this runs as-is."
+            )
+            log.info(f"{self.ROLE}: appended not-connected notice for {self.PLATFORM}")
+
+        actions = result.setdefault("actions", [])
+        if not any(a.get("type") == "connect_tool_suggestion"
+                   and a.get("provider") == self.PLATFORM for a in actions):
+            actions.append({
+                "type": "connect_tool_suggestion",
+                "provider": self.PLATFORM,
+                "reason": f"to actually launch and measure {label} campaigns",
+                "agent": self.ROLE,
+            })
+
     # ── Dynamic role brief (not static) ───────────────────────────────────────
 
     def _channel_brief(self) -> str:
@@ -46,10 +88,28 @@ class AdsChannelAgent(EmployeeAgent):
         active = self._campaigns.get_active(self.company_id) if connected else []
         platform_camps = [c for c in active if (c.get("platform") or "").lower() == self.PLATFORM]
 
-        status_line = (
-            f"Platform status: {'CONNECTED' if connected else 'NOT CONNECTED'}. "
-            f"Active campaigns: {len(platform_camps)}."
-        )
+        if connected:
+            status_line = (
+                f"Platform status: CONNECTED. Active campaigns: {len(platform_camps)}."
+            )
+        else:
+            # Saying "NOT CONNECTED" on its own gets read as a footnote and ignored — the
+            # deliverable still ends "ready for approval to launch", and the founder
+            # approves a launch that cannot physically happen. State the consequence, not
+            # the status.
+            status_line = (
+                f"Platform status: NOT CONNECTED — and that changes what you can promise. "
+                f"{self.PLATFORM_LABEL} is not linked to this company, so NOTHING you produce "
+                "can go live: no campaign can launch, no spend can start, no live metric can "
+                "be read. The blueprint work is still real and worth doing — structure, "
+                "targeting, creatives, placements — but you must NOT close with 'ready to "
+                "launch', 'approve to go live', or any line implying one approval away from "
+                "running. Say plainly, in the deliverable itself, that "
+                f"{self.PLATFORM_LABEL} has to be connected in Integrations before any of "
+                "this can run, and frame everything you made as ready FOR THAT MOMENT. A plan "
+                "that reads as launch-ready when launching is impossible is a lie, however "
+                "good the plan is."
+            )
 
         return (
             f"You are the {self.PLATFORM_LABEL} specialist — platform execution ONLY.\n"

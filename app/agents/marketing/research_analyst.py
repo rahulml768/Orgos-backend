@@ -165,6 +165,82 @@ class ResearchAnalyst(EmployeeAgent):
                     "company": {"type": "string"}, "source": {"type": "string"}}}}},
                 ["leads"],
             ),
+            tool(
+                "scrape_website",
+                "Read the full main content of a specific web page by URL — the actual article "
+                "text, not a search snippet. Use when you have a URL and need what the page really "
+                "says (a competitor page, a doc, a blog post, a pricing page). Strips nav/ads/"
+                "boilerplate. If the URL is a PDF it is read as one. Returns the page text to work "
+                "from and cite. Note: pages that render entirely in JavaScript (some web apps) may "
+                "have no readable server-side content.",
+                {"url": {"type": "string", "description": "Full http(s) URL of the page to read"}},
+                ["url"],
+            ),
+            tool(
+                "read_pdf",
+                "Extract the text of a PDF from its URL — reports, whitepapers, filings, research "
+                "papers, spec sheets. Returns the text (with page markers) to analyse, quote and "
+                "cite. Scanned/image-only PDFs have no extractable text (that would need OCR).",
+                {"url": {"type": "string", "description": "Full http(s) URL of the PDF"}},
+                ["url"],
+            ),
+            tool(
+                "analyze_spreadsheet",
+                "Run an EXACT computation on an uploaded spreadsheet (CSV/Excel) using its "
+                "file_id from the data profile in the conversation. Use this for any number the "
+                "profile doesn't already give — a per-group total, a filtered count, a ranking, "
+                "a correlation — instead of estimating from the sample rows. Column names must "
+                "match the profile exactly.",
+                {
+                    "file_id": {"type": "string", "description": "file_id shown in the spreadsheet profile"},
+                    "operation": {
+                        "type": "string",
+                        "enum": ["summary", "value_counts", "aggregate", "filter_count", "top", "correlation"],
+                        "description": (
+                            "summary=describe numeric cols; value_counts=freq of a column's "
+                            "values; aggregate=sum/mean/min/max/count (optionally per group_by); "
+                            "filter_count=how many rows match a condition; top=highest/lowest N "
+                            "rows by a column; correlation=numeric column correlations"
+                        ),
+                    },
+                    "column": {"type": "string", "description": "target column (aggregate/value_counts/filter_count/top)"},
+                    "group_by": {"type": "string", "description": "aggregate: column to group by (optional)"},
+                    "agg": {"type": "string", "description": "aggregate: sum|mean|min|max|count"},
+                    "op": {"type": "string", "description": "filter_count: > < >= <= == != contains"},
+                    "value": {"type": "string", "description": "filter_count: value to compare against"},
+                    "n": {"type": "integer", "description": "top: how many rows"},
+                    "ascending": {"type": "boolean", "description": "top: true = lowest first"},
+                    "top": {"type": "integer", "description": "value_counts: how many values"},
+                },
+                ["file_id", "operation"],
+            ),
+            tool(
+                "youtube_transcript",
+                "Get the full transcript of a YouTube video from its URL — a talk, product "
+                "demo, competitor webinar, interview, tutorial. Returns the spoken text to "
+                "summarise, quote and cite. Videos with captions disabled have no transcript.",
+                {"url": {"type": "string", "description": "YouTube video URL or 11-char id"}},
+                ["url"],
+            ),
+            tool(
+                "reddit_search",
+                "Search Reddit for what real users are saying — pain points, product "
+                "sentiment, tool comparisons, market signals. Optionally scope to a subreddit. "
+                "Returns posts with scores and comment counts.",
+                {"query": {"type": "string"},
+                 "subreddit": {"type": "string", "description": "optional, e.g. SaaS, startups"},
+                 "sort": {"type": "string", "enum": ["relevance", "hot", "top", "new", "comments"]},
+                 "limit": {"type": "integer"}},
+                ["query"],
+            ),
+            tool(
+                "reddit_thread",
+                "Read one Reddit thread in full — the post plus its top comments — from its "
+                "URL. Use after reddit_search to go deep on a discussion that matters.",
+                {"url": {"type": "string", "description": "Reddit thread URL (…/comments/…)"},
+                 "top_comments": {"type": "integer"}},
+                ["url"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -179,9 +255,132 @@ class ResearchAnalyst(EmployeeAgent):
             "dedupe_data": self._tool_dedupe_data,
             "export_table": self._tool_export_table,
             "push_leads_to_crm": self._tool_push_leads_to_crm,
+            "scrape_website": self._tool_scrape_website,
+            "read_pdf": self._tool_read_pdf,
+            "analyze_spreadsheet": self._tool_analyze_spreadsheet,
+            "youtube_transcript": self._tool_youtube_transcript,
+            "reddit_search": self._tool_reddit_search,
+            "reddit_thread": self._tool_reddit_thread,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    def _tool_youtube_transcript(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return {"error": "url required"}, {"type": "error", "tool": "youtube_transcript"}
+        from app.services.social_research_service import youtube_transcript
+        res = youtube_transcript(url)
+        if not res.get("success"):
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Tell the user why the video couldn't be read, in one "
+                     "line. Do NOT invent what it said."},
+                    {"type": "error", "tool": "youtube_transcript", "url": url[:120]})
+        mins = round((res.get("duration_seconds") or 0) / 60)
+        return ({"success": True, "video_id": res.get("video_id"),
+                 "length_minutes": mins, "content": res.get("text"),
+                 "instruction": "This is the real spoken transcript. Summarise / quote from "
+                 "it and cite the video. Quote nothing that isn't here."},
+                {"type": "youtube_read", "url": url[:160], "agent": self.ROLE})
+
+    def _tool_reddit_search(self, args: dict):
+        query = (args.get("query") or "").strip()
+        if not query:
+            return {"error": "query required"}, {"type": "error", "tool": "reddit_search"}
+        from app.services.social_research_service import reddit_search
+        res = reddit_search(query, subreddit=(args.get("subreddit") or ""),
+                            sort=(args.get("sort") or "relevance"),
+                            limit=int(args.get("limit") or 10))
+        if not res.get("success"):
+            act = ({"type": "connect_tool_suggestion", "provider": "reddit",
+                    "reason": "to search Reddit discussions", "agent": self.ROLE}
+                   if res.get("needs_setup")
+                   else {"type": "error", "tool": "reddit_search"})
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Relay this to the user plainly; do not invent Reddit "
+                     "results."}, act)
+        return ({"success": True, "query": query, "posts": res.get("posts"),
+                 "note": res.get("note"),
+                 "instruction": "Summarise the sentiment/themes across these real posts and "
+                 "cite links. Use reddit_thread to go deeper on any one."},
+                {"type": "reddit_searched", "query": query[:100], "agent": self.ROLE})
+
+    def _tool_reddit_thread(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return {"error": "url required"}, {"type": "error", "tool": "reddit_thread"}
+        from app.services.social_research_service import reddit_thread
+        res = reddit_thread(url, top_comments=int(args.get("top_comments") or 15))
+        if not res.get("success"):
+            act = ({"type": "connect_tool_suggestion", "provider": "reddit",
+                    "reason": "to read Reddit threads", "agent": self.ROLE}
+                   if res.get("needs_setup")
+                   else {"type": "error", "tool": "reddit_thread"})
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Relay this plainly; do not invent the discussion."}, act)
+        return ({"success": True, "thread": res,
+                 "instruction": "Summarise the post and what the top comments actually say "
+                 "(agreement, pushback, useful detail). Cite the thread."},
+                {"type": "reddit_read", "url": url[:160], "agent": self.ROLE})
+
+    def _tool_analyze_spreadsheet(self, args: dict):
+        file_id = (args.get("file_id") or "").strip()
+        operation = (args.get("operation") or "").strip()
+        if not file_id or not operation:
+            return ({"error": "file_id and operation required"},
+                    {"type": "error", "tool": "analyze_spreadsheet"})
+        params = {k: args[k] for k in
+                  ("column", "group_by", "agg", "op", "value", "n", "ascending", "top")
+                  if args.get(k) is not None}
+        from app.services.spreadsheet_service import analyze
+        res = analyze(file_id, operation, params)
+        if not res.get("success"):
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Tell the user what went wrong in one line; do not "
+                     "invent a number."},
+                    {"type": "error", "tool": "analyze_spreadsheet"})
+        return ({"success": True, "result": res,
+                 "instruction": "This is an exact pandas result — state it directly and, "
+                 "where useful, say what it means."},
+                {"type": "spreadsheet_analyzed", "operation": operation, "agent": self.ROLE})
+
+    def _tool_scrape_website(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return {"error": "url required"}, {"type": "error", "tool": "scrape_website"}
+        from app.services.web_content_service import scrape_url
+        res = scrape_url(url)
+        if not res.get("success"):
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Tell the user the page couldn't be read and why, in one "
+                     "line. Do NOT invent its contents."},
+                    {"type": "error", "tool": "scrape_website", "url": url[:120]})
+        note = " (truncated to the first part)" if res.get("truncated") else ""
+        return ({"success": True, "url": url, "title": res.get("title"),
+                 "content": res.get("text"),
+                 "instruction": f"This is the real page content{note}. Use it, and cite the "
+                 "URL for any fact you take from it. Quote nothing that isn't here."},
+                {"type": "website_scraped", "url": url[:160],
+                 "title": res.get("title"), "agent": self.ROLE})
+
+    def _tool_read_pdf(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return {"error": "url required"}, {"type": "error", "tool": "read_pdf"}
+        from app.services.web_content_service import read_pdf
+        res = read_pdf(url)
+        if not res.get("success"):
+            return ({"success": False, "error": res.get("error"),
+                     "instruction": "Tell the user the PDF couldn't be read and why, in one "
+                     "line. Do NOT invent its contents."},
+                    {"type": "error", "tool": "read_pdf", "url": url[:120]})
+        note = f" (read {res.get('pages_read')} of {res.get('pages')} pages)" if res.get("truncated") else ""
+        return ({"success": True, "url": url, "pages": res.get("pages"),
+                 "content": res.get("text"),
+                 "instruction": f"This is the real PDF text{note}. Use it, and cite the "
+                 "document for any fact you take from it. Quote nothing that isn't here."},
+                {"type": "pdf_read", "url": url[:160], "pages": res.get("pages"),
+                 "agent": self.ROLE})
 
     # ── Tool handlers ─────────────────────────────────────────────────────────
 

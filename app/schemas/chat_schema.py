@@ -16,6 +16,13 @@ class SaveMemoryRequest(BaseModel):
     session_id: Optional[str] = None
 
 
+class MessageFeedbackRequest(BaseModel):
+    """A thumbs up/down on one of Alex's replies."""
+    verdict: str            # "up" | "down"
+    content: str            # the reply being rated
+    session_id: Optional[str] = None
+
+
 class ExecuteActionRequest(BaseModel):
     provider: str             # e.g. "gmail", "slack", "zoho_crm"
     action_name: str          # Pipedream action key e.g. "gmail-send-email"

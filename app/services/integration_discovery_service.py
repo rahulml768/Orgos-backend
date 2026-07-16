@@ -20,6 +20,7 @@ from app.core.config import (
     PIPEDREAM_CLIENT_ID,
     PIPEDREAM_CLIENT_SECRET,
     PIPEDREAM_PROJECT_ID,
+    PIPEDREAM_ENVIRONMENT,
 )
 from app.core.logger import get_logger
 
@@ -203,35 +204,67 @@ class IntegrationDiscoveryService:
     def _list_actions(self, token: str, app: str, query: str) -> list[dict]:
         """Actions the app exposes, ranked by Pipedream for the query.
         Returns [{"key","name","description"}]. Best-effort; [] on any failure."""
-        headers = {"Authorization": f"Bearer {token}"}
+        # x-pd-environment is REQUIRED by the Connect API — without it every list call
+        # 400s with "Environment missing", which silently returned zero actions and made
+        # discovery think LinkedIn (and every app) exposed nothing.
+        headers = {"Authorization": f"Bearer {token}",
+                   "x-pd-environment": PIPEDREAM_ENVIRONMENT}
         url = f"{PIPEDREAM_API}/connect/{PIPEDREAM_PROJECT_ID}/components"
-        params = {"app": app, "q": query[:120], "limit": 20}
-        try:
-            with httpx.Client(timeout=20) as c:
-                res = c.get(url, headers=headers, params=params)
-            if res.status_code >= 400:
-                log.warning(f"discovery: list_actions {res.status_code}: {res.text[:200]}")
-                return []
-            data = res.json()
-            items = data.get("data") if isinstance(data, dict) else data
-            out = []
-            for it in items or []:
-                key = it.get("key") or it.get("id")
-                if not key:
+
+        # Pipedream's component search matches short terms against action names, not long
+        # sentences: the full goal ("Publish this post to linkedin: <body>") returns zero,
+        # while "post" returns six. So try the query, then progressively simpler forms,
+        # then the app's whole catalogue — the LLM picks the right one either way.
+        for q in self._query_variants(query):
+            try:
+                with httpx.Client(timeout=20) as c:
+                    res = c.get(url, headers=headers,
+                                params={"app": app, "q": q, "limit": 20})
+                if res.status_code >= 400:
+                    log.warning(f"discovery: list_actions {res.status_code}: {res.text[:160]}")
                     continue
-                out.append({
-                    "key": key,
-                    "name": it.get("name") or key,
+                items = (res.json() or {}).get("data") or []
+                out = [{
+                    "key": it.get("key") or it.get("id"),
+                    "name": it.get("name") or it.get("key"),
                     "description": (it.get("description") or "")[:200],
-                })
-            return out
-        except Exception as e:
-            log.warning(f"discovery: list_actions error: {e}")
-            return []
+                } for it in items if it.get("key") or it.get("id")]
+                if out:
+                    return out
+            except Exception as e:
+                log.warning(f"discovery: list_actions error (q={q!r}): {e}")
+        return []
+
+    @staticmethod
+    def _query_variants(query: str) -> list[str]:
+        """Search terms to try, most-specific first. A long goal matches nothing in
+        Pipedream's component search, so fall back to short action keywords."""
+        q = (query or "").strip()
+        variants: list[str] = []
+        if q:
+            variants.append(q[:120])
+            head = q.split(":")[0]                       # drop everything after a colon
+            words = [w for w in head.split() if len(w) > 2][:3]
+            if words:
+                variants.append(" ".join(words))
+            # A couple of common action verbs present in the goal.
+            for verb in ("post", "send", "create", "publish", "message", "share",
+                         "tweet", "upload", "add"):
+                if verb in q.lower():
+                    variants.append(verb)
+                    break
+        variants.append("")   # last resort: the app's whole catalogue
+        seen, out = set(), []
+        for v in variants:
+            if v not in seen:
+                seen.add(v)
+                out.append(v)
+        return out
 
     def _action_props(self, token: str, action_key: str) -> list[dict]:
         """The action's configurable_props schema. [] on failure (LLM then infers)."""
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = {"Authorization": f"Bearer {token}",
+                   "x-pd-environment": PIPEDREAM_ENVIRONMENT}
         url = f"{PIPEDREAM_API}/connect/{PIPEDREAM_PROJECT_ID}/components/{action_key}"
         try:
             with httpx.Client(timeout=20) as c:

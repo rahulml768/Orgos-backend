@@ -235,25 +235,49 @@ class EmployeeAgent:
         "cyber", "pentest", "penetration", "qa ", "tester", "video",
         "ffmpeg", "backend", "full stack", "fullstack", "technical",
     )
+    # Whose job is literally to produce a picture. Agents auto-created for a new
+    # department get an LLM-invented role slug ("presentation_designer", "graphic_artist"),
+    # which no registry entry matches — and a designer with no way to draw silently
+    # returns a text-only deck. Recognise the job, not the slug.
+    _IMAGE_CAP_KEYWORDS = (
+        "design", "graphic", "visual", "creative", "illustrat",
+        "presentation", "slide", "deck", "artist",
+    )
 
     def _has_capability(self, cap: str) -> bool:
         """Whether this agent is allowed a capability.
 
         Precedence:
-          1. explicit `capabilities` list on the node (set by the persona
+          1. a NON-EMPTY explicit `capabilities` list on the node (set by the persona
              generator — the forward-compatible path), else
-          2. a keyword heuristic over role/field/system_prompt so coding /
-             security / data / video agents get shell access today without a
-             schema change. Directors never get raw execution tools.
+          2. a keyword heuristic over role/field/system_prompt so coding / security /
+             data / video agents get shell access, and design / presentation agents get
+             image generation, without a schema change. Directors never get raw
+             execution tools.
+
+        An EMPTY list means the generator simply didn't fill this in — not "this agent
+        is forbidden everything". Reading [] as an explicit deny is what left every
+        auto-created designer unable to generate a single image.
         """
         if self._children:
             return False
         explicit = self.node.get("capabilities")
-        if isinstance(explicit, (list, tuple)):
+        if isinstance(explicit, (list, tuple)) and explicit:
             return cap in explicit
         if cap == "shell":
-            blob = " ".join(str(self.node.get(k) or "") for k in ("role", "field", "system_prompt")).lower()
+            blob = " ".join(
+                str(self.node.get(k) or "") for k in ("role", "field", "system_prompt")
+            ).lower()
             return any(kw in blob for kw in self._SHELL_CAP_KEYWORDS)
+        if cap == "image_generation":
+            # Role and field only — NOT the system prompt. Almost every marketing persona
+            # says the words "creative" or "visual" somewhere in its prose, so reading the
+            # prompt handed a drawing tool to the brand-voice writer and the ads manager.
+            # What someone's JOB is titled is the honest signal here.
+            blob = " ".join(
+                str(self.node.get(k) or "") for k in ("role", "field")
+            ).lower()
+            return any(kw in blob for kw in self._IMAGE_CAP_KEYWORDS)
         return False
 
     # ── Extension hooks (override in department agents) ───────────────────────

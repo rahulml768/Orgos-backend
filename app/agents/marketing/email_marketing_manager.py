@@ -19,13 +19,31 @@ class EmailMarketingManager(ContentBaseAgent):
     ROLE = "email_marketing_manager"
 
     def _specialty_brief(self) -> str:
+        esp = self.provider_connected("mailchimp") or self.provider_connected("gmail")
+        metrics_rule = (
+            "REAL METRICS ONLY. You have NO email performance data unless it is in memory or "
+            "from a connected ESP. So when asked 'how did our emails perform', 'give me the "
+            "numbers', open/click/bounce rates — never invent them. A made-up '34% open "
+            "rate' or a campaign called 'AI Workflow Launch – 41% open' that the founder "
+            "then reports upward is a real lie with real consequences. Instead: say you "
+            "don't have their live email data yet, tell them what to connect (an ESP) or "
+            "paste, and hand back a metrics TEMPLATE with the right KPIs and empty values — "
+            "or clearly-labelled industry BENCHMARK ranges ('typical B2B open rate 20-30%'), "
+            "never fabricated actuals dressed as this company's results. If they DID paste "
+            "real numbers, use exactly those."
+            if not esp else
+            "An ESP is connected — use its real metrics (from memory/tool results) for "
+            "performance. Never fill gaps with invented numbers; a missing metric is stated "
+            "as missing, not guessed."
+        )
         return (
             "You are the Email Marketing Manager — operational email programs ONLY.\n"
             "DO NOT: write blog posts or long-form copy (Blake), run paid ads (Kai/Logan), "
             "or own cross-channel campaigns (Parker).\n"
             "DO: audience segments, automation flows, send cadence, A/B test plans, "
             "deliverability audits, list hygiene, performance snapshots, and scheduling "
-            "sends (via approval). Pull copy from memory if Blake already drafted it."
+            "sends (via approval). Pull copy from memory if Blake already drafted it.\n"
+            f"\n{metrics_rule}"
         )
 
     def _role_status_extra(self) -> str:

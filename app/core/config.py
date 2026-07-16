@@ -9,12 +9,38 @@ DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
 XAI_API_KEY = os.getenv("XAI_API_KEY")  # xAI Grok
 HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY")
-# Image generation: "huggingface" | "gemini" | "auto" (HF first if token set, else Gemini)
+# Recraft V3 — the quality tier. Purpose-built for DESIGN (slides, social graphics,
+# branded visuals) rather than photos, and it renders legible text, which is the thing
+# every general image model mangles on a slide headline. Get a key at recraft.ai.
+RECRAFT_API_KEY = os.getenv("RECRAFT_API_KEY")
+# Image generation: "recraft" | "huggingface" | "gemini" | "auto".
+# auto = Recraft if its key is set (best), else Hugging Face, else Gemini.
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto").strip().lower()
+# Recraft style: digital_illustration | vector_illustration | realistic_image | icon
+RECRAFT_STYLE = os.getenv("RECRAFT_STYLE", "digital_illustration").strip()
 HF_IMAGE_MODEL = os.getenv(
     "HF_IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell",
 ).strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+# Reddit API (free "script" app at reddit.com/prefs/apps). Reddit blocks anonymous
+# server requests now, so the analyst's Reddit tools need these; YouTube does not.
+REDDIT_CLIENT_ID = os.getenv("REDDIT_CLIENT_ID")
+REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET")
+# DataForSEO (dataforseo.com) — real keyword search volume + live SERP for the SEO
+# specialist. HTTP Basic auth. Without it, SEO work uses labelled estimates.
+DATAFORSEO_LOGIN = os.getenv("DATAFORSEO_LOGIN")
+DATAFORSEO_PASSWORD = os.getenv("DATAFORSEO_PASSWORD")
+# Slack channels OrgOS posts to. SLACK_NOTIFY_CHANNEL is the default; the rest fall back
+# to it when unset, so out of the box everything lands in one channel and teams can split
+# them later (e.g. approvals → #approvals, briefings → #daily) without code changes.
+SLACK_NOTIFY_CHANNEL = os.getenv("SLACK_NOTIFY_CHANNEL", "general")
+SLACK_APPROVALS_CHANNEL = os.getenv("SLACK_APPROVALS_CHANNEL") or SLACK_NOTIFY_CHANNEL
+SLACK_WORK_CHANNEL = os.getenv("SLACK_WORK_CHANNEL") or SLACK_NOTIFY_CHANNEL
+SLACK_BRIEFING_CHANNEL = os.getenv("SLACK_BRIEFING_CHANNEL") or SLACK_NOTIFY_CHANNEL
+SLACK_ALERTS_CHANNEL = os.getenv("SLACK_ALERTS_CHANNEL") or SLACK_NOTIFY_CHANNEL
+# Slack app Signing Secret — verifies inbound slash-command requests are really from
+# Slack (the /orgos command endpoint is public). From api.slack.com/apps → Basic Info.
+SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 # "gemini" (default), "deepseek", "cerebras", "grok" (xAI), or "groq".
 # gemini/deepseek/cerebras/grok are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case.

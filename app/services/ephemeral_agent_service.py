@@ -92,6 +92,14 @@ class EphemeralAgentService:
         dept, primary_agent = self._create_ephemeral_department(
             company_id, dept_name, task_context, session_id,
         )
+        try:
+            from app.services.slack_service import notify
+            from app.core.config import SLACK_WORK_CHANNEL
+            nm = (dept or {}).get("name") or dept_name
+            notify(company_id, f":briefcase: *New team spun up:* {nm} — ready to work.",
+                   channel=SLACK_WORK_CHANNEL)
+        except Exception:
+            pass
         return {"dept": dept, "is_new": True, "primary_agent": primary_agent}
 
     def preview_department(self, company_id: str, dept_name: str, task_context: str) -> dict:

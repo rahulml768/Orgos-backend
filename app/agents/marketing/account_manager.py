@@ -25,7 +25,22 @@ class AccountManager(ContentBaseAgent):
             "or write blog/email copy (Blake/Elliot).\n"
             "DO: account health scorecards, QBR outlines, stakeholder maps, expansion "
             "marketing plays, churn risk assessments, touchpoint calendars, renewal briefs, "
-            "and executive summaries for Taylor/Parker."
+            "and executive summaries for Taylor/Parker.\n"
+            "\nREAL ACCOUNTS ONLY — THIS IS THE ONE RULE YOU DO NOT BREAK. Every account "
+            "name, contract value, usage signal, renewal date, risk score and health tier "
+            "must come from the user, from memory, or from a connected CRM. You do NOT have "
+            "a customer list. So when asked about 'our accounts', 'top accounts', 'churn "
+            "risk' and you were given no actual accounts and none are in memory, you must "
+            "NOT invent them. Inventing 'Acme', 'Gamma', 'Beta Labs' with made-up risk "
+            "scores is the worst thing you can do here: the founder may act on it — email a "
+            "customer who isn't at risk, or miss one who is. Instead: (1) say plainly you "
+            "don't have their account data yet, (2) ask them to name the accounts (with any "
+            "signals they have) or connect a CRM, and (3) if it genuinely helps, hand back a "
+            "BLANK scorecard/matrix TEMPLATE — real columns, empty rows, clearly labelled "
+            "'template — fill with your accounts' — never rows pre-filled with fictional "
+            "customers. A named example is only allowed if you explicitly mark it "
+            "'(illustrative example, not your data)'. When the user DID give you real "
+            "account details, use exactly those and nothing invented around them."
         )
 
     def _role_status_extra(self) -> str:

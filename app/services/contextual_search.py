@@ -109,13 +109,19 @@ class ContextualSearch:
         if terms:
             q = f"{q} {' '.join(terms)}"
 
-        # recency: explicit query hints win; else fall back to the profile window
+        # Recency applies ONLY when the query itself is time-sensitive.
+        #
+        # It used to fall back to the profile's freshness window, so EVERY search —
+        # including a plain lookup like "what does <competitor> do" — became a NEWS
+        # search restricted to the last month. A company's own site isn't news from
+        # the last month, so every result was dropped and the agent was handed an
+        # unrelated company's data instead. A lookup must search the whole web.
         if any(w in low for w in _RECENCY_NOW):
             recency = "week"
         elif any(w in low for w in _RECENCY_SOON):
-            recency = "month"
+            recency = _age_to_range(prof["max_age_days"]) or "month"
         else:
-            recency = _age_to_range(prof["max_age_days"])
+            recency = None
         return q, recency
 
     # ── Alignment (rule-based, no LLM) ────────────────────────────────────────
@@ -150,21 +156,34 @@ class ContextualSearch:
         max_results: int = 4,
         *,
         include_domains: list[str] | None = None,
+        factual: bool = False,
     ) -> dict:
+        """factual=True → a precise lookup of a named thing (a competitor, a price, a
+        fact). The query is sent AS WRITTEN: no profile terms appended (they only add
+        noise around a proper noun), no time window, no trusted-source whitelist, and
+        no company-alignment re-rank — a competitor's own site scores 0 on alignment
+        yet is exactly the page we want. Default (False) is the contextual mode used
+        for market/trend research."""
         prof = self.profile(company_id)
-        enriched, recency = self.enrich(query, prof)
+        if factual:
+            enriched, recency = query, None
+        else:
+            enriched, recency = self.enrich(query, prof)
+
         trusted = prof.get("trusted_sources") or []
         if include_domains is not None:
             domains = include_domains or None
+        elif factual:
+            domains = None
         else:
             domains = trusted or None
 
         raw = tavily_search(
             enriched, max_results=max_results + 4,
             depth="advanced",
-            topic="news" if recency in ("week", "month") else "general",
+            topic="news" if recency else "general",
             time_range=recency,
-            min_score=0.4,
+            min_score=0.2 if factual else 0.4,
             include_domains=domains,
         )
 
@@ -178,8 +197,9 @@ class ContextualSearch:
             align = self.alignment_score(blob, prof)
             tav = float(r.get("score") or 0)
             r["alignment"] = align
-            # combined: Tavily relevance (semantic) + company alignment (rules)
-            r["_rank"] = tav * 0.6 + (align / 100.0) * 0.4
+            # combined: Tavily relevance (semantic) + company alignment (rules).
+            # A factual lookup ranks on relevance alone — see the docstring.
+            r["_rank"] = tav if factual else tav * 0.6 + (align / 100.0) * 0.4
             scored.append(r)
 
         scored.sort(key=lambda x: x["_rank"], reverse=True)

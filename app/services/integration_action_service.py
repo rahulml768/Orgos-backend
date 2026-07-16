@@ -224,9 +224,16 @@ class IntegrationActionService:
                 body = res.json() if res.content else {}
             except Exception:
                 body = {}
+            # Pipedream's own confirmation of what the action did, e.g. "Successfully
+            # created a new Post as User". This is the authoritative success signal —
+            # many components return no resource id/URN, so callers that need proof the
+            # action really ran should look here, not for a URL.
+            summary = ((body.get("exports") or {}).get("$summary")
+                       if isinstance(body.get("exports"), dict) else None)
             return {
                 "success": True,
                 "message": self._success_message(provider, action_name, props),
+                "summary": summary,
                 "data": body.get("ret") or body.get("data") or body.get("exports") or body,
             }
 

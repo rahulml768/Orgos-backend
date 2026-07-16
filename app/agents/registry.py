@@ -34,6 +34,9 @@ from app.agents.hr.specialists import (
     PeopleOpsSpecialist,
     OnboardingSpecialist,
 )
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
 
 # role (as stored in department_employees.role) -> agent class
 #
@@ -71,6 +74,28 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
 }
 
 
+# Auto-created departments name their own agents, and the LLM does not pick from this
+# registry — it invents a sensible-sounding slug ("presentation_designer" for a
+# Presentation Design team). An exact-match lookup then misses, the agent quietly falls
+# back to the generic EmployeeAgent, and it loses the very thing that made it a
+# specialist: the real Presentation Specialist guarantees rendered slide images, so
+# without it the user gets a deck with no slides in it. Match the JOB when the slug
+# doesn't match, in first-hit order.
+_ROLE_ALIASES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("presentation", "slide", "deck", "pitch"), "presentation_specialist"),
+    (("creative", "graphic", "visual", "illustrat", "artist"), "creative_designer"),
+)
+
+
+def _resolve_role(role: str) -> str:
+    if role in _REGISTRY:
+        return role
+    for keywords, canonical in _ROLE_ALIASES:
+        if any(kw in role for kw in keywords):
+            return canonical
+    return role
+
+
 def agent_for(company_id: str, node: dict, *, depth: int = 0) -> EmployeeAgent:
     # Hired third-party agents (capabilities include "external") always run
     # through the containment adapter — scoped memory, entitlement gate, no
@@ -79,5 +104,9 @@ def agent_for(company_id: str, node: dict, *, depth: int = 0) -> EmployeeAgent:
     if isinstance(caps, (list, tuple)) and "external" in caps:
         from app.agents.external_adapter import ExternalAgentAdapter
         return ExternalAgentAdapter(company_id, node, depth=depth)
-    cls = _REGISTRY.get((node.get("role") or "").lower(), EmployeeAgent)
+    role = (node.get("role") or "").lower()
+    resolved = _resolve_role(role)
+    if resolved != role:
+        log.info(f"agent_for: role '{role}' → '{resolved}' (alias)")
+    cls = _REGISTRY.get(resolved, EmployeeAgent)
     return cls(company_id, node, depth=depth)

@@ -306,12 +306,17 @@ def build_phases_for_run(
             defn = step_by_id.get(sid) or {}
             kind = defn.get("kind") or info.get("kind") or STEP_AGENT
             role = info.get("role") or defn.get("role") or ""
+            timing = {
+                "started_at": info.get("started_at"),
+                "duration_ms": info.get("duration_ms"),
+            }
             if kind == STEP_APPROVAL:
                 nested.append({
                     "id": sid,
                     "kind": "approval",
                     "title": _fill(defn.get("title") or info.get("title") or "Your approval"),
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
+                    **timing,
                 })
             elif kind == STEP_DISCUSSION:
                 parts = defn.get("participants") or []
@@ -337,6 +342,7 @@ def build_phases_for_run(
                         "decided_by": d.get("lead"),
                         "decision": d.get("decision"),
                     } if d else None,
+                    **timing,
                 })
             elif kind == STEP_REVIEW:
                 reviewer = defn.get("reviewer")
@@ -362,6 +368,7 @@ def build_phases_for_run(
                         "critiques": critiques,
                         "final_output": (info.get("output") or "") or None,
                     } if rv else None,
+                    **timing,
                 })
             else:
                 nested.append({
@@ -372,6 +379,7 @@ def build_phases_for_run(
                     "task_preview": _fill(defn.get("task") or "")[:160] or None,
                     "status": _step_status(sid, steps_state, top_level_running_id=current_step_id),
                     "summary": (info.get("summary") or info.get("output") or "")[:200] or None,
+                    **timing,
                 })
 
         status = _phase_status(

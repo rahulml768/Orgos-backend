@@ -48,6 +48,24 @@ _PAUSING_KINDS = (STEP_APPROVAL, STEP_HUMAN_TASK, STEP_SPLIT_TASK)
 _WORKFLOW_POOL = ThreadPoolExecutor(max_workers=_PARALLEL_WORKERS, thread_name_prefix="orgos-wf-")
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _finish_timing(existing: dict) -> dict:
+    """finished_at + duration_ms computed from the step's started_at stamp."""
+    now = datetime.now(timezone.utc)
+    out: dict = {"finished_at": now.isoformat()}
+    started = (existing or {}).get("started_at")
+    if started:
+        try:
+            s = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            out["duration_ms"] = int(max(0.0, (now - s).total_seconds()) * 1000)
+        except Exception:
+            pass
+    return out
+
+
 def _audit(
     company_id: str,
     action_type: str,
@@ -248,6 +266,7 @@ class WorkflowEngine:
                 **steps_state.get(step_id, {}),
                 "status": STEP_DONE,
                 "output": "Approved",
+                **_finish_timing(steps_state.get(step_id, {})),
             }
         state.pop("pending_approval_id", None)
         state.pop("pending_step_id", None)
@@ -503,7 +522,9 @@ class WorkflowEngine:
             if pausing_steps:
                 i, step, step_id = pausing_steps[0]
                 kind = step.get("kind") or STEP_AGENT
-                steps_state[step_id] = {"status": STEP_RUNNING, "kind": kind}
+                steps_state[step_id] = {
+                    "status": STEP_RUNNING, "kind": kind, "started_at": _now_iso(),
+                }
                 self._repo.update_run(run_id, company_id, {"state": state})
                 outcome = self._run_step(
                     company_id, department_id, run_id, step, inputs, state, template
@@ -548,11 +569,13 @@ class WorkflowEngine:
                 # re-loop so downstream steps it unlocked get picked up (rather
                 # than falling through and possibly breaking on an empty frontier).
                 steps_state[step_id] = {
+                    **steps_state.get(step_id, {}),
                     "status": STEP_DONE,
                     "role": outcome.get("role"),
                     "agent": outcome.get("agent_name"),
                     "output": (outcome.get("output") or "")[:_OUTPUT_CAP],
                     "summary": (outcome.get("summary") or "")[:800],
+                    **_finish_timing(steps_state.get(step_id, {})),
                 }
                 _audit(
                     company_id, "workflow_step_completed",
@@ -579,6 +602,7 @@ class WorkflowEngine:
                 steps_state[step_id] = {
                     **steps_state.get(step_id, {}),
                     "status": STEP_RUNNING, "kind": step.get("kind"),
+                    "started_at": steps_state.get(step_id, {}).get("started_at") or _now_iso(),
                 }
             state["last_checkpoint_at"] = datetime.now(timezone.utc).isoformat()
             self._repo.update_run(run_id, company_id, {"state": state})
@@ -615,7 +639,11 @@ class WorkflowEngine:
                 if isinstance(outcome_or_exc, Exception):
                     e = outcome_or_exc
                     log.error(f"Workflow step failed [{step_id}]: {e}")
-                    steps_state[step_id] = {"status": STEP_FAILED, "output": str(e)[:500]}
+                    steps_state[step_id] = {
+                        **steps_state.get(step_id, {}),
+                        "status": STEP_FAILED, "output": str(e)[:500],
+                        **_finish_timing(steps_state.get(step_id, {})),
+                    }
                     state["failure_count"] = int(state.get("failure_count") or 0) + 1
                     _audit(
                         company_id, "workflow_step_failed",
@@ -628,11 +656,13 @@ class WorkflowEngine:
                 else:
                     outcome = outcome_or_exc
                     steps_state[step_id] = {
+                        **steps_state.get(step_id, {}),
                         "status": STEP_DONE,
                         "role": outcome.get("role"),
                         "agent": outcome.get("agent_name"),
                         "output": (outcome.get("output") or "")[:_OUTPUT_CAP],
                         "summary": (outcome.get("summary") or "")[:800],
+                        **_finish_timing(steps_state.get(step_id, {})),
                     }
                     _audit(
                         company_id, "workflow_step_completed",
@@ -859,14 +889,20 @@ class WorkflowEngine:
         outputs: dict[str, str] = {}
 
         def run_branch(branch: dict) -> tuple[str, str]:
-            sub = {**step, "kind": STEP_AGENT, "role": branch["role"], "task": branch["task"],
-                   "id": branch.get("id") or branch["role"]}
-            out = self._run_agent_step(company_id, department_id, sub, inputs, state)
             bid = branch.get("id") or branch["role"]
+            branch_started = {"started_at": _now_iso()}
+            state.setdefault("steps", {})[bid] = {
+                "status": STEP_RUNNING, "role": branch["role"], **branch_started,
+            }
+            sub = {**step, "kind": STEP_AGENT, "role": branch["role"], "task": branch["task"],
+                   "id": bid}
+            out = self._run_agent_step(company_id, department_id, sub, inputs, state)
             state.setdefault("steps", {})[bid] = {
                 "status": STEP_DONE,
                 "role": branch["role"],
                 "output": out["output"][:_OUTPUT_CAP],
+                **branch_started,
+                **_finish_timing(branch_started),
             }
             return bid, out["output"]
 

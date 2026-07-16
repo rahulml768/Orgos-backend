@@ -19,11 +19,32 @@ class SeoSpecialist(ContentBaseAgent):
     ROLE = "seo_specialist"
 
     def _specialty_brief(self) -> str:
+        has_data = (self.provider_connected("google_search_console")
+                    or self.provider_connected("semrush"))
+        if has_data:
+            data_rule = (
+                "A real SEO data source is connected — use its actual search volumes, "
+                "difficulty and rankings. State a missing metric as missing; never guess it."
+            )
+        else:
+            data_rule = (
+                "NO SEO DATA TOOL IS CONNECTED — so you do NOT have real search volumes, "
+                "keyword difficulty, or ranking positions, and you must not present guesses "
+                "as if you did. Your keyword strategy, clustering, intent mapping, on-page "
+                "and technical advice are genuinely valuable WITHOUT those numbers — lead "
+                "with that. When you do estimate volume or difficulty, every such figure "
+                "must be openly marked an ESTIMATE (e.g. a column header 'Est. Volume "
+                "(directional)') and the deliverable must say once, plainly, that exact "
+                "numbers need a keyword tool (Search Console, Semrush, or a keyword API) "
+                "connected. A founder must never mistake your directional guess for real "
+                "search data. Rankings you cannot measure, you do not state."
+            )
         return (
             "You are the SEO & organic search specialist — deep organic execution ONLY.\n"
             "DO NOT: write full articles (Blake), set campaign budgets, run paid ads (Kai/Logan).\n"
             "DO: keyword research, on-page optimization, site audits, content gap analysis, "
-            "SERP breakdowns, technical SEO, local SEO plans, SEO content briefs."
+            "SERP breakdowns, technical SEO, local SEO plans, SEO content briefs.\n"
+            f"\n{data_rule}"
         )
 
     def _role_status_extra(self) -> str:
@@ -226,20 +247,43 @@ class SeoSpecialist(ContentBaseAgent):
         if not kws:
             return self._empty_llm("keyword_research")
 
+        # Replace the LLM's guessed volumes with REAL ones from DataForSEO when it's set
+        # up. This is the whole difference between an estimate and a keyword report.
+        real_source = False
+        from app.services import seo_data_service as seo
+        if seo.is_configured():
+            terms = [k.get("keyword") for k in kws if k.get("keyword")]
+            vol = seo.keyword_data(terms, location=(geo or "United States"))
+            if vol.get("success"):
+                by_kw = {r["keyword"].lower(): r for r in vol.get("keywords", [])
+                         if r.get("keyword")}
+                for k in kws:
+                    hit = by_kw.get((k.get("keyword") or "").lower())
+                    if hit and hit.get("volume") is not None:
+                        k["volume_estimate"] = f"{hit['volume']:,}"
+                        if hit.get("competition"):
+                            k["difficulty"] = str(hit["competition"]).title()
+                real_source = True
+
+        vol_header = "volume (real)" if real_source else "volume (est.)"
         rows = [[k.get("keyword"), k.get("intent"), k.get("difficulty"),
                  k.get("volume_estimate"), k.get("serp_features"), k.get("cluster"),
                  k.get("notes")] for k in kws]
         self._publish_table(
             f"Keyword research — {topic}",
-            ["keyword", "intent", "difficulty", "volume_estimate", "serp_features", "cluster", "notes"],
+            ["keyword", "intent", "difficulty", vol_header, "serp_features", "cluster", "notes"],
             rows,
         )
         self._auto_save(f"Keyword research for '{topic}': {len(kws)} keywords, "
                         f"clusters={len(set(k.get('cluster','') for k in kws))}")
+        instr = ("Present the full keyword table. Name exported files. " + (
+            "The volumes are REAL (DataForSEO) — state them as data." if real_source else
+            "Volumes are directional ESTIMATES — say so; real numbers need a keyword tool."))
         return (
             {"success": True, "keywords_count": len(kws), "keywords": self._sample(kws),
-             "instruction": "Present the full keyword table. Name exported files."},
-            {"type": "keyword_research", "topic": topic, "count": len(kws), "agent": self.ROLE},
+             "real_volume": real_source, "instruction": instr},
+            {"type": "keyword_research", "topic": topic, "count": len(kws),
+             "real_volume": real_source, "agent": self.ROLE},
         )
 
     def _on_page_optimize(self, args: dict):

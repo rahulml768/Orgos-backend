@@ -5,6 +5,7 @@ from fastapi.responses import StreamingResponse
 from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
     ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, WorkflowPlanApproveRequest,
+    MessageFeedbackRequest,
 )
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session, require_alex_chat
@@ -75,6 +76,28 @@ def save_memory(
         session_id=body.session_id,
     )
     return success(data=saved, message="Saved to memory")
+
+
+@router.post("/feedback")
+def message_feedback(
+    body: MessageFeedbackRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Thumbs up/down on a reply → a durable lesson in Alex's memory.
+
+    A rating that only increments a counter teaches nobody anything. A thumbs-down means
+    the answer missed, and the useful thing to keep is WHY — so we let the model name the
+    specific failure and store that as a 'learning', the same shape remember_preference
+    writes, which is loaded into Alex's prompt every turn.
+    """
+    company_id = auth["session"]["active_company_id"]
+    saved = container.chat.record_feedback(
+        company_id=company_id,
+        verdict=body.verdict,
+        content=body.content,
+        session_id=body.session_id,
+    )
+    return success(data=saved, message="Thanks — noted")
 
 
 @router.post("/message/stream")

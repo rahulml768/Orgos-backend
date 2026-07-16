@@ -18,6 +18,7 @@ from app.api.v1.employee_controller import router as employee_router
 from app.api.v1.calendar_controller import router as calendar_router
 from app.api.v1.discussion_controller import router as discussion_router
 from app.api.v1.invitation_controller import router as invitation_router
+from app.api.v1.messaging_controller import router as messaging_router
 from app.api.v1.forecast_controller import router as forecast_router
 from app.api.v1.metrics_controller import router as metrics_router
 from app.api.v1.workspace_controller import router as workspace_router
@@ -45,6 +46,7 @@ api_router.include_router(employee_router)
 api_router.include_router(calendar_router)
 api_router.include_router(discussion_router)
 api_router.include_router(invitation_router)
+api_router.include_router(messaging_router)
 api_router.include_router(forecast_router)
 api_router.include_router(metrics_router)
 api_router.include_router(workspace_router)

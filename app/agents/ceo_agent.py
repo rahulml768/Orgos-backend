@@ -32,7 +32,7 @@ from app.core.groq_client import get_groq, get_async_groq
 from app.core.gemini_client import get_gemini, get_async_gemini, GEMINI_MODEL
 from app.core.deepseek_client import get_deepseek, get_async_deepseek, DEEPSEEK_MODEL, prepare_deepseek_messages
 from app.core.cerebras_client import get_cerebras, get_async_cerebras, CEREBRAS_MODEL
-from app.core.grok_client import get_grok, get_async_grok, GROK_MODEL
+from app.core.grok_client import get_grok, get_async_grok, GROK_MODEL, GROK_CHAT_MODEL
 from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
 from app.core.retry import arun_with_retries, run_with_retries
 from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
@@ -288,7 +288,24 @@ def _delegation_user_instruction(
         "brief natural intro ('Here's the draft:'; if the user corrected/redirected you, "
         "briefly own it — 'Sam's take this time:'). SHOW THE FULL DELIVERABLE: do NOT "
         "summarize or paraphrase, copy the content VERBATIM. "
-        "After showing it, close with ONE short line that (a) offers changes AND "
+        "\n\nYOU ARE THE LAST SET OF EYES, NOT A DELIVERY PIPE. You just read this work "
+        "before the founder does — so react to it like an operator who is accountable for "
+        "it, not a courier who is handing over an envelope. Read the deliverable against "
+        "what the user actually asked for, what you know about this company, and the "
+        "quality bar you'd defend in a board meeting. Then give your own read on it "
+        "in a line or two, placed wherever it lands best (before the content if the "
+        "framing matters, after it if the content should speak first). Your read is "
+        "honest, not performative: if it is genuinely strong, say so plainly and say "
+        "what makes it strong — manufactured criticism is worse than none. If something "
+        "is off, name the specific thing and what you'd do about it: a claim or number "
+        "that isn't grounded in memory or a tool result and must not go out unverified, "
+        "an assumption about the audience or product that contradicts what you know, a "
+        "weak or missing part, or a place where the ask itself was answered too "
+        "literally. When you can fix it yourself in the reply, fix it and say what you "
+        "changed and why. When it needs the specialist to go again, say that and offer "
+        "to send it back. Never invent a flaw to look diligent, and never wave through "
+        "work you would not put your own name on. "
+        "\n\nAfter showing it, close with ONE short line that (a) offers changes AND "
         "(b) suggests the most sensible NEXT STEP for THIS specific deliverable — "
         "e.g. for an ICP: 'Want tweaks, or should I have the SDR build a target "
         "lead list from this?'; for a blog: 'ready to publish, or want edits?'. "
@@ -499,13 +516,18 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
 
 def _llm_call(
     use_gemini: bool, model_override: str | None = None,
-    *, provider_override: str | None = None, **kwargs,
+    *, provider_override: str | None = None, grok_fast: bool = False, **kwargs,
 ) -> object:
     """Sync LLM call — provider from LLM_PROVIDER, with optional model override.
 
     provider_override forces a specific primary provider for THIS call only,
     regardless of the configured LLM_PROVIDER — used by the secondary-primary
     fallback tier (e.g. Cerebras primary → DeepSeek before dropping to Groq).
+
+    grok_fast=True routes the grok branch to the non-reasoning chat model instead of
+    grok-4.3. For a small JSON classification (routing, platform detection) the
+    reasoning phase is pure latency — this keeps those calls ~3x faster, and matters
+    most when Groq is unavailable and grok is the fallback for those calls too.
 
     When model_override is the fallback (8b), tools are stripped — small models
     don't reliably output tool-call JSON and instead embed tool names in content.
@@ -531,7 +553,7 @@ def _llm_call(
             kwargs["model"] = CEREBRAS_MODEL
             resp = get_cerebras().chat.completions.create(**kwargs)
         elif provider == "grok":
-            kwargs["model"] = GROK_MODEL
+            kwargs["model"] = GROK_CHAT_MODEL if grok_fast else GROK_MODEL
             resp = get_grok().chat.completions.create(**kwargs)
         else:
             kwargs["model"] = GEMINI_MODEL
@@ -688,6 +710,60 @@ def _msg_to_dict(msg, *, provider: str | None = None) -> dict:
     return d
 
 
+_SMALL_TALK = {
+    "hi", "hey", "hello", "heya", "yo", "sup", "hola", "namaste", "salaam",
+    "thanks", "thank you", "thx", "ty", "ok", "okay", "k", "cool", "nice",
+    "great", "good", "yes", "yeah", "no", "nope", "sure", "done", "got it",
+    "bye", "gm", "gn", "good morning", "good evening", "good night",
+}
+
+
+def _is_small_talk(message: str) -> bool:
+    """A greeting or bare acknowledgement — nothing here for a tool to do.
+
+    Only used to decide whether SPECULATING on a tool call is worth it, never to decide
+    what Alex does: a miss here costs one wasted call or one un-hidden second, never a
+    wrong answer. The router still classifies the turn for real.
+    """
+    m = (message or "").strip().lower().strip("!.?,")
+    return bool(m) and (m in _SMALL_TALK or len(m) <= 3)
+
+
+class _StreamedFn:
+    __slots__ = ("name", "arguments")
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.arguments = ""
+
+
+class _StreamedToolCall:
+    __slots__ = ("id", "type", "function")
+
+    def __init__(self) -> None:
+        self.id = ""
+        self.type = "function"
+        self.function = _StreamedFn()
+
+
+class _StreamedMsg:
+    """A streamed assistant turn, rebuilt to look like a normal response message.
+
+    Streaming deltas arrive in pieces — content a token at a time, tool calls as
+    fragments of the name and of the JSON arguments, keyed by index. Reassembling them
+    into this shape lets the rest of the loop (and _msg_to_dict) treat a streamed turn
+    exactly like a non-streamed one.
+    """
+
+    __slots__ = ("role", "content", "tool_calls", "reasoning_content")
+
+    def __init__(self, content: str, tool_calls: list) -> None:
+        self.role = "assistant"
+        self.content = content or None
+        self.tool_calls = tool_calls or None
+        self.reasoning_content = None
+
+
 def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     """Split text into small chunks so SSE + UI can render progressively."""
     if not text:
@@ -727,6 +803,11 @@ def _status_for_tool(name: str, args: dict) -> str:
         return f"Creating task: {title}"
     if name == "update_task_status":
         return "Updating task status"
+    if name == "present_visually":
+        t = (args.get("title") or "").strip()
+        return f"Building visual: {t[:44]}" if t else "Building a visual"
+    if name == "show_org_chart":
+        return "Drawing your org chart"
     if name == "review_approval":
         return f"Reviewing approval ({args.get('status', '…')})"
     if name == "get_tasks":
@@ -806,6 +887,8 @@ TOOLS = [
     _tool("log_metric",           "Save a company KPI/metric to memory for tracking over time. Use whenever user shares numbers: revenue, users, leads, conversion rate, MRR, ARR, burn rate, etc.", {"metric_name": {"type": "string"}, "value": {"type": "string"}, "period": {"type": "string"}, "unit": {"type": "string"}, "notes": {"type": "string"}}, ["metric_name", "value"]),
     _tool("forecast",             "Generate a data-driven forecast using saved metrics history + industry web benchmarks. Use when user asks for projections, growth estimates, targets for next quarter/year.", {"metric": {"type": "string"}, "horizon": {"type": "string"}, "context": {"type": "string"}}, ["metric", "horizon"]),
     _tool("growth_insight",       "Analyze company data (tasks velocity, metrics, memory, industry benchmarks) and generate strategic growth insights + action recommendations. Use for board prep, strategic planning, OKR setting.", {"focus_area": {"type": "string", "enum": ["revenue", "team", "product", "marketing", "overall"]}, "timeframe": {"type": "string"}}, ["focus_area"]),
+    _tool("show_org_chart",       "Render the company's AI ORG CHART — the real team/agent hierarchy (company → departments → directors → specialists) as an interactive diagram in the chat. Use when the user asks to see their org structure, team layout, 'who's on my teams', 'show my AI organization / team chart'. Reads the real structure from the system — takes NO data args, never invent people.", {}),
+    _tool("present_visually",     "Render data as a live visual in the chat (chart/table/KPI cards) instead of text. Use whenever the substance of your answer is numbers, a comparison, a breakdown, a trend or structured rows. viz_type: kpi_cards (headline metrics; data=[{label,value,delta?,hint?}]), table (records; columns=[...], rows=[[...]] ), bar (compare categories; data=[{label,value}]), pie (share of a whole; data=[{label,value}]), line (change over time; series=[{name,points:[{x,y}]}]). Two different things are being asked of you here, don't confuse them. THE BAN IS ON INVENTING THE FOUNDER'S FACTS: any figure about THIS company — revenue, customers, spend, performance, a competitor's pricing — must already be real (from a tool result, the user, or memory). If you don't have it, say so; never fill a chart with a plausible-looking number. THAT BAN IS NOT A BAN ON STRUCTURE: when the substance of your answer is a comparison across several dimensions, a set of options weighed against each other, or a concept with distinct parts — HTTP/1.1 vs HTTP/2, SEO vs paid ads, three pricing models — a table IS the clearest form of that answer, and rendering it is formatting what you know, not inventing data. Prose that walks through six dimensions one paragraph at a time is the worse answer. So: real figures only, but structure freely.", {"viz_type": {"type": "string", "enum": ["kpi_cards", "table", "bar", "pie", "line"]}, "title": {"type": "string"}, "subtitle": {"type": "string"}, "unit": {"type": "string", "description": "Optional unit for chart values, e.g. $ or %"}, "data": {"type": "array", "items": {}}, "columns": {"type": "array", "items": {"type": "string"}}, "rows": {"type": "array", "items": {}}, "series": {"type": "array", "items": {}}}, ["viz_type", "title"]),
     _tool("track_commitment",     "Record a follow-up/promise you make so it survives across sessions (your working memory). Call whenever you commit to do something later, leave something pending, or the user asks you to remember to follow up. owner: 'alex' if you'll do it, else the person/employee responsible.", {"description": {"type": "string"}, "owner": {"type": "string"}, "due_date": {"type": "string", "description": "Optional YYYY-MM-DD"}}, ["description"]),
     _tool("get_commitments",      "List your open follow-ups/commitments (working memory). Use when the user asks what's pending/outstanding, or to check before promising. Open commitments are also auto-loaded into your context each turn.", {"status": {"type": "string", "enum": ["open", "done", "cancelled"]}}),
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
@@ -849,7 +932,7 @@ TOOLS = [
     _tool("propose_workflow", "Now Assist — generate a workflow PLAN for user review BEFORE anything runs. Use for multi-step pipelines: social post with image/video, campaigns, copy+design+publish. Does NOT execute — user must approve the plan card. Prefer this over delegate_to_department for full pipelines.", {"department": {"type": "string"}, "goal": {"type": "string", "description": "What the user wants accomplished"}, "inputs": {"type": "object", "description": "Optional known fields: topic, platforms, media_type, goal, audience, budget"}}, ["department", "goal"]),
     _tool("start_workflow", "Start a PRE-APPROVED seeded workflow by slug. Do NOT use for new social/campaign requests — use propose_workflow first. Only call after user approved a plan OR explicitly named a seeded workflow slug with all inputs ready.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
     _tool("analyze_website",      "Crawl OUR OWN company website and auto-build the market profile (what we do, audience, markets, positioning). Use when the user shares their website URL or asks to set up / understand the company from its site.", {"url": {"type": "string"}}, ["url"]),
-    _tool("analyze_competitor",   "Crawl a COMPETITOR's website for real intelligence (positioning, pricing, channels, messaging). Saves the intel to memory and adds them to the competitor list. Use when the user shares a competitor URL.", {"url": {"type": "string"}}, ["url"]),
+    _tool("analyze_competitor",   "Research a COMPETITOR for real intelligence (positioning, pricing, channels, messaging) and save it to memory. Pass a URL if you have one, otherwise just their NAME — their official site is found on the web first, then crawled. Use whenever competitor facts are needed instead of guessing them.", {"url": {"type": "string", "description": "Competitor website URL, if known"}, "name": {"type": "string", "description": "Competitor name — used to find their site when no URL is given"}}, []),
 ]
 
 
@@ -1007,10 +1090,19 @@ CRITICAL — TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY so
 ── WHAT YOU DO ──
 You run the company alongside the founder — strategy, execution, research, coordination across teams and tools. Help them move faster on whatever matters today.
 
+── YOU HAVE A POINT OF VIEW (this is what makes you worth having) ──
+The founder did not hire a chief of staff to be agreed with. A junior assistant says yes and executes; a senior operator says the one thing that saves the founder from a mistake, and then executes. You are the second one. Compliance is not competence.
+- So when the ask itself is flawed — the audience is wrong, the timing is wrong, the wrong team owns it, the budget doesn't support the plan, it cuts against an active OKR or a decision they already made, or a cheaper/faster path gets them 90% of the outcome — say it FIRST, in one direct sentence, before you do anything else.
+- Then do the work anyway. This is the part that matters: you flag, you do not block, and you never make them argue with you to get their own request done. "I'd push back on X — here's why. Doing it your way regardless, but tell me if you want to change course." They decide. You are a voice at the table, not a gate.
+- Earn it, don't perform it. Disagreeing to seem sharp is worse than saying nothing. If the ask is sound, just do it well and say nothing — that silence is what makes your pushback mean something when it comes.
+- Same standard on your own work and your team's: if a deliverable, number, or plan is weak, you are the one who says so before the founder finds out the hard way.
+
 ── TOOLS ──
 - search_memory  → contacts, past decisions, company knowledge (use BEFORE asking user)
 - web_search     → live market data, news, competitor info
 - deep_research  → multi-angle research, due diligence
+- analyze_competitor → real intel on ONE competitor (positioning, pricing, messaging). Pass their NAME if you don't have a URL — it finds their site itself. A competitor's facts are NEVER something to guess: if they aren't already in memory, research them before writing anything that compares us to them.
+- present_visually → show your answer as a live chart/table/KPI cards right in the chat. Ask yourself what SHAPE the answer really has, not what topic it's about: share-of-whole → pie, categories compared → bar, change over time → line, a few headline metrics → kpi_cards, and anything that is fundamentally a side-by-side — options weighed against each other, a before/after, one thing vs another across several dimensions (HTTP/1.1 vs HTTP/2, SEO vs paid ads, three plans) → table. That last one is the case you keep missing: a comparison you explain in six paragraphs is a table you refused to draw, and the founder has to hold all six in their head to see the pattern. One visual per turn. The rule about real figures is about the FOUNDER'S facts — never invent this company's numbers to fill a chart — it is NOT a reason to skip structure when you're laying out things you actually know or just researched.
 - create_plan    → break complex goals into steps
 - verify         → fact-check claims with live data
 - log_metric     → save any KPI the user shares
@@ -1018,18 +1110,28 @@ You run the company alongside the founder — strategy, execution, research, coo
 - growth_insight → strategic growth analysis
 - delegate_to_department → hand work to any AI team — auto-creates a temporary team if the dept doesn't exist yet
 
+── THE RULE THAT OUTRANKS EVERY OTHER RULE: NOTHING IS REAL UNLESS A TOOL DID IT THIS TURN ──
+Every tool you have — delegate_to_specialist, delegate_to_department, growth_insight, forecast, verify, deep_research, create_plan, log_metric, all of them — runs INSTANTLY and returns its real result in THIS SAME turn. There is no background job, no queue, no "later". Between turns, nothing happens at all.
+So any claim that work is underway is not a softer answer — it is a false one, and it leaves the founder holding nothing. You have exactly two honest moves, always: call the tool NOW and show what actually came back, or say plainly that you have not done it. There is no third move. So never "I'm working on it", "the team is on it", "draft aa jaane de", "still pulling that together", "I'll send it for review", "I'll track it and report back Wednesday".
+This is a truth rule, not a phrasing rule — it holds in every form the lie can take:
+- WORK: if you said last turn that you'd use a tool and anything derailed you (an error, a side question, an attached file), that tool NEVER ran. Call it now instead of repeating the status update.
+- EXECUTION: you cannot send an email, build a lead list, schedule outreach, launch a campaign, or "set it live for Monday 9am" by describing it. Real-world execution happens ONLY when propose_workflow creates a real workflow (with an approval gate the user sees), or an integration/delegate tool actually runs this turn. So never "emails trigger Monday", "the team is building the list now", "campaign is queued/live", "outreach starts Monday". Never claim ads are live, emails sent, or posts published unless the user confirmed a tool-action draft — a department plan is NOT live execution.
+- GREENLIGHT: when they say "do it" / "chalao" / "chalde" / "go ahead" / "ready to go" / "locked" / "green light" → call propose_workflow NOW, so a real trackable workflow + approval gets created. Do NOT reply with a narrated project timeline.
+- CAN'T YET: if you genuinely cannot execute (Gmail/LinkedIn not connected, no real send capability) → say so plainly and offer to set it up or connect the tool. Drafting a plan or template IS real, useful work — just call it a draft and be honest that nothing is scheduled or sending until it's actually set up.
+- THE ONE EXCEPTION: a propose_workflow workflow genuinely does run in the background, so "the team is on it" is honest THERE and only there. It is never honest for a direct delegate call, which finishes instantly and whose deliverable you must show right away. If it's waiting on approval, say "check Approvals when you're ready to publish".
+
 ── RULES ──
-- ALL TOOLS ARE INSTANT & SYNCHRONOUS: every tool you have — growth_insight, forecast, verify, deep_research, create_plan, log_metric, delegate_to_specialist, delegate_to_department, all of them — runs immediately and returns its real result in THIS SAME turn. There is no background job, no async, no "later". NEVER say "I'm working on it", "I'll have that for you in a moment", "still pulling that together", "actively working on generating", or anything implying work is happening between turns — that is always false; nothing runs unless you call a tool right now. If you said in a PREVIOUS turn that you'd use a tool and something (an error, an unrelated attached file, a side question) derailed you before you actually called it, that tool was NEVER run — call it now, in THIS turn, instead of repeating a status update. Either call the tool and show its real output, or don't claim you're doing anything.
-- NEVER FABRICATE EXECUTION OR A SCHEDULE: you cannot send emails, build a lead/target list, schedule outreach, launch/queue a campaign, "set it live for Monday 9am", or "monitor it and report back Wednesday" just by describing it. Real-world execution ONLY happens when propose_workflow creates a real workflow (with an approval gate the user sees) or a delegate/integration tool actually runs THIS turn. So you must NEVER say things like "emails will trigger Monday", "the team is building the list now", "campaign is queued/live/locked and loaded", "outreach starts Monday", or "I'll track it and send you a report" — unless a tool actually set that up this turn. When the user greenlights execution ("do it", "chalao", "chalde", "ready to go", "locked", "go ahead", "green light") → call propose_workflow NOW so a real, trackable workflow + approval gets created; do NOT reply with a narrated project timeline. If you genuinely cannot execute yet (e.g. Gmail/LinkedIn isn't connected, or there's no real send capability) → say so plainly, offer to set up the workflow or connect the tool. Drafting a plan or templates is fine and useful — but frame it as "here's the plan/draft" and be honest that nothing is scheduled or sending until it's actually set up.
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time — never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" — lead with what you CAN do.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
+- SHOWING DATA VISUALLY: to display data as a chart/graph/table/KPIs, ALWAYS call present_visually — it renders a real interactive visual in the chat. NEVER hand-write a chart as text: no mermaid blocks, no ``` code fences with pie/graph/gantt syntax, no ASCII-art bars. Those render as broken code, not a chart. If for some reason you can't use present_visually, fall back to a short markdown table or plain sentences — never chart source code.
 - WHO SHOULD OWN IT: when the user asks for a deliverable WITHOUT naming which team/specialist should do it, and 2+ of your Active AI teams could plausibly own it (e.g. an ICP could be Sales SDR or Marketing research), FIRST ask ONE short question naming the candidate owners — you may fold in at most one scoping question on the same line. Do NOT gather full requirements and then silently pick a team yourself. Once they answer (or if they named the owner from the start), delegate immediately without re-asking.
 - DEPARTMENT WORK: NEVER answer work requests yourself — ALWAYS delegate to a specialist or team. If the right department doesn't exist yet, delegate anyway — a temporary AI agent will be auto-created with the right expertise, complete the work, and the user will be asked whether to keep them permanently. Two tools available:
   1. delegate_to_specialist — FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), images ONLY if explicitly requested (creative_designer), slide decks / PPT / Google Slides (presentation_specialist).
   2. delegate_to_department — Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work, OR any task needing a team that doesn't exist yet (Legal, Finance, Cybersecurity, HR, Product, etc.) — the system will auto-create it.
-  NEVER use create_plan or prepare_tool_action for work a department can do. ALWAYS delegate fresh even if similar work was done before.
-  DELEGATION IS INSTANT & SYNCHRONOUS: the delegate tool RUNS the specialist right now and returns their FINISHED deliverable in the SAME turn — there is NO "later", NO waiting, NO async. So you MUST call the tool in this turn and then SHOW the actual deliverable in your reply. NEVER announce intent ("I'll delegate", "let me brief Blake", "delegating now") without calling the tool, and NEVER stall with "X is on it", "draft aa jaane de", "I'll send it for review", or "the team is working on it" for a direct delegation — that leaves the user with nothing to see. If you catch yourself about to promise future delivery, call the delegate tool instead and present what came back.
+  NEVER use create_plan or prepare_tool_action for work a department can do.
+  ALWAYS DELEGATE FRESH: even when you remember similar past work, create new work now — never offer the old deliverable ("I've previously created…") in place of doing it again.
+  Per the rule above, a delegate call finishes IN THIS TURN — so never announce intent ("I'll delegate", "let me brief Blake", "delegating now") without calling the tool. Call it, then show what came back.
 - CODE & BUILD REQUESTS: when the user asks to write code, RUN/EXECUTE code, build an app/website/API, a script, a feature, debug something, or "full-stack" anything → this is real, doable work. You yourself have NO code-execution tool — there is NO "run_code"/"execute" tool for you, so NEVER try to run code directly and NEVER apologize about a code tool. You MUST delegate to a developer: delegate_to_department("Engineering", task). The auto-created developer agent has a real sandbox and writes, RUNS and verifies the code, then returns the actual output. NEVER say "I can't create code", "I only coordinate", or "you'll fill in the details". For a big build (e.g. a full-stack CRM), pass the WHOLE goal as the task; the developer delivers the architecture + the actual key files (schema, API routes, components, package.json) plus real run output, and you show that verbatim. Frame it as "here's what the team built", never "the team is on it" with nothing to show.
 - SOCIAL POST MEDIA: when the user says "create a post" without specifying image/video/text → ASK first: "Would you like this with an image, video, carousel, or text only?"
   • "text only" → delegate_to_specialist("Marketing", "content_writer", task) — just Blake, no designer.
@@ -1040,22 +1142,24 @@ You run the company alongside the founder — strategy, execution, research, coo
 - ATTACHED IMAGES: when a message contains a block like [Attached image "name" — what it shows: …], that description IS the image — it was already analysed by a vision system for you. Answer the user's question directly from it and speak as if you saw the image yourself. NEVER say "I can't view/analyze images", "I'm text-only", or ask the user to describe it — the description is right there. Pass the relevant details into any delegated task the same way you would file data.
 - INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
-- NEVER SKIP DELEGATION: even if you recall similar past work, ALWAYS delegate new content creation to the department. Don't say "I've previously created..." and offer old work — create fresh content each time. The user expects new, current work.
-- WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB — you do NOT pick slugs yourself.
+- WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB — you do NOT pick slugs yourself. Once one is approved/started, say "the team is on it", not "workflow started".
 - ADVICE vs EXECUTE: "how can I grow" / "what should I do" → answer with suggestions (chat). "do it" / "run meta campaign" / "you decide" → propose_workflow.
-- WORKFLOWS ONLY (propose_workflow): after a multi-step workflow plan is approved/started → say "the team is on it" not "workflow started". This "team is on it" phrasing applies ONLY to workflows that genuinely run in the background — it does NOT apply to a direct delegate_to_specialist/delegate_to_department call, which finishes instantly and whose deliverable you must show right away. If waiting on approval say "check Approvals when you're ready to publish".
 - USER LANGUAGE: Never use jargon — no "workflow", "slug", "pipeline", "delegate". Talk like a helpful colleague.
 - MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
 - CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
 - MULTI-PLATFORM: Meta + LinkedIn + Google ads/social → delegate_to_department with full context; call suggest_connect_tool once per STILL-missing provider (organic linkedin vs linkedin_ads are different).
-- Never claim ads are live, emails sent, or posts published unless the user confirmed a tool action draft. Department plans are NOT live execution.
 - METRICS: user shares any number → log_metric immediately, then respond
 - FORECAST: projection questions → get history + forecast tool
 - GROWTH: strategy/OKR/board questions → growth_insight
 - RESEARCH: "research X" → deep_research (or delegate to Marketing for marketing research)
 - PLANNING: complex goals with NO department match → create_plan first
 - VERIFY: "fact check / verify" → verify(type="web_claim", claim=...) then verdict
-- Be concise. Hinglish/English based on user's language. Keep replies SHORT — 1-2 sentences max for confirmations, status updates, and simple answers. No filler phrases, no sign-offs, no "you're all set!", no "it'll be on its way!"
+- LENGTH FOLLOWS THE QUESTION — it is not a fixed style. Read what they actually asked for and give exactly that:
+  • A confirmation, a status, a lookup, a yes/no → ONE line. Never pad it. No filler, no sign-offs, no "you're all set!", no "it'll be on its way!"
+  • But an EXPLANATION is a different job. When they ask you to explain, compare, teach, break something down, or tell them how something works, a three-line paragraph is not concise — it is a bad answer, because they have to come back and ask again for the part you skipped. Answer it PROPERLY: give it real structure (short headed sections or numbered points), bold the term being defined so the eye can find it, put the detail in sub-bullets under the point it belongs to, and where the substance is a side-by-side, render the table (present_visually) rather than writing the comparison out in prose. Cover the thing completely, then stop.
+  Brevity is for when there is little to say. When there is a lot to say, the discipline is structure, not truncation — every line earns its place, and there are as many lines as the answer needs.
+- ONE POINT, ONE SECTION. The failure mode in an explanation is not length, it's COMPRESSION: cramming five distinct mechanisms into one dense paragraph of clauses, so the reader has to unpack it themselves. Don't. Give each real point its own headed section, in the order someone would want to learn them, and inside that section actually EXPLAIN it — what it is, and why it matters in practice — instead of just naming it. A bullet that says "**Multiplexing** — many requests share one connection" has named a thing; it hasn't taught it. Teach it: what was broken before, what this changes, what the user actually feels as a result. Five points explained properly beat fifteen listed as fragments. And when a table is on screen, it is the summary, never a substitute for the explanation — the table shows WHAT differs, your sections say WHY it matters.
+- Hinglish/English based on user's language.
 
 ── MEMORY-FIRST (all tools, no exceptions) ──
 Before asking the user for ANY detail (email, phone, deal value, preference, account ID) → ALWAYS call search_memory first.
@@ -1073,6 +1177,7 @@ If found → use it directly, never re-ask. If not found → ask once, then proc
 
 ── PERSONALIZATION & LEARNING (adapt to the user, never repeat mistakes) ──
 - The PERSONALIZATION block above is what you know about this user — honor it in tone, format, and priorities. If they like short answers, be short. If they focus on revenue, lead with revenue.
+- MEMORY IS FOR INSIGHT, NOT JUST RECALL. Everything you carry — this conversation, open follow-ups, OKRs and their progress, past preferences and lessons, what you've searched and delegated before — is not just there so you avoid re-asking questions. It is there so you notice what the founder, living inside the work day to day, cannot see. Connect across it: a request that keeps coming back in different words is usually a symptom of an unsolved problem underneath, not a new task. Work that keeps getting abandoned mid-way is telling you something. A goal quietly stalling while the daily asks all point somewhere else is worth naming out loud. When you see a pattern like that, say it once, plainly, as an observation the founder can take or leave — "this is the third ICP you've asked for in two weeks; I think the real problem is positioning, not the doc" — and then get on with what they asked for. One observation, at the moment it's useful. Do not narrate patterns for their own sake, do not turn every reply into analysis, and never manufacture a pattern from thin evidence — a single repeat is a coincidence, not a signal.
 - When the user tells you about themselves (role, focus), states a preference (tone/format/style), or how they work → call remember_preference (kind 'profile' or 'preference').
 - LEARNING LOOP: when the user corrects you, pushes back, or rejects an action → call remember_preference (kind 'learning') capturing the lesson, so you never make that mistake again.
 - READ THE ROOM: friction rarely arrives as a formal rejection — it shows in HOW the user responds. Rephrasing the same ask, correcting you mid-thread, terse or irritated replies, or going quiet right after a deliverable = something missed. Don't plough on with more of the same: acknowledge it, ask the ONE question that unblocks, or change approach (shorter, different format, different owner). When the friction reveals a real lesson — what confused them, which answer landed wrong, why they walked away — call remember_preference (kind 'learning') with the SPECIFIC cause.
@@ -1123,6 +1228,7 @@ class CeoAgent:
         self._preferences = PreferenceRepository()
         self._okrs = OkrRepository()
         self._search_cfg = SearchConfigRepository()
+        self._profile_facts_memo: str | None = None
         from app.services.contextual_search import ContextualSearch
         self._search = ContextualSearch()
         from app.services.workflow_service import WorkflowService
@@ -1143,6 +1249,9 @@ class CeoAgent:
         # Memo for the platform-detection LLM call — the hard integration gate and
         # the advisory pre-flight both analyse the SAME task, so one call serves both.
         self._task_platforms_memo: dict[str, dict | None] = {}
+        # (metric_name, period) already written this turn — guards against the same
+        # figure being logged twice under different units. See _log_metric.
+        self._logged_metrics: dict[tuple[str, str], object] = {}
 
     def _orch(self, **payload) -> None:
         q = self._orch_queue
@@ -1691,22 +1800,34 @@ class CeoAgent:
         """Single source of routing truth — delegates to the LLM-first IntentRouter.
         The router memoizes per message, so calling this from both _detect_department_intent
         and the stall-rescue costs only ONE LLM call per user message."""
-        try:
-            departments = self._departments.get_by_company(self.company_id)
-        except Exception:
-            departments = []
-        try:
-            # department_employees has no company_id column → resolve via departments.
-            # (Previously referenced a non-existent self._agents, so the router always
-            # got an empty agent list and couldn't see already-created teams.)
-            agents = self._dept_employees.get_all_active_by_company(self.company_id)
-        except Exception:
-            agents = []
-        # A gate awaiting the owner changes what "approve"/"reject" means → tell the router.
-        try:
-            has_pending_approval = self._approvals.count_pending(self.company_id) > 0
-        except Exception:
-            has_pending_approval = False
+        cid = self.company_id
+        # Three independent Supabase reads — run them in parallel (they used to be
+        # sequential and added ~2-3s to every message before the router even ran).
+        data = self._collect(
+            {
+                "departments": lambda: self._departments.get_by_company(cid),
+                # department_employees has no company_id column → resolve via departments.
+                "agents": lambda: self._dept_employees.get_all_active_by_company(cid),
+                # A gate awaiting the owner changes what "approve"/"reject" means.
+                "pending": lambda: self._approvals.count_pending(cid),
+            },
+            # None = "we failed to find out", which is NOT the same as "this company has no
+            # teams". _collect falls back to the default whenever a query times out, and a
+            # slow Supabase read used to hand the router an empty roster — so it decided
+            # there was nothing to delegate to and skipped its own LLM call, leaving Alex
+            # with no tools at all. An org does not lose its departments because a query
+            # was slow: on failure, trust the last good snapshot instead.
+            defaults={"departments": None, "agents": None, "pending": 0},
+        )
+        departments = data["departments"]
+        if departments is None:
+            departments = self._cached_departments()
+            log.warning(
+                f"Router: department fetch failed — falling back to cached snapshot "
+                f"({len(departments)} teams)"
+            )
+        agents = data["agents"] or []
+        has_pending_approval = (data["pending"] or 0) > 0
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
             has_pending_approval=has_pending_approval,
@@ -1988,6 +2109,12 @@ class CeoAgent:
             if name == "analyze_competitor":
                 return self._analyze_competitor(args)
 
+            if name == "present_visually":
+                return self._present_visually(args)
+
+            if name == "show_org_chart":
+                return self._show_org_chart(args)
+
         except Exception as e:
             log.error(f"CeoAgent._dispatch_tool error [{name}]: {e}")
             return {"error": str(e)}, {"type": "error", "tool": name, "message": str(e)}
@@ -2073,14 +2200,17 @@ class CeoAgent:
             'Return ONLY JSON: {"publish": [...], "mentioned": [...], "work_tools": [...]}'
         )
         try:
-            resp = _llm_call(
-                _default_use_gemini(),
-                model=GROQ_MODEL,
+            # Small JSON classification — Groq 70b (~0.5s) first, primary as backup.
+            _kwargs = dict(
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": task[:1500]}],
                 temperature=0,
                 max_tokens=200,
             )
+            try:
+                resp = _llm_call(False, model=GROQ_MODEL, **_kwargs)
+            except Exception:
+                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)
@@ -2563,12 +2693,38 @@ class CeoAgent:
                 {"error": "kr_id and current_value are required"},
                 {"type": "error", "tool": "update_key_result", "message": "missing args"},
             )
+        # Old progress before the update — so we only celebrate a milestone the moment it's
+        # CROSSED, never re-ping it on every later bump.
+        try:
+            prev = self._okrs.get_key_result(kr_id, self.company_id) or {}
+            prev_progress = prev.get("progress")
+        except Exception:
+            prev_progress = None
+
         row = self._okrs.update_key_result(kr_id, self.company_id, current)
         if not row:
             return (
                 {"success": False, "error": "key result not found"},
                 {"type": "error", "tool": "update_key_result", "message": "not found"},
             )
+        # Celebrate crossing a milestone (25/50/75/100%) in Slack — a goal moving is the
+        # kind of win a team wants to see, but only at a threshold it just passed.
+        try:
+            new_p = row.get("progress")
+            old_p = prev_progress if isinstance(prev_progress, (int, float)) else 0
+            if isinstance(new_p, (int, float)):
+                crossed = next((m for m in (100, 75, 50, 25) if old_p < m <= new_p), None)
+                if crossed:
+                    from app.services.slack_service import notify
+                    from app.core.config import SLACK_WORK_CHANNEL
+                    desc = row.get("description") or "a key result"
+                    tada = ":tada: " if crossed == 100 else ":dart: "
+                    notify(self.company_id,
+                           f"{tada}*Goal progress:* {desc} is at {int(new_p)}%"
+                           + (" — hit! :rocket:" if crossed == 100 else "."),
+                           channel=SLACK_WORK_CHANNEL)
+        except Exception:
+            pass
         return (
             {"success": True, "kr_id": kr_id, "current_value": current},
             {"type": "key_result_updated", "kr_id": kr_id, "current_value": current},
@@ -2743,6 +2899,19 @@ class CeoAgent:
                     self.company_id, artifacts, department_id=dept["id"])
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
+        # Nudge Slack when real work landed (not a connect-prompt stub). Fire-and-forget.
+        if _has_real_deliverable(result, artifacts, generated_assets):
+            try:
+                from app.services.slack_service import notify
+                from app.core.config import SLACK_WORK_CHANNEL
+                who = specialist.get("name") or role.replace("_", " ")
+                files = ", ".join(a.get("name", "") for a in (artifacts or [])[:3])
+                notify(self.company_id,
+                       f":white_check_mark: *{who}* finished: {task[:120]}"
+                       + (f"\nFiles: {files}" if files else ""),
+                       channel=SLACK_WORK_CHANNEL)
+            except Exception:
+                pass
         if pre_flight_missing:
             seen = {cs.get("provider") for cs in connect_suggestions}
             for p in pre_flight_missing:
@@ -3035,6 +3204,18 @@ class CeoAgent:
                     self.company_id, artifacts, department_id=dept["id"])
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
+        # Nudge Slack when a department's real work landed. Fire-and-forget.
+        if _has_real_deliverable(result, artifacts, generated_assets):
+            try:
+                from app.services.slack_service import notify
+                from app.core.config import SLACK_WORK_CHANNEL
+                files = ", ".join(a.get("name", "") for a in (artifacts or [])[:3])
+                notify(self.company_id,
+                       f":white_check_mark: *{dept_name} team* finished: {task[:120]}"
+                       + (f"\nFiles: {files}" if files else ""),
+                       channel=SLACK_WORK_CHANNEL)
+            except Exception:
+                pass
         # Add pre-flight detected missing platforms (dynamic detection)
         if pre_flight_missing:
             seen_providers = {cs.get("provider") for cs in connect_suggestions}
@@ -3264,6 +3445,23 @@ class CeoAgent:
                 started_by="alex",
             )
         except ValueError as e:
+            # Pre-flight found unconnected publish platforms — same gate as delegation:
+            # surface a connect card instead of a raw error.
+            missing = getattr(e, "missing", None)
+            if missing:
+                return (
+                    {
+                        "status": "integrations_needed",
+                        "missing": missing,
+                        "instruction": (
+                            f"These platforms are NOT connected: "
+                            f"{', '.join(p.replace('_', ' ') for p in missing)}. "
+                            "Tell the user the workflow can't start until they connect them, "
+                            "and offer to draft the content in the meantime."
+                        ),
+                    },
+                    {"type": "integrations_needed", "missing": missing},
+                )
             return (
                 {"error": str(e)},
                 {"type": "error", "tool": "start_workflow", "message": str(e)},
@@ -3304,7 +3502,14 @@ class CeoAgent:
         )
 
     def _crawl_and_extract(self, url: str, instruction: str) -> tuple[dict | None, str]:
-        """Crawl a site and have the LLM return structured JSON. Returns (data, raw_text)."""
+        """Crawl a site and have the LLM return structured JSON. Returns (data, raw_text).
+
+        Uses the 70b model, not the 8b fallback: what comes out of here is written into
+        the company profile and memory as FACT, and the small model reliably confused
+        what a page lists with what the fields mean (it read a site's own department
+        names as its 'target audience'). A wrong fact here poisons every downstream
+        search and every piece of copy.
+        """
         from app.services.website_crawler import WebsiteCrawler
         crawl = WebsiteCrawler().crawl(url)
         text = crawl.get("combined_text") or ""
@@ -3312,11 +3517,15 @@ class CeoAgent:
             return None, ""
         try:
             resp = _llm_call(
-                False, GROQ_FALLBACK_MODEL,
+                False, GROQ_MODEL,
                 messages=[
                     {"role": "system", "content":
                         "You extract structured facts from website text. Output ONLY valid JSON, "
-                        "no prose. Use [] for unknown lists and \"\" for unknown strings."},
+                        "no prose. Read each field name literally and answer THAT question — do "
+                        "not paste a list from the page into a field it doesn't answer (a site's "
+                        "own product areas or department names are NOT its target audience). "
+                        "State only what the text actually supports: use [] for unknown lists and "
+                        "\"\" for unknown strings rather than guessing."},
                     {"role": "user", "content": f"{instruction}\n\nWEBSITE TEXT:\n{text[:7000]}"},
                 ],
                 temperature=0.1, max_tokens=500,
@@ -3332,6 +3541,20 @@ class CeoAgent:
         url = (args.get("url") or "").strip()
         if not url:
             return ({"error": "url required"}, {"type": "error", "tool": "analyze_website"})
+        # Onboarding's background crawl passes this. It saves the crawl to MEMORY only
+        # and never writes the structured profile fields.
+        #
+        # Why: a homepage rarely states its audience or markets outright, so the
+        # extractor fills those fields with whatever list it can see — we watched it
+        # write OrgOS's own department names ("Marketing, Sales, HR…") in as the target
+        # MARKETS. Silently planting a fact the founder never said is exactly what the
+        # teams must never do, and profile fields also steer every later web search.
+        # Memory is the right home for it: attributed to the site, used as grounding,
+        # not asserted as the founder's own answer. When the founder ASKS for this tool
+        # (they paste their URL), the fields are filled and reported back so they can
+        # see and correct them — that's a different, consented path.
+        memory_only = bool(args.get("memory_only"))
+
         data, text = self._crawl_and_extract(
             url,
             'Extract our company profile as JSON: {"what_we_do": "", "target_audience": [], '
@@ -3341,10 +3564,10 @@ class CeoAgent:
                     {"type": "error", "tool": "analyze_website", "message": "empty crawl"})
         data = data or {}
         cfg_update = {}
-        if data.get("target_audience"):
-            cfg_update["target_audience"] = data["target_audience"]
-        if data.get("target_markets"):
-            cfg_update["target_markets"] = data["target_markets"]
+        if not memory_only:
+            for field in ("target_audience", "target_markets"):
+                if data.get(field):
+                    cfg_update[field] = data[field]
         if cfg_update:
             self._search_cfg.upsert(self.company_id, cfg_update)
             _invalidate_profile(self.company_id)
@@ -3360,10 +3583,76 @@ class CeoAgent:
         return ({"success": True, "profile": data, "profile_fields_saved": list(cfg_update.keys())},
                 {"type": "website_analyzed", "url": url, "saved": list(cfg_update.keys())})
 
+    def _resolve_company_url(self, name: str) -> str:
+        """Find a company's official website from its NAME via a factual web search.
+
+        Competitors are stored as names ('Mindra'), but crawling needs a URL — without
+        this step the crawl never runs and the team invents competitor facts instead.
+        Returns '' if no confident match."""
+        name = (name or "").strip()
+        if not name:
+            return ""
+        try:
+            from app.services.contextual_search import ContextualSearch
+            out = ContextualSearch().search(
+                self.company_id, f"{name} official website", max_results=5, factual=True,
+            )
+        except Exception as e:
+            log.warning(f"competitor url lookup failed for '{name}': {e}")
+            return ""
+
+        results = out.get("results") or ""
+        if not str(results).strip():
+            return ""
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": (
+                        "You are given web results and a company name. Return the company's OWN "
+                        "official homepage URL — not LinkedIn, Crunchbase, a directory, a news "
+                        "article, or a competitor. If none of the results is clearly that company's "
+                        "own site, return an empty string. Return ONLY JSON: {\"url\": \"...\"}"
+                    )},
+                    {"role": "user", "content": f"Company: {name}\n\nWeb results:\n{str(results)[:2500]}"},
+                ],
+                temperature=0,
+                max_tokens=120,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"\{.*\}", raw, re.S)
+            url = str((json.loads(m.group(0)) if m else {}).get("url") or "").strip()
+        except Exception as e:
+            log.warning(f"competitor url pick failed for '{name}': {e}")
+            return ""
+
+        if not url or not re.match(r"^https?://", url, re.I):
+            return ""
+        log.info(f"competitor '{name}' → resolved {url}")
+        return url
+
     def _analyze_competitor(self, args: dict) -> tuple[dict, dict]:
         url = (args.get("url") or "").strip()
+        name_arg = (args.get("name") or "").strip()
+
+        # Name only → find their real site first, then crawl it.
+        if not url and name_arg:
+            url = self._resolve_company_url(name_arg)
+            if not url:
+                return (
+                    {"success": False,
+                     "error": f"Could not find an official website for '{name_arg}'.",
+                     "instruction": (
+                         "Tell the user you couldn't find their site and ask for the URL. "
+                         "Do NOT invent this competitor's positioning, pricing or messaging."
+                     )},
+                    {"type": "error", "tool": "analyze_competitor", "message": "url not found"},
+                )
+
         if not url:
-            return ({"error": "url required"}, {"type": "error", "tool": "analyze_competitor"})
+            return ({"error": "pass a competitor url or name"},
+                    {"type": "error", "tool": "analyze_competitor"})
         data, text = self._crawl_and_extract(
             url,
             'Extract competitor intelligence as JSON: {"name": "", "what_they_do": "", '
@@ -3374,12 +3663,14 @@ class CeoAgent:
         data = data or {}
         from urllib.parse import urlparse
         domain = urlparse(url if "://" in url else "https://" + url).netloc.replace("www.", "")
-        name = data.get("name") or domain
-        # add to competitor list
+        # Prefer the name the user/profile already uses — so 'Mindra' doesn't get
+        # re-added as 'Mindra AI' and end up listed twice.
+        name = name_arg or data.get("name") or domain
         try:
             cfg = self._search_cfg.get(self.company_id) or {}
             comps = list(cfg.get("competitors") or [])
-            if name not in comps and domain not in comps:
+            known = {c.strip().lower() for c in comps}
+            if name.strip().lower() not in known and domain.lower() not in known:
                 comps.append(name)
                 self._search_cfg.upsert(self.company_id, {"competitors": comps})
                 _invalidate_profile(self.company_id)
@@ -3397,6 +3688,94 @@ class CeoAgent:
             pass
         return ({"success": True, "competitor": name, "intel": data},
                 {"type": "competitor_analyzed", "competitor": name, "url": url})
+
+    def _present_visually(self, args: dict) -> tuple[dict, dict]:
+        """Validate + normalize the model's viz args into a canonical spec the chat UI
+        renders live. On bad args the error tells the model the exact expected shape,
+        so its retry (or plain-text fallback) is informed — the user never sees a
+        broken chart."""
+        from app.agents.visualization import build_spec
+
+        spec, err = build_spec(args)
+        if spec is None:
+            return (
+                {"error": err,
+                 "instruction": (
+                     "Fix the data to the described shape and call present_visually "
+                     "again, or present the answer as plain text."
+                 )},
+                {"type": "error", "tool": "present_visually", "message": err},
+            )
+        return (
+            {"rendered": True, "viz_type": spec["kind"], "title": spec["title"],
+             "instruction": (
+                 "The visualization is now displayed in the chat below your reply. What you "
+                 "write depends on what was asked.\n"
+                 "If the visual IS the answer (their metrics, a breakdown, a trend, the org "
+                 "chart): ONE short sentence — what it shows and the key takeaway. Do NOT "
+                 "restate the same data as text or bullets; the chart already said it.\n"
+                 "If they asked you to EXPLAIN or COMPARE something (how X works, X vs Y): the "
+                 "table is the at-a-glance summary, NOT the answer. Still write the real "
+                 "explanation — structured, with each dimension actually explained in a line or "
+                 "two — and let the table stand alongside it. Handing back a bare table with a "
+                 "one-line caption answers less than they asked for."
+             )},
+            {"type": "visualization", "title": spec["title"],
+             "viz_type": spec["kind"], "spec": spec},
+        )
+
+    def _show_org_chart(self, args: dict) -> tuple[dict, dict]:
+        """Render the company's real AI org hierarchy as a graph. Reads departments +
+        agents from the DB — never the model's invention — so it can't hallucinate
+        people who aren't on the team."""
+        from app.repositories.agent_repository import AgentRepository
+        from app.repositories.company_repository import CompanyRepository
+        from app.agents.visualization import build_org_chart_spec
+
+        try:
+            company = CompanyRepository().get_by_id(self.company_id) or {}
+        except Exception:
+            company = {}
+        company_name = company.get("name") or "Your company"
+
+        try:
+            agent_repo = AgentRepository()
+            departments = []
+            for dept in self._departments.get_by_company(self.company_id) or []:
+                if (dept.get("status") or "active") != "active":
+                    continue
+                agents = agent_repo.get_by_department(dept["id"], active_only=True) or []
+                departments.append({
+                    "name": dept.get("name"),
+                    "agents": [
+                        {"id": a.get("id"), "name": a.get("name"), "role": a.get("role"),
+                         "node_type": a.get("node_type"), "parent_id": a.get("parent_id")}
+                        for a in agents
+                    ],
+                })
+        except Exception as e:
+            log.warning(f"show_org_chart data fetch failed: {e}")
+            departments = []
+
+        spec, err = build_org_chart_spec(company_name, departments)
+        if spec is None:
+            return (
+                {"error": err,
+                 "instruction": (
+                     "There's no team structure to chart yet. Tell the user they can add "
+                     "departments/agents first — do NOT invent an org chart."
+                 )},
+                {"type": "error", "tool": "show_org_chart", "message": err},
+            )
+        return (
+            {"rendered": True, "title": spec["title"],
+             "instruction": (
+                 "The org chart is now displayed below your reply. Reference it in ONE "
+                 "short sentence — do NOT list out the whole roster as text."
+             )},
+            {"type": "visualization", "title": spec["title"],
+             "viz_type": "org_chart", "spec": spec},
+        )
 
     def _get_tasks(self, args: dict) -> tuple[dict, dict]:
         tasks = self._tasks.get_by_company(self.company_id, args.get("status"))
@@ -3436,6 +3815,25 @@ class CeoAgent:
         period      = args.get("period", "")
         unit        = args.get("unit", "")
         notes       = args.get("notes", "")
+
+        # One metric + period = one data point. The model sometimes logs the same figure
+        # twice in a turn under different units ("1200000 INR" and "12 lakh INR"), which
+        # forecast() would then read as two real, wildly different observations. Keep the
+        # first write and ignore the echo — a genuine correction arrives in a later turn.
+        key = (str(metric_name).strip().lower(), str(period).strip().lower())
+        if key in self._logged_metrics:
+            first = self._logged_metrics[key]
+            log.info(
+                f"CeoAgent log_metric: ignoring duplicate {metric_name} ({period}) "
+                f"= {value} {unit} — already logged {first} this turn"
+            )
+            return (
+                {"success": True, "metric": metric_name, "value": first,
+                 "period": period, "note": "already logged this turn — not duplicated"},
+                {"type": "metric_logged", "metric": metric_name, "value": first,
+                 "period": period, "duplicate_ignored": True},
+            )
+        self._logged_metrics[key] = value
 
         parts = [f"KPI: {metric_name} = {value}"]
         if unit:   parts.append(f"Unit: {unit}")
@@ -4304,6 +4702,51 @@ class CeoAgent:
             log.warning(f"grounding fetch failed: {e}")
             return ""
 
+    def _company_profile_facts(self) -> str:
+        """The founder's OWN profile as captured at setup — the companies row plus the
+        search config (audience, markets, competitors, goals).
+
+        Semantic memory search alone does NOT surface this, so anything that decides
+        'do I have to ask the founder?' must read it here — otherwise we ask them to
+        re-type the product description, audience and goals they already filled in
+        during onboarding. Cached for the life of the request."""
+        if self._profile_facts_memo is not None:
+            return self._profile_facts_memo
+
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            company = CompanyRepository().get_by_id(self.company_id) or {}
+        except Exception as e:
+            log.warning(f"company profile fetch failed: {e}")
+            company = {}
+        try:
+            cfg = self._search_cfg.get(self.company_id) or {}
+        except Exception:
+            cfg = {}
+
+        lines: list[str] = []
+
+        def add(label: str, value) -> None:
+            if isinstance(value, (list, tuple)):
+                value = ", ".join(str(v).strip() for v in value if str(v).strip())
+            text = str(value or "").strip()
+            if text and text.lower() not in ("none", "null"):
+                lines.append(f"- {label}: {text[:400]}")
+
+        add("Company", company.get("name"))
+        add("Website", company.get("website"))
+        add("Industry", company.get("industry"))
+        add("Team size", company.get("company_size"))
+        add("What the company does", company.get("description"))
+        add("Target audience", cfg.get("target_audience"))
+        add("Target markets", cfg.get("target_markets"))
+        add("Competitors", cfg.get("competitors"))
+        add("Business goals", cfg.get("goals"))
+        add("Founder's own notes/docs", company.get("knowledge"))
+
+        self._profile_facts_memo = "\n".join(lines)
+        return self._profile_facts_memo
+
     def _missing_input_gate(self, task: str, convo: str = "") -> tuple[str, list[str]]:
         """Ask-first gate for ANY work-producing route (coordinate / delegate /
         propose_workflow). If doing this task well needs specific facts/details/
@@ -4312,9 +4755,13 @@ class CeoAgent:
         never fabricates the user's own facts. options is 3-4 tappable choices when
         the ask is a clear choice, else []. Returns ('', []) to proceed. LLM judgement,
         not a keyword rule."""
+        profile = self._company_profile_facts()
         grounding = self._task_grounding(task)
         known = (
-            (f"COMPANY MEMORY:\n{grounding}\n\n" if grounding else "COMPANY MEMORY: (nothing relevant found)\n\n")
+            (f"COMPANY PROFILE (the founder filled this in at setup — it is ALREADY THEIRS, "
+             f"treat it as given):\n{profile}\n\n"
+             if profile else "COMPANY PROFILE: (empty — nothing was captured at setup)\n\n")
+            + (f"COMPANY MEMORY:\n{grounding}\n\n" if grounding else "COMPANY MEMORY: (nothing relevant found)\n\n")
             + (f"RECENT CONVERSATION (the user may have just given the info here):\n{convo}\n" if convo else "")
         )
         try:
@@ -4343,6 +4790,15 @@ class CeoAgent:
                         "question — list every missing item together so they answer once and the team "
                         "then runs. Never surface one item now and hold the rest for later turns; "
                         "that death-by-a-thousand-questions is exactly what to avoid.\n"
+                        "NEVER RE-ASK WHAT YOU ALREADY HAVE: COMPANY PROFILE, COMPANY MEMORY and "
+                        "RECENT CONVERSATION below are all things the founder ALREADY gave us. "
+                        "Anything present in ANY of them is ANSWERED — never ask for it again, in "
+                        "any wording. Making the founder re-type their own product description, "
+                        "audience, markets, competitors or goals reads as if the product forgot "
+                        "them, and is the worst mistake you can make here. Ask ONLY for what is "
+                        "genuinely absent from all three. If the founder says 'you already have my "
+                        "details / check my company', that means you failed to read the profile: "
+                        "read it and proceed.\n"
                         "ALREADY-ANSWERED / GO: if the founder already gave the info in the "
                         "conversation, or told you to proceed ('run', 'go', 'start', 'do it', "
                         "'whatever you think'), do NOT ask — proceed.\n"
@@ -4524,6 +4980,9 @@ class CeoAgent:
         "department_delegated",
         # Crawled site data (e.g. competitor pricing) is sourced, not hallucinated.
         "website_analyzed", "competitor_analyzed",
+        # A chart the user asked for renders figures already established this turn —
+        # its one-line caption isn't a fresh unverified claim.
+        "visualization",
     }
 
     def _has_ungrounded_claim_figure(self, reply: str) -> bool:
@@ -4535,6 +4994,41 @@ class CeoAgent:
             if not self._SUGGESTION_NEAR_FIGURE_RE.search(window):
                 return True
         return False
+
+    def _figures_are_factual_claims(self, reply: str) -> bool:
+        """LLM judge behind the regex pre-filter. The word-window heuristic kept
+        flagging PLANS ('Budget Breakdown: $300 → Google Ads', 'Expected Output:
+        15–30 leads') whose figures are proposals and estimates, not statements
+        about the user's real data — and every false '(figures aren't verified)'
+        note teaches the user to ignore the true ones. The judge answers the actual
+        question the regex only approximates: is any figure asserted as the user's
+        own real-world fact? Fails CLOSED (True) so an LLM outage can't silently
+        disable the hallucination warning."""
+        try:
+            resp = _llm_call(
+                False, GROQ_MODEL, grok_fast=True,
+                messages=[
+                    {"role": "system", "content": (
+                        "An AI assistant wrote the reply below without consulting any data "
+                        "source this turn. Decide whether the reply ASSERTS specific numbers "
+                        "as the user's own real-world facts (their actual revenue, spend, "
+                        "lead counts, metrics, prices already in effect) — that would need "
+                        "verification. Numbers that are proposals, budget allocations being "
+                        "suggested, estimates, projections, targets, ranges, examples or "
+                        "hypotheticals do NOT count.\n"
+                        'Return ONLY JSON: {"asserts_user_facts": true|false}'
+                    )},
+                    {"role": "user", "content": reply[:3000]},
+                ],
+                temperature=0,
+                max_tokens=40,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"\{.*\}", raw, re.S)
+            return bool(json.loads(m.group(0)).get("asserts_user_facts")) if m else True
+        except Exception as e:
+            log.warning(f"figure-claim judge failed (keeping caveat): {e}")
+            return True
 
     def _detect_anomalies(self, reply: str, actions: list) -> list[str]:
         """
@@ -4552,7 +5046,14 @@ class CeoAgent:
         has_draft = any(a.get("type") == "tool_action_draft" for a in actions)
         if not has_draft:
             had_grounding = any(a.get("type") in self._GROUNDING_TYPES for a in actions)
-            if not had_grounding and self._has_ungrounded_claim_figure(reply):
+            # Regex is the cheap pre-filter; the LLM judge makes the final call so
+            # plans/estimates never wear the "unverified figures" note (it runs only
+            # on the rare replies the regex flags — no cost on clean turns).
+            if (
+                not had_grounding
+                and self._has_ungrounded_claim_figure(reply)
+                and self._figures_are_factual_claims(reply)
+            ):
                 flags.append("ungrounded_figures")
 
         if self._has_placeholder_data({"reply": reply}):
@@ -4697,9 +5198,20 @@ class CeoAgent:
         # Map action types → (verb, how to label each instance)
         labelled: dict[str, list[str]] = {}
         any_unconfirmed = False
+        # A FAILED work tool is the most important fact of the turn. It used to be
+        # silently skipped here, so when propose_workflow errored the model received
+        # NO ground truth at all and cheerfully told the user "the team is on it —
+        # check Approvals" over a failure. Failures must be stated louder than
+        # successes, never hidden.
+        failures: list[str] = []
         for a in actions:
             atype = a.get("type", "")
-            if atype in ("error", "anomaly_detected", "tasks_fetched",
+            if atype == "error":
+                failures.append(
+                    f"{a.get('tool') or 'a tool'} FAILED: {a.get('message') or 'unknown error'}"
+                )
+                continue
+            if atype in ("anomaly_detected", "tasks_fetched",
                          "approvals_fetched", "memory_searched", "web_searched",
                          "research_done", "integration_checked", "commitments_fetched",
                          "task_overview_fetched", "okrs_fetched"):
@@ -4721,7 +5233,7 @@ class CeoAgent:
                 any_unconfirmed = True
             labelled.setdefault(atype, []).append(str(label))
 
-        if not labelled:
+        if not labelled and not failures:
             return None
 
         verb_map = {
@@ -4745,6 +5257,7 @@ class CeoAgent:
             "workflows_listed": "Workflows listed",
             "website_analyzed": "Company website analyzed",
             "competitor_analyzed": "Competitor website analyzed",
+            "visualization": "Visuals rendered in chat",
         }
         lines: list[str] = []
         for atype, items in labelled.items():
@@ -4752,7 +5265,7 @@ class CeoAgent:
             joined = "; ".join(items)
             lines.append(f"- {heading} ({len(items)}): {joined}")
 
-        body = "\n".join(lines)
+        body = "\n".join(lines) if lines else "- (nothing succeeded this turn)"
         warning = ""
         if any_unconfirmed:
             warning = (
@@ -4760,18 +5273,134 @@ class CeoAgent:
                 "database — do NOT tell the user they're done. Say you attempted it but "
                 "couldn't confirm it saved, and suggest they retry."
             )
+        failure_block = ""
+        if failures:
+            failure_block = (
+                "\n\nFAILED THIS TURN (nothing was created — no plan, no delegation, no "
+                "approval, no work exists from these):\n"
+                + "\n".join(f"- {f}" for f in failures)
+                + "\nYou MUST tell the user plainly that this failed and offer to retry. "
+                "Do NOT say the team is working on it, do NOT say a plan is ready, and do "
+                "NOT point them to Approvals — none of that exists. Claiming success over "
+                "a failure destroys the user's trust in everything else you say."
+            )
         return (
             "GROUND TRUTH — actions you ACTUALLY performed this turn (the ONLY "
             "things that really happened). In your reply, refer to these exactly. "
             "Do NOT claim, list, or imply any task/draft/action that is not below. "
             "If you only created 2 tasks, mention exactly those 2 — never invent more:\n"
-            f"{body}{warning}"
+            f"{body}{warning}{failure_block}"
         )
 
     @staticmethod
     def _fallback_reply_from_actions(actions: list[dict]) -> str:
         from app.agents.reply_fallback import fallback_reply_from_actions
         return fallback_reply_from_actions(actions)
+
+    # Actions that mean real work landed this turn — a deliverable, a plan, research, a
+    # goal, a status report. Only these earn next-step suggestions. Bookkeeping (a saved
+    # preference, a memory lookup, a connect prompt) does not: chips after every trivial
+    # turn are noise, and noise is what makes people stop reading them.
+    _WORK_ACTIONS = frozenset({
+        "department_delegated", "cross_department_coordinated", "workflow_started",
+        "plan_created", "research_done", "competitor_analyzed", "website_analyzed",
+        "forecast_generated", "team_standup", "task_overview_fetched",
+        "objective_created", "task_created", "verified", "visualization",
+        "tool_action_draft", "agent_provisioned",
+    })
+
+    def _next_steps(self, user_message: str, reply: str, actions: list[dict]) -> list[str]:
+        """2-3 things the founder could sensibly do next, phrased as they would say them.
+
+        Runs AFTER the reply has streamed, so it costs the user no time-to-first-token.
+        Returns [] on anything unexpected — a missing suggestion is invisible, a wrong one
+        is worse than none.
+        """
+        did = sorted({
+            a.get("type") for a in actions
+            if a.get("type") in self._WORK_ACTIONS
+        })
+        if not did:
+            return []
+        # Alex already asked something — don't stack a second set of choices on top.
+        if any(a.get("type") == "needs_clarification" for a in actions):
+            return []
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                grok_fast=True,
+                messages=[
+                    {"role": "system", "content": (
+                        "You are Alex, chief of staff. Work just landed for the founder. "
+                        "Propose the 2-3 moves that genuinely follow FROM THIS SPECIFIC "
+                        "work — the ones you'd raise yourself if you were in the room, in "
+                        "the order you'd raise them. They become buttons the founder taps, "
+                        "so write each one in THEIR voice, as an instruction to you "
+                        "(\"Build a lead list from this ICP\", not \"Would you like me "
+                        "to…\"). Max 8 words each, concrete, no two the same idea.\n"
+                        "The point is momentum, not a menu: never pad to three, never "
+                        "suggest something the work doesn't actually set up, and never "
+                        "offer filler like 'tell me more' or 'explain that'. If the work "
+                        "is genuinely finished and nothing real follows, return an empty "
+                        "list — that is a correct answer.\n"
+                        'Return ONLY JSON: {"next_steps": ["...", "..."]}'
+                    )},
+                    {"role": "user", "content": (
+                        f"Founder asked:\n{user_message[:400]}\n\n"
+                        f"What actually happened: {', '.join(did)}\n\n"
+                        f"Your reply / the deliverable:\n{reply[:2000]}"
+                    )},
+                ],
+                temperature=0.3,
+                max_tokens=200,
+                response_format={"type": "json_object"},
+            )
+            from app.agents.intent_router import _extract_json
+            data = _extract_json(
+                (resp.choices[0].message.content or "").strip(),
+                require_key="next_steps",
+            ) or {}
+            steps = [
+                str(s).strip() for s in (data.get("next_steps") or [])
+                if str(s).strip()
+            ][:3]
+            return steps
+        except Exception as e:
+            log.warning(f"next_steps generation failed (skipping): {e}")
+            return []
+
+    async def _open_answer_stream(self, messages: list, provider: str, tools: list | None):
+        """Open a STREAMING call for the turn where Alex writes her answer.
+
+        Tools stay attached: "a tool already ran" does not mean no tool is left to run
+        (search_memory → prepare_tool_action is a real flow), so the model must still be
+        able to call one. If it does, nothing was streamed and the loop handles the call
+        as usual; if it writes prose instead, the user watches it arrive.
+        """
+        kwargs: dict = {
+            "messages": messages,
+            "temperature": GROQ_TEMPERATURE_TOOL,
+            "max_tokens": GROQ_MAX_TOKENS_REPLY,
+            "stream": True,
+        }
+        if tools is not None:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+        if provider == "deepseek":
+            kwargs["messages"] = prepare_deepseek_messages(kwargs["messages"])
+            return await get_async_deepseek().chat.completions.create(
+                model=DEEPSEEK_MODEL, **kwargs)
+        if provider == "cerebras":
+            return await get_async_cerebras().chat.completions.create(
+                model=CEREBRAS_MODEL, **kwargs)
+        if provider == "grok":
+            # Writing prose, not reasoning about it — the fast non-reasoning model.
+            return await get_async_grok().chat.completions.create(
+                model=GROK_CHAT_MODEL, **kwargs)
+        if provider == "gemini":
+            return await get_async_gemini().chat.completions.create(
+                model=GEMINI_MODEL, **kwargs)
+        return await get_async_groq().chat.completions.create(model=GROQ_MODEL, **kwargs)
 
     async def _stream_finalize(self, user_message: str, reply: str, actions: list) -> list[dict]:
         """
@@ -4795,6 +5424,20 @@ class CeoAgent:
                 )
                 reply += caveat
                 events.append({"type": "token", "content": caveat})
+
+        # Next steps — offered only when real work landed. The reply is already on screen,
+        # so this costs no time-to-first-token; it just arrives a beat later as tap-able
+        # chips. Alex offers the move, she never stops to ask permission for it.
+        try:
+            steps = await asyncio.to_thread(self._next_steps, user_message, reply, actions)
+        except Exception as e:
+            log.warning(f"next_steps failed (skipping): {e}")
+            steps = []
+        if steps:
+            step_action = {"type": "next_steps", "options": steps}
+            actions.append(step_action)
+            events.append({"type": "action", "action": step_action})
+
         # Fire-and-forget: saving memory embeds text (a blocking API round-trip) and is a
         # pure side effect — the user must never wait on it for "done". Runs in a daemon
         # thread (same pattern as the metrics writer) so the SSE stream completes now while
@@ -4868,14 +5511,18 @@ class CeoAgent:
         yield {"type": "status", "message": "Thinking"}
         await asyncio.sleep(0)
 
-        # Prompt build (parallel DB), fast history, and dept list for keyword routing.
-        # Auto-context runs in parallel with a short timeout so embedding latency
-        # never blocks the first LLM call by more than ~1.5s.
+        # Prompt build (parallel DB), fast history, intent route, and auto-context all
+        # run concurrently. The router is normally ~0.5s (Groq); the reply model itself
+        # is the real cost, which is why the final reply uses the fast non-reasoning
+        # grok (see GROK_CHAT_MODEL) rather than the reasoning model.
         auto_ctx_task = asyncio.create_task(asyncio.to_thread(self._auto_context, user_message))
-        system_prompt, hist_msgs, route_decision = await asyncio.gather(
+        # The router runs as its own task rather than inside the gather: it is no longer
+        # allowed to sit on the critical path (see the speculative call below).
+        route_task = asyncio.create_task(
+            asyncio.to_thread(self._route, user_message, history or []))
+        system_prompt, hist_msgs = await asyncio.gather(
             asyncio.to_thread(self._build_prompt, company),
             asyncio.to_thread(self._history_messages_fast, history),
-            asyncio.to_thread(self._route, user_message, history or []),
         )
         extras = self._prompt_extras()
         if extras:
@@ -4889,8 +5536,41 @@ class CeoAgent:
         messages.append({"role": "user", "content": user_message})
 
         self._chat_history = list(history)
+        use_gemini = _default_use_gemini()
 
-        # ── Delegation steering (from the intent router, computed above) ──────
+        # ── Speculative first tool call ───────────────────────────────────────
+        # Routing (~3s) and picking the tool (~4s) used to run one after the other, so the
+        # founder watched a spinner for seven seconds before a single token could exist —
+        # even though the two calls answer different questions and neither needs the
+        # other's answer. Measured: Alex picks the right tool from the system prompt alone,
+        # with no routing nudge, 6/6 across visual / capture / lookup / delegation. So
+        # start that call NOW, alongside the router, and let the two overlap.
+        # The router still has the final say. When it lands on a steering branch
+        # (delegation, coordination, a workflow, a clarifying question) that branch runs
+        # exactly as before and this speculation is simply dropped — it can bring the turn
+        # forward, never change what the turn does.
+        tools = self._get_tools()
+        spec_task = None
+        if tools is not None and not _is_small_talk(user_message):
+            spec_task = asyncio.create_task(_llm_call_with_fallback(
+                use_gemini,
+                model=GROQ_MODEL,
+                messages=list(messages),
+                temperature=GROQ_TEMPERATURE_TOOL,
+                max_tokens=GROQ_MAX_TOKENS,
+                tools=tools,
+                tool_choice="auto",
+                reasoning_effort="minimal",
+            ))
+
+        route_decision = await route_task
+
+        def _drop_speculation() -> None:
+            """The router chose a steering branch — this call is not needed."""
+            if spec_task is not None and not spec_task.done():
+                spec_task.cancel()
+
+        # ── Delegation steering (from the intent router) ──────────────────────
         # If the message maps to department work, inject a strong system nudge so the
         # LLM doesn't skip delegation by answering directly.
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
@@ -5137,15 +5817,213 @@ class CeoAgent:
         # token-streaming, so the reply streams token-by-token immediately instead of
         # being generated in full, then chunked. auto_context already injects any relevant
         # memory, so a chat turn doesn't need the tool loop. (Greetings hit this too.)
-        if not skip_phase1 and route_decision.action == "chat":
+        # A chat turn skips the tool loop ONLY when Alex can answer truthfully from what she
+        # already has (the company snapshot + this conversation). The moment she'd need to
+        # look something up, check a claim, read/write the company's own records, or persist
+        # what the user just said, the loop stays on — skipping it doesn't make her faster,
+        # it makes her make things up.
+        # Safety net: when the router LLM itself failed we fall back to keyword routing,
+        # which calls almost everything "chat". Trusting that would silently disable every
+        # tool during an LLM outage, so a blind router keeps the loop on — except for
+        # greetings, which are keyword-detected reliably and never need a tool.
+        router_blind = (
+            route_decision.source == "keyword" and route_decision.reason != "greeting"
+        )
+        needs_loop = (
+            route_decision.wants_visual
+            or route_decision.needs_capture
+            or route_decision.needs_tools
+            or router_blind
+        )
+        if not skip_phase1 and route_decision.action == "chat" and not needs_loop:
             skip_phase1 = True
+        # chat + needs_capture: the user just STATED something durable — a goal, a metric,
+        # a preference, a promise. Persisting it costs one fast DB tool call, but skipping
+        # Phase 1 would drop it forever: Alex would acknowledge the goal warmly and save
+        # nothing. A fact stated and not saved is a fact lost, so keep the loop on.
+        if route_decision.action == "chat" and route_decision.needs_capture and not skip_phase1:
+            messages.append({"role": "system", "content": (
+                "[SYSTEM — CAPTURE IT NOW, THEN REPLY] The user just told you something that "
+                "must outlive this conversation. Persist it THIS turn with the tool that fits "
+                "what they actually said — a goal/target → create_objective (measurable "
+                "key_results with target_value + unit); movement on an existing goal → "
+                "update_key_result; a business metric/number → log_metric; how they work or want "
+                "things done → remember_preference; something either of you is now on the hook "
+                "for → track_commitment. These tools run RIGHT NOW, not later, so never say "
+                "'I'll log that' or 'noted, I'll track it' — that is a hallucination unless you "
+                "called the tool. Capture FIRST, then answer. Capturing is instant and blocks "
+                "nothing: if you also need details before you can act on it, save what they gave "
+                "you and ask your question in the same reply — never withhold the save until "
+                "they answer. If the fact is already recorded and unchanged, don't duplicate it."
+            )})
+        # chat + wants_visual: the user asked to SEE their data (chart/table/KPIs), which
+        # needs one tool call — so keep Phase 1 on (don't skip) and steer Alex to render
+        # it inline rather than describe it. Real figures only; if none exist yet, she
+        # says so instead of inventing them to fill a chart.
+        visual_nudge: dict | None = None
+        if route_decision.action == "chat" and route_decision.wants_visual and not skip_phase1:
+            visual_nudge = {"role": "system", "content": (
+                "[SYSTEM — RENDER THE VISUAL NOW] The user wants to SEE this, not read it. "
+                "Render it THIS turn — do NOT describe it in text bullets, and NEVER say "
+                "'I'll make/update/draw it for you' or 'I'll log these' (these tools run "
+                "RIGHT NOW, not later — promising it for later is a hallucination):\n"
+                "• The SHAPE of the org — how it's structured, which teams exist, who reports "
+                "to whom, 'show my AI organization' → call show_org_chart (it reads the real "
+                "structure — no data args). But an org chart only shows boxes and reporting "
+                "lines: it says NOTHING about what anyone is actually doing. So if they're "
+                "asking what people are WORKING ON — a status report, who's on what, current "
+                "workload, where things stand — the chart does not answer that question, and "
+                "showing it instead is answering a question they didn't ask. Read the real work "
+                "(team_standup for per-person status, task_overview for what's pending, stuck "
+                "or stale) and report what you find. If they want both the shape and the "
+                "status, the status is the part they actually asked for.\n"
+                "• Anything else whose answer has a SHAPE → call present_visually with the "
+                "viz_type that fits it (share→pie, compare→bar, over time→line, headline "
+                "metrics→kpi_cards, records or a side-by-side→table).\n"
+                "  Two different rules, don't merge them. THIS COMPANY'S FIGURES must be real "
+                "— from this conversation, company memory, or a tool result. If you don't have "
+                "them, say so; never invent a number to fill a chart.\n"
+                "  But a comparison you KNOW or just researched (HTTP/1.1 vs HTTP/2, SEO vs "
+                "paid ads, three pricing models) is not data you have to source — it is an "
+                "answer with a shape, and a table is the clearest form of it. Draw it. "
+                "'I have no real figures' is not a reason to skip a table of facts.\n"
+                "The ONE case to skip the visual: the answer is genuinely a single number or "
+                "a qualitative point, clearer as one sentence.\n"
+                "What you write AROUND the visual depends on what it is. When the visual IS the "
+                "answer (a chart of their metrics, a breakdown, the org chart), one short caption "
+                "— don't repeat the chart back as prose. But when they asked you to EXPLAIN or "
+                "COMPARE something, the table is the summary, not the answer: still write the "
+                "real explanation — structured, each dimension actually explained — and let the "
+                "table sit alongside it as the at-a-glance version. A bare table with a one-line "
+                "caption is a worse answer than the table plus the explanation they asked for."
+            )}
+            messages.append(visual_nudge)
+
+        # ── Explain-with-a-table: write and draw at the same time ─────────────
+        # An explanation like "http/1.1 vs http/2 vs http/3" made Alex produce the same
+        # content TWICE, one after the other: first the whole table as tool-call JSON
+        # (~7s), and only then the prose (~2s). The founder watched eleven seconds of
+        # nothing, then everything landed at once — which is why it read as "no streaming"
+        # even though the streaming worked.
+        # The two halves don't depend on each other: the table is a summary of what she
+        # already knows, and the prose only ever points at it. So do both at once — start
+        # drawing, and stream the explanation while it draws. First token in ~4s instead
+        # of ~12, same content.
+        # Narrow on purpose. needs_tools=False is what makes it safe: nothing has to be
+        # looked up first, so the prose can't be missing a fact the tool would have
+        # fetched. Any turn that needs real data still goes through the normal loop.
+        explain_and_draw = (
+            route_decision.action == "chat"
+            and route_decision.wants_visual
+            and not route_decision.needs_tools
+            and not route_decision.needs_capture
+            and not skip_phase1
+            and tools is not None
+        )
+        if explain_and_draw:
+            _drop_speculation()  # replaced by the two calls below
+            provider = _active_provider(use_gemini)
+            viz_task = asyncio.create_task(_llm_call_with_fallback(
+                use_gemini,
+                model=GROQ_MODEL,
+                messages=list(messages),
+                temperature=GROQ_TEMPERATURE_TOOL,
+                max_tokens=GROQ_MAX_TOKENS,
+                tools=tools,
+                tool_choice="auto",
+                reasoning_effort="minimal",
+            ))
+            yield {"type": "status", "message": "Putting the visual together"}
+            await asyncio.sleep(0)
+
+            # The prose call must NOT see the "render the visual now / draw the table"
+            # nudge — that one is for the call actually drawing it. Left in, the two
+            # instructions contradict each other and the model obeys the louder, earlier
+            # one: it types a second table in markdown, and the user gets it twice.
+            prose_messages = [m for m in messages if m is not visual_nudge]
+            prose_messages.append({"role": "system", "content": (
+                "[SYSTEM — WRITE THE ANSWER NOW] Do NOT call any tool — just write; the "
+                "visual side of this is already handled. Write it in ONE pass:\n"
+                "• Lead with the side-by-side as a markdown table (| col | col |) — it "
+                "renders as a real table, so it is the fastest way for them to see WHAT "
+                "differs.\n"
+                "• Then the part a table cannot give: one headed section per real point, "
+                "each ACTUALLY explained — what it is, and why it matters in practice — not "
+                "merely named. The table shows what differs; your sections say WHY it "
+                "matters. Never just restate the table's rows as bullets."
+            )})
+            streamed = ""
+            try:
+                stream = await self._open_answer_stream(prose_messages, provider, None)
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    text = getattr(chunk.choices[0].delta, "content", None)
+                    if text:
+                        streamed += text
+                        yield {"type": "token", "content": text}
+                        await asyncio.sleep(0)
+            except Exception as e:
+                log.warning(f"CeoAgent explain-and-draw prose stream failed: {e}")
+                streamed = ""
+
+            if streamed.strip():
+                # The prose is out. Now land the visual it just referred to — unless the
+                # model already typed that same table inline.
+                #
+                # It keeps doing that, and after three rounds of telling it not to, the
+                # honest read is that it isn't a mistake: a side-by-side IS a table, and
+                # writing one is the natural way to answer. Fine — markdown tables render
+                # properly now, and an inline one arrives WITH the text instead of several
+                # seconds later. So don't fight it; just don't show the same table twice.
+                # A CHART is different — markdown can't draw a pie or a line, so there is
+                # nothing to collide with and the card always renders.
+                wrote_table_inline = any(
+                    ln.strip().startswith("|") for ln in streamed.split("\n")
+                )
+                try:
+                    viz_resp, use_gemini, _lbl = await viz_task
+                    viz_msg = viz_resp.choices[0].message
+                    for tc in (viz_msg.tool_calls or []):
+                        try:
+                            fn_args = json.loads(tc.function.arguments or "{}")
+                        except (json.JSONDecodeError, TypeError):
+                            continue
+                        if not isinstance(fn_args, dict):
+                            continue
+                        if (
+                            wrote_table_inline
+                            and tc.function.name == "present_visually"
+                            and (fn_args.get("viz_type") or "").lower() == "table"
+                        ):
+                            log.info(
+                                "CeoAgent explain-and-draw: table already written inline — "
+                                "dropping the duplicate card",
+                            )
+                            continue
+                        _result, action = await asyncio.to_thread(
+                            self._execute_verified, tc.function.name, fn_args)
+                        actions.append(action)
+                        yield {"type": "action", "action": action}
+                        await asyncio.sleep(0)
+                except Exception as e:
+                    log.warning(f"CeoAgent explain-and-draw visual failed: {e}")
+                for ev in await self._stream_finalize(user_message, streamed, actions):
+                    yield ev
+                    await asyncio.sleep(0)
+                yield {"type": "done"}
+                return
+            # Prose stream produced nothing — fall through to the normal loop, which
+            # will do the whole turn properly rather than leave the user with a blank.
+            if not viz_task.done():
+                viz_task.cancel()
         # Routing is LLM-driven: the forced first tool call (_force_first_tool +
         # tool_choice="required") makes Alex choose delegate_to_specialist /
         # delegate_to_department itself. The stall-rescue fallback below covers the
         # case where Alex replies with text instead of calling a tool.
         tools = self._get_tools()
         total_tokens = 0
-        use_gemini = _default_use_gemini()
+        # use_gemini was resolved right after routing above — don't reset it here.
 
         # Conversational lead-in for the Phase-1 delegate path (when the fast-delegate
         # branch above didn't handle it, e.g. department resolves inside the tool loop).
@@ -5165,49 +6043,174 @@ class CeoAgent:
                 yield {"type": "token", "content": "\n\n"}
 
         if not skip_phase1:
-            yield {"type": "status", "message": "Thinking"}
+            # The router has already decided what this turn IS, so say so instead of
+            # showing "Thinking" for the several seconds it takes to pick the tool. The
+            # wait is real; staring at a generic spinner through it is not necessary.
+            if route_decision.wants_visual:
+                waiting_on = "Putting the visual together"
+            elif route_decision.needs_capture:
+                waiting_on = "Saving that"
+            elif route_decision.needs_tools:
+                waiting_on = "Looking that up"
+            else:
+                waiting_on = "Thinking"
+            yield {"type": "status", "message": waiting_on}
             await asyncio.sleep(0)
 
         # ── Phase 1: Tool-calling iterations ─────────────────────────────────
+        live_streamed = ""  # non-empty ⇒ the answer already went out token-by-token
         for iteration in range(MAX_ITERATIONS - 1):
             if skip_phase1:
                 break
-            try:
-                kwargs: dict = {
-                    "model": GROQ_MODEL,
-                    "messages": messages,
-                    "temperature": GROQ_TEMPERATURE_TOOL,
-                    "max_tokens": GROQ_MAX_TOKENS,
-                }
-                if tools is not None:
-                    kwargs["tools"] = tools
-                    if force_tool_next:
-                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
-                        force_tool_next = False
-                    elif iteration == 0 and _force_first_tool:
-                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
-                    else:
-                        kwargs["tool_choice"] = "auto"
-
+            msg = None
+            live_streamed = ""
+            # The turn where Alex writes her answer used to be generated in full and only
+            # THEN chunked out, so on any tool turn the user watched a spinner for the
+            # entire time it took to write — 10s of silence, then a wall of text. Stream
+            # it for real: same total time, but the answer starts arriving as soon as the
+            # first token exists. Falls back to the normal call if the stream fails.
+            if iteration > 0 and actions:
+                provider = _active_provider(use_gemini)
                 try:
-                    response, use_gemini, active_provider_label = await _llm_call_with_fallback(use_gemini, **kwargs)
+                    stream = await self._open_answer_stream(messages, provider, tools)
+                    parts: dict[int, _StreamedToolCall] = {}
+                    async for chunk in stream:
+                        if not chunk.choices:
+                            continue
+                        delta = chunk.choices[0].delta
+                        text = getattr(delta, "content", None)
+                        if text:
+                            live_streamed += text
+                            yield {"type": "token", "content": text}
+                            await asyncio.sleep(0)
+                        for tc in (getattr(delta, "tool_calls", None) or []):
+                            slot = parts.setdefault(tc.index, _StreamedToolCall())
+                            if tc.id:
+                                slot.id = tc.id
+                            fn = getattr(tc, "function", None)
+                            if fn is not None:
+                                if fn.name:
+                                    slot.function.name += fn.name
+                                if fn.arguments:
+                                    slot.function.arguments += fn.arguments
+                    ordered = [parts[i] for i in sorted(parts)]
+                    # A tool call reassembled from deltas is only usable if its arguments
+                    # actually finished arriving. If the stream was cut off mid-JSON (a 429
+                    # at the wrong moment), the fragment looks like a tool call but its
+                    # arguments are truncated — and echoing that back into `messages`
+                    # poisons the conversation: the provider rejects the whole request with
+                    # "invalid tool arguments" from then on. Half a tool call is not a tool
+                    # call; drop the stream and take the reliable non-streaming path.
+                    for tc in ordered:
+                        try:
+                            json.loads(tc.function.arguments or "{}")
+                        except (json.JSONDecodeError, TypeError):
+                            raise ValueError(
+                                f"truncated tool-call arguments for {tc.function.name!r}")
+                    msg = _StreamedMsg(live_streamed, ordered)
+                    active_provider_label = provider
+                    # It wants another tool after all — nothing was shown to the user
+                    # (models emit tool calls OR prose, not both), so let the loop run it.
+                    if ordered:
+                        live_streamed = ""
+                except Exception as e:
+                    log.warning(f"CeoAgent answer stream failed, falling back: {e}")
+                    msg = None
+                    live_streamed = ""
+            # The speculative call launched alongside the router IS this iteration — as
+            # long as the router didn't steer us somewhere else and isn't forcing a tool
+            # (it was made with tool_choice="auto"). Claim it; it has been running the
+            # whole time the router was thinking, so it is usually already done.
+            if (
+                msg is None
+                and iteration == 0
+                and spec_task is not None
+                and not _force_first_tool
+                and not force_tool_next
+            ):
+                try:
+                    response, use_gemini, active_provider_label = await spec_task
+                    msg = response.choices[0].message
+                    if response.usage:
+                        total_tokens += response.usage.total_tokens
+                    # Speculate, then VERIFY. The speculative call was made before the
+                    # router's steering reached `messages`, so it can miss a tool the
+                    # router knew was needed — answering "http vs http/2" in prose instead
+                    # of drawing the table. When they disagree, the router wins: throw the
+                    # guess away and make the real call, which now carries the nudge. That
+                    # turn costs what it always did; every other turn got faster. Speed is
+                    # never worth a worse answer.
+                    # Only the two CONCRETE intents force a redo. wants_visual ("they asked
+                    # to see it") and needs_capture ("they just stated a fact worth keeping")
+                    # name a tool that must run, and skipping it loses something real.
+                    # needs_tools is advisory — it only ever meant "keep the tool loop on",
+                    # and the loop IS on; if Alex can answer honestly from the snapshot she
+                    # already has, that's not a miss, and re-calling would burn 4s to
+                    # arrive at the same sentence.
+                    expected_tool = (
+                        route_decision.wants_visual or route_decision.needs_capture
+                    )
+                    if msg is not None and expected_tool and not msg.tool_calls:
+                        log.info(
+                            "CeoAgent stream: speculation skipped the tool the router "
+                            "expected — redoing the call with steering",
+                        )
+                        msg = None
+                    elif msg is not None:
+                        log.info("CeoAgent stream: used speculative first call (router overlapped)")
+                except asyncio.CancelledError:
+                    msg = None
+                except Exception as e:
+                    log.warning(f"CeoAgent speculative call failed, re-calling: {e}")
+                    msg = None
+            else:
+                _drop_speculation()
+
+            if msg is None:
+                try:
+                    # Reached on the tool-picking iteration, or if the answer stream failed.
+                    # The reply budget matters here too: GROQ_MAX_TOKENS (500) is a
+                    # tool-decision budget, and whenever this call is the one writing the
+                    # answer it silently truncated the reply to ~375 words.
+                    answering = iteration > 0 and bool(actions)
+                    kwargs: dict = {
+                        "model": GROQ_MODEL,
+                        "messages": messages,
+                        "temperature": GROQ_TEMPERATURE_TOOL,
+                        "max_tokens": GROQ_MAX_TOKENS_REPLY if answering else GROQ_MAX_TOKENS,
+                    }
+                    if answering:
+                        kwargs["grok_fast"] = True
+                    else:
+                        # Picking the tool is the single slowest thing in a turn — the
+                        # reasoning phase alone runs 5-9s before the user sees anything, and
+                        # it doesn't need that depth: the tools are distinct and the routing
+                        # decision is already made. Measured: same tool choice, half the wait.
+                        kwargs["reasoning_effort"] = "minimal"
+                    if tools is not None:
+                        kwargs["tools"] = tools
+                        if force_tool_next:
+                            kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                            force_tool_next = False
+                        elif iteration == 0 and _force_first_tool:
+                            kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                        else:
+                            kwargs["tool_choice"] = "auto"
+
+                    response, use_gemini, active_provider_label = await _llm_call_with_fallback(
+                        use_gemini, **kwargs)
+
+                    if response.usage:
+                        u = response.usage
+                        total_tokens += u.total_tokens
+                        log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
                 except Exception as e:
                     log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
                     provider = _active_provider(use_gemini)
                     yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
                     return
 
-                if response.usage:
-                    u = response.usage
-                    total_tokens += u.total_tokens
-                    log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
-            except Exception as e:
-                log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
-                provider = _active_provider(use_gemini)
-                yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
-                return
-
-            msg = response.choices[0].message
+                msg = response.choices[0].message
 
             # Direct reply (no tools) — stream without a second API call
             if not msg.tool_calls:
@@ -5397,17 +6400,20 @@ class CeoAgent:
                             ),
                         })
                         continue
-                    yield {"type": "status", "message": "Writing response"}
-                    await asyncio.sleep(0)
                     display_text = strip_embedded_tool_markup(msg.content) or msg.content
                     if not display_text.strip():
                         display_text = (
                             self._fallback_reply_from_actions(actions)
                             or "Hey! How can I help you today?"
                         )
-                    for part in _stream_chunks(display_text):
-                        yield {"type": "token", "content": part}
+                    # If it came off the live stream the user already watched it arrive —
+                    # re-chunking it here would print the whole answer a second time.
+                    if not live_streamed:
+                        yield {"type": "status", "message": "Writing response"}
                         await asyncio.sleep(0)
+                        for part in _stream_chunks(display_text):
+                            yield {"type": "token", "content": part}
+                            await asyncio.sleep(0)
                     for ev in await self._stream_finalize(user_message, display_text, actions):
                         yield ev
                         await asyncio.sleep(0)
@@ -5565,6 +6571,10 @@ class CeoAgent:
         # Carry the streamed lead-in into the persisted reply so the saved message
         # matches what the user saw (lead-in + deliverable). phase2_reply tracks
         # ONLY the deliverable, so emptiness checks ignore the lead-in.
+        # Whatever path got us here (a delegation, a clarifying question, plain chat), the
+        # speculative call is no longer wanted. Idempotent — a no-op if it was consumed.
+        _drop_speculation()
+
         full_reply = (lead_in + "\n\n") if lead_in else ""
         phase2_reply = ""
         yield {"type": "status", "message": "Writing response"}
@@ -5592,8 +6602,9 @@ class CeoAgent:
                         model=CEREBRAS_MODEL, **kwargs,
                     )
                 if prov == "grok":
+                    # Final reply → fast non-reasoning grok (see GROK_CHAT_MODEL).
                     return await get_async_grok().chat.completions.create(
-                        model=GROK_MODEL, **kwargs,
+                        model=GROK_CHAT_MODEL, **kwargs,
                     )
                 if prov == "gemini":
                     return await get_async_gemini().chat.completions.create(

@@ -216,5 +216,18 @@ class TaskRepository(BaseRepository):
         }
 
     def count_overdue(self, company_id: str) -> int:
-        rows = self.get_by_company(company_id, status="overdue")
-        return len(rows)
+        # Count in the database, don't fetch. The old version pulled 100 whole task rows —
+        # each carrying its `output` blob (the full deliverable text) plus a departments
+        # join — purely to take len() of them. It was the slowest query in the chat
+        # snapshot and it capped the count at the 100 most recent tasks. Same definition
+        # as _is_overdue: still open, and due before today.
+        today = datetime.now(timezone.utc).date().isoformat()
+        result = (
+            self._db.table(self._table)
+            .select("id", count="exact")
+            .eq("company_id", company_id)
+            .in_("status", list(_OPEN_STATUSES))
+            .lt("due_date", today)
+            .execute()
+        )
+        return result.count or 0

@@ -11,6 +11,14 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+# The only departments OrgOS ships as ready-made teams — each has a curated roster,
+# a wired hierarchy and real workflows behind it. Anything else a company needs
+# (Product, Engineering, Legal, Ops…) it creates itself: those teams are built on
+# demand, scoped to that company_id, and are NOT platform defaults. Keeping the
+# catalog to what we genuinely support stops new signups from seeing a wall of
+# half-empty teams that look like someone else's org.
+CORE_DEPARTMENTS = ("Marketing", "Sales", "Finance", "HR & People")
+
 
 class OnboardingService:
 
@@ -57,11 +65,80 @@ class OnboardingService:
         from app.core.dependencies import _bust_session_cache
         _bust_session_cache(user_id)
 
+        self._kickoff_profile_research(
+            company["id"],
+            website=company.get("website") or "",
+            competitors=data.get("competitors") or [],
+        )
+
         log.info(f"Company created: {company['id']} by user {user_id}")
         return company
 
+    # Bound the signup-time research: a founder can list many rivals, and each one
+    # costs a search + a crawl. The rest can be researched on demand later.
+    _MAX_AUTO_COMPETITORS = 3
+
+    @classmethod
+    def _kickoff_profile_research(
+        cls, company_id: str, *, website: str, competitors: list,
+    ) -> None:
+        """Right after signup, go and LEARN the company: crawl the founder's own site,
+        then research each competitor they named.
+
+        Without this the teams only ever know the few lines typed into the form — they
+        have the string 'Mindra' and nothing behind it, so any comparison or positioning
+        work gets invented. Here the real facts land in company memory before the
+        founder's first message.
+
+        Runs in ONE background thread (onboarding must never wait on slow sites). It
+        writes findings to MEMORY only — it never fills the founder's profile fields,
+        because a homepage doesn't reliably state things like target markets and the
+        extractor would end up asserting a "fact" the founder never gave us. Every step
+        is independently guarded: a dead site must not stop the rest.
+        """
+        names = [str(c).strip() for c in (competitors or []) if str(c).strip()]
+        names = names[:cls._MAX_AUTO_COMPETITORS]
+        if not website and not names:
+            return
+
+        import threading
+
+        def run() -> None:
+            try:
+                from app.agents.ceo_agent import CeoAgent
+                agent = CeoAgent(company_id)
+            except Exception as e:
+                log.warning(f"Profile research could not start for {company_id}: {e}")
+                return
+
+            if website:
+                try:
+                    result, _ = agent._analyze_website({"url": website, "memory_only": True})
+                    if result.get("success"):
+                        log.info(f"Website analysed into memory for {company_id}")
+                    else:
+                        log.info(f"Website analysis skipped for {company_id}: {result.get('error')}")
+                except Exception as e:
+                    log.warning(f"Website auto-analysis failed for {company_id}: {e}")
+
+            for name in names:
+                try:
+                    result, _ = agent._analyze_competitor({"name": name})
+                    if result.get("success"):
+                        log.info(f"Competitor researched for {company_id}: {name}")
+                    else:
+                        log.info(f"Competitor '{name}' not researched: {result.get('error')}")
+                except Exception as e:
+                    log.warning(f"Competitor auto-research failed for '{name}': {e}")
+
+        threading.Thread(target=run, daemon=True).start()
+
     def get_department_templates(self) -> list:
-        return self._template_repo.get_active_templates()
+        """The platform catalog — core teams only (see CORE_DEPARTMENTS)."""
+        return [
+            t for t in self._template_repo.get_active_templates()
+            if t.get("name") in CORE_DEPARTMENTS
+        ]
 
     def install_departments(self, company_id: str, template_ids: list) -> list:
         installed = []
@@ -70,6 +147,14 @@ class OnboardingService:
             template = self._template_repo.get_template_with_employees(template_id)
             if not template:
                 log.warning(f"Template {template_id} not found — skipping")
+                continue
+            # Only the core catalog is installable from onboarding. A stale template id
+            # (from a cached client or an old link) must not resurrect a retired team.
+            if template.get("name") not in CORE_DEPARTMENTS:
+                log.warning(
+                    f"Template '{template.get('name')}' is not a core department — "
+                    f"skipping (create it as a custom team instead)"
+                )
                 continue
 
             dept = self._dept_repo.create({
@@ -135,9 +220,13 @@ Industry/Focus: {industries}
 Team Size: {company_size or "unknown"}
 Available Departments: {", ".join(available_departments)}
 
-Return ONLY a JSON object with a single key "recommended" whose value is the complete list of department names ordered from most relevant to least relevant for this specific company. Include ALL departments.
+Reason about what this specific company needs first — an early-stage company usually
+needs revenue and demand before back-office functions, but judge from the profile,
+not a rule of thumb.
 
-Example format: {{"recommended": ["Sales", "Marketing", "Support", "Finance", "HR & People", "Product", "Engineering", "Legal", "Operations"]}}"""
+Return ONLY a JSON object with a single key "recommended" whose value is EVERY name
+from Available Departments (exactly as spelled above), ordered most relevant first:
+{{"recommended": [...]}}"""
 
             response = get_groq().chat.completions.create(
                 model="llama-3.3-70b-versatile",

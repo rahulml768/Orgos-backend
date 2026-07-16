@@ -64,6 +64,18 @@ class ApprovalService:
             self._route_new_approval(company_id, department_id, row)
             row = self._approvals.get_by_id(row["id"], company_id) or row
             log.info(f"Approval requested: {type} '{title}' risk={risk_level} company={company_id}")
+            # Ping Slack if it's connected — an approval is the one thing that actually
+            # needs the founder, so it's worth a nudge outside the app. Fire-and-forget.
+            try:
+                from app.services.slack_service import notify
+                from app.core.config import SLACK_APPROVALS_CHANNEL
+                who = f" (from {created_by})" if created_by else ""
+                notify(company_id,
+                       f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
+                       f"Risk: {risk_level}. Open OrgOS → Approvals to review.",
+                       channel=SLACK_APPROVALS_CHANNEL)
+            except Exception:
+                pass
             try:
                 from app.services.audit_service import AuditService
                 AuditService().log(
@@ -169,6 +181,18 @@ class ApprovalService:
                 return updated
             result = self._execute_approved(approval)
             payload["execution_result"] = result
+            # Tell Slack the outcome — an approval nudge without a resolution leaves the
+            # team wondering. Fire-and-forget.
+            try:
+                from app.services.slack_service import notify
+                from app.core.config import SLACK_APPROVALS_CHANNEL
+                st = result.get("status", "done")
+                notify(company_id,
+                       f":white_check_mark: *Approved:* {approval.get('title', 'request')}"
+                       f" — {st.replace('_', ' ')}.",
+                       channel=SLACK_APPROVALS_CHANNEL)
+            except Exception:
+                pass
             # Combine any manager edits (stored earlier) with the CEO's own edits.
             combined_edits = {**(payload.get("edited_inputs") or {}), **(edited_inputs or {})}
             if combined_edits and stage == "ceo":
@@ -267,6 +291,15 @@ class ApprovalService:
                 )
             except Exception as e:
                 log.warning(f"rejection learning capture failed: {e}")
+            try:
+                from app.services.slack_service import notify
+                from app.core.config import SLACK_APPROVALS_CHANNEL
+                notify(company_id,
+                       f":x: *Rejected:* {approval.get('title', 'request')}"
+                       + (f" — {feedback[:120]}" if feedback else ""),
+                       channel=SLACK_APPROVALS_CHANNEL)
+            except Exception:
+                pass
             try:
                 from app.services.audit_service import AuditService
                 AuditService().log(
@@ -386,6 +419,10 @@ class ApprovalService:
                     "task_id": payload.get("task_id"),
                     "workflow_run_id": payload.get("workflow_run_id"),
                 }
+            if type_ == "social_post":
+                return self._execute_social_post(payload)
+            if type_ == "email_campaign":
+                return self._execute_email_campaign(payload)
             return {"status": "no_executor", "message": f"No executor wired for type '{type_}'."}
         except Exception as e:
             log.error(f"Approval execution failed [{type_}]: {e}")
@@ -412,3 +449,106 @@ class ApprovalService:
             "budget": budget,
             "message": f"Campaign approved and queued to launch on {platform}.",
         }
+
+    # A personal-profile post action per platform. The generic discovery LLM sometimes
+    # picks the ORGANISATION variant (which needs a company page id and posts nowhere the
+    # user sees) — so for a personal post we call the personal action directly.
+    _PERSONAL_POST_ACTIONS = {
+        "linkedin": ("linkedin-create-text-post-user",
+                     lambda copy: {"text": copy, "visibility": "PUBLIC"}),
+    }
+
+    def _execute_social_post(self, payload: dict) -> dict:
+        """Publish an approved social post via the existing Pipedream integration (free,
+        already connected) — never a paid aggregator. Honest by construction: a bare
+        {"success": true} with no post URN is NOT treated as published, because LinkedIn
+        connected without posting permission returns exactly that while nothing appears.
+        """
+        company_id = payload.get("company_id")
+        platform = (payload.get("platform") or "").strip().lower()
+        copy = (payload.get("post_copy") or "").strip()
+        if not company_id or not platform or not copy:
+            return {"status": "error", "message": "missing platform or post copy"}
+
+        try:
+            direct = self._PERSONAL_POST_ACTIONS.get(platform)
+            if direct:
+                # Deterministic: personal-profile action with the exact props it needs.
+                import asyncio
+                from app.services.integration_action_service import IntegrationActionService
+                action_key, props_fn = direct
+                res = asyncio.run(IntegrationActionService().execute(
+                    company_id, platform, action_key, props_fn(copy)))
+                res.setdefault("link", None)
+            else:
+                from app.services.integration_discovery_service import IntegrationDiscoveryService
+                res = IntegrationDiscoveryService().run_for_goal(
+                    company_id, platform, goal=f"Publish this post to {platform}:\n\n{copy}")
+        except Exception as e:
+            log.error(f"[social] publish failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        if not res.get("success"):
+            return {"status": "not_published", "platform": platform,
+                    "error": res.get("error") or "could not publish",
+                    "needs_reconnect": res.get("needs_reconnect", False)}
+
+        # Proof it actually posted: either a post URL/URN, or Pipedream's own confirmation
+        # ($summary, e.g. "Successfully created a new Post as User"). Many post components
+        # return the summary but no URN — that summary IS the confirmation. Only when there
+        # is neither do we stay cautious rather than claim a publish that may not have run.
+        link = res.get("link") or self._extract_post_url(res.get("data"))
+        summary = res.get("summary")
+        confirmed = bool(summary and any(
+            w in summary.lower() for w in ("success", "created", "posted", "published")))
+        if not link and not confirmed:
+            log.warning(f"[social] {platform} action returned success but no proof")
+            return {
+                "status": "submitted_unverified", "platform": platform,
+                "message": (f"Submitted to {platform}, but it returned no confirmation — I "
+                            "can't confirm it went live. Check your profile; if it's not "
+                            f"there, reconnect {platform.title()} granting POST permission."),
+            }
+        log.info(f"[social] published approved post to {platform}: {link or summary}")
+        return {"status": "published", "platform": platform, "link": link,
+                "message": summary or res.get("message")}
+
+    @staticmethod
+    def _extract_post_url(data) -> str | None:
+        """A real post id/URN/URL out of a provider response, if present."""
+        import re
+        blob = str(data)
+        m = re.search(r"urn:li:(?:share|ugcPost|activity):\d+", blob)
+        if m:
+            return m.group(0)
+        m = re.search(r"https?://[^\s\"']+", blob)
+        return m.group(0) if m else None
+
+    def _execute_email_campaign(self, payload: dict) -> dict:
+        """Send an approved email via the connected provider (Gmail today, an ESP later),
+        through the same Pipedream integration path — not a paid send service."""
+        company_id = payload.get("company_id")
+        esp = (payload.get("esp") or "gmail").strip().lower()
+        subject = (payload.get("subject_line") or "").strip()
+        segment = (payload.get("segment") or "").strip()
+        if not company_id or not subject:
+            return {"status": "error", "message": "missing subject"}
+        # Gmail sends to a recipient, not a segment — so a true list blast needs a real
+        # ESP (Mailchimp/SendGrid). Be honest about that rather than pretend a blast went.
+        if esp in ("gmail", "google", "googlemail"):
+            return {"status": "needs_esp", "esp": esp,
+                    "message": ("Approved. Gmail can send individual emails, but a segment "
+                                "blast needs an email platform (Mailchimp/SendGrid) "
+                                "connected. Connect one to send to the whole list.")}
+        try:
+            from app.services.integration_discovery_service import IntegrationDiscoveryService
+            res = IntegrationDiscoveryService().run_for_goal(
+                company_id, esp,
+                goal=f"Send the approved email campaign '{subject}' to segment: {segment}",
+            )
+        except Exception as e:
+            log.error(f"[email] send failed: {e}")
+            return {"status": "error", "message": str(e)}
+        if not res.get("success"):
+            return {"status": "not_sent", "esp": esp, "error": res.get("error")}
+        return {"status": "sent", "esp": esp, "message": res.get("message")}
