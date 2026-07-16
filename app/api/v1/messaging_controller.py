@@ -6,6 +6,8 @@ to the platform-neutral gateway, return the immediate ack. All logic lives in
 app/messaging/*, so a new platform is a new adapter + one route here, nothing more.
 """
 
+from urllib.parse import parse_qs
+
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
@@ -33,7 +35,10 @@ async def slack_command(request: Request):
     if not _slack.verify(headers, raw):
         return PlainTextResponse("invalid signature", status_code=401)
 
-    form = dict((await request.form()))
+    # Slack slash commands are application/x-www-form-urlencoded. Parse the raw body
+    # ourselves rather than request.form() — that path needs the python-multipart package,
+    # which isn't a dependency here, and its absence 500'd every command in production.
+    form = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
     msg = _slack.parse(headers, raw, form)
     if msg is None:
         return PlainTextResponse("", status_code=200)
