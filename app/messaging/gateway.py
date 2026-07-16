@@ -26,23 +26,21 @@ class MessagingGateway:
             return OutboundReply("Send me something to do — e.g. "
                                  "`marketing: write a launch post`.")
 
-        company = self._resolve_company(msg)
-        if not company:
-            return OutboundReply(
-                "This workspace isn't linked to an OrgOS company yet. Connect Slack from "
-                "OrgOS → Integrations first.")
-
-        # Alex is too slow for the synchronous window, so acknowledge now and do the work
-        # in the background, posting the result back through the platform's reply channel.
-        threading.Thread(
-            target=self._run_and_reply, args=(company, msg, text), daemon=True,
-        ).start()
+        # Slack enforces a 3-second reply window, so EVERYTHING that touches I/O — the
+        # company lookup, Alex — happens in the background. handle() does no I/O and
+        # returns the ack in milliseconds; the real answer is delivered via msg.reply.
+        threading.Thread(target=self._process, args=(msg, text), daemon=True).start()
         return OutboundReply(f":robot_face: On it — _{text[:80]}_. I'll post the result here.")
 
     # ── internals ─────────────────────────────────────────────────────────────
 
-    def _run_and_reply(self, company: dict, msg: InboundMessage, text: str) -> None:
+    def _process(self, msg: InboundMessage, text: str) -> None:
         try:
+            company = self._resolve_company(msg)
+            if not company:
+                msg.reply("This workspace isn't linked to an OrgOS company yet — connect "
+                          "Slack from OrgOS → Integrations first.")
+                return
             reply_text = self._ask_alex(company, text, msg)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
