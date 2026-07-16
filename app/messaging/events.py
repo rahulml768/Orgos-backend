@@ -15,6 +15,19 @@ class Platform(str, Enum):
     WHATSAPP = "whatsapp"
 
 
+class MessageKind(str, Enum):
+    """How the user reached us. Shapes the reply, not the logic.
+
+    COMMAND is an explicit invocation (a slash command) — the platform is waiting on a
+    synchronous response, and each one stands alone. MENTION and DIRECT are ordinary
+    conversation (@bot in a channel, or a DM): nothing is waiting synchronously, and they
+    carry a thread, so they get conversation memory.
+    """
+    COMMAND = "command"
+    MENTION = "mention"
+    DIRECT = "direct"
+
+
 @dataclass
 class InboundMessage:
     """A message from any chat platform, normalised.
@@ -30,9 +43,20 @@ class InboundMessage:
     text: str                    # the actual command / message text
     channel_id: str = ""
     user_name: str = ""
+    kind: MessageKind = MessageKind.COMMAND
+    # Conversation key. Messages sharing a thread_id are one conversation and share
+    # memory. Empty means a one-off with no history (a slash command).
+    thread_id: str = ""
+    # The platform's unique id for this delivery, used to drop duplicates — chat platforms
+    # retry webhooks, and a retried message must not run the work twice.
+    event_id: str = ""
     # Send a delayed message back to where this came from. May be a no-op for platforms
     # that don't support async replies. Set by the adapter.
     reply: Callable[[str], None] = field(default=lambda _msg: None)
+    # Tell the user we've seen it, however this platform expresses that (Slack adds an
+    # emoji reaction; others may show a typing indicator). No-op where unsupported —
+    # the gateway calls it without knowing which.
+    ack: Callable[[], None] = field(default=lambda: None)
     raw: dict = field(default_factory=dict)   # original payload, for debugging
 
 
@@ -42,6 +66,8 @@ class OutboundReply:
 
     `text` is shown right away (e.g. Slack's synchronous ack). `ephemeral` means only the
     sender sees it. Longer/slower work is delivered later via InboundMessage.reply.
+    Empty `text` means there is nothing to say synchronously — the platform gets a bare
+    200 and the real answer arrives via `reply`.
     """
     text: str
     ephemeral: bool = True

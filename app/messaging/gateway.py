@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import threading
 
-from app.messaging.events import InboundMessage, OutboundReply, Platform
+from app.messaging import threads
+from app.messaging.events import InboundMessage, MessageKind, OutboundReply
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -26,15 +27,33 @@ class MessagingGateway:
             return OutboundReply("Send me something to do — e.g. "
                                  "`marketing: write a launch post`.")
 
+        # The same message twice means the platform retried a slow ack, not that the user
+        # asked twice — running it again would double the work it does in the real world.
+        if threads.seen_event(msg.platform.value, msg.event_id):
+            log.info(f"messaging: dropped duplicate delivery {msg.event_id}")
+            return OutboundReply("")
+
         # Slack enforces a 3-second reply window, so EVERYTHING that touches I/O — the
         # company lookup, Alex — happens in the background. handle() does no I/O and
         # returns the ack in milliseconds; the real answer is delivered via msg.reply.
         threading.Thread(target=self._process, args=(msg, text), daemon=True).start()
-        return OutboundReply(f":robot_face: On it — _{text[:80]}_. I'll post the result here.")
+
+        # A slash command is a form submission: the platform is holding a spinner and
+        # needs words back. A mention or DM is conversation — the receipt is msg.ack()
+        # (an emoji on their message), so a chat bubble saying "on it" is just noise
+        # before the answer lands.
+        if msg.kind is MessageKind.COMMAND:
+            return OutboundReply(f":robot_face: On it — _{text[:80]}_. "
+                                 "I'll post the result here.")
+        return OutboundReply("")
 
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _process(self, msg: InboundMessage, text: str) -> None:
+        try:
+            msg.ack()
+        except Exception as e:
+            log.debug(f"messaging ack failed (non-fatal): {e}")
         try:
             company = self._resolve_company(msg)
             if not company:
@@ -42,6 +61,7 @@ class MessagingGateway:
                           "Slack from OrgOS → Integrations first.")
                 return
             reply_text = self._ask_alex(company, text, msg)
+            threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
             reply_text = "Something went wrong handling that — try again in a moment."
@@ -55,12 +75,29 @@ class MessagingGateway:
         final text reply (deliverables/actions are already persisted by the agent)."""
         from app.agents.ceo_agent import CeoAgent
 
-        company_id = company["id"]
-        agent = CeoAgent(company_id)
-        who = msg.user_name or "a teammate"
-        framed = f"[Message from {who} via {msg.platform.value.title()}]\n{text}"
-        reply, _actions = agent.run(company, history=[], user_message=framed)
+        agent = CeoAgent(company["id"])
+        history = threads.history(msg.platform.value, msg.thread_id)
+        reply, _actions = agent.run(
+            company, history=history, user_message=self._frame(text, msg),
+        )
         return reply or "Done."
+
+    @staticmethod
+    def _frame(text: str, msg: InboundMessage) -> str:
+        """Tell Alex where he is. Slack is a public room with a scroll-back, not the
+        dashboard — the same answer that reads as thorough on a web page reads as a wall
+        of text in a channel, so the medium has to reach the prompt."""
+        who = msg.user_name or "a teammate"
+        where = msg.platform.value.title()
+        if msg.kind is MessageKind.COMMAND:
+            return f"[Message from {who} via {where}]\n{text}"
+        return (
+            f"[{where} message from {who}. You are replying inside a chat conversation, "
+            f"so write like a colleague in chat: lead with the answer, keep it tight, and "
+            f"skip headers unless the answer genuinely has sections. Slack supports *bold*, "
+            f"_italics_, `code` and bullets — but not tables or markdown headings, so don't "
+            f"reach for them.]\n{text}"
+        )
 
     def _resolve_company(self, msg: InboundMessage) -> dict | None:
         """Map a platform workspace to an OrgOS company.

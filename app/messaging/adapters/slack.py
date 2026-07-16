@@ -1,33 +1,63 @@
 """
-Slack adapter — verifies Slack's request signature, turns a slash command into a
-canonical InboundMessage, and replies asynchronously via the command's response_url
-(no bot token needed for that).
+Slack adapter — verifies Slack's request signature and translates its two very different
+ingress shapes into one canonical InboundMessage:
 
-Setup on the Slack side (one-time):
-  1. api.slack.com/apps → Create New App.
-  2. Slash Commands → create `/orgos`, Request URL =
-       https://<your-backend>/api/v1/messaging/slack/command
-  3. Basic Information → copy the Signing Secret → SLACK_SIGNING_SECRET in .env.
-  4. Install the app to the workspace.
+  Slash commands (`/orgos …`)  form-encoded, synchronous 3s window, replies via the
+                               payload's response_url — no bot token needed.
+  Events API (DMs, @mentions)  JSON, fire-and-forget, no reply address at all — so
+                               replies go through chat.postMessage with a bot token.
+
+The gateway sees neither difference: both arrive as InboundMessage with a `reply`
+callback that already knows where to go.
+
+Setup on the Slack side (one-time), at api.slack.com/apps:
+  1. Create New App → From scratch.
+  2. Basic Information → Signing Secret → SLACK_SIGNING_SECRET in .env.
+  3. OAuth & Permissions → Bot Token Scopes: app_mentions:read, im:history, chat:write,
+     reactions:write, users:read. Install to Workspace → copy the Bot User OAuth Token
+     (xoxb-…) → SLACK_BOT_TOKEN in .env.
+  4. Slash Commands → create `/orgos`, Request URL =
+       https://<backend>/api/v1/messaging/slack/command
+  5. Event Subscriptions → on, Request URL =
+       https://<backend>/api/v1/messaging/slack/events
+     → Subscribe to bot events: app_mention, message.im
+  6. App Home → Messages Tab on, and tick "Allow users to send Slash commands and
+     messages from the messages tab" (without it, DMs are silently disabled).
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import re
 import time
+from urllib.parse import parse_qs
 
 import httpx
 
-from app.core.config import SLACK_SIGNING_SECRET
+from app.core.config import SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET
 from app.core.logger import get_logger
 from app.messaging.adapters.base import PlatformAdapter
-from app.messaging.events import InboundMessage, Platform
+from app.messaging.adapters.slack_format import to_mrkdwn
+from app.messaging.events import InboundMessage, MessageKind, Platform
 
 log = get_logger(__name__)
 
+_API = "https://slack.com/api"
+# Slack renders a user mention as <@U123>; strip them so the agent reads plain English.
+_MENTION_RE = re.compile(r"<@[UWB][A-Z0-9]+>")
+# Message subtypes that aren't a person talking to us (edits, deletions, joins, our own
+# posts). Acting on these is how a bot ends up replying to itself.
+_IGNORED_SUBTYPES = {
+    "bot_message", "message_changed", "message_deleted", "message_replied",
+    "channel_join", "channel_leave", "thread_broadcast",
+}
+
 
 class SlackAdapter(PlatformAdapter):
+
+    # ── Security ──────────────────────────────────────────────────────────────
 
     def verify(self, headers: dict, raw_body: bytes) -> bool:
         secret = SLACK_SIGNING_SECRET
@@ -48,11 +78,45 @@ class SlackAdapter(PlatformAdapter):
         digest = "v0=" + hmac.new(secret.encode(), base, hashlib.sha256).hexdigest()
         return hmac.compare_digest(digest, sig)
 
-    def parse(self, headers: dict, raw_body: bytes, form: dict) -> InboundMessage | None:
-        # Slash command payloads are form-encoded.
-        text = (form.get("text") or "").strip()
+    # ── Translation ───────────────────────────────────────────────────────────
+
+    def parse(self, headers: dict, raw_body: bytes) -> InboundMessage | None:
+        """Decode whichever shape Slack sent. Returns None for anything that isn't a
+        person asking us something (handshakes, edits, our own messages)."""
+        if self._is_json(headers, raw_body):
+            try:
+                payload = json.loads(raw_body.decode("utf-8", "replace"))
+            except ValueError:
+                return None
+            return self._parse_event(payload)
+        return self._parse_command(raw_body)
+
+    @staticmethod
+    def challenge(raw_body: bytes) -> str | None:
+        """Slack proves it owns the Events URL by POSTing a one-off `url_verification`
+        challenge that must be echoed back. Returns the token, or None if not a handshake."""
+        try:
+            payload = json.loads(raw_body.decode("utf-8", "replace"))
+        except (ValueError, AttributeError):
+            return None
+        if payload.get("type") == "url_verification":
+            return payload.get("challenge") or ""
+        return None
+
+    @staticmethod
+    def is_retry(headers: dict) -> bool:
+        """Slack redelivers an event if our ack was slow. The work is already running from
+        the first delivery, so a retry must be dropped, not handled."""
+        return bool(headers.get("x-slack-retry-num"))
+
+    # ── Slash command (form-encoded) ──────────────────────────────────────────
+
+    def _parse_command(self, raw_body: bytes) -> InboundMessage | None:
+        # Parse the form body ourselves rather than via request.form() — that path needs
+        # the python-multipart package, which isn't a dependency here, and its absence
+        # 500'd every command in production.
+        form = {k: v[0] for k, v in parse_qs(raw_body.decode("utf-8", "replace")).items()}
         team_id = form.get("team_id") or ""
-        response_url = form.get("response_url") or ""
         if not team_id:
             return None
         return InboundMessage(
@@ -61,14 +125,65 @@ class SlackAdapter(PlatformAdapter):
             user_id=form.get("user_id") or "",
             user_name=form.get("user_name") or "",
             channel_id=form.get("channel_id") or "",
-            text=text,
-            reply=self._make_reply(response_url),
+            text=(form.get("text") or "").strip(),
+            kind=MessageKind.COMMAND,
+            reply=self._make_response_url_reply(form.get("response_url") or ""),
             raw=dict(form),
         )
 
+    # ── Events API (JSON) ─────────────────────────────────────────────────────
+
+    def _parse_event(self, payload: dict) -> InboundMessage | None:
+        if payload.get("type") != "event_callback":
+            return None
+        event = payload.get("event") or {}
+        etype = event.get("type")
+        if etype not in ("app_mention", "message"):
+            return None
+        # Anything with a bot identity is us or another app — never a person to answer.
+        if event.get("bot_id") or event.get("subtype") in _IGNORED_SUBTYPES:
+            return None
+        user_id = event.get("user") or ""
+        if not user_id or user_id == self._bot_user_id(payload):
+            return None
+        # A plain `message` event is only ours when it's a DM; in a channel we answer on
+        # @mention only, otherwise the bot butts into every conversation it can see.
+        if etype == "message" and event.get("channel_type") != "im":
+            return None
+
+        channel = event.get("channel") or ""
+        ts = event.get("ts") or ""
+        is_dm = etype == "message"
+        # A DM is one continuous conversation, so the channel is the thread and replies go
+        # flat — threading every DM reply would look broken. A channel mention threads
+        # under the message that summoned us, keeping the channel readable.
+        thread_ts = "" if is_dm else (event.get("thread_ts") or ts)
+        thread_id = channel if is_dm else thread_ts
+
+        text = _MENTION_RE.sub("", event.get("text") or "").strip()
+        if not text:
+            return None
+
+        return InboundMessage(
+            platform=Platform.SLACK,
+            workspace_id=payload.get("team_id") or "",
+            user_id=user_id,
+            user_name=self._user_name(user_id),
+            channel_id=channel,
+            text=text,
+            kind=MessageKind.DIRECT if is_dm else MessageKind.MENTION,
+            thread_id=thread_id,
+            event_id=payload.get("event_id") or "",
+            reply=self._make_bot_reply(channel, thread_ts, ts),
+            ack=self._make_ack(channel, ts),
+            raw=payload,
+        )
+
+    # ── Replying ──────────────────────────────────────────────────────────────
+
     @staticmethod
-    def _make_reply(response_url: str):
-        """A callback that posts a follow-up to Slack's response_url (valid ~30 min).
+    def _make_response_url_reply(response_url: str):
+        """Posts a follow-up to a slash command's response_url (valid ~30 min).
         Uses in_channel so the whole channel sees the result, not just the sender."""
         def reply(message: str) -> None:
             if not response_url:
@@ -76,8 +191,107 @@ class SlackAdapter(PlatformAdapter):
             try:
                 httpx.post(response_url, json={
                     "response_type": "in_channel",
-                    "text": message[:39000],
+                    "text": to_mrkdwn(message)[:39000],
                 }, timeout=15)
             except Exception as e:
                 log.warning(f"Slack response_url post failed: {e}")
         return reply
+
+    def _make_bot_reply(self, channel: str, thread_ts: str, source_ts: str):
+        """Events carry no reply address, so post into the conversation with the bot token.
+        Also swaps the 'seen' reaction for a 'done' one, so the message the user sent
+        carries the outcome."""
+        def reply(message: str) -> None:
+            if not channel:
+                return
+            body: dict = {
+                "channel": channel,
+                # Slack renders long text more prettily in blocks, but each block section
+                # caps at 3000 chars and silently truncates — plain text is the only safe
+                # carrier for an answer of unknown length.
+                "text": to_mrkdwn(message)[:39000],
+                "unfurl_links": False,
+            }
+            if thread_ts:
+                body["thread_ts"] = thread_ts
+            self._call("chat.postMessage", body)
+            if source_ts:
+                self._call("reactions.remove", {"channel": channel, "timestamp": source_ts,
+                                                "name": "eyes"})
+                self._call("reactions.add", {"channel": channel, "timestamp": source_ts,
+                                             "name": "white_check_mark"})
+        return reply
+
+    def _make_ack(self, channel: str, ts: str):
+        """Slack's native 'I've seen this': an emoji on the user's own message. Beats
+        posting a placeholder that then has to be cleaned up."""
+        def ack() -> None:
+            if channel and ts:
+                self._call("reactions.add", {"channel": channel, "timestamp": ts,
+                                             "name": "eyes"})
+        return ack
+
+    # ── Slack Web API ─────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _call(method: str, body: dict, timeout: float = 15) -> dict:
+        """One POST to the Slack Web API. Never raises — a failed reaction must not take
+        down the answer it was decorating."""
+        if not SLACK_BOT_TOKEN:
+            log.warning(f"Slack {method} skipped: SLACK_BOT_TOKEN not set")
+            return {}
+        try:
+            res = httpx.post(
+                f"{_API}/{method}",
+                headers={"Authorization": f"Bearer {SLACK_BOT_TOKEN}",
+                         "Content-Type": "application/json; charset=utf-8"},
+                json=body, timeout=timeout,
+            )
+            data = res.json()
+            if not data.get("ok"):
+                err = data.get("error", "?")
+                # already_reacted / no_reaction are normal races on the ack emoji.
+                if err not in ("already_reacted", "no_reaction"):
+                    log.warning(f"Slack {method} failed: {err}")
+            return data
+        except Exception as e:
+            log.warning(f"Slack {method} error: {e}")
+            return {}
+
+    _names: dict[str, str] = {}
+
+    def _user_name(self, user_id: str) -> str:
+        """Display name for a Slack user id, so Alex can address a person rather than a
+        U0123. Needs the users:read scope; without it we just stay anonymous.
+
+        Cached, because this runs while Slack's 3-second delivery window is ticking — and
+        capped low for the same reason: a name is a nicety, and waiting on one long enough
+        to miss the window would cost the whole answer. A workspace's names don't move, so
+        one call per person per process is the real cost.
+        """
+        if not user_id:
+            return ""
+        if user_id in self._names:
+            return self._names[user_id]
+        data = self._call("users.info", {"user": user_id}, timeout=2)
+        user = data.get("user") or {}
+        profile = user.get("profile") or {}
+        name = (profile.get("display_name") or profile.get("real_name")
+                or user.get("name") or "")
+        if name:
+            self._names[user_id] = name
+        return name
+
+    @staticmethod
+    def _bot_user_id(payload: dict) -> str:
+        """Our own user id, straight from the event envelope — cheaper and more reliable
+        than an auth.test call, and it's what tells a self-triggered loop from a person."""
+        auths = payload.get("authorizations") or []
+        return (auths[0].get("user_id") or "") if auths else ""
+
+    @staticmethod
+    def _is_json(headers: dict, raw_body: bytes) -> bool:
+        ctype = (headers.get("content-type") or "").lower()
+        if "application/json" in ctype:
+            return True
+        return raw_body[:1] == b"{"

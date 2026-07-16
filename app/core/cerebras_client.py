@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import httpx
 
+import os
+
 from app.core.config import CEREBRAS_API_KEY
 from app.core.logger import get_logger
 # Cerebras returns the standard OpenAI response shape, so reuse the same
@@ -23,7 +25,9 @@ from app.core.gemini_client import _Completion, _StreamChunk
 log = get_logger(__name__)
 
 _CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions"
-CEREBRAS_MODEL = "gpt-oss-120b"
+# Overridable via CEREBRAS_MODEL in .env. gpt-oss-120b is the strongest tool-caller in
+# the account's available set (llama-4-scout is not available on this key).
+CEREBRAS_MODEL = os.getenv("CEREBRAS_MODEL", "gpt-oss-120b").strip()
 
 _sync_instance = None
 _async_instance = None

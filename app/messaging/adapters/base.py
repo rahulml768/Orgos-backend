@@ -20,7 +20,12 @@ class PlatformAdapter(ABC):
         the endpoint is public, so this is the security boundary."""
 
     @abstractmethod
-    def parse(self, headers: dict, raw_body: bytes, form: dict) -> InboundMessage | None:
-        """Build a canonical InboundMessage from the platform payload, wiring its `reply`
-        callback so the gateway can respond later. None if this payload isn't a command
-        we handle (e.g. a URL-verification handshake)."""
+    def parse(self, headers: dict, raw_body: bytes) -> InboundMessage | None:
+        """Build a canonical InboundMessage from the raw request body, wiring its `reply`
+        callback so the gateway can respond later.
+
+        The adapter decodes the body itself — form, JSON, protobuf, whatever its platform
+        speaks — because that choice is exactly the platform-specific knowledge the route
+        must not carry. Return None for any payload that isn't a person asking us
+        something: handshakes, message edits, the bot's own posts.
+        """
