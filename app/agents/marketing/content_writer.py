@@ -9,7 +9,7 @@ brand voice guidelines (Skylar) — but follows them when available.
 from __future__ import annotations
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
-from app.agents.marketing.content_base import ContentBaseAgent
+from app.agents.marketing.content_base import ContentBaseAgent, parse_target_words
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -109,6 +109,10 @@ class ContentWriter(ContentBaseAgent):
                     "audience": {"type": "string"},
                     "objective": {"type": "string", "description": "e.g. demo signup, free trial, download"},
                     "tone": {"type": "string"},
+                    "word_count": {"type": "string",
+                                   "description": "Optional total copy length, e.g. 500, 800, 1000. "
+                                                  "Pass it whenever the user asks for a specific length — "
+                                                  "it is enforced and verified, not a hint."},
                 },
                 ["offer"],
             ),
@@ -250,7 +254,8 @@ class ContentWriter(ContentBaseAgent):
         body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
         if data.get("cta"):
             body += f"\n\n---\n\n{data.get('cta')}"
-        report = self._humanize_publish(title, body, destination=destination)
+        report = self._humanize_publish(title, body, destination=destination,
+                                        target_words=parse_target_words(wc))
 
         # Surface the FULL article so the user reads it in chat (not just a summary).
         final_md = report["final"] if report else body
@@ -270,9 +275,28 @@ class ContentWriter(ContentBaseAgent):
                 "grammar_issues_fixed": report["grammar_issues_fixed"],
                 "humanised": report["humanise_rounds"] > 0,
                 "human_touch_passed": report["passed"],
+                "human_touch_error": report.get("error"),
             }
-            result["instruction"] = ("Humanised .md published. Tell the user the human-touch score "
-                                     "(AI-likeness before→after) and that meaning was preserved.")
+            # MEASURED, not estimated — the agent must never invent a word count.
+            result["word_count"] = report["word_count"]
+            result["word_count_target"] = report["word_count_target"]
+            result["word_count_met"] = report["word_count_met"]
+            result["instruction"] = (
+                "Humanised .md published. Show the FULL article verbatim. "
+                f"The article is EXACTLY {report['word_count']} words — this was counted "
+                "programmatically. State THIS number if you mention length; never estimate "
+                "or invent a word count."
+            )
+            if not report["word_count_met"]:
+                result["instruction"] += (
+                    f" It is SHORT of the {report['word_count_target']}-word target — say so "
+                    "plainly and offer to expand it, rather than claiming the target was hit."
+                )
+            if report.get("error"):
+                result["instruction"] += (
+                    " The human-touch gate could NOT run (humaniser unavailable), so this copy "
+                    "is un-humanised — tell the user that honestly."
+                )
         return (result, {"type": "write_blog_post", "topic": topic, "destination": destination, "agent": self.ROLE})
 
     def _write_email_sequence(self, args: dict):
@@ -316,11 +340,14 @@ class ContentWriter(ContentBaseAgent):
         audience = args.get("audience") or ""
         objective = args.get("objective") or "conversion"
         tone = args.get("tone") or "persuasive"
+        target_words = parse_target_words(args.get("word_count"))
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"
             f"{self._opt('audience', audience)}, "
-            f"objective: {objective}, tone: {tone}.\n"
+            f"objective: {objective}, tone: {tone}."
+            + (f" Target length: ~{target_words} words of body copy across the sections."
+               if target_words else "") + "\n"
             "Return JSON: {\"sections\": [{\"section\": str (e.g. hero, benefits, social_proof, "
             "objections, cta), \"headline\": str, \"subheadline\": str, \"body\": str, "
             "\"cta_text\": str}]}",
@@ -340,7 +367,8 @@ class ContentWriter(ContentBaseAgent):
         body = "\n\n".join(
             f"## {s.get('headline') or s.get('section')}\n\n{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
             for s in sections)
-        report = self._humanize_publish(f"Landing page — {offer}", body, destination="website")
+        report = self._humanize_publish(f"Landing page — {offer}", body, destination="website",
+                                        target_words=target_words)
 
         final_md = report["final"] if report else body
         self._primary_deliverable = f"# {offer}\n\n{final_md}"
@@ -352,7 +380,25 @@ class ContentWriter(ContentBaseAgent):
         if report:
             result["quality"] = {"ai_score_before": report["ai_score_before"],
                                  "ai_score_after": report["ai_score_after"],
-                                 "human_touch_passed": report["passed"]}
+                                 "human_touch_passed": report["passed"],
+                                 "human_touch_error": report.get("error")}
+            result["word_count"] = report["word_count"]
+            result["word_count_target"] = report["word_count_target"]
+            result["word_count_met"] = report["word_count_met"]
+            result["instruction"] += (
+                f" The copy is EXACTLY {report['word_count']} words — counted programmatically. "
+                "State THIS number if you mention length; never estimate or invent one."
+            )
+            if not report["word_count_met"]:
+                result["instruction"] += (
+                    f" It is SHORT of the {report['word_count_target']}-word target — say so plainly "
+                    "and offer to expand it, rather than claiming the target was hit."
+                )
+            if report.get("error"):
+                result["instruction"] += (
+                    " The human-touch gate could NOT run, so this copy is un-humanised — "
+                    "tell the user that honestly."
+                )
         return (result, {"type": "write_landing_page", "offer": offer, "agent": self.ROLE})
 
     def _write_social_posts(self, args: dict):

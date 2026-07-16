@@ -39,10 +39,33 @@ _AI_TELLS = [
 ]
 _SENT_SPLIT = re.compile(r"[.!?]+\s+")
 _CONTRACTION = re.compile(r"\b\w+'(t|re|s|ll|ve|d|m)\b", re.IGNORECASE)
+_ENDS_SENTENCE = re.compile(r"[.!?][\"')\]]*$")
 
 
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in _SENT_SPLIT.split(text or "") if s.strip()]
+
+
+def _prose_sentences(text: str) -> list[str]:
+    """Sentences of actual PROSE — headings, labels and bullets excluded.
+
+    Burstiness is measured across sentence lengths, so structure must not pollute it.
+    `_SENT_SPLIT` only breaks on .!? and a heading carries no terminal punctuation, so
+    "Who We Serve\n\nWe work with companies that…" was being measured as ONE long
+    sentence. On a headed page that manufactured fake long/short variance and a uniform
+    corporate draft scored as bursty — i.e. human. Split per line first, then drop any
+    line that is a heading/label rather than prose.
+    """
+    out: list[str] = []
+    for raw in (text or "").split("\n"):
+        line = raw.strip().lstrip("-*•").strip()
+        if not line or line.startswith("#"):
+            continue
+        # Short and unpunctuated => a heading, label or list item, not a sentence.
+        if not _ENDS_SENTENCE.search(line) and len(re.findall(r"\b\w+\b", line)) <= 8:
+            continue
+        out.extend(s.strip() for s in _SENT_SPLIT.split(line) if s.strip())
+    return out
 
 
 def ai_likeness(text: str) -> int:
@@ -50,7 +73,7 @@ def ai_likeness(text: str) -> int:
     words = re.findall(r"\b\w+\b", text or "")
     if len(words) < 30:
         return 0
-    sents = _sentences(text)
+    sents = _prose_sentences(text) or _sentences(text)
     lengths = [len(re.findall(r"\b\w+\b", s)) for s in sents] or [len(words)]
 
     # 1) Burstiness: humans vary sentence length; AI is uniform. Low stdev -> AI.
@@ -125,7 +148,10 @@ class ContentQuality:
 
     # ── Humanise (type-aware, meaning-preserving) ─────────────────────────────
 
-    def humanize(self, text: str, content_type: str = "blog") -> str:
+    def humanize(self, text: str, content_type: str = "blog") -> str | None:
+        """Rewrite `text` to read human. Returns None if the humaniser itself could
+        not run, so `polish` can report that the gate did NOT happen instead of
+        passing raw AI prose off as humanised."""
         tone = {
             "blog": "engaging and conversational, with a clear point of view and storytelling rhythm",
             "website": "concise, benefit-led and scannable, built to convert",
@@ -133,39 +159,60 @@ class ContentQuality:
                            "(no salesy tone, earn the reader's trust)",
         }.get(content_type, "natural and human")
         try:
-            from app.core.groq_client import get_groq
-            resp = get_groq().chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
+            # Route through the shared provider-aware caller (LLM_PROVIDER + fallback).
+            # This used to hardcode get_groq()/llama-3.3-70b: with LLM_PROVIDER=grok and
+            # no GROQ_API_KEY, every call raised, the except below swallowed it, and the
+            # ENTIRE human-touch gate silently became a no-op that still reported a score.
+            # Imported lazily — app.agents.base pulls in the agent runtime, which cycles
+            # back to this module at import time.
+            from app.agents.base import llm
+            resp = llm(
+                [
                     {"role": "system", "content":
-                        "You are a human editor who rewrites AI-sounding drafts so they pass AI detectors "
-                        "(ZeroGPT, GPTZero, Originality) as human-written. AI detectors flag text that is "
-                        "too UNIFORM and too SMOOTH. Your job is to break that pattern HARD while keeping "
-                        "the meaning identical.\n"
+                        "You are a specialist writer with a decade in this field, rewriting a draft that "
+                        "currently reads like a brochure written by a bot. You have done this work, so you "
+                        "have opinions. Detectors flag text that is too UNIFORM and too SMOOTH — but the "
+                        "real problem is that it says nothing only YOU could have written. Fix both, while "
+                        "keeping the meaning identical.\n"
                         "DO THIS:\n"
                         "1) HIGH BURSTINESS — slam short sentences against long ones. Three-word sentences. "
                         "Then a long, winding one that doubles back on itself. Real writing is lumpy.\n"
                         "2) Start sentences with And, But, So, Because, Look, Honestly. Use sentence "
                         "fragments. Trail off with em-dashes —\n"
-                        "3) Contractions everywhere (we're, don't, it's, that's, you'll, here's).\n"
-                        "4) Add a real human voice: an aside in (parentheses), a rhetorical question, a "
-                        "blunt opinion, a concrete specific detail or number.\n"
-                        "5) DELETE every AI tell: 'in conclusion', 'furthermore', 'moreover', 'it's "
+                        "3) Contractions everywhere (we're, don't, it's, that's, you'll, here's). Aim for "
+                        "at least one every other sentence — their absence is the loudest bot tell.\n"
+                        "4) Sound like a practitioner, not a vendor: take a position, name a trade-off, "
+                        "admit what something ISN'T good for, answer the objection a sceptical reader is "
+                        "already thinking. Add an aside in (parentheses) or a rhetorical question.\n"
+                        "5) Replace vague claims with concrete specifics — a number, a timeframe, a named "
+                        "example. 'Improves rankings' is bot copy; 'usually shows up in month 3, not week 2' "
+                        "is a person.\n"
+                        "6) DELETE every AI tell: 'in conclusion', 'furthermore', 'moreover', 'it's "
                         "important to note', 'delve into', 'leverage', 'seamless', 'robust', 'in today's', "
                         "'when it comes to', 'a testament to', 'navigating the', 'elevate', 'game-changer'.\n"
-                        "6) Cut filler and hedging. Be direct. Vary your paragraph lengths too — some one "
-                        "line, some four.\n"
-                        "HARD CONSTRAINTS: Do NOT change facts, numbers, claims, names or the core message. "
-                        "Keep all headings/structure. Output ONLY the rewritten text, nothing else."},
+                        "7) Kill filler, hedging and throat-clearing. Never open a section by restating its "
+                        "heading. Vary paragraph length too — some one line, some four.\n"
+                        "HARD CONSTRAINTS: Do NOT change facts, numbers, claims, names or the core message, "
+                        "and do NOT invent facts about the client (no fake stats, clients or case studies). "
+                        "Keep all headings/structure and keep roughly the same length or longer — never cut "
+                        "it down. Output ONLY the rewritten text, nothing else."},
                     {"role": "user", "content":
                         f"Rewrite this in a {tone} voice so it reads unmistakably human and beats AI "
                         f"detectors. Keep the meaning exact:\n\n{text[:8000]}"},
                 ],
-                temperature=0.92, max_tokens=2600)
-            return (resp.choices[0].message.content or "").strip() or text
+                None,             # no tools
+                0.92,             # temperature — high, we want varied rhythm
+                4096,             # max_tokens — 2600 truncated long pages mid-sentence
+            )
+            out = (resp.choices[0].message.content or "").strip()
+            if not out:
+                log.error("humanize: provider returned empty text — human-touch gate did not run")
+                return None
+            return out
         except Exception as e:
-            log.warning(f"humanize failed: {e}")
-            return text
+            # Loud, not silent: this is the whole human-touch gate failing.
+            log.error(f"humanize FAILED — content ships un-humanised: {e}")
+            return None
 
     # ── Meaning guard ──────────────────────────────────────────────────────────
 
@@ -190,18 +237,39 @@ class ContentQuality:
         gram = self.grammar_check(text)
         current = gram.get("corrected") or text
         ai_before = self.ai_score(current)
-        rounds, ai_now = 0, ai_before
+        rounds = 0
+        error: str | None = None
         # ALWAYS humanise at least MIN_HUMANISE_ROUNDS — the heuristic under-detects
         # real AI text, so we must not let a low score skip the de-AI rewrite. Keep
         # going while still too AI-like, up to MAX rounds.
-        while (rounds < MIN_HUMANISE_ROUNDS or ai_now > target) and rounds < MAX_HUMANISE_ROUNDS:
-            rewrite = self.humanize(current, content_type)
-            if rewrite and rewrite != current and self.meaning_preserved(text, rewrite):
-                current = rewrite
-                ai_now = self.ai_score(current)
-            else:
+        best, best_score = current, ai_before
+        while (rounds < MIN_HUMANISE_ROUNDS or best_score > target) and rounds < MAX_HUMANISE_ROUNDS:
+            rewrite = self.humanize(best, content_type)
+            if rewrite is None:
+                # The humaniser could not run at all (provider down / no key). The gate
+                # did NOT happen — record it rather than reporting a pass on raw AI text.
+                error = "humaniser_unavailable"
+                break
+            if rewrite == best or not self.meaning_preserved(text, rewrite):
                 break  # drifted or no change → keep what we have
             rounds += 1
+            score = self.ai_score(rewrite)
+            if rounds == 1:
+                # Always take the first rewrite: the heuristic under-detects, so a
+                # "already low" score on raw AI prose must not veto the de-AI pass.
+                best, best_score = rewrite, score
+            elif score < best_score:
+                best, best_score = rewrite, score
+            else:
+                # A later round came back worse — keep the better draft rather than
+                # blindly adopting the last one, which is what this used to do.
+                break
+        current, ai_now = best, best_score
+        # A pass means the gate actually ran AND the result scores clean. Without a
+        # single completed round nothing was de-AI'd, so it cannot be a pass.
+        passed = ai_now <= target and rounds > 0 and error is None
+        if error:
+            log.error(f"content quality: {error} — {len(text)} chars shipped un-humanised")
         return {
             "final": current,
             "content_type": content_type,
@@ -209,5 +277,6 @@ class ContentQuality:
             "ai_score_before": ai_before,
             "ai_score_after": ai_now,
             "humanise_rounds": rounds,
-            "passed": ai_now <= target,
+            "error": error,
+            "passed": passed,
         }

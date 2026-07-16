@@ -80,3 +80,54 @@ def test_polish_rejects_meaning_drift(monkeypatch):
     report = q.polish(AI_TEXT, "blog")
     assert report["final"] == AI_TEXT, "drifting rewrite must be rejected"
     assert report["humanise_rounds"] == 0
+
+
+def test_polish_reports_when_humaniser_cannot_run(monkeypatch):
+    """Regression: humanize() hardcoded Groq, so on LLM_PROVIDER=grok with no
+    GROQ_API_KEY every call raised, the except swallowed it, the text came back
+    unchanged and polish still reported a score. Un-humanised text must never be
+    reported as passed — the gate did not run."""
+    q = ContentQuality()
+    monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 0, "corrected": t, "samples": []})
+    monkeypatch.setattr(q, "humanize", lambda t, ct="blog": None)  # humaniser down
+
+    report = q.polish(AI_TEXT, "blog")
+    assert report["error"] == "humaniser_unavailable"
+    assert report["passed"] is False, "raw AI text must never report a pass"
+    assert report["humanise_rounds"] == 0
+    assert report["final"] == AI_TEXT
+
+
+def test_passing_requires_the_gate_to_actually_run(monkeypatch):
+    """Even already-clean text has to go through one real humanise round to pass."""
+    q = ContentQuality()
+    monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 0, "corrected": t, "samples": []})
+    monkeypatch.setattr(q, "humanize", lambda t, ct="blog": None)
+    report = q.polish(HUMAN_TEXT, "blog")
+    assert report["ai_score_after"] <= 25, "fixture should score clean"
+    assert report["passed"] is False, "a clean score is not a pass if nothing was humanised"
+
+
+def test_headings_do_not_fake_burstiness():
+    """Regression: `_SENT_SPLIT` only breaks on .!? and headings carry no terminal
+    punctuation, so a heading merged into the next paragraph and manufactured fake
+    sentence-length variance — a uniform corporate page scored as 'bursty' (human).
+    Headings must be excluded from the prose measured."""
+    prose = cq._prose_sentences(
+        "Our Core Services\n\n"
+        "We run programs that increase organic traffic and improve visibility. "
+        "Our work covers audits, on-page optimization, and ongoing tracking.\n\n"
+        "Website Development\n\n"
+        "We create custom websites built for performance, security and conversion."
+    )
+    joined = " ".join(prose)
+    assert "Our Core Services" not in joined
+    assert "Website Development" not in joined
+    assert len(prose) == 3, f"expected only the 3 real sentences, got {prose}"
+
+
+def test_prose_sentences_keeps_short_real_sentences():
+    """Short sentences WITH terminal punctuation are prose (high burstiness is the
+    human signal we're measuring) — only unpunctuated labels get dropped."""
+    prose = cq._prose_sentences("They really do. Not a survey. Real calls.")
+    assert len(prose) == 3

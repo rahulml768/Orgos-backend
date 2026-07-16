@@ -6,6 +6,8 @@ Memory-aware LLM calls, auto-save, file publishing, and dynamic role briefs
 
 from __future__ import annotations
 
+import re
+
 from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
 from app.services.research_deliverable_service import ResearchDeliverableService
 from app.services.content_quality import ContentQuality
@@ -16,6 +18,31 @@ log = get_logger(__name__)
 _WEB_CAP = 720          # max chars of web evidence per tool call
 _MEM_CTX_CAP = 8        # max memory lines injected into LLM
 _RESULT_SAMPLE = 3        # max items returned in tool JSON (full data is in files)
+
+# Word-count enforcement. The brief's word_count was only ever a prompt hint — nothing
+# measured the result, so a "1000-word" article shipped at 629 words and was still
+# reported as ~1000. Count for real, expand what's short, and report the true number.
+_WORDISH = re.compile(r"[A-Za-z0-9]")
+_MD_LINE_PREFIX = re.compile(r"^\s{0,3}(#{1,6}\s+|[-*•]\s+|>\s+)", re.MULTILINE)
+WORD_COUNT_TOLERANCE = 0.95   # within 5% of target counts as met
+MAX_EXPAND_ROUNDS = 2
+
+
+def count_words(text: str) -> int:
+    """Words the way a person (or Word/Docs) counts them: whitespace-separated tokens
+    containing at least one letter or digit, ignoring markdown heading/bullet markers."""
+    if not text:
+        return 0
+    cleaned = _MD_LINE_PREFIX.sub("", text)
+    return sum(1 for tok in cleaned.split() if _WORDISH.search(tok))
+
+
+def parse_target_words(value) -> int | None:
+    """'1200' / '~1000 words' / 1500 -> int. None when no number is present."""
+    if value is None:
+        return None
+    m = re.search(r"\d{2,5}", str(value))
+    return int(m.group()) if m else None
 
 
 class ContentBaseAgent(EmployeeAgent):
@@ -195,13 +222,85 @@ class ContentBaseAgent(EmployeeAgent):
         "third_party": "third_party", "guest": "third_party", "guest_post": "third_party",
     }
 
-    def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog") -> dict | None:
+    def _expand_to_word_count(self, text: str, target: int) -> tuple[str, int]:
+        """Grow a short draft until it genuinely reaches `target` words.
+
+        Returns (text, rounds_used). Stops early if a round makes no progress —
+        better to report an honest short count than loop burning tokens.
+        """
+        floor = int(target * WORD_COUNT_TOLERANCE)
+        current, rounds = text, 0
+        n = count_words(current)
+        while n < floor and rounds < MAX_EXPAND_ROUNDS:
+            try:
+                from app.agents.base import llm
+                resp = llm(
+                    [{"role": "system", "content":
+                        "You are a senior human writer expanding your own draft to a required "
+                        "length. Add REAL substance: concrete examples, specifics, numbers, a "
+                        "considered opinion, an objection and your answer to it. NEVER pad with "
+                        "filler, restatement, or throat-clearing.\n"
+                        "Keep the existing structure, headings, facts and voice intact. Keep it "
+                        "sounding human: contractions, varied sentence length (short punchy ones "
+                        "next to long winding ones), no AI tells ('leverage', 'seamless', "
+                        "'in today's', 'furthermore', 'delve into', 'robust', 'cutting-edge').\n"
+                        "Output ONLY the full expanded piece — no preamble, no word count, no notes."},
+                     {"role": "user", "content":
+                        f"This draft is {n} words. It must be at least {target} words "
+                        f"(~{max(target - n, 0)} more). Deepen the thin sections rather than "
+                        f"bolting on filler ones.\n\n{current}"}],
+                    None, 0.8, 4096,
+                )
+                out = (resp.choices[0].message.content or "").strip()
+            except Exception as e:
+                log.warning(f"word-count expansion failed: {e}")
+                break
+            grown = count_words(out)
+            if not out or grown <= n:
+                log.warning(f"word-count expansion made no progress ({n} -> {grown}) — stopping")
+                break
+            current, n = out, grown
+            rounds += 1
+        if n < floor:
+            log.warning(f"word count short after {rounds} round(s): {n} vs target {target}")
+        return current, rounds
+
+    def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
+                          target_words: int | None = None) -> dict | None:
         """Run prose through the human-touch gate (grammar + de-AI + meaning guard),
-        publish the polished .md, and return the quality report. Meaning never changes."""
+        enforce the word count for real, publish the polished .md, and return the
+        quality report. Meaning never changes.
+
+        The report carries the MEASURED word count so the agent states a counted
+        number instead of inventing a plausible one.
+        """
         if not full_text or len(full_text) < 200:
             return None
         content_type = self._DEST_TYPE.get((destination or "blog").lower(), "blog")
+
+        # Expand BEFORE humanising so the humaniser works on the full-length piece.
+        rounds = 0
+        if target_words:
+            full_text, rounds = self._expand_to_word_count(full_text, target_words)
+
         report = self._quality.polish(full_text, content_type)
+        final = report.get("final") or full_text
+
+        # Humanising cuts filler, so it can drop the piece back under target — top it
+        # up once more (the expansion prompt keeps the human voice).
+        if target_words:
+            final, extra = self._expand_to_word_count(final, target_words)
+            rounds += extra
+            report["final"] = final
+
+        counted = count_words(final)
+        report["word_count"] = counted
+        report["word_count_target"] = target_words
+        report["word_count_rounds"] = rounds
+        report["word_count_met"] = (
+            target_words is None or counted >= int(target_words * WORD_COUNT_TOLERANCE)
+        )
+
         manifest = self._files.write_doc(
             self.company_id,
             agent_role=self.node.get("role") or "",

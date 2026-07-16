@@ -12,7 +12,7 @@ auto-saved learnings, CSV/xlsx + .md exports, human-touch quality gate).
 from __future__ import annotations
 
 from app.agents.base import tool
-from app.agents.marketing.content_base import ContentBaseAgent
+from app.agents.marketing.content_base import ContentBaseAgent, parse_target_words
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
 
@@ -88,6 +88,10 @@ class AccountExecutive(ContentBaseAgent):
                     "problem": {"type": "string", "description": "The problem we're solving for them"},
                     "solution_outline": {"type": "string", "description": "What we'll deliver"},
                     "pricing_hint": {"type": "string", "description": "Known pricing/budget context (optional)"},
+                    "word_count": {"type": "string",
+                                   "description": "Optional length, e.g. 800, 1200. Pass it whenever the "
+                                                  "user asks for a specific length — it is enforced and "
+                                                  "verified, not a hint."},
                 },
                 ["client", "problem", "solution_outline"],
             ),
@@ -242,17 +246,38 @@ class AccountExecutive(ContentBaseAgent):
         if data.get("assumptions"):
             body += "\n\n## Assumptions\n" + "\n".join(f"- {a}" for a in data.get("assumptions"))
 
-        report = self._humanize_publish(f"Proposal — {client}", body, destination="website")
+        report = self._humanize_publish(f"Proposal — {client}", body, destination="website",
+                                        target_words=parse_target_words(args.get("word_count")))
         final_md = report["final"] if report else body
         self._primary_deliverable = f"# Proposal — {client}\n\n{final_md}"
         self._auto_save(f"Proposal for '{client}': {len(sections)} sections, "
                         f"{len(pricing)} pricing options")
-        return (
-            {"success": True, "client": client, "sections": len(sections),
-             "content": self._primary_deliverable,
-             "instruction": "Show this full proposal to the user. Flag any [TO CONFIRM] pricing."},
-            {"type": "proposal_written", "client": client, "agent": self.ROLE},
-        )
+        result = {"success": True, "client": client, "sections": len(sections),
+                  "content": self._primary_deliverable,
+                  "instruction": "Show this full proposal to the user. Flag any [TO CONFIRM] pricing."}
+        if report:
+            result["quality"] = {"ai_score_before": report["ai_score_before"],
+                                 "ai_score_after": report["ai_score_after"],
+                                 "human_touch_passed": report["passed"],
+                                 "human_touch_error": report.get("error")}
+            result["word_count"] = report["word_count"]
+            result["word_count_target"] = report["word_count_target"]
+            result["word_count_met"] = report["word_count_met"]
+            result["instruction"] += (
+                f" The proposal is EXACTLY {report['word_count']} words — counted programmatically. "
+                "State THIS number if you mention length; never estimate or invent one."
+            )
+            if not report["word_count_met"]:
+                result["instruction"] += (
+                    f" It is SHORT of the {report['word_count_target']}-word target — say so plainly "
+                    "and offer to expand it, rather than claiming the target was hit."
+                )
+            if report.get("error"):
+                result["instruction"] += (
+                    " The human-touch gate could NOT run, so this copy is un-humanised — "
+                    "tell the user that honestly."
+                )
+        return (result, {"type": "proposal_written", "client": client, "agent": self.ROLE})
 
     def _negotiation_prep(self, args: dict):
         deal = (args.get("deal") or "").strip()
