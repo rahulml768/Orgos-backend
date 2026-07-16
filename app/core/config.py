@@ -41,10 +41,12 @@ SLACK_ALERTS_CHANNEL = os.getenv("SLACK_ALERTS_CHANNEL") or SLACK_NOTIFY_CHANNEL
 # Slack app Signing Secret — verifies inbound slash-command requests are really from
 # Slack (the /orgos command endpoint is public). From api.slack.com/apps → Basic Info.
 SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
-# "gemini" (default), "deepseek", "cerebras", "grok" (xAI), or "groq".
-# gemini/deepseek/cerebras/grok are the primary (non-Groq) providers;
-# Groq is the rate-limit fallback in each case.
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+# "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
+# grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
+# Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls
+# reliably — Gemini leaks them as plain-text `fn(...)` that never executes, so
+# it is no longer the default. NOTE: grok needs XAI_API_KEY set in the env.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "grok").strip().lower()
 
 # Real AI-content detector (replaces the heuristic AI-likeness score when set).
 # provider: "gptzero" | "sapling" | "originality". Falls back to heuristic if unset.

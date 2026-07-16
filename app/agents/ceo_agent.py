@@ -383,17 +383,48 @@ def _is_rate_limit(exc: Exception) -> bool:
 # Self-serve tool names Alex tends to *describe* using instead of actually calling
 # (weaker models — esp. Gemini Flash — narrate "I'll use the growth_insight tool"
 # in prose and never emit the function call, leaving the user with nothing).
+# The delegation/visual tools belong here too: handing work to a specialist is the
+# most common thing Alex narrates instead of doing.
 _ANNOUNCE_TOOL_NAMES = (
     "growth_insight", "deep_research", "forecast", "create_plan",
     "log_metric", "web_search", "verify",
+    "delegate_to_specialist", "delegate_to_department", "coordinate_departments",
+    "present_visually", "propose_workflow",
 )
+# These must mirror the prompt's "NOTHING IS REAL UNLESS A TOOL DID IT THIS TURN"
+# rule. The rule bans the claim in every tense, so the detector has to catch it in
+# every tense — a first-person-future list alone misses the two forms that actually
+# cost the user the work:
+#   past-tense   "I've now delegated the task to Blake"
+#   third-person "Blake is working on it right now"
+# Both are gated by `not actions`, so a phrase only ever fires when no tool really
+# ran — i.e. when the claim is, by definition, false.
 _ANNOUNCE_PHRASES = (
+    # first-person future / in-progress
     "i'll call", "let me call", "i'll use the", "i will use the", "let me use the",
     "i'll pull", "i'm pulling", "let me pull", "i'll get some", "let me get some",
+    "i'll get the", "let me get the",
     "i'll run the", "let me run the", "i'll look at", "let me look at",
     "i'll have that", "in a moment", "in just a moment", "actively working",
     "i'm working on", "still working on", "generating those", "let me analyze",
-    "i'll analyze", "let me generate", "i'll generate",
+    "i'll analyze", "let me generate", "i'll generate", "still pulling",
+    # the delegation announcement itself — the single most common stall
+    "i'll delegate", "i will delegate", "let me delegate", "delegating this",
+    "delegating it", "i'll hand", "let me hand", "i'll brief", "let me brief",
+    "will draft", "will get started",
+    # past-tense claims that work already happened (no tool ran ⇒ it didn't)
+    "i've delegated", "i have delegated", "i've now delegated", "delegated the task",
+    "delegated it to", "task given to", "i've handed off", "handing off to",
+    "i've assigned", "i've asked", "i've briefed",
+    # third-person "someone else is on it"
+    "is working on it", "are working on it", "is on it", "team is on it",
+    "is drafting", "is currently working", "he's working on", "she's working on",
+    "they're working on",
+    # promises to deliver later — there IS no later; the turn is all there is
+    "i'll share", "i will share", "i'll send", "i'll deliver", "i'll update you",
+    "i'll report back", "report back", "as soon as he", "as soon as she",
+    "as soon as they", "in the next response", "should be ready", "will be ready",
+    "ready shortly", "coming shortly", "once he's done", "once she's done",
 )
 
 
