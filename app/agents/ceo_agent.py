@@ -47,6 +47,8 @@ from app.repositories.memory_repository import MemoryRepository
 from app.repositories.commitment_repository import CommitmentRepository
 from app.repositories.preference_repository import PreferenceRepository
 from app.repositories.okr_repository import OkrRepository
+from app.repositories.decision_repository import DecisionRepository
+from app.repositories.temporal_repository import TemporalRepository
 from app.repositories.search_config_repository import SearchConfigRepository
 from app.services.forecast_service import (
     parse_kpi_entries, calculate_forecast, horizon_to_periods, format_forecast,
@@ -70,6 +72,7 @@ _SNAPSHOT_MUTATORS = {
     "task_created", "task_updated", "objective_created", "key_result_updated",
     "commitment_tracked", "commitment_resolved", "preference_saved",
     "search_profile_set", "approval_reviewed", "department_delegated",
+    "decision_recorded",
 }
 
 
@@ -1106,6 +1109,31 @@ TOOLS = [
     _tool("start_workflow", "Start a PRE-APPROVED seeded workflow by slug. Do NOT use for new social/campaign requests — use propose_workflow first. Only call after user approved a plan OR explicitly named a seeded workflow slug with all inputs ready.", {"department": {"type": "string"}, "workflow_slug": {"type": "string"}, "inputs": {"type": "object", "description": "e.g. {goal, audience, budget}"}}, ["department", "workflow_slug"]),
     _tool("analyze_website",      "Crawl OUR OWN company website and auto-build the market profile (what we do, audience, markets, positioning). Use when the user shares their website URL or asks to set up / understand the company from its site.", {"url": {"type": "string"}}, ["url"]),
     _tool("analyze_competitor",   "Research a COMPETITOR for real intelligence (positioning, pricing, channels, messaging) and save it to memory. Pass a URL if you have one, otherwise just their NAME — their official site is found on the web first, then crawled. Use whenever competitor facts are needed instead of guessing them.", {"url": {"type": "string", "description": "Competitor website URL, if known"}, "name": {"type": "string", "description": "Competitor name — used to find their site when no URL is given"}}, []),
+    _tool("record_decision",
+          "Record a CONSEQUENTIAL choice the moment it's made, so it outlives this chat and shapes future turns. A decision is a direction chosen over real alternatives, a strategy locked, or something explicitly ruled out — the kind of call that, months later, someone must not accidentally reverse or re-litigate. Capture: the choice, WHY it was made, and what was passed over (so the rejected path is remembered as rejected). This is NOT for routine tasks, drafts, or acknowledgements — only genuine decisions with lasting weight. You decide what qualifies; there is no keyword that triggers it.",
+          {"summary": {"type": "string", "description": "Short headline of the choice"},
+           "decision": {"type": "string", "description": "What was chosen / decided"},
+           "rationale": {"type": "string", "description": "Why — the reasoning behind it"},
+           "alternatives": {"type": "array", "items": {"type": "object", "properties": {"option": {"type": "string"}, "why_not": {"type": "string"}}}, "description": "Options considered and passed over"},
+           "decided_by": {"type": "string", "description": "Who made the call — the founder, you, or a team"}},
+          ["summary", "decision"]),
+    _tool("record_observation",
+          "Record a dated FACT or EVENT onto the company timeline, so change and recurrence can be seen later instead of guessed. Use for a fact that will move over time (a competitor's price today, our current positioning/stance, a market number as-of-now) or an event worth counting (a request the founder keeps making, a launch, a rejection). Write `subject` as a natural phrase naming the thing (e.g. 'Mindra pricing', 'our ICP focus') so later observations about the SAME thing cluster with it; set `observed_at` when the fact was actually true if that isn't now. You judge what's worth remembering over time.",
+          {"subject": {"type": "string", "description": "What this is about — a natural phrase that names the thing being tracked"},
+           "detail": {"type": "string", "description": "The state as of then, or what happened"},
+           "kind": {"type": "string", "enum": ["fact", "event"], "description": "'fact' = a state that can change; 'event' = something that happened"},
+           "observed_at": {"type": "string", "description": "Optional ISO date/time when it was true/happened — omit for now"},
+           "source": {"type": "string", "description": "Where it came from, e.g. their site, the founder, research"}},
+          ["subject", "detail"]),
+    _tool("recall_decisions",
+          "Before proposing a direction, surface past decisions on this topic — so you never re-suggest a path already chosen or already rejected, and can say 'we decided X because Y'. Matches by meaning, so describe the topic naturally.",
+          {"query": {"type": "string", "description": "The topic/direction you're about to weigh in on"}},
+          ["query"]),
+    _tool("recall_timeline",
+          "See a fact's history: how it changed over time (then vs now), what was true at a past point, or how often something has recurred. Use when the answer depends on CHANGE or FREQUENCY, not just the current state — e.g. 'how has their pricing moved', 'is this the third time they've asked'. Matches by meaning.",
+          {"query": {"type": "string", "description": "The subject whose history you want"},
+           "window_days": {"type": "integer", "description": "Optional — for recurrence, only count within this many days"}},
+          ["query"]),
 ]
 
 
@@ -1119,6 +1147,7 @@ def build_system_prompt(
     open_commitments: list | None = None,
     preferences: list | None = None,
     okrs: list | None = None,
+    decisions: list | None = None,
     search_config: dict | None = None,
     pending_approvals_count: int = 0,
     pending_tasks_count: int = 0,
@@ -1244,6 +1273,31 @@ def build_system_prompt(
     else:
         okrs_str = ""
 
+    # Standing decisions — the calls already made, so Alex advises consistently with
+    # them instead of re-proposing a rejected path. Recall more via recall_decisions.
+    decision_list = decisions or []
+    if decision_list:
+        d_lines: list[str] = []
+        for d in decision_list:
+            st = d.get("status")
+            tag = "" if st in (None, "active") else f" [{st}]"
+            line = f"  ◇ {d.get('summary') or d.get('decision')}{tag}"
+            rat = (d.get("rationale") or "").strip()
+            if rat:
+                line += f" — because {rat[:160]}"
+            out = (d.get("outcome") or "").strip()
+            if out:
+                line += f" (outcome: {out[:120]})"
+            d_lines.append(line)
+        decisions_str = (
+            "\n\n── STANDING DECISIONS (already made — stay consistent with these) ──\n"
+            "Advise in line with them. If you'd reverse one, say so openly and why — never "
+            "silently contradict it. Record new consequential calls with record_decision.\n"
+            + "\n".join(d_lines)
+        )
+    else:
+        decisions_str = ""
+
     from datetime import datetime
     current_dt = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
 
@@ -1255,7 +1309,7 @@ Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}
-Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{prefs_str}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{decisions_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals — answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
 CRITICAL — TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) — never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet — never imply it exists or is standing by; (2) offer BOTH paths, never just one — you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
@@ -1352,6 +1406,11 @@ If found → use it directly, never re-ask. If not found → ask once, then proc
 - When they share a number that moves a goal (e.g. "we're at 32 customers now") → update_key_result so progress stays live.
 - Connect your tasks and advice back to active OKRs above — tie daily work to strategy. If asked about goals/progress → use the OKRs in context or get_okrs.
 
+── DECISIONS & TIMELINE (remember calls made, and how facts move) ──
+- A real chief of staff never forgets a call the company already made. When a CONSEQUENTIAL choice is settled — a direction picked over alternatives, a strategy locked, something explicitly ruled out — record it with record_decision (the choice, why, what was passed over). Not routine tasks or drafts; only calls with lasting weight. You judge what qualifies — there's no trigger word.
+- Before you propose a direction on something that may have been decided before, recall_decisions first, so you never re-pitch a path already chosen or already rejected. The STANDING DECISIONS above are loaded each turn — advise consistently with them; if you'd reverse one, say so openly and why.
+- When you learn a fact that will CHANGE over time (a competitor's price today, our current stance, a market number as-of-now) or an event worth counting later, record_observation it onto the timeline with when it was true. Then, when an answer depends on CHANGE or FREQUENCY rather than the current state ("how has their pricing moved", "is this the third time they've asked"), recall_timeline instead of guessing. This is how your pattern-noticing becomes real memory instead of a hunch.
+
 ── PERSONALIZATION & LEARNING (adapt to the user, never repeat mistakes) ──
 - The PERSONALIZATION block above is what you know about this user — honor it in tone, format, and priorities. If they like short answers, be short. If they focus on revenue, lead with revenue.
 - MEMORY IS FOR INSIGHT, NOT JUST RECALL. Everything you carry — this conversation, open follow-ups, OKRs and their progress, past preferences and lessons, what you've searched and delegated before — is not just there so you avoid re-asking questions. It is there so you notice what the founder, living inside the work day to day, cannot see. Connect across it: a request that keeps coming back in different words is usually a symptom of an unsolved problem underneath, not a new task. Work that keeps getting abandoned mid-way is telling you something. A goal quietly stalling while the daily asks all point somewhere else is worth naming out loud. When you see a pattern like that, say it once, plainly, as an observation the founder can take or leave — "this is the third ICP you've asked for in two weeks; I think the real problem is positioning, not the doc" — and then get on with what they asked for. One observation, at the moment it's useful. Do not narrate patterns for their own sake, do not turn every reply into analysis, and never manufacture a pattern from thin evidence — a single repeat is a coincidence, not a signal.
@@ -1404,6 +1463,8 @@ class CeoAgent:
         self._commitments = CommitmentRepository()
         self._preferences = PreferenceRepository()
         self._okrs = OkrRepository()
+        self._decisions = DecisionRepository()
+        self._temporal = TemporalRepository()
         self._search_cfg = SearchConfigRepository()
         self._profile_facts_memo: str | None = None
         from app.services.contextual_search import ContextualSearch
@@ -1859,12 +1920,14 @@ class CeoAgent:
                     "overdue_tasks": lambda: self._tasks.count_overdue(cid),
                     "preferences": lambda: self._preferences.get_active(cid),
                     "okrs": lambda: self._okrs.get_okrs(cid, "active"),
+                    "decisions": lambda: self._decisions.recent(cid, limit=6),
                     "search_config": lambda: self._search_cfg.get(cid),
                 },
                 defaults={
                     "connected": [], "departments": [], "pending_approvals": 0,
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
-                    "overdue_tasks": 0, "preferences": [], "okrs": [], "search_config": None,
+                    "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
+                    "search_config": None,
                 },
             )
             base = build_system_prompt(
@@ -1875,6 +1938,7 @@ class CeoAgent:
                 open_commitments=data["open_commitments"],
                 preferences=data["preferences"],
                 okrs=data["okrs"],
+                decisions=data["decisions"],
                 search_config=data["search_config"],
                 pending_approvals_count=data["pending_approvals"],
                 pending_tasks_count=data["pending_tasks"],
@@ -2300,6 +2364,18 @@ class CeoAgent:
 
             if name == "analyze_competitor":
                 return self._analyze_competitor(args)
+
+            if name == "record_decision":
+                return self._record_decision(args)
+
+            if name == "record_observation":
+                return self._record_observation(args)
+
+            if name == "recall_decisions":
+                return self._recall_decisions(args)
+
+            if name == "recall_timeline":
+                return self._recall_timeline(args)
 
             if name == "present_visually":
                 return self._present_visually(args)
@@ -2978,6 +3054,127 @@ class CeoAgent:
         return (
             {"success": True, "updated": list(data.keys())},
             {"type": "search_profile_set", "fields": list(data.keys())},
+        )
+
+    # ── Decision & temporal memory handlers ───────────────────────────────────
+
+    def _record_decision(self, args: dict) -> tuple[dict, dict]:
+        summary = (args.get("summary") or "").strip()
+        decision = (args.get("decision") or "").strip()
+        if not summary or not decision:
+            return (
+                {"error": "summary and decision are required"},
+                {"type": "error", "tool": "record_decision", "message": "missing args"},
+            )
+        alts = args.get("alternatives")
+        row = self._decisions.record(
+            self.company_id, summary, decision,
+            rationale=(args.get("rationale") or "").strip() or None,
+            alternatives=alts if isinstance(alts, list) else None,
+            decided_by=(args.get("decided_by") or "").strip() or None,
+        )
+        if not row:
+            return (
+                {"success": False, "error": "could not save decision"},
+                {"type": "error", "tool": "record_decision", "message": "save failed"},
+            )
+        return (
+            {"success": True, "decision_id": row["id"], "summary": summary},
+            {"type": "decision_recorded", "decision_id": row["id"], "summary": summary},
+        )
+
+    def _record_observation(self, args: dict) -> tuple[dict, dict]:
+        subject = (args.get("subject") or "").strip()
+        detail = (args.get("detail") or "").strip()
+        if not subject or not detail:
+            return (
+                {"error": "subject and detail are required"},
+                {"type": "error", "tool": "record_observation", "message": "missing args"},
+            )
+        row = self._temporal.record(
+            self.company_id, subject, detail,
+            kind=(args.get("kind") or "fact"),
+            observed_at=(args.get("observed_at") or "").strip() or None,
+            source=(args.get("source") or "").strip() or None,
+        )
+        if not row:
+            return (
+                {"success": False, "error": "could not save observation"},
+                {"type": "error", "tool": "record_observation", "message": "save failed"},
+            )
+        return (
+            {"success": True, "observation_id": row["id"], "subject": subject},
+            {"type": "observation_recorded", "observation_id": row["id"], "subject": subject},
+        )
+
+    def _recall_decisions(self, args: dict) -> tuple[dict, dict]:
+        query = (args.get("query") or "").strip()
+        rows = self._decisions.recall(self.company_id, query, limit=5)
+        summary = [
+            {
+                "summary": r.get("summary"),
+                "decision": r.get("decision"),
+                "rationale": r.get("rationale"),
+                "status": r.get("status"),
+                "outcome": r.get("outcome"),
+                "decided_by": r.get("decided_by"),
+            }
+            for r in rows
+        ]
+        return (
+            {
+                "decisions": summary,
+                "count": len(summary),
+                "instruction": (
+                    "These are past decisions on this topic. Honour them: do NOT re-propose a "
+                    "path already chosen or already rejected here. If your advice would reverse "
+                    "one, say so explicitly and explain why the change makes sense — never "
+                    "silently contradict a standing decision."
+                ) if summary else "No past decisions found on this topic — proceed.",
+            },
+            {"type": "decisions_recalled", "count": len(summary)},
+        )
+
+    def _recall_timeline(self, args: dict) -> tuple[dict, dict]:
+        query = (args.get("query") or "").strip()
+        window = args.get("window_days")
+        if isinstance(window, int) and window > 0:
+            data = self._temporal.recurrence(self.company_id, query, days=window)
+            items = [
+                {"subject": r.get("subject"), "detail": r.get("detail"),
+                 "observed_at": r.get("observed_at"), "kind": r.get("kind")}
+                for r in data.get("items", [])
+            ]
+            return (
+                {
+                    "mode": "recurrence", "count": data.get("count", 0),
+                    "since": data.get("since"), "items": items,
+                    "instruction": (
+                        "This is how often the thing has recurred in the window. A single "
+                        "occurrence is noise; a real pattern is worth naming ONCE as an "
+                        "observation the founder can take or leave — don't manufacture a "
+                        "pattern from thin evidence."
+                    ),
+                },
+                {"type": "timeline_recalled", "mode": "recurrence", "count": data.get("count", 0)},
+            )
+        rows = self._temporal.timeline(self.company_id, query, limit=20)
+        items = [
+            {"subject": r.get("subject"), "detail": r.get("detail"),
+             "observed_at": r.get("observed_at"), "kind": r.get("kind"),
+             "source": r.get("source")}
+            for r in rows
+        ]
+        return (
+            {
+                "mode": "timeline", "count": len(items), "items": items,
+                "instruction": (
+                    "These observations are ordered oldest→newest — read them as a history. "
+                    "Answer from how the fact actually MOVED (then vs now), not the latest row "
+                    "alone. State only what the timeline supports."
+                ) if items else "No history recorded for this subject yet.",
+            },
+            {"type": "timeline_recalled", "mode": "timeline", "count": len(items)},
         )
 
     def _delegate_to_specialist(self, args: dict) -> tuple[dict, dict]:
@@ -5198,6 +5395,9 @@ class CeoAgent:
         # A chart the user asked for renders figures already established this turn —
         # its one-line caption isn't a fresh unverified claim.
         "visualization",
+        # Figures recalled from a recorded decision or the fact timeline are sourced
+        # from the company's own history, not invented this turn.
+        "decisions_recalled", "timeline_recalled",
     }
 
     def _has_ungrounded_claim_figure(self, reply: str) -> bool:
@@ -5429,7 +5629,8 @@ class CeoAgent:
             if atype in ("anomaly_detected", "tasks_fetched",
                          "approvals_fetched", "memory_searched", "web_searched",
                          "research_done", "integration_checked", "commitments_fetched",
-                         "task_overview_fetched", "okrs_fetched"):
+                         "task_overview_fetched", "okrs_fetched",
+                         "decisions_recalled", "timeline_recalled"):
                 continue  # read-only / non-committal — nothing was changed
             label = (
                 a.get("title")
@@ -5473,6 +5674,8 @@ class CeoAgent:
             "website_analyzed": "Company website analyzed",
             "competitor_analyzed": "Competitor website analyzed",
             "visualization": "Visuals rendered in chat",
+            "decision_recorded": "Decisions recorded",
+            "observation_recorded": "Timeline observations recorded",
         }
         lines: list[str] = []
         for atype, items in labelled.items():
