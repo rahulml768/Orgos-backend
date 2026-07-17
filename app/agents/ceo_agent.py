@@ -233,6 +233,17 @@ def _has_real_deliverable(
     return True
 
 
+def _deliverable_filename(task: str) -> str:
+    """A tidy .md filename from the task text, for the Slack file attachment. Strips the
+    '[Marketing]' tag and punctuation so the download reads like 'nca-homepage-copy.md'
+    rather than a raw task string."""
+    import re
+    base = re.sub(r"^\[[^\]]+\]\s*", "", task or "").strip().lower()
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-")
+    slug = "-".join(base.split("-")[:6]) or "deliverable"
+    return f"{slug}.md"
+
+
 def _slack_work_update(
     who: str,
     task: str,
@@ -3098,12 +3109,17 @@ class CeoAgent:
         # Nudge Slack when real work landed (not a connect-prompt stub). Fire-and-forget.
         if _has_real_deliverable(result, artifacts, generated_assets):
             try:
-                from app.services.slack_service import notify
+                from app.services.slack_service import post_work_update
                 from app.core.config import SLACK_WORK_CHANNEL
                 who = specialist.get("name") or role.replace("_", " ")
-                notify(self.company_id,
-                       _slack_work_update(who, task, result, artifacts, generated_assets),
-                       channel=SLACK_WORK_CHANNEL)
+                summary = _slack_work_update(who, task, result, artifacts, generated_assets)
+                # Attach the deliverable itself as a downloadable file, so the channel has
+                # the real output — not just a filename you can't open. Text deliverables
+                # (copy, articles) live in result.output.
+                output = (result.get("output") or "").strip()
+                fname = _deliverable_filename(task) if output else ""
+                post_work_update(self.company_id, summary, filename=fname,
+                                 content=output, channel=SLACK_WORK_CHANNEL)
             except Exception:
                 pass
         if pre_flight_missing:

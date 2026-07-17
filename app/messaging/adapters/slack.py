@@ -350,13 +350,61 @@ def post_message(channel: str, text: str, *, thread_ts: str = "") -> bool:
     """Post into a channel with the bot token. `channel` may be an id (C…) or a name
     ('all-orgos-ai') — Slack resolves the name. Returns True only if Slack accepted it, so
     a caller can fall back to another path. Never raises."""
+    return bool(post_message_full(channel, text, thread_ts=thread_ts).get("ok"))
+
+
+def post_message_full(channel: str, text: str, *, thread_ts: str = "") -> dict:
+    """Like post_message but returns Slack's full response, so a caller can read the
+    resolved channel id and message ts — needed to thread a file upload under the message
+    (completeUploadExternal wants a channel id, not a name)."""
     if not (SLACK_BOT_TOKEN and channel and (text or "").strip()):
-        return False
+        return {}
     body: dict = {"channel": channel.lstrip("#"), "text": to_mrkdwn(text)[:39000],
                   "unfurl_links": False}
     if thread_ts:
         body["thread_ts"] = thread_ts
-    return bool(SlackAdapter._call("chat.postMessage", body).get("ok"))
+    return SlackAdapter._call("chat.postMessage", body)
+
+
+def upload_file(channel_id: str, filename: str, content, *, title: str = "",
+                thread_ts: str = "") -> bool:
+    """Upload a real, downloadable file to a channel via Slack's v2 upload flow
+    (getUploadURLExternal → PUT bytes → completeUploadExternal). `channel_id` must be an id
+    (C…), not a name — that's why callers post the message first and reuse its resolved id.
+    Needs the files:write scope; without it Slack returns missing_scope and this returns
+    False, leaving the text message intact. Never raises."""
+    if not (SLACK_BOT_TOKEN and channel_id and filename and content):
+        return False
+    raw = content.encode("utf-8") if isinstance(content, str) else content
+    try:
+        auth = {"Authorization": f"Bearer {SLACK_BOT_TOKEN}"}
+        # 1. Reserve an upload URL (this endpoint takes form params, not JSON).
+        r1 = httpx.post(f"{_API}/files.getUploadURLExternal", headers=auth,
+                        data={"filename": filename, "length": str(len(raw))},
+                        timeout=15).json()
+        if not r1.get("ok"):
+            log.warning(f"Slack getUploadURLExternal failed: {r1.get('error')}")
+            return False
+        # 2. Send the bytes to the one-time URL.
+        up = httpx.post(r1["upload_url"], files={"file": (filename, raw)}, timeout=30)
+        if up.status_code >= 400:
+            log.warning(f"Slack file bytes upload failed: {up.status_code}")
+            return False
+        # 3. Finalise and share it into the channel (JSON here).
+        body: dict = {"files": [{"id": r1["file_id"], "title": title or filename}],
+                      "channel_id": channel_id.lstrip("#")}
+        if thread_ts:
+            body["thread_ts"] = thread_ts
+        r3 = httpx.post(f"{_API}/files.completeUploadExternal",
+                        headers={**auth, "Content-Type": "application/json; charset=utf-8"},
+                        json=body, timeout=15).json()
+        if not r3.get("ok"):
+            log.warning(f"Slack completeUploadExternal failed: {r3.get('error')}")
+            return False
+        return True
+    except Exception as e:
+        log.warning(f"Slack upload_file error: {e}")
+        return False
 
 
 # ── Interactive approvals (Block Kit) ───────────────────────────────────────────

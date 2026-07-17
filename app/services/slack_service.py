@@ -70,6 +70,38 @@ def post_approval_card(company_id: str, *, approval_id: str, title: str,
         return False
 
 
+def post_work_update(company_id: str, text: str, *, filename: str = "",
+                     content: str = "", channel: str | None = None) -> None:
+    """A finished-work post that carries the deliverable as a real, downloadable file.
+
+    Posts the summary, then uploads the deliverable threaded under it, so the channel shows
+    a heads-up AND the actual output is one click away — not a filename you can't open. The
+    file needs the bot's files:write scope and the bot to own this workspace; when either is
+    missing it degrades to a plain notify (text only). Fire-and-forget: never raises."""
+    ch = (channel or SLACK_NOTIFY_CHANNEL or "general").lstrip("#")
+    if not (content and filename and _owns_workspace(company_id)):
+        notify(company_id, text, channel=ch)   # nothing to attach, or not our workspace
+        return
+    threading.Thread(target=_post_work_blocking,
+                     args=(company_id, text, filename, content, ch), daemon=True).start()
+
+
+def _post_work_blocking(company_id: str, text: str, filename: str,
+                        content: str, channel: str) -> None:
+    try:
+        from app.messaging.adapters.slack import post_message_full, upload_file
+        resp = post_message_full(channel, text)
+        if not resp.get("ok"):
+            # Message itself didn't post via bot token — fall back to the normal path.
+            notify(company_id, text, channel=channel)
+            return
+        # Thread the file under the message, using the id Slack just resolved for us.
+        upload_file(resp.get("channel") or channel, filename, content,
+                    title=filename, thread_ts=resp.get("ts") or "")
+    except Exception as e:
+        log.warning(f"Slack work update error: {e}")
+
+
 def _send_blocking(company_id: str, text: str, channel: str) -> None:
     # Preferred path: the bot token. Same mechanism as conversational replies, so it does
     # the Markdown→mrkdwn conversion (no literal **asterisks**) and needs no extra hop. A
