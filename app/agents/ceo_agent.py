@@ -233,6 +233,49 @@ def _has_real_deliverable(
     return True
 
 
+def _slack_work_update(
+    who: str,
+    task: str,
+    result: dict,
+    artifacts: list,
+    generated_assets: list,
+) -> str:
+    """Compose the proactive Slack post for a finished piece of work.
+
+    The old version said only "<who> finished <task>" + filenames — true, but it makes the
+    org look like a task tracker. The point of posting into the channel is to show the work
+    itself, so this leads with a real preview of what the specialist produced. It stays a
+    preview, not the whole deliverable: the channel is a heads-up, and the full text/files
+    live in the app.
+    """
+    header = f":white_check_mark: *{who}* finished — _{task[:140]}_"
+
+    output = (result.get("output") or "").strip()
+    preview = ""
+    if output:
+        # A few lines is enough to prove real work without dumping a 1000-word article into
+        # the channel. Cut on a sentence/line boundary near the limit so it doesn't end
+        # mid-word.
+        snippet = output[:500]
+        cut = max(snippet.rfind(". "), snippet.rfind("\n"))
+        if cut > 200:
+            snippet = snippet[: cut + 1]
+        preview = f"\n\n{snippet.strip()}"
+        if len(output) > len(snippet):
+            preview += " …"
+
+    extras = []
+    files = [a.get("name", "") for a in (artifacts or []) if a.get("name")]
+    if files:
+        extras.append(f":page_facing_up: {', '.join(files[:3])}")
+    if generated_assets:
+        n = len(generated_assets)
+        extras.append(f":frame_with_picture: {n} image{'s' if n != 1 else ''}")
+    tail = ("\n\n" + "  ·  ".join(extras)) if extras else ""
+
+    return header + preview + tail
+
+
 def _delegation_user_instruction(
     *,
     result: dict,
@@ -3049,10 +3092,8 @@ class CeoAgent:
                 from app.services.slack_service import notify
                 from app.core.config import SLACK_WORK_CHANNEL
                 who = specialist.get("name") or role.replace("_", " ")
-                files = ", ".join(a.get("name", "") for a in (artifacts or [])[:3])
                 notify(self.company_id,
-                       f":white_check_mark: *{who}* finished: {task[:120]}"
-                       + (f"\nFiles: {files}" if files else ""),
+                       _slack_work_update(who, task, result, artifacts, generated_assets),
                        channel=SLACK_WORK_CHANNEL)
             except Exception:
                 pass

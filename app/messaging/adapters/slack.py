@@ -295,3 +295,36 @@ class SlackAdapter(PlatformAdapter):
         if "application/json" in ctype:
             return True
         return raw_body[:1] == b"{"
+
+
+# ── Outbound (proactive posts, not replies) ─────────────────────────────────────
+# The bot token can post into a channel on its own — that's how OrgOS surfaces work it
+# did without being asked (a finished task, an approval). It's the same reliable path as
+# replies, with the same Markdown→mrkdwn conversion, so proactive posts read the same as
+# conversational ones instead of leaking literal **asterisks**.
+
+_bot_team_id: str | None = None
+
+
+def bot_team_id() -> str:
+    """The workspace this bot token belongs to. A bot token is scoped to exactly one
+    workspace, so this is how a per-company notifier decides whether the bot can speak for
+    that company. Cached — it never changes for a given token."""
+    global _bot_team_id
+    if _bot_team_id is None:
+        data = SlackAdapter._call("auth.test", {}, timeout=5) if SLACK_BOT_TOKEN else {}
+        _bot_team_id = data.get("team_id") or ""
+    return _bot_team_id
+
+
+def post_message(channel: str, text: str, *, thread_ts: str = "") -> bool:
+    """Post into a channel with the bot token. `channel` may be an id (C…) or a name
+    ('all-orgos-ai') — Slack resolves the name. Returns True only if Slack accepted it, so
+    a caller can fall back to another path. Never raises."""
+    if not (SLACK_BOT_TOKEN and channel and (text or "").strip()):
+        return False
+    body: dict = {"channel": channel.lstrip("#"), "text": to_mrkdwn(text)[:39000],
+                  "unfurl_links": False}
+    if thread_ts:
+        body["thread_ts"] = thread_ts
+    return bool(SlackAdapter._call("chat.postMessage", body).get("ok"))

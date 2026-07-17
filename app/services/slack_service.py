@@ -41,6 +41,22 @@ def notify(company_id: str, text: str, *, channel: str | None = None) -> None:
 
 
 def _send_blocking(company_id: str, text: str, channel: str) -> None:
+    # Preferred path: the bot token. Same mechanism as conversational replies, so it does
+    # the Markdown→mrkdwn conversion (no literal **asterisks**) and needs no extra hop. A
+    # bot token speaks for exactly one workspace, so only use it when THIS company is that
+    # workspace's — otherwise one company's updates could land in another's Slack.
+    try:
+        from app.messaging.adapters.slack import bot_team_id, post_message
+        from app.messaging.links import resolve_company_id
+        team = bot_team_id()
+        if team and resolve_company_id("slack", team) == company_id:
+            if post_message(channel, text):
+                return
+    except Exception as e:
+        log.debug(f"Slack bot-token notify unavailable, falling back: {e}")
+
+    # Fallback: the company's own Slack connection via Pipedream. Per-company, so it's the
+    # correct path when the bot token isn't for this workspace (or isn't set at all).
     try:
         if not is_connected(company_id):
             return  # Slack not linked — nothing to do, no noise.
