@@ -60,10 +60,41 @@ def _originality(text: str) -> int:
     return int(round(float((res.json().get("score") or {}).get("ai", 0.0)) * 100))
 
 
+def _zerogpt(text: str) -> int:
+    """ZeroGPT via RapidAPI — data.is_gpt_generated is already 0..100.
+
+    Worth having even though the others exist: it's the detector people actually paste
+    their copy into to check us, and a gate is only useful if it optimises against the
+    scoreboard that will judge the work. Set AI_DETECTOR_API_KEY to your RapidAPI key.
+    """
+    res = get_client().post(
+        "https://zerogpt.p.rapidapi.com/api/v1/detectText",
+        headers={
+            "Content-Type": "application/json",
+            "X-RapidAPI-Key": AI_DETECTOR_API_KEY,
+            "X-RapidAPI-Host": "zerogpt.p.rapidapi.com",
+        },
+        json={"input_text": text[:_MAX_CHARS]},
+        timeout=30,
+    )
+    res.raise_for_status()
+    data = (res.json() or {}).get("data") or {}
+    score = data.get("is_gpt_generated")
+    if score is None:
+        # Some responses only carry the human side; derive rather than assume 0 (a
+        # silent 0 would read as "certified human" and wave AI copy straight through).
+        human = data.get("is_human_written")
+        if human is None:
+            raise RuntimeError("zerogpt: no is_gpt_generated / is_human_written in response")
+        score = 100.0 - float(human)
+    return int(round(float(score)))
+
+
 _PROVIDERS = {
     "gptzero": _gptzero,
     "sapling": _sapling,
     "originality": _originality,
+    "zerogpt": _zerogpt,
 }
 
 

@@ -56,7 +56,9 @@ def test_meaning_guard_fails_open(monkeypatch):
 
 
 def test_polish_humanises_and_preserves_meaning(monkeypatch):
-    q = ContentQuality()
+    # A pass now requires a REAL detector's verdict, so inject one. (Using the heuristic
+    # as the "detector" keeps the scores identical to the original test.)
+    q = ContentQuality(ai_detector=ai_likeness)
     # No grammar issues; humanize returns the human-style text; meaning preserved.
     monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 2, "corrected": t, "samples": []})
     monkeypatch.setattr(q, "humanize", lambda t, ct="blog": HUMAN_TEXT)
@@ -66,8 +68,35 @@ def test_polish_humanises_and_preserves_meaning(monkeypatch):
     assert report["ai_score_before"] > report["ai_score_after"], "humanise should lower AI-likeness"
     assert report["humanise_rounds"] >= 1
     assert report["grammar_issues_fixed"] == 2
+    assert report["ai_score_verified"] is True
     assert report["passed"] is True
     assert report["final"] == HUMAN_TEXT
+
+
+def test_heuristic_alone_can_never_report_a_pass(monkeypatch):
+    """Regression, measured in production: this heuristic scored a draft 8/100 while
+    ZeroGPT scored the same text 70.5% AI. It grades exactly the three things `humanize`
+    is prompted to optimise (burstiness, a fixed cliché list, contraction rate), so the
+    humaniser games the scoreboard. An unverified proxy must report "unverified", never
+    "passed" — otherwise AI copy ships with a clean bill of health."""
+    q = ContentQuality(ai_detector=None)  # no real detector configured
+    monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 0, "corrected": t, "samples": []})
+    monkeypatch.setattr(q, "humanize", lambda t, ct="blog": HUMAN_TEXT)
+    monkeypatch.setattr(ContentQuality, "meaning_preserved", staticmethod(lambda a, b: True))
+
+    report = q.polish(AI_TEXT, "blog")
+    assert report["humanise_rounds"] >= 1, "it still humanises"
+    assert report["ai_score_after"] <= 25, "and the proxy score even looks clean"
+    assert report["ai_score_verified"] is False
+    assert report["ai_score_source"] == "heuristic"
+    assert report["passed"] is False, "but a proxy cannot certify a pass"
+
+
+def test_real_detector_verdict_is_reported_as_verified():
+    q = ContentQuality(ai_detector=lambda t: 70)   # e.g. what ZeroGPT actually said
+    report = q.polish(AI_TEXT, "blog")
+    assert report["ai_score_verified"] is True
+    assert report["passed"] is False, "70 is way over the target — must not pass"
 
 
 def test_polish_rejects_meaning_drift(monkeypatch):

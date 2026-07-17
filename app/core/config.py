@@ -49,9 +49,19 @@ SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "grok").strip().lower()
 
 # Real AI-content detector (replaces the heuristic AI-likeness score when set).
-# provider: "gptzero" | "sapling" | "originality". Falls back to heuristic if unset.
+# provider: "gptzero" | "sapling" | "originality" | "zerogpt". Falls back to the internal
+# heuristic if unset — and that heuristic CANNOT certify a pass: it grades the same three
+# surface traits the humanise prompt is told to optimise, so it under-reports badly
+# (measured: 8/100 on text ZeroGPT scored 70.5% AI). Set this if the score must mean
+# anything.
 AI_DETECTOR_PROVIDER = os.getenv("AI_DETECTOR_PROVIDER", "").strip().lower()
 AI_DETECTOR_API_KEY = os.getenv("AI_DETECTOR_API_KEY")
+
+# Purpose-built AI humanizer (replaces the prompt-based rewrite when set).
+# provider: "stealthgpt". Falls back to the LLM rewrite if unset.
+# The service NEVER scores its own output — AI_DETECTOR_PROVIDER above does that.
+HUMANIZER_PROVIDER = os.getenv("HUMANIZER_PROVIDER", "").strip().lower()
+HUMANIZER_API_KEY = os.getenv("HUMANIZER_API_KEY")
 
 JWT_SECRET = os.getenv("JWT_SECRET", "change-me-in-production-use-long-random-string")
 JWT_ALGORITHM = "HS256"

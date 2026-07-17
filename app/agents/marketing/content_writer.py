@@ -8,6 +8,8 @@ brand voice guidelines (Skylar) — but follows them when available.
 
 from __future__ import annotations
 
+import re
+
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
@@ -27,10 +29,17 @@ class ContentWriter(ContentBaseAgent):
             "DO: blog posts, email sequences, landing pages, social post drafts, "
             "case studies, ad copy, content calendars, repurposing.\n"
             "HUMAN-TOUCH WRITING (non-negotiable for ALL content):\n"
+            "- SHAPE FIRST: the giveaway is not vocabulary, it's uniformity. Evenly-sized "
+            "sections, each a heading plus three tidy paragraphs, is what AI content looks "
+            "like — and no word choice rescues it. Real writing is lumpy: a hook with no "
+            "heading, one section that runs long, another that's a single line. Never open a "
+            "section by restating its heading.\n"
             "- Write like a real human expert sharing genuine insight. NOT like AI.\n"
             "- Use contractions (we're, don't, it's). Write conversationally.\n"
             "- Vary sentence length. Short punchy ones. Then longer flowing thoughts.\n"
             "- Start some with 'And', 'But', 'So'. Use fragments where natural.\n"
+            "- Have a point of view. Take a position, name a trade-off, answer the reader's "
+            "objection. Neutral, balanced, comprehensive = bot.\n"
             "- BANNED: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
             "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
             "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day', "
@@ -226,36 +235,40 @@ class ContentWriter(ContentBaseAgent):
             f"Write a full article about '{topic}', targeting keyword '{kw}'"
             f"{self._opt('audience', audience)}, tone: {tone}, "
             f"target length: ~{wc} words.\n{dest_brief}\n"
-            "CRITICAL WRITING RULES (non-negotiable):\n"
+            "SHAPE — this is what gives AI writing away, more than any word choice:\n"
+            "- Do NOT produce N tidy sections that each have a heading and 3 equal paragraphs. "
+            "That uniform shape IS the tell. Real articles are lumpy.\n"
+            "- Open with a hook — a claim, a scene, a blunt sentence. No heading above it.\n"
+            "- Vary section length wildly: one may run five paragraphs, the next a single line. "
+            "Use a heading only where a reader actually needs a signpost.\n"
+            "- NEVER open a section by restating its heading.\n"
+            "- Let one idea run into the next. A one-sentence paragraph is allowed, and lands hard.\n"
+            "VOICE:\n"
             "- Write like a REAL human expert, NOT like AI. No corporate fluff or filler.\n"
-            "- Use contractions (we're, don't, it's). Write how people actually talk.\n"
+            "- Contractions (we're, don't, it's). Write how people actually talk.\n"
             "- Vary sentence length wildly. Short punchy ones. Then longer flowing ones that develop a thought.\n"
             "- Start some sentences with 'And', 'But', 'So'. Use fragments. Be direct.\n"
+            "- Have a POINT OF VIEW. Take a position, name a trade-off, say what something is NOT "
+            "good for, answer the objection the reader is already thinking. Neutral = AI.\n"
             "- BANNED PHRASES: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
             "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
             "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day'.\n"
-            "- Be opinionated, not neutral. Use specific examples and numbers ONLY where they are "
-            "real — from the research/context/memory above. Never invent a client, a case study, "
-            "a percentage, a price or a timeline to sound concrete.\n"
-            "- Content should feel like it was written by someone who actually knows the topic deeply.\n"
+            "- Specific examples and numbers ONLY where they are real — from the research/context/"
+            "memory above. Never invent a client, a case study, a percentage, a price or a timeline "
+            "to sound concrete. If you have no real figure, make the point without one.\n"
             "Return JSON: {\"title\": str, \"meta_description\": str, "
-            "\"sections\": [{\"heading\": str, \"level\": str (H1/H2/H3), "
-            "\"content\": str (full paragraphs, not summaries)}], \"cta\": str}",
+            "\"markdown\": str (THE ENTIRE ARTICLE as markdown — your own headings, your own "
+            "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
             recall_query=f"blog post {topic} brand voice",
-            max_tokens=3600,
+            max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
-        sections = data.get("sections") or []
-        if not sections:
+        body = (data.get("markdown") or "").strip()
+        if not body:
             return self._empty_llm("write_blog_post")
 
         title = data.get("title", topic)
-
-        # Human-touch gate: assemble the prose and humanise it (meaning preserved).
-        # NOTE: a blog is prose — we export ONLY the readable .md, NOT a CSV/xlsx table
-        # (a spreadsheet of a blog article is meaningless and confused users).
-        body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
-        if data.get("cta"):
-            body += f"\n\n---\n\n{data.get('cta')}"
+        # Heading count is only for reporting now — the writer owns the structure.
+        sections = re.findall(r"^#{1,6}\s+\S", body, re.MULTILINE)
         report = self._humanize_publish(title, body, destination=destination,
                                         target_words=self._target_words(wc))
 
@@ -274,11 +287,18 @@ class ContentWriter(ContentBaseAgent):
             result["quality"] = {
                 "ai_score_before": report["ai_score_before"],
                 "ai_score_after": report["ai_score_after"],
+                "ai_score_source": report.get("ai_score_source"),
+                "ai_score_verified": report.get("ai_score_verified"),
                 "grammar_issues_fixed": report["grammar_issues_fixed"],
                 "humanised": report["humanise_rounds"] > 0,
                 "human_touch_passed": report["passed"],
                 "human_touch_error": report.get("error"),
+                "fabrication_clean": report.get("fabrication_clean"),
+                # The honest half — specific and free. Report THIS, not the score.
+                "craft": report.get("craft"),
             }
+            if report.get("unsourced_claims"):
+                result["unsourced_claims"] = report["unsourced_claims"]
             # MEASURED, not estimated — the agent must never invent a word count.
             result["word_count"] = report["word_count"]
             result["word_count_target"] = report["word_count_target"]
@@ -298,6 +318,24 @@ class ContentWriter(ContentBaseAgent):
                 result["instruction"] += (
                     " The human-touch gate could NOT run (humaniser unavailable), so this copy "
                     "is un-humanised — tell the user that honestly."
+                )
+            if not report.get("ai_score_verified"):
+                result["instruction"] += (
+                    " NEVER quote the AI-likeness score. It came from an internal heuristic that "
+                    "grades exactly what the humaniser is told to change, so it is meaningless as "
+                    "a verdict (it scored 8/100 on text a real detector called 70% AI). Report the "
+                    "`craft` signals instead — burstiness, contractions per sentence, cliché hits. "
+                    "Those are raw measurements of the copy in front of you, and they name what to "
+                    "fix. If craft says 'mechanical' or 'robotic', say so plainly — do not call the "
+                    "draft human just because a number looked low."
+                )
+            if report.get("unsourced_claims"):
+                result["instruction"] += (
+                    " WARNING — these specifics survived the fabrication gate and are NOT in any "
+                    f"research we did: {report['unsourced_claims'][:8]}. They are invented. Tell the "
+                    "user plainly that these figures/credentials are unverified and must be replaced "
+                    "with real ones or deleted before publishing. Do NOT describe the draft as "
+                    "'specific' or 'concrete' — that is exactly the fabrication talking."
                 )
         return (result, {"type": "write_blog_post", "topic": topic, "destination": destination, "agent": self.ROLE})
 

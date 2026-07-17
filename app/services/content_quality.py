@@ -38,7 +38,15 @@ _AI_TELLS = [
     "cutting-edge", "in essence", "ultimately,", "that being said",
 ]
 _SENT_SPLIT = re.compile(r"[.!?]+\s+")
-_CONTRACTION = re.compile(r"\b\w+'(t|re|s|ll|ve|d|m)\b", re.IGNORECASE)
+# Possessives are not contractions. The old `\w+'(t|re|s|ll|ve|d|m)` counted "today's",
+# "company's" and "the team's" as conversational voice, so the known-AI fixture scored
+# 0.20 contractions/sentence — as chatty as real writing. Only genuine 's contractions
+# count; every other apostrophe-s is possessive.
+_CONTRACTION = re.compile(
+    r"\b\w+'(?:t|re|ll|ve|d|m)\b"
+    r"|\b(?:it|that|there|here|what|who|he|she|let|how|where|this|nothing|everything)'s\b",
+    re.IGNORECASE,
+)
 _ENDS_SENTENCE = re.compile(r"[.!?][\"')\]]*$")
 
 
@@ -93,10 +101,64 @@ def ai_likeness(text: str) -> int:
     return int(round(score))
 
 
+# Craft signals — a mirror, not a verdict.
+#
+# These three feed the ai_likeness composite, and that composite is meaningless: it
+# grades exactly what `humanize` is prompted to move, so it collapsed to 8/100 on a draft
+# ZeroGPT scored 70.5% AI. Reported RAW, though, each one names a specific, fixable thing
+# — and unlike the composite they match what you see when you read the piece. Thresholds
+# below are measured off real drafts, not guessed:
+#   bot-reading drafts : burstiness 4.9-5.9, contractions 0.04-0.05/sentence
+#   humanised draft    : burstiness 8.4,     contractions 0.24/sentence
+# Burstiness needs length to mean anything (pstdev over 5 sentences is noise), so it is
+# only reported once there are enough sentences to measure.
+_BURST_MECHANICAL = 6.5
+_BURST_VARIED = 8.0
+_CONTR_ROBOTIC = 0.10
+_CONTR_NATURAL = 0.15
+_BURST_MIN_SENTENCES = 12
+
+
+def craft_signals(text: str) -> dict:
+    """What actually makes prose read mechanical, reported without a verdict."""
+    sents = _prose_sentences(text or "")
+    n = len(sents)
+    if not n:
+        return {}
+    lengths = [len(re.findall(r"\b\w+\b", s)) for s in sents]
+    contr = len(_CONTRACTION.findall(text or "")) / n
+    low = (text or "").lower()
+    cliches = sorted({p for p in _AI_TELLS if p in low})
+
+    out: dict = {
+        "sentences": n,
+        "contractions_per_sentence": round(contr, 2),
+        "contractions_reads": (
+            "robotic" if contr < _CONTR_ROBOTIC
+            else "natural" if contr >= _CONTR_NATURAL
+            else "stiff"
+        ),
+        "cliche_hits": len(cliches),
+        "cliches": cliches[:8],
+    }
+    if n >= _BURST_MIN_SENTENCES:
+        burst = statistics.pstdev(lengths)
+        out["burstiness"] = round(burst, 1)
+        out["burstiness_reads"] = (
+            "mechanical — every sentence the same length" if burst < _BURST_MECHANICAL
+            else "varied" if burst >= _BURST_VARIED
+            else "flat"
+        )
+    else:
+        out["burstiness"] = None
+        out["burstiness_reads"] = "too short to measure"
+    return out
+
+
 class ContentQuality:
 
     def __init__(self, ai_detector=None):
-        # ai_detector: optional callable(text)->0..100 (real GPTZero/Originality).
+        # ai_detector: optional callable(text)->0..100 (real GPTZero/ZeroGPT/Originality).
         # When not injected, auto-use the configured real detector (env), if any.
         if ai_detector is None:
             try:
@@ -106,6 +168,26 @@ class ContentQuality:
                 log.warning(f"AI detector init failed, using heuristic: {e}")
                 ai_detector = None
         self._detector = ai_detector
+        # Whether the LAST ai_score() came from a real detector rather than the proxy.
+        self._score_verified = False
+        # Purpose-built humanizer, if one is configured. Our prompt-based rewrite is the
+        # fallback — it moves the surface traits our own heuristic grades and little else.
+        try:
+            from app.services.humanizer import get_humanizer
+            self._humanizer = get_humanizer()
+        except Exception as e:
+            log.warning(f"humanizer init failed, using LLM rewrite: {e}")
+            self._humanizer = None
+        self._humanizer_used = "llm_prompt"
+
+    def _score_source(self) -> str:
+        if not self._detector:
+            return "heuristic"
+        try:
+            from app.core.config import AI_DETECTOR_PROVIDER
+            return AI_DETECTOR_PROVIDER or "detector"
+        except Exception:
+            return "detector"
 
     # ── Grammar (LanguageTool, free) ──────────────────────────────────────────
 
@@ -139,11 +221,17 @@ class ContentQuality:
     # ── AI-likeness ────────────────────────────────────────────────────────────
 
     def ai_score(self, text: str) -> int:
+        """0..100. Sets `_score_verified` so callers can tell a real detector's verdict
+        from the heuristic's guess — they are NOT interchangeable (measured: this
+        heuristic scored a draft 8/100 that ZeroGPT scored 70.5% AI)."""
         if self._detector:
             try:
-                return int(self._detector(text))
+                score = int(self._detector(text))
+                self._score_verified = True
+                return score
             except Exception as e:
                 log.warning(f"ai detector failed, using heuristic: {e}")
+        self._score_verified = False
         return ai_likeness(text)
 
     # ── Humanise (type-aware, meaning-preserving) ─────────────────────────────
@@ -158,6 +246,21 @@ class ContentQuality:
             "third_party": "authoritative and value-first, matching a neutral expert publication "
                            "(no salesy tone, earn the reader's trust)",
         }.get(content_type, "natural and human")
+
+        # A purpose-built service beats our prompt at this specific job — try it first.
+        # Its own "how human is this" score is ignored on purpose: ContentQuality scores
+        # the output with the independent detector instead. No vendor grades itself.
+        if self._humanizer:
+            try:
+                out = self._humanizer(text, content_type)
+                if out and out.strip():
+                    self._humanizer_used = "service"
+                    return out.strip()
+                log.warning("humanizer service returned empty — falling back to LLM rewrite")
+            except Exception as e:
+                log.warning(f"humanizer service failed, falling back to LLM rewrite: {e}")
+
+        self._humanizer_used = "llm_prompt"
         try:
             # Route through the shared provider-aware caller (LLM_PROVIDER + fallback).
             # This used to hardcode get_groq()/llama-3.3-70b: with LLM_PROVIDER=grok and
@@ -267,17 +370,35 @@ class ContentQuality:
                 # blindly adopting the last one, which is what this used to do.
                 break
         current, ai_now = best, best_score
-        # A pass means the gate actually ran AND the result scores clean. Without a
-        # single completed round nothing was de-AI'd, so it cannot be a pass.
-        passed = ai_now <= target and rounds > 0 and error is None
+        verified = self._score_verified
+        source = self._score_source()
+        # A pass means the gate ran AND a REAL detector says the result is clean.
+        #
+        # The heuristic cannot certify anything. It scores exactly three things —
+        # burstiness, a fixed cliché list, contraction rate — and `humanize` is a prompt
+        # that optimises exactly those three. So the humaniser games the scoreboard: a
+        # draft scored 8/100 here came back 70.5% AI from ZeroGPT. Reporting that 8 as a
+        # pass is how AI copy ships with a clean bill of health. Without a real detector
+        # the honest answer is "unverified", never "passed".
+        passed = ai_now <= target and rounds > 0 and error is None and verified
         if error:
             log.error(f"content quality: {error} — {len(text)} chars shipped un-humanised")
+        elif not verified:
+            log.warning(
+                "content quality: scored by HEURISTIC only (no AI_DETECTOR_PROVIDER) — "
+                f"score {ai_now} is an unverified proxy, not a pass",
+            )
         return {
             "final": current,
             "content_type": content_type,
             "grammar_issues_fixed": gram.get("issues", 0),
             "ai_score_before": ai_before,
             "ai_score_after": ai_now,
+            "ai_score_source": source,
+            "ai_score_verified": verified,
+            # The honest half of the report: raw, specific, and free — no API needed.
+            "craft": craft_signals(current),
+            "humaniser": self._humanizer_used,
             "humanise_rounds": rounds,
             "error": error,
             "passed": passed,

@@ -45,6 +45,60 @@ def parse_target_words(value) -> int | None:
     return int(m.group()) if m else None
 
 
+# ── Fabrication gate ─────────────────────────────────────────────────────────────
+# Specifics a reader takes as fact. If they are not in the research we actually did,
+# the model invented them — and about a real company that is false advertising (their
+# own claims) or defamation (a third party's). Prompt rules do not stop this: with
+# "NEVER INVENT FACTS" in the brief, a 1,200-word draft still shipped 15 invented
+# figures ($12,000, 68%, …), an invented employee, and "NSDAP-certified" — a garbling
+# of NESHAP into the acronym of the Nazi party — on a real contractor's blog.
+_CLAIM_PATTERNS = (
+    ("money", re.compile(r"[$₹€£]\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?\b")),
+    # No trailing \b after '%': it sits between two non-word chars ("20 % of"), so the
+    # boundary never matches and every percentage slipped through the gate untouched.
+    ("percent", re.compile(r"\b\d+(?:\.\d+)?\s?%|\b\d+(?:\.\d+)?\s?percent\b", re.IGNORECASE)),
+    # "NSDAP-certified", "SOC2 compliant" — an unsourced credential claim is the most
+    # dangerous kind: it is checkable, and wrong is catastrophic.
+    ("credential", re.compile(r"\b([A-Z][A-Z0-9]{2,9})[-\s](?:certified|compliant|accredited)\b")),
+)
+_NUM_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _source_numbers(sources: str) -> set[str]:
+    return set(_NUM_TOKEN_RE.findall((sources or "").replace(",", "")))
+
+
+def unsourced_claims(text: str, sources: str) -> list[str]:
+    """Checkable specifics in `text` that appear nowhere in `sources`.
+
+    Deliberately narrow: money, percentages and credential claims only. Those are the
+    categories that are (a) read as hard fact, (b) trivially checkable by a reader, and
+    (c) legally dangerous when wrong. Vaguer claims are left to the prompt.
+    """
+    if not text:
+        return []
+    src = sources or ""
+    src_low = src.lower()
+    src_nums = _source_numbers(src)
+    out: list[str] = []
+    seen: set[str] = set()
+    for kind, pat in _CLAIM_PATTERNS:
+        for m in pat.finditer(text):
+            raw = m.group(0).strip()
+            if raw in seen:
+                continue
+            if kind == "credential":
+                if m.group(1).lower() in src_low:
+                    continue
+            else:
+                nums = _NUM_TOKEN_RE.findall(raw.replace(",", ""))
+                if not nums or all(n in src_nums for n in nums):
+                    continue
+            seen.add(raw)
+            out.append(f"{kind}: {raw}")
+    return out
+
+
 # "write 1000 words", "a 1,200-word article", "~800 word page"
 _TASK_WORDS_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d{2,5})\s*[-–—]?\s*word", re.IGNORECASE)
 
@@ -75,6 +129,8 @@ class ContentBaseAgent(EmployeeAgent):
         self._quality = ContentQuality()
         self._artifacts: list[dict] = []
         self._mem_cache: dict[str, list] = {}
+        # Everything we actually knew when writing — the fabrication gate's source of truth.
+        self._last_sources: str = ""
         # Full prose deliverable to show the user IN CHAT (not just a summary).
         self._primary_deliverable: str = ""
 
@@ -211,6 +267,11 @@ class ContentBaseAgent(EmployeeAgent):
 
         trimmed_evidence = evidence[:_WEB_CAP] if evidence else ""
         enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
+        # Remember what we actually knew going in — the fabrication gate checks the
+        # finished copy's hard numbers against exactly this and nothing else.
+        self._last_sources = "\n".join(
+            p for p in (enriched.strip(), instruction, self._task or "") if p
+        )
         return self.llm_json(instruction, enriched.strip(), max_tokens=max_tokens)
 
     def _extra_llm_context(self, recall_query: str) -> str:
@@ -297,9 +358,13 @@ class ContentBaseAgent(EmployeeAgent):
                 resp = llm(
                     [{"role": "system", "content":
                         "You are a senior human writer expanding your own draft to a required "
-                        "length. Add REAL substance: concrete examples, specifics, numbers, a "
-                        "considered opinion, an objection and your answer to it. NEVER pad with "
-                        "filler, restatement, or throat-clearing.\n"
+                        "length. Add REAL substance: a considered opinion, an objection and your "
+                        "answer to it, the reasoning behind a recommendation, what something is "
+                        "NOT good for. NEVER pad with filler, restatement, or throat-clearing.\n"
+                        "CRITICAL: do NOT invent facts to fill space. No new numbers, prices, "
+                        "percentages, client names, case studies, dates or credentials — inventing "
+                        "'22% fewer tickets' to reach a word count is a fabricated claim the client "
+                        "publishes as their own. Add THINKING, never fake evidence.\n"
                         "Keep the existing structure, headings, facts and voice intact. Keep it "
                         "sounding human: contractions, varied sentence length (short punchy ones "
                         "next to long winding ones), no AI tells ('leverage', 'seamless', "
@@ -325,8 +390,45 @@ class ContentBaseAgent(EmployeeAgent):
             log.warning(f"word count short after {rounds} round(s): {n} vs target {target}")
         return current, rounds
 
+    def _strip_unsourced_claims(self, text: str, sources: str) -> tuple[str, list[str]]:
+        """Remove invented specifics, then re-check. Returns (text, claims_still_present).
+
+        A bounded single rewrite — this deletes fabrications, it does not go looking for
+        replacements, because there is nothing true to replace them with.
+        """
+        claims = unsourced_claims(text, sources)
+        if not claims:
+            return text, []
+        log.warning(f"fabrication gate: {len(claims)} unsourced claim(s) -> {claims[:6]}")
+        try:
+            from app.agents.base import llm
+            resp = llm(
+                [{"role": "system", "content":
+                    "You are a fact-checking editor. The draft states specifics that are NOT in "
+                    "the source material, so the writer invented them. Remove every one.\n"
+                    "For each: delete the invented figure/credential and keep the underlying point "
+                    "as a qualitative claim ('cut support tickets 22%' -> 'cut support tickets'), or "
+                    "cut the sentence if nothing true survives. Where the client clearly needs a real "
+                    "figure, write [PLACEHOLDER — needs a real figure] so they can fill it in.\n"
+                    "Do NOT substitute a different number. Do NOT add new facts. Change NOTHING else: "
+                    "keep the structure, headings, voice and length as close as possible.\n"
+                    "Output ONLY the corrected text."},
+                 {"role": "user", "content":
+                    "These specifics appear nowhere in the source material and must go:\n"
+                    + "\n".join(f"- {c}" for c in claims[:40])
+                    + f"\n\nDRAFT:\n{text[:9000]}"}],
+                None, 0.2, 4096,
+            )
+            out = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.error(f"fabrication gate rewrite failed: {e}")
+            return text, claims
+        if not out:
+            return text, claims
+        return out, unsourced_claims(out, sources)
+
     def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
-                          target_words: int | None = None) -> dict | None:
+                          target_words: int | None = None, sources: str | None = None) -> dict | None:
         """Run prose through the human-touch gate (grammar + de-AI + meaning guard),
         enforce the word count for real, publish the polished .md, and return the
         quality report. Meaning never changes.
@@ -346,8 +448,18 @@ class ContentBaseAgent(EmployeeAgent):
         report = self._quality.polish(full_text, content_type)
         final = report.get("final") or full_text
 
-        # Humanising cuts filler, so it can drop the piece back under target — top it
-        # up once more (the expansion prompt keeps the human voice).
+        # Fabrication gate — AFTER humanising, because the humaniser is itself prompted
+        # to sound concrete and will happily add a number of its own.
+        src = sources if sources is not None else self._last_sources
+        final, leftover = self._strip_unsourced_claims(final, src)
+        report["final"] = final
+        report["unsourced_claims"] = leftover
+        report["fabrication_clean"] = not leftover
+        if leftover:
+            log.error(f"fabrication gate: {len(leftover)} claim(s) SURVIVED the rewrite -> {leftover[:6]}")
+
+        # Humanising and de-fabricating both cut text, so re-check the count last and
+        # top up if we dropped under target.
         if target_words:
             final, extra = self._expand_to_word_count(final, target_words)
             rounds += extra
