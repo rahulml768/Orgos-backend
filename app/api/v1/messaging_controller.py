@@ -24,6 +24,42 @@ def _headers(request: Request) -> dict:
     return {k.lower(): v for k, v in request.headers.items()}
 
 
+@router.get("/slack/health")
+async def slack_health():
+    """Config sanity check for the Slack integration — presence only, never a secret.
+
+    The whole path is silent when misconfigured (no token → the bot can't post its own
+    error), so this is the one place that says out loud what production actually has. It
+    also live-checks the token against Slack, since a present-but-wrong token fails
+    exactly like a missing one.
+    """
+    from app.core.config import SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET
+
+    token_ok = False
+    token_team = None
+    token_err = None
+    if SLACK_BOT_TOKEN:
+        try:
+            import httpx
+            res = httpx.post("https://slack.com/api/auth.test",
+                             headers={"Authorization": f"Bearer {SLACK_BOT_TOKEN}"},
+                             timeout=8)
+            data = res.json()
+            token_ok = bool(data.get("ok"))
+            token_team = data.get("team")
+            token_err = None if token_ok else data.get("error")
+        except Exception as e:
+            token_err = f"call failed: {e}"
+
+    return JSONResponse({
+        "signing_secret_set": bool(SLACK_SIGNING_SECRET),
+        "bot_token_set": bool(SLACK_BOT_TOKEN),
+        "bot_token_valid": token_ok,
+        "bot_token_team": token_team,
+        "bot_token_error": token_err,
+    })
+
+
 @router.post("/slack/command")
 async def slack_command(request: Request):
     """Slack slash command (`/orgos …`). Must respond within ~3s, so we verify, kick off
