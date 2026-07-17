@@ -57,6 +57,11 @@ class InboundMessage:
     # emoji reaction; others may show a typing indicator). No-op where unsupported —
     # the gateway calls it without knowing which.
     ack: Callable[[], None] = field(default=lambda: None)
+    # Show live progress while work runs. The first call posts a status line; later calls
+    # update that same line in place, so one message morphs from "on it" through the steps
+    # to the final answer, making multi-agent work visible. No-op where unsupported — a
+    # platform that can't edit a message simply shows nothing until reply().
+    progress: Callable[[str], None] = field(default=lambda _msg: None)
     raw: dict = field(default_factory=dict)   # original payload, for debugging
 
 

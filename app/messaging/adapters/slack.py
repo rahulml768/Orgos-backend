@@ -164,6 +164,7 @@ class SlackAdapter(PlatformAdapter):
         if not text:
             return None
 
+        convo = _SlackConversation(channel, thread_ts, ts)
         return InboundMessage(
             platform=Platform.SLACK,
             workspace_id=payload.get("team_id") or "",
@@ -174,8 +175,9 @@ class SlackAdapter(PlatformAdapter):
             kind=MessageKind.DIRECT if is_dm else MessageKind.MENTION,
             thread_id=thread_id,
             event_id=payload.get("event_id") or "",
-            reply=self._make_bot_reply(channel, thread_ts, ts),
-            ack=self._make_ack(channel, ts),
+            reply=convo.reply,
+            ack=convo.ack,
+            progress=convo.progress,
             raw=payload,
         )
 
@@ -196,40 +198,6 @@ class SlackAdapter(PlatformAdapter):
             except Exception as e:
                 log.warning(f"Slack response_url post failed: {e}")
         return reply
-
-    def _make_bot_reply(self, channel: str, thread_ts: str, source_ts: str):
-        """Events carry no reply address, so post into the conversation with the bot token.
-        Also swaps the 'seen' reaction for a 'done' one, so the message the user sent
-        carries the outcome."""
-        def reply(message: str) -> None:
-            if not channel:
-                return
-            body: dict = {
-                "channel": channel,
-                # Slack renders long text more prettily in blocks, but each block section
-                # caps at 3000 chars and silently truncates — plain text is the only safe
-                # carrier for an answer of unknown length.
-                "text": to_mrkdwn(message)[:39000],
-                "unfurl_links": False,
-            }
-            if thread_ts:
-                body["thread_ts"] = thread_ts
-            self._call("chat.postMessage", body)
-            if source_ts:
-                self._call("reactions.remove", {"channel": channel, "timestamp": source_ts,
-                                                "name": "eyes"})
-                self._call("reactions.add", {"channel": channel, "timestamp": source_ts,
-                                             "name": "white_check_mark"})
-        return reply
-
-    def _make_ack(self, channel: str, ts: str):
-        """Slack's native 'I've seen this': an emoji on the user's own message. Beats
-        posting a placeholder that then has to be cleaned up."""
-        def ack() -> None:
-            if channel and ts:
-                self._call("reactions.add", {"channel": channel, "timestamp": ts,
-                                             "name": "eyes"})
-        return ack
 
     # ── Slack Web API ─────────────────────────────────────────────────────────
 
@@ -295,6 +263,67 @@ class SlackAdapter(PlatformAdapter):
         if "application/json" in ctype:
             return True
         return raw_body[:1] == b"{"
+
+
+class _SlackConversation:
+    """One inbound message's reply channel, holding the ids needed to post, edit and react.
+
+    It exists so progress() and reply() can share a single message: the first progress line
+    posts it, later lines edit it in place, and the final answer edits it once more — the
+    user watches one message become the result, instead of a pile of 'thinking…' posts.
+    Events carry no reply address, so all of this goes through the bot token.
+    """
+
+    def __init__(self, channel: str, thread_ts: str, source_ts: str):
+        self._channel = channel
+        self._thread_ts = thread_ts
+        self._source_ts = source_ts
+        self._status_ts = ""   # the live progress/answer message, once posted
+
+    def ack(self) -> None:
+        """Native 'seen': an emoji on the user's own message."""
+        if self._channel and self._source_ts:
+            SlackAdapter._call("reactions.add", {
+                "channel": self._channel, "timestamp": self._source_ts, "name": "eyes"})
+
+    def progress(self, text: str) -> None:
+        """Post or update the live status line. Cheap enough to call per milestone; the
+        gateway decides which milestones are worth showing."""
+        if not (self._channel and text):
+            return
+        line = f":hourglass_flowing_sand: _{text}_"
+        if self._status_ts:
+            SlackAdapter._call("chat.update", {
+                "channel": self._channel, "ts": self._status_ts, "text": line})
+        else:
+            self._status_ts = self._post(line)
+
+    def reply(self, message: str) -> None:
+        """Deliver the answer. If a status message is live, morph it into the answer — one
+        message from 'on it' to done — otherwise post fresh."""
+        if not self._channel:
+            return
+        text = to_mrkdwn(message)[:39000]
+        if self._status_ts:
+            SlackAdapter._call("chat.update", {
+                "channel": self._channel, "ts": self._status_ts, "text": text})
+        else:
+            self._post(text)
+        self._mark_done()
+
+    def _post(self, text: str) -> str:
+        body: dict = {"channel": self._channel, "text": text, "unfurl_links": False}
+        if self._thread_ts:
+            body["thread_ts"] = self._thread_ts
+        return SlackAdapter._call("chat.postMessage", body).get("ts", "") or ""
+
+    def _mark_done(self) -> None:
+        if not self._source_ts:
+            return
+        SlackAdapter._call("reactions.remove", {
+            "channel": self._channel, "timestamp": self._source_ts, "name": "eyes"})
+        SlackAdapter._call("reactions.add", {
+            "channel": self._channel, "timestamp": self._source_ts, "name": "white_check_mark"})
 
 
 # ── Outbound (proactive posts, not replies) ─────────────────────────────────────

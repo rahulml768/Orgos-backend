@@ -1426,6 +1426,15 @@ class CeoAgent:
                 q.put_nowait(payload)
             except Exception:
                 pass
+        # A synchronous caller (e.g. the Slack gateway) has no queue to drain, so it can
+        # register a direct callback to watch the same orchestration events and show live
+        # progress. Never let a progress sink break the actual work.
+        sink = getattr(self, "_on_progress", None)
+        if sink is not None:
+            try:
+                sink(payload)
+            except Exception:
+                pass
 
     def run(
         self,

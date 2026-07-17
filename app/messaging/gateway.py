@@ -127,11 +127,41 @@ class MessagingGateway:
         from app.agents.ceo_agent import CeoAgent
 
         agent = CeoAgent(company["id"])
+        agent._on_progress = self._progress_bridge(msg)
         history = threads.history(msg.platform.value, msg.thread_id)
         reply, _actions = agent.run(
             company, history=history, user_message=self._frame(text, msg),
         )
         return reply or "Done."
+
+    @staticmethod
+    def _progress_bridge(msg: InboundMessage):
+        """Turn Alex's orchestration events into the live status line in chat. Shows only
+        milestones a human cares about — who picked the work up — and drops the rest, so
+        the message updates a few meaningful times rather than flickering. Deduped so the
+        same line isn't re-sent."""
+        last = {"line": ""}
+
+        def line_for(p: dict) -> str:
+            event = p.get("event")
+            if event == "node_start":
+                who = p.get("agent") or (p.get("role") or "").replace("_", " ")
+                dept = p.get("department")
+                if who and dept:
+                    return f"{dept} · {who} is on it…"
+                if who:
+                    return f"{who} is on it…"
+            if event == "activity":
+                return (p.get("message") or "").strip()
+            return ""
+
+        def bridge(p: dict) -> None:
+            line = line_for(p)
+            if line and line != last["line"]:
+                last["line"] = line
+                msg.progress(line)
+
+        return bridge
 
     @staticmethod
     def _frame(text: str, msg: InboundMessage) -> str:
