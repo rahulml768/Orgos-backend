@@ -3928,6 +3928,11 @@ class CeoAgent:
                 "id": t["id"],
                 "title": t["title"],
                 "status": t.get("display_status", t.get("status")),
+                # Who owns each task. Without this the model can't answer "who is doing
+                # what" from the data, so it guesses an owner off the roster — inventing an
+                # assignee is worse than an unglamorous field. None means genuinely
+                # unassigned, which is itself the honest answer to "who will do this?".
+                "assigned_to": t.get("assigned_to"),
                 "due_date": t.get("due_date"),
                 "is_overdue": t.get("is_overdue", False),
             }
