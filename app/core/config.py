@@ -8,6 +8,13 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
 XAI_API_KEY = os.getenv("XAI_API_KEY")  # xAI Grok
+# Qwen (Alibaba DashScope, OpenAI-compatible). Cheap + reliable multi-turn tool calls.
+# Get a key at bailian.console.alibabacloud.com. QWEN_MODEL/BASE_URL are overridable.
+QWEN_API_KEY = os.getenv("QWEN_API_KEY") or os.getenv("DASHSCOPE_API_KEY")
+QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen3-vl-flash").strip()
+QWEN_BASE_URL = os.getenv(
+    "QWEN_BASE_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+).strip()
 HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY")
 # Recraft V3 — the quality tier. Purpose-built for DESIGN (slides, social graphics,
 # branded visuals) rather than photos, and it renders legible text, which is the thing
@@ -38,9 +45,14 @@ SLACK_APPROVALS_CHANNEL = os.getenv("SLACK_APPROVALS_CHANNEL") or SLACK_NOTIFY_C
 SLACK_WORK_CHANNEL = os.getenv("SLACK_WORK_CHANNEL") or SLACK_NOTIFY_CHANNEL
 SLACK_BRIEFING_CHANNEL = os.getenv("SLACK_BRIEFING_CHANNEL") or SLACK_NOTIFY_CHANNEL
 SLACK_ALERTS_CHANNEL = os.getenv("SLACK_ALERTS_CHANNEL") or SLACK_NOTIFY_CHANNEL
-# Slack app Signing Secret — verifies inbound slash-command requests are really from
-# Slack (the /orgos command endpoint is public). From api.slack.com/apps → Basic Info.
+# Slack app Signing Secret — verifies inbound requests are really from Slack (the
+# messaging endpoints are public). From api.slack.com/apps → Basic Info.
 SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
+# Bot token (xoxb-…), from api.slack.com/apps → OAuth & Permissions → Install to Workspace.
+# Slash commands don't need it (they reply via response_url), but Events API messages —
+# DMs and @mentions — carry no reply address, so posting back requires the token.
+# Scopes: app_mentions:read, im:history, chat:write, reactions:write, users:read.
+SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
 # "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
 # grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls

@@ -576,7 +576,7 @@ def _fallback_primary_provider() -> str | None:
     when the configured LLM_PROVIDER's own primary fails (rate limit / billing /
     malformed tool call). Grok (xAI) and Cerebras both fall back to DeepSeek if
     that key is configured — a reliable tool-calling model — before Groq."""
-    if LLM_PROVIDER in ("grok", "cerebras") and DEEPSEEK_API_KEY:
+    if LLM_PROVIDER in ("grok", "cerebras", "qwen") and DEEPSEEK_API_KEY:
         return "deepseek"
     return None
 
@@ -591,6 +591,8 @@ def _active_provider(use_primary: bool) -> str:
         return "cerebras"
     if LLM_PROVIDER == "grok":
         return "grok"
+    if LLM_PROVIDER == "qwen":
+        return "qwen"
     if LLM_PROVIDER == "gemini":
         return "gemini"
     return "groq"
@@ -620,7 +622,8 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
     name = ("Gemini" if provider == "gemini" else
             "DeepSeek" if provider == "deepseek" else
             "Cerebras" if provider == "cerebras" else
-            "Grok" if provider == "grok" else "Groq")
+            "Grok" if provider == "grok" else
+            "Qwen" if provider == "qwen" else "Groq")
     if _is_rate_limit(exc):
         return (
             f"I'm temporarily unavailable — {name} API quota/rate limit reached. "
@@ -670,6 +673,11 @@ def _llm_call(
         elif provider == "grok":
             kwargs["model"] = GROK_CHAT_MODEL if grok_fast else GROK_MODEL
             resp = get_grok().chat.completions.create(**kwargs)
+        elif provider == "qwen":
+            from app.core.qwen_client import get_qwen
+            from app.core.config import QWEN_MODEL
+            kwargs["model"] = QWEN_MODEL
+            resp = get_qwen().chat.completions.create(**kwargs)
         else:
             kwargs["model"] = GEMINI_MODEL
             resp = get_gemini().chat.completions.create(**kwargs)
@@ -5521,6 +5529,11 @@ class CeoAgent:
             # Writing prose, not reasoning about it — the fast non-reasoning model.
             return await get_async_grok().chat.completions.create(
                 model=GROK_CHAT_MODEL, **kwargs)
+        if provider == "qwen":
+            from app.core.qwen_client import get_async_qwen
+            from app.core.config import QWEN_MODEL
+            return await get_async_qwen().chat.completions.create(
+                model=QWEN_MODEL, **kwargs)
         if provider == "gemini":
             return await get_async_gemini().chat.completions.create(
                 model=GEMINI_MODEL, **kwargs)
@@ -6735,6 +6748,12 @@ class CeoAgent:
                     # Final reply → fast non-reasoning grok (see GROK_CHAT_MODEL).
                     return await get_async_grok().chat.completions.create(
                         model=GROK_CHAT_MODEL, **kwargs,
+                    )
+                if prov == "qwen":
+                    from app.core.qwen_client import get_async_qwen
+                    from app.core.config import QWEN_MODEL
+                    return await get_async_qwen().chat.completions.create(
+                        model=QWEN_MODEL, **kwargs,
                     )
                 if prov == "gemini":
                     return await get_async_gemini().chat.completions.create(

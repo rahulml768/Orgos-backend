@@ -112,10 +112,12 @@ def llm(messages: list, tools: list | None, temperature: float,
             kwargs["tool_choice"] = tool_choice
 
     # The primary (non-Groq) provider and whether its key is configured.
+    from app.core.config import QWEN_API_KEY
     primary_key = (
         DEEPSEEK_API_KEY if LLM_PROVIDER == "deepseek" else
         CEREBRAS_API_KEY if LLM_PROVIDER == "cerebras" else
         XAI_API_KEY if LLM_PROVIDER == "grok" else
+        QWEN_API_KEY if LLM_PROVIDER == "qwen" else
         GEMINI_API_KEY
     )
 
