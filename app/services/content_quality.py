@@ -25,6 +25,15 @@ _LT_URL = "https://api.languagetool.org/v2/check"
 MEANING_MIN_SIM = 0.82   # rewrite must stay this similar to the original
 AI_TARGET = 25           # polish until estimated AI-likeness is below this
 MAX_HUMANISE_ROUNDS = 3
+# Input cap for a rewrite. This was 8000 — and a 1500-word article is ~11,700 chars, so
+# the humaniser was handed two thirds of the draft, rewrote what it saw, and polish()
+# stored THAT as the finished piece. ~570 words vanished mid-sentence every time, the
+# word-count gate then noticed the piece was short and padded it back with bolted-on
+# "Deeper look:" blocks. Grok carries 1M tokens; there was never a reason to cut.
+MAX_REWRITE_CHARS = 40000
+# A rewrite that comes back this much shorter than its input didn't get rewritten — it
+# got truncated. Never adopt it.
+REWRITE_MIN_RATIO = 0.85
 MIN_HUMANISE_ROUNDS = 1  # ALWAYS humanise at least once — the heuristic under-detects,
                          # so never trust it to skip the de-AI rewrite entirely.
 
@@ -253,10 +262,13 @@ class ContentQuality:
         if self._humanizer:
             try:
                 out = self._humanizer(text, content_type)
-                if out and out.strip():
+                if out and out.strip() and not self.looks_truncated(text, out):
                     self._humanizer_used = "service"
                     return out.strip()
-                log.warning("humanizer service returned empty — falling back to LLM rewrite")
+                log.warning(
+                    "humanizer service returned empty or truncated output "
+                    f"({len(out or '')} vs {len(text)} chars) — falling back to LLM rewrite",
+                )
             except Exception as e:
                 log.warning(f"humanizer service failed, falling back to LLM rewrite: {e}")
 
@@ -303,21 +315,47 @@ class ContentQuality:
                         "it down. Output ONLY the rewritten text, nothing else."},
                     {"role": "user", "content":
                         f"Rewrite this in a {tone} voice so it reads unmistakably human and beats AI "
-                        f"detectors. Keep the meaning exact:\n\n{text[:8000]}"},
+                        f"detectors. Keep the meaning exact. Return the piece IN FULL — every "
+                        f"section through to the final sentence:\n\n{text[:MAX_REWRITE_CHARS]}"},
                 ],
                 None,             # no tools
                 0.92,             # temperature — high, we want varied rhythm
-                4096,             # max_tokens — 2600 truncated long pages mid-sentence
+                8000,             # max_tokens — a 1500-word rewrite needs ~2.5k, plus headroom
             )
             out = (resp.choices[0].message.content or "").strip()
             if not out:
                 log.error("humanize: provider returned empty text — human-touch gate did not run")
+                return None
+            if self.looks_truncated(text, out):
+                log.error(
+                    f"humanize: rewrite came back truncated ({len(out)} vs {len(text)} chars) — "
+                    "discarding it. Better un-humanised and whole than humanised and amputated.",
+                )
                 return None
             return out
         except Exception as e:
             # Loud, not silent: this is the whole human-touch gate failing.
             log.error(f"humanize FAILED — content ships un-humanised: {e}")
             return None
+
+    # ── Completeness guard ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def looks_truncated(original: str, rewrite: str) -> bool:
+        """True when a rewrite lost the end of the document rather than rewriting it.
+
+        Sibling of `meaning_preserved`: that one catches a rewrite that says something
+        else, this one catches a rewrite that stops saying anything. Any transform can
+        drop the tail — an input cap, a max_tokens ceiling, a dropped stream — and every
+        one of them looks like a normal successful response. The only tell is the shape
+        of what came back.
+        """
+        if not rewrite:
+            return True
+        if len(rewrite) < len(original or "") * REWRITE_MIN_RATIO:
+            return True
+        # Prose that stops mid-sentence was cut off, not finished.
+        return not re.search(r"[.!?][\"')\]]*\s*$", rewrite.strip())
 
     # ── Meaning guard ──────────────────────────────────────────────────────────
 

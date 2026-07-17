@@ -365,6 +365,12 @@ class ContentBaseAgent(EmployeeAgent):
                         "percentages, client names, case studies, dates or credentials — inventing "
                         "'22% fewer tickets' to reach a word count is a fabricated claim the client "
                         "publishes as their own. Add THINKING, never fake evidence.\n"
+                        "WEAVE, DON'T BOLT ON. Deepen the paragraphs that are already there. Do NOT "
+                        "append labelled add-on blocks — no 'Deeper look:', 'Further insight:', "
+                        "'Additional nuance:', 'Deeper perspective:', 'Why it matters:'. Those "
+                        "captions are the seam where padding got stapled to the draft, and they are "
+                        "the loudest bot tell in the piece. The expanded version must read as though "
+                        "it was written at this length the first time.\n"
                         "Keep the existing structure, headings, facts and voice intact. Keep it "
                         "sounding human: contractions, varied sentence length (short punchy ones "
                         "next to long winding ones), no AI tells ('leverage', 'seamless', "
@@ -416,14 +422,25 @@ class ContentBaseAgent(EmployeeAgent):
                  {"role": "user", "content":
                     "These specifics appear nowhere in the source material and must go:\n"
                     + "\n".join(f"- {c}" for c in claims[:40])
-                    + f"\n\nDRAFT:\n{text[:9000]}"}],
-                None, 0.2, 4096,
+                    + "\n\nReturn the piece IN FULL — every section through to the final "
+                      f"sentence.\n\nDRAFT:\n{text[:40000]}"}],
+                None, 0.2, 8000,
             )
             out = (resp.choices[0].message.content or "").strip()
         except Exception as e:
             log.error(f"fabrication gate rewrite failed: {e}")
             return text, claims
         if not out:
+            return text, claims
+        # A rewrite that dropped the tail isn't a de-fabricated draft, it's an amputated
+        # one. Keep the fabrications and report them — losing 500 words to hide a number
+        # is a worse trade than flagging the number.
+        from app.services.content_quality import ContentQuality
+        if ContentQuality.looks_truncated(text, out):
+            log.error(
+                f"fabrication gate: rewrite truncated ({len(out)} vs {len(text)} chars) — "
+                "keeping the original and reporting the claims instead",
+            )
             return text, claims
         return out, unsourced_claims(out, sources)
 

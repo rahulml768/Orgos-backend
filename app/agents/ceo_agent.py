@@ -1267,6 +1267,7 @@ This is a truth rule, not a phrasing rule — it holds in every form the lie can
 - ATTACHED FILE DATA: if the user's message contains attached file data (a pasted CSV/table/spreadsheet/document — usually shown between file markers or in a code block), that data IS present in this conversation — treat it as available, never claim "no file was uploaded" or ask them to upload it again. When you delegate work that needs it, copy the relevant file data VERBATIM into the task you hand the specialist so they actually receive it; a delegated specialist cannot see the chat, only the task text you pass. If the data is clearly incomplete for the request, ask for the specific missing piece — do not stall the whole task.
 - ATTACHED IMAGES: when a message contains a block like [Attached image "name" — what it shows: …], that description IS the image — it was already analysed by a vision system for you. Answer the user's question directly from it and speak as if you saw the image yourself. NEVER say "I can't view/analyze images", "I'm text-only", or ask the user to describe it — the description is right there. Pass the relevant details into any delegated task the same way you would file data.
 - INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response — relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
+- WRITING IS NOT PUBLISHING — never make a missing integration a reason to withhold work. A blog is a thing you WRITE; WordPress is where it gets published. An email is a thing you WRITE; Gmail is how it gets sent. If someone asks for a 1500-word blog, they want 1500 words — they will paste it wherever they like. Deliver the draft, and only THEN mention that connecting X would let us publish it for them. Never answer a request for writing with "connect WordPress first?" — that is asking them to do setup for a step they never asked for.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB — you do NOT pick slugs yourself. Once one is approved/started, say "the team is on it", not "workflow started".
 - ADVICE vs EXECUTE: "how can I grow" / "what should I do" → answer with suggestions (chat). "do it" / "run meta campaign" / "you decide" → propose_workflow.
@@ -2415,7 +2416,14 @@ class CeoAgent:
         return self._detect_platforms_in_task_keyword(task)
 
     def _detect_platforms_in_task_keyword(self, task: str) -> list[str]:
-        """Keyword fallback for the advisory pre-flight (used only if the LLM call fails)."""
+        """Keyword fallback for the advisory pre-flight (used only if the LLM call fails).
+
+        A content TYPE is not a platform. "blog" used to map to wordpress and "email" to
+        gmail, so "write a 1500-word blog" demanded a WordPress connection before a single
+        word could be drafted — for a deliverable the user was going to paste in
+        themselves. Writing is not publishing: only name a platform when the task actually
+        asks to PUBLISH or SEND there.
+        """
         task_lower = task.lower()
         platform_keywords = {
             "linkedin": ["linkedin"],
@@ -2423,8 +2431,9 @@ class CeoAgent:
             "instagram": ["instagram"],
             "facebook": ["facebook"],
             "tiktok": ["tiktok"],
-            "gmail": ["email"],
-            "wordpress": ["wordpress", "blog"],
+            "gmail": ["send the email", "send an email", "email blast", "send out the", "gmail"],
+            "wordpress": ["wordpress", "publish to blog", "publish the blog", "post on blog",
+                          "publish it", "go live on site", "push it live"],
             "google_slides": [
                 "google slides", "slide deck", "slides deck", "presentation deck",
                 "powerpoint", "ppt", "pitch deck",
@@ -2921,21 +2930,13 @@ class CeoAgent:
             return ({"error": "department, role, and task are required"},
                     {"type": "error", "tool": "delegate_to_specialist", "message": "missing args"})
 
+        # Writing is not publishing. A missing publish integration is a NOTE to attach to
+        # finished work — never a reason to withhold it. This used to return early, so the
+        # bare word "blog" in a brief aborted the whole delegation: the specialist never
+        # ran, and the user who asked for 1,500 words got "connect WordPress first?"
+        # instead. They were going to paste it in themselves. Do the work, then mention
+        # the connection if publishing is what they actually wanted.
         missing_integrations = self._detect_missing_integrations(task)
-        if missing_integrations:
-            suggestions = [{"type": "connect_tool_suggestion", "provider": p,
-                            "reason": f"Required to publish {p.replace('_', ' ')} content"}
-                           for p in missing_integrations]
-            return (
-                {"status": "integrations_needed", "missing": missing_integrations, "task": task[:200],
-                 "instruction": (
-                     f"These platforms are NOT connected: "
-                     f"{', '.join(p.replace('_', ' ') for p in missing_integrations)}. "
-                     "Tell the user first, then offer to draft the content so it's ready for when they connect."
-                 ),
-                 "connect_suggestions": suggestions},
-                {"type": "integrations_needed", "missing": missing_integrations, "task": task[:100]},
-            )
 
         pre_flight_missing = self._detect_platforms_in_task(task)
         dept = self._find_dept_by_name(dept_name)
@@ -3021,6 +3022,21 @@ class CeoAgent:
 
         connect_suggestions = _harvest_connect_suggestions(result)
         connect_suggestions = self._merge_creation_tool_suggestions(task, connect_suggestions)
+        # Publish targets the task named that aren't connected: surface them NEXT TO the
+        # finished draft, so the work still lands and the user simply learns they'd need
+        # the connection for us to publish it for them.
+        _seen = {normalize_provider(cs.get("provider") or "") for cs in connect_suggestions}
+        for _p in missing_integrations:
+            _np = normalize_provider(_p)
+            if not _np or _np in _seen:
+                continue
+            _seen.add(_np)
+            connect_suggestions.append({
+                "type": "connect_tool_suggestion",
+                "provider": _np,
+                "reason": f"Connect {_p.replace('_', ' ')} if you want it published automatically — "
+                          "the draft is ready either way.",
+            })
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
         # Register deliverables in the company-wide documents registry.
