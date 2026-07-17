@@ -82,41 +82,71 @@ class AnalyticsReportsService:
 
     # ── Shared shaping ─────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _component_error(data) -> str | None:
-        """Pipedream returns HTTP success even when the component's own JS threw — the
-        real error is buried in data.os[] as an observation with k == 'error'. Surface it
-        so a broken connection reports honestly instead of handing the model a stack trace
-        as if it were data. A component that reads 'undefined' from Google almost always
-        means the connection lacks data/scope, not that our call was wrong."""
+    # Signatures of a crash INSIDE the Pipedream component's own code (a bug on their
+    # side), as opposed to an auth/scope problem on ours. When we see these, telling the
+    # founder to reconnect is wrong — reconnecting cannot fix someone else's broken
+    # component. This is exactly the failure a competitor also hit on the same GA4 chain.
+    _PLATFORM_CRASH_SIGNS = (
+        "cannot read properties of undefined", "is not a function",
+        "is not defined", "internal_error", "component_internal",
+        "unexpected token", "referenceerror",
+    )
+
+    @classmethod
+    def _component_error(cls, data) -> dict | None:
+        """Pipedream returns HTTP success even when the component's own JS threw — the real
+        error hides in data.os[] as an observation with k == 'error'. Classify it:
+          kind='platform' → the component itself crashed (their bug); a reconnect won't help.
+          kind='empty'    → it ran but the account had nothing to return (property/scope).
+        Either way it is a FAILURE, never data — we never hand a stack trace back as if it
+        were a report."""
         if not isinstance(data, dict):
             return None
         for obs in (data.get("os") or []):
             if isinstance(obs, dict) and obs.get("k") == "error":
                 err = obs.get("err") or {}
-                msg = err.get("message") if isinstance(err, dict) else str(err)
-                return msg or "the connected account returned no data"
+                msg = (err.get("message") if isinstance(err, dict) else str(err)) or ""
+                low = msg.lower()
+                kind = "platform" if any(s in low for s in cls._PLATFORM_CRASH_SIGNS) else "empty"
+                return {"kind": kind, "message": msg or "the connected account returned no data"}
         return None
 
     @classmethod
     def _shape(cls, res: dict, provider: str, days: int) -> dict:
+        label = "Google Analytics" if provider == "google_analytics" else "Search Console"
         if res.get("success"):
             data = res.get("data")
             comp_err = cls._component_error(data)
             if comp_err:
-                # Ran, but the account gave nothing back — treat as an honest failure,
-                # never as data. Reads like a missing GA4 property / missing read scope.
-                return {"connected": True, "provider": provider, "resolved": True,
-                        "action": res.get("action"), "empty": True,
-                        "error": ("The connected account returned no usable data "
-                                  "(often a missing property/site or a read-only scope "
-                                  "not granted). Reconnect and grant read access."),
-                        "needs_reconnect": True}
+                attempted = res.get("action")
+                if comp_err["kind"] == "platform":
+                    # Their component crashed before returning anything — reconnect is useless.
+                    return {
+                        "connected": True, "provider": provider, "resolved": True,
+                        "failure": "platform", "reconnect_helps": False,
+                        "attempted": attempted, "blocker": comp_err["message"],
+                        "error": (f"The {label} action crashed inside Pipedream's own component "
+                                  f"before returning data — a platform-side bug, not an auth or "
+                                  f"scope problem. Reconnecting will NOT fix it; the Pipedream "
+                                  f"component has to be fixed upstream."),
+                    }
+                return {
+                    "connected": True, "provider": provider, "resolved": True,
+                    "failure": "empty", "reconnect_helps": True,
+                    "attempted": attempted, "blocker": comp_err["message"],
+                    "error": (f"{label} is connected but returned no usable data — usually a "
+                              f"missing property/site behind the login, or the read scope wasn't "
+                              f"granted. Reconnect and grant read access, choosing an account "
+                              f"that has a {label} property with data."),
+                }
             return {"connected": True, "provider": provider, "resolved": True,
-                    "window_days": days, "action": res.get("action"),
-                    "data": data}
-        # no_action = discovery couldn't find a usable component for this provider.
-        return {"connected": True, "provider": provider,
-                "resolved": not res.get("no_action"),
-                "error": res.get("error"),
-                "needs_reconnect": res.get("needs_reconnect", False)}
+                    "window_days": days, "action": res.get("action"), "data": data}
+        # Hard failure before/without a component result.
+        if res.get("no_action"):
+            return {"connected": True, "provider": provider, "resolved": False,
+                    "failure": "no_action", "reconnect_helps": False,
+                    "error": (f"Couldn't find a usable {label} action to run for this — the "
+                              f"provider may not expose it, or the component is unavailable.")}
+        return {"connected": True, "provider": provider, "resolved": True,
+                "failure": "error", "reconnect_helps": res.get("needs_reconnect", False),
+                "error": res.get("error"), "needs_reconnect": res.get("needs_reconnect", False)}

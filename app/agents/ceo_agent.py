@@ -3203,6 +3203,45 @@ class CeoAgent:
         except Exception:
             return None
 
+    @staticmethod
+    def _analytics_failure_payload(res: dict, what: str) -> dict:
+        """Turn a classified analytics failure into the FACTS Alex needs to write a clear,
+        honest diagnosis — not a stack trace, not a canned line, and never a fabricated
+        number. Alex composes the actual wording/structure; we just hand over what's true:
+        what was attempted, the real blocker, and — crucially — whether reconnecting helps,
+        so we don't send the founder to redo OAuth over a platform-side bug."""
+        reconnect_helps = bool(res.get("reconnect_helps"))
+        facts = {
+            "what_we_tried": f"Pull the {what} from the connected account",
+            "attempted_action": res.get("attempted"),
+            "blocker": (res.get("blocker") or res.get("error") or "")[:400],
+            "failure_type": res.get("failure"),
+            "reconnecting_would_help": reconnect_helps,
+        }
+        if res.get("failure") == "platform":
+            steer = (
+                "The pull FAILED because the integration's own component crashed on the "
+                "provider's side — this is NOT the founder's auth or scope. Say so plainly. "
+                "Do NOT tell them to reconnect (it won't help). Present a short, honest "
+                "diagnosis in your own words: what you tried, the exact blocker, that it's a "
+                "platform-side component bug, and the real next step (retry shortly / it needs "
+                "an upstream fix). Offer to retry later or to hand it to the analytics "
+                "specialist. Absolutely no invented traffic numbers."
+            )
+        elif reconnect_helps:
+            steer = (
+                f"The account is linked but returned nothing usable. Tell the founder clearly "
+                f"and give the ONE fix: reconnect and grant read access, on an account that has "
+                f"a real {what.split()[0]} property with data. Keep it short and honest. Do NOT "
+                f"fabricate any figures."
+            )
+        else:
+            steer = (
+                "The pull couldn't run. Explain honestly what was attempted and the blocker, "
+                "and offer to retry or set it up. Never invent numbers."
+            )
+        return {"connected": True, "ok": False, "diagnosis": facts, "instruction": steer}
+
     def _analytics_report(self, args: dict) -> tuple[dict, dict]:
         import asyncio
         from app.services.analytics_reports_service import AnalyticsReportsService
@@ -3228,11 +3267,9 @@ class CeoAgent:
             )
         if res.get("error") or not res.get("resolved"):
             return (
-                {"connected": True, "error": res.get("error"),
-                 "instruction": ("GA4 is connected but the report couldn't be pulled"
-                                 + (" — reconnect may be needed." if res.get("needs_reconnect") else ".")
-                                 + " Tell the founder honestly; do NOT fabricate numbers.")},
-                {"type": "analytics_report", "provider": "google_analytics", "ok": False},
+                self._analytics_failure_payload(res, "GA4 traffic report"),
+                {"type": "analytics_report", "provider": "google_analytics", "ok": False,
+                 "failure": res.get("failure")},
             )
         return (
             {
@@ -3274,11 +3311,9 @@ class CeoAgent:
             )
         if res.get("error") or not res.get("resolved"):
             return (
-                {"connected": True, "error": res.get("error"),
-                 "instruction": ("Search Console is connected but the query couldn't run"
-                                 + (" — reconnect may be needed." if res.get("needs_reconnect") else ".")
-                                 + " Tell the founder honestly; do NOT fabricate search data.")},
-                {"type": "search_console_report", "provider": "google_search_console", "ok": False},
+                self._analytics_failure_payload(res, "Search Console report"),
+                {"type": "search_console_report", "provider": "google_search_console", "ok": False,
+                 "failure": res.get("failure")},
             )
         return (
             {
