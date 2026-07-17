@@ -365,9 +365,15 @@ class ContentBaseAgent(EmployeeAgent):
                 resp = llm(
                     [{"role": "system", "content":
                         "You are a senior human writer expanding your own draft to a required "
-                        "length. Add REAL substance: a considered opinion, an objection and your "
-                        "answer to it, the reasoning behind a recommendation, what something is "
-                        "NOT good for. NEVER pad with filler, restatement, or throat-clearing.\n"
+                        "length. Add REAL substance drawn from what the draft already knows. "
+                        "NEVER pad with filler, restatement, or throat-clearing.\n"
+                        "DO NOT APPLY A FORMULA TO EVERY SECTION. Listing techniques to a model "
+                        "produces a checklist run identically on each one — thirteen sections all "
+                        "reading 'A common objection is…', 'The reason for X is that…', 'X is not "
+                        "good for Y'. That uniformity is a louder bot tell than the thinness you "
+                        "were sent to fix, and it forces sentences that aren't English. Deepen "
+                        "each section in whatever way that section actually needs, and leave the "
+                        "ones that are already saying enough alone.\n"
                         "CRITICAL: do NOT invent facts to fill space. No new numbers, prices, "
                         "percentages, client names, case studies, dates or credentials — inventing "
                         "'22% fewer tickets' to reach a word count is a fabricated claim the client "
@@ -481,6 +487,13 @@ class ContentBaseAgent(EmployeeAgent):
         report["fabrication_clean"] = not leftover
         if leftover:
             log.error(f"fabrication gate: {len(leftover)} claim(s) SURVIVED the rewrite -> {leftover[:6]}")
+        # Where the gate pulled an invented figure it leaves a marker for the client to
+        # fill. That is the right call — but a marker that ships unannounced is just a
+        # different way to publish something broken. Count them so the agent must say so.
+        placeholders = len(re.findall(r"\[PLACEHOLDER[^\]]*\]", final))
+        report["placeholders"] = placeholders
+        if placeholders:
+            log.warning(f"content has {placeholders} [PLACEHOLDER] marker(s) needing a real figure")
 
         # Humanising and de-fabricating both cut text, so re-check the count last and
         # top up if we dropped under target.

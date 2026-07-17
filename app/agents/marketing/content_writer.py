@@ -259,14 +259,22 @@ class ContentWriter(ContentBaseAgent):
             "- Contractions (we're, don't, it's). Write how people actually talk.\n"
             "- Vary sentence length wildly. Short punchy ones. Then longer flowing ones that develop a thought.\n"
             "- Start some sentences with 'And', 'But', 'So'. Use fragments. Be direct.\n"
-            "- Have a POINT OF VIEW. Take a position, name a trade-off, say what something is NOT "
-            "good for, answer the objection the reader is already thinking. Neutral = AI.\n"
-            "- DO IT, DON'T ANNOUNCE IT. Never label the move you're making. No 'Opinion:', "
-            "'Objection you'll hear:', 'Deeper look:', 'Why it matters:', 'Additional nuance:', "
-            "'Further insight:', 'Key takeaway:'. A writer with a view just states it; a bot "
-            "captions its own paragraphs. If a line only exists to introduce the next line, cut "
-            "it. Weave the objection into the prose ('You'd think a bigger firm would be faster. "
-            "It usually isn't — they're juggling six other jobs.') instead of heading it.\n"
+            "- Have a POINT OF VIEW: neutral, balanced, comprehensive reads as a bot.\n"
+            "- NEVER RUN THE SAME MOVE TWICE. This is the rule that matters most, and it "
+            "overrides the one above. Given any list of techniques, a writer picks one when it "
+            "fits; a bot applies all of them to every section. That produces thirteen sections "
+            "that each say 'A common objection is…', then 'The reason for X is that…', then 'X "
+            "is not good for Y' — a formula so rigid it reads worse than the blandness it "
+            "replaced, and it forces sentences that aren't even English ('A utility "
+            "disconnection is not good for improvisation'). So: most sections should simply say "
+            "the thing and move on. Argue in one. State a fact from the research in another. "
+            "Ask nothing in a third. If two consecutive sections share a shape, you have "
+            "already failed.\n"
+            "- DO IT, DON'T ANNOUNCE IT. Never label or telegraph the move you're making. No "
+            "'Opinion:', 'Objection you'll hear:', 'Deeper look:', 'Why it matters:', 'A common "
+            "objection is…', 'The reason for X is that…'. A writer with a view just states it; a "
+            "bot narrates its own rhetorical structure. If a line exists only to introduce the "
+            "next line, cut it.\n"
             "- BANNED PHRASES: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
             "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
             "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day'.\n"
@@ -323,11 +331,20 @@ class ContentWriter(ContentBaseAgent):
                 "human_touch_passed": report["passed"],
                 "human_touch_error": report.get("error"),
                 "fabrication_clean": report.get("fabrication_clean"),
+                "placeholders": report.get("placeholders"),
                 # The honest half — specific and free. Report THIS, not the score.
                 "craft": report.get("craft"),
             }
             if report.get("unsourced_claims"):
                 result["unsourced_claims"] = report["unsourced_claims"]
+            if report.get("placeholders"):
+                result["instruction"] += (
+                    f" NOTE: the draft contains {report['placeholders']} [PLACEHOLDER — needs a "
+                    "real figure] marker(s). The writer tried to state a number it could not "
+                    "source, so the gate pulled it. Tell the user exactly where they are and that "
+                    "a real figure must go in before publishing — never let a placeholder ship "
+                    "silently."
+                )
             # MEASURED, not estimated — the agent must never invent a word count.
             result["word_count"] = report["word_count"]
             result["word_count_target"] = report["word_count_target"]
