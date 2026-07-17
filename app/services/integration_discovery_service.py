@@ -121,6 +121,9 @@ class IntegrationDiscoveryService:
                 "resource_id": rid,
                 "edited": edited,
                 "action": chosen["key"],
+                # The raw component output — needed by read actions (a GA/Search Console
+                # report) whose whole point is the returned rows, not a created resource.
+                "data": result.get("data"),
             }
         return {"success": False, "error": result.get("error") or "Action failed.",
                 "action": chosen["key"]}

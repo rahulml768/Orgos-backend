@@ -1134,6 +1134,18 @@ TOOLS = [
           {"query": {"type": "string", "description": "The subject whose history you want"},
            "window_days": {"type": "integer", "description": "Optional — for recurrence, only count within this many days"}},
           ["query"]),
+    _tool("analytics_report",
+          "Pull REAL Google Analytics (GA4) numbers for this company — website traffic, users, sessions, pageviews, conversions. Use whenever the founder asks how the site/traffic is doing, or you need real traffic data instead of guessing. These are actual figures from their connected GA4, so you may state and chart them; if GA4 isn't connected the tool says so — relay that, don't invent numbers.",
+          {"days": {"type": "integer", "description": "Look-back window in days (default 28)"},
+           "dimensions": {"type": "array", "items": {"type": "string"}, "description": "GA4 dimensions, e.g. ['date'] for a trend, ['pagePath'] for top pages, ['sessionDefaultChannelGroup'] for sources"},
+           "metrics": {"type": "array", "items": {"type": "string"}, "description": "Optional GA4 metrics; omit for the sensible default (users, sessions, pageviews, conversions)"}},
+          []),
+    _tool("search_console_report",
+          "Pull REAL Google Search Console data for this company — search clicks, impressions, CTR, average position, and the top queries/pages driving them. Use for any 'how's our SEO / search traffic' question, or before advising on SEO, so it's grounded in real search data. Actual figures from their connected property; if Search Console isn't connected the tool says so — relay it, never fabricate rankings or volumes.",
+          {"days": {"type": "integer", "description": "Look-back window in days (default 28)"},
+           "dimensions": {"type": "array", "items": {"type": "string"}, "description": "What to break down by: ['query'] for top searches, ['page'] for top pages, ['date'] for a trend"},
+           "row_limit": {"type": "integer", "description": "How many rows to return (default 10)"}},
+          []),
 ]
 
 
@@ -2377,6 +2389,12 @@ class CeoAgent:
             if name == "recall_timeline":
                 return self._recall_timeline(args)
 
+            if name == "analytics_report":
+                return self._analytics_report(args)
+
+            if name == "search_console_report":
+                return self._search_console_report(args)
+
             if name == "present_visually":
                 return self._present_visually(args)
 
@@ -3175,6 +3193,107 @@ class CeoAgent:
                 ) if items else "No history recorded for this subject yet.",
             },
             {"type": "timeline_recalled", "mode": "timeline", "count": len(items)},
+        )
+
+    def _company_website(self) -> str | None:
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            c = CompanyRepository().get_by_id(self.company_id) or {}
+            return (c.get("website") or "").strip() or None
+        except Exception:
+            return None
+
+    def _analytics_report(self, args: dict) -> tuple[dict, dict]:
+        import asyncio
+        from app.services.analytics_reports_service import AnalyticsReportsService
+        days = int(args.get("days") or 28)
+        try:
+            res = asyncio.run(AnalyticsReportsService().ga4_report(
+                self.company_id, days=days,
+                metrics=args.get("metrics") or None,
+                dimensions=args.get("dimensions") if isinstance(args.get("dimensions"), list) else None,
+            ))
+        except Exception as e:
+            log.warning(f"analytics_report failed: {e}")
+            return ({"error": str(e)}, {"type": "error", "tool": "analytics_report", "message": str(e)})
+
+        if not res.get("connected"):
+            return (
+                {"connected": False,
+                 "instruction": ("Google Analytics isn't connected yet. Tell the founder plainly and "
+                                 "offer to connect it (Integrations → Google Analytics) so you can pull "
+                                 "real traffic. Do NOT invent any traffic numbers.")},
+                {"type": "connect_tool_suggestion", "provider": "google_analytics",
+                 "reason": "Connect Google Analytics to report real website traffic and conversions"},
+            )
+        if res.get("error") or not res.get("resolved"):
+            return (
+                {"connected": True, "error": res.get("error"),
+                 "instruction": ("GA4 is connected but the report couldn't be pulled"
+                                 + (" — reconnect may be needed." if res.get("needs_reconnect") else ".")
+                                 + " Tell the founder honestly; do NOT fabricate numbers.")},
+                {"type": "analytics_report", "provider": "google_analytics", "ok": False},
+            )
+        return (
+            {
+                "connected": True, "window_days": res.get("window_days"),
+                "property": res.get("property"), "data": res.get("data"),
+                "instruction": (
+                    "This is REAL GA4 data. Read it, then present the key numbers with present_visually "
+                    "(a line for a trend over dates, kpi_cards for headline totals, a bar/table for top "
+                    "pages or channels) and add ONE sharp read: what's up or down, and the single move "
+                    "that follows. State only figures present in the data."
+                ),
+            },
+            {"type": "analytics_report", "provider": "google_analytics", "ok": True},
+        )
+
+    def _search_console_report(self, args: dict) -> tuple[dict, dict]:
+        import asyncio
+        from app.services.analytics_reports_service import AnalyticsReportsService
+        days = int(args.get("days") or 28)
+        try:
+            res = asyncio.run(AnalyticsReportsService().search_console_report(
+                self.company_id, days=days,
+                dimensions=args.get("dimensions") if isinstance(args.get("dimensions"), list) else None,
+                row_limit=int(args.get("row_limit") or 10),
+                site_hint=self._company_website(),
+            ))
+        except Exception as e:
+            log.warning(f"search_console_report failed: {e}")
+            return ({"error": str(e)}, {"type": "error", "tool": "search_console_report", "message": str(e)})
+
+        if not res.get("connected"):
+            return (
+                {"connected": False,
+                 "instruction": ("Google Search Console isn't connected yet. Tell the founder and offer "
+                                 "to connect it (Integrations → Google Search Console) so you can pull "
+                                 "real search performance. Do NOT invent rankings, clicks or volumes.")},
+                {"type": "connect_tool_suggestion", "provider": "google_search_console",
+                 "reason": "Connect Google Search Console to report real search clicks, impressions and rankings"},
+            )
+        if res.get("error") or not res.get("resolved"):
+            return (
+                {"connected": True, "error": res.get("error"),
+                 "instruction": ("Search Console is connected but the query couldn't run"
+                                 + (" — reconnect may be needed." if res.get("needs_reconnect") else ".")
+                                 + " Tell the founder honestly; do NOT fabricate search data.")},
+                {"type": "search_console_report", "provider": "google_search_console", "ok": False},
+            )
+        return (
+            {
+                "connected": True, "window_days": res.get("window_days"),
+                "site": res.get("site"), "dimensions": res.get("dimensions"),
+                "data": res.get("data"),
+                "instruction": (
+                    "This is REAL Search Console data. Read it, then present it with present_visually "
+                    "(kpi_cards for clicks/impressions/CTR/avg position, a table for top queries or pages) "
+                    "and add ONE useful read: the biggest opportunity — e.g. a query with impressions but "
+                    "a weak position worth targeting. State only figures present in the data; offer to have "
+                    "the SEO specialist act on it."
+                ),
+            },
+            {"type": "search_console_report", "provider": "google_search_console", "ok": True},
         )
 
     def _delegate_to_specialist(self, args: dict) -> tuple[dict, dict]:
@@ -5398,6 +5517,8 @@ class CeoAgent:
         # Figures recalled from a recorded decision or the fact timeline are sourced
         # from the company's own history, not invented this turn.
         "decisions_recalled", "timeline_recalled",
+        # Real GA4 / Search Console numbers pulled from the connected accounts.
+        "analytics_report", "search_console_report",
     }
 
     def _has_ungrounded_claim_figure(self, reply: str) -> bool:
@@ -5630,7 +5751,8 @@ class CeoAgent:
                          "approvals_fetched", "memory_searched", "web_searched",
                          "research_done", "integration_checked", "commitments_fetched",
                          "task_overview_fetched", "okrs_fetched",
-                         "decisions_recalled", "timeline_recalled"):
+                         "decisions_recalled", "timeline_recalled",
+                         "analytics_report", "search_console_report"):
                 continue  # read-only / non-committal — nothing was changed
             label = (
                 a.get("title")
