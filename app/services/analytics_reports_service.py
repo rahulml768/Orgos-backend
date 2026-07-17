@@ -1,25 +1,40 @@
 """
-Analytics reports — pull real Google Analytics (GA4) and Search Console numbers
-through the existing Pipedream connection, so Alex can report on traffic and search
-performance in chat instead of guessing.
+Analytics reports — real Google Analytics (GA4) and Search Console numbers, pulled by
+calling Google's own APIs directly through Pipedream's Connect Proxy.
 
-Routing is deliberately through IntegrationDiscoveryService.run_for_goal, not hardcoded
-Pipedream action slugs: the exact component keys vary per account (a hardcoded
-'google_analytics-list-accounts' comes back "Saved component not found"), so discovery
-finds the working component for a plain-language goal and fills its props. This is the
-same path the social/email execution already uses on this project — proven, and robust to
-Pipedream's registry changing under us. What comes back is handed to the model as-is; we
-don't force it into a fixed schema.
+Why not Pipedream's prebuilt GA/GSC action components: they crash headless
+("Cannot read properties of undefined") — a bug on their side that a competitor hit too.
+The Connect Proxy is different: it forwards a raw request to Google and injects the
+connection's OAuth token, so we talk to the GA4 Data API / Search Console API ourselves
+(reliable, versioned, documented) while Pipedream still manages the auth. No raw token is
+ever exported.
+
+Every outcome is turned into something the founder can act on:
+  - not connected            → connect the integration.
+  - connected, no property   → the linked Google account has no GA4 property / no verified
+                               site; connect an account that has one (or set one up).
+  - connected, has data      → the real rows, handed to the model to chart and read.
+Nothing is ever fabricated, and a raw error is never returned as if it were data.
 """
 
 from __future__ import annotations
 
-import asyncio
+import base64
 
+from app.core.config import (
+    PIPEDREAM_CLIENT_ID, PIPEDREAM_CLIENT_SECRET,
+    PIPEDREAM_PROJECT_ID, PIPEDREAM_ENVIRONMENT,
+)
 from app.core.logger import get_logger
-from app.utils.provider_utils import is_provider_connected
+from app.utils.provider_utils import is_provider_connected, resolve_connected_integration
 
 log = get_logger(__name__)
+
+_PD = "https://api.pipedream.com/v1"
+
+
+def _u64(url: str) -> str:
+    return base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
 
 
 class AnalyticsReportsService:
@@ -28,16 +43,38 @@ class AnalyticsReportsService:
         from app.repositories.integration_repository import IntegrationRepository
         self._integrations = IntegrationRepository()
 
-    def _connected(self, company_id: str, provider: str) -> bool:
-        return is_provider_connected(self._integrations, company_id, provider)
+    # ── Pipedream Connect plumbing ─────────────────────────────────────────────
 
-    async def _discover(self, company_id: str, provider: str, goal: str) -> dict:
-        """run_for_goal is sync (it manages its own event loop internally), so run it off
-        the loop to stay await-friendly for callers."""
-        from app.services.integration_discovery_service import IntegrationDiscoveryService
-        return await asyncio.to_thread(
-            IntegrationDiscoveryService().run_for_goal, company_id, provider, goal,
-        )
+    async def _token(self, client) -> str:
+        r = await client.post(f"{_PD}/oauth/token", data={
+            "grant_type": "client_credentials",
+            "client_id": PIPEDREAM_CLIENT_ID, "client_secret": PIPEDREAM_CLIENT_SECRET,
+        })
+        r.raise_for_status()
+        return r.json()["access_token"]
+
+    def _account(self, company_id: str, provider: str) -> tuple[str | None, str]:
+        """(pipedream account id, external_user_id) for a connected provider."""
+        _, integ = resolve_connected_integration(self._integrations, company_id, provider)
+        if not integ:
+            return None, company_id
+        cfg = integ.get("config") or {}
+        eu = cfg.get("pipedream_external_user_id") or company_id
+        return integ.get("connection_id"), eu
+
+    async def _proxy(self, client, token: str, account_id: str, external_user_id: str,
+                     method: str, target_url: str, json_body: dict | None = None) -> tuple[int, dict]:
+        """One request to a Google API through Pipedream's Connect Proxy — Pipedream
+        injects the connection's OAuth token. Returns (status, parsed_json)."""
+        url = f"{_PD}/connect/{PIPEDREAM_PROJECT_ID}/proxy/{_u64(target_url)}"
+        headers = {"Authorization": f"Bearer {token}", "x-pd-environment": PIPEDREAM_ENVIRONMENT}
+        params = {"external_user_id": external_user_id, "account_id": account_id}
+        resp = await client.request(method, url, params=params, headers=headers, json=json_body)
+        try:
+            body = resp.json() if resp.content else {}
+        except Exception:
+            body = {"_raw": resp.text[:500]}
+        return resp.status_code, (body if isinstance(body, dict) else {"_list": body})
 
     # ── Google Analytics (GA4) ────────────────────────────────────────────────
 
@@ -45,19 +82,58 @@ class AnalyticsReportsService:
         self, company_id: str, *, days: int = 28,
         metrics: list[str] | None = None, dimensions: list[str] | None = None,
     ) -> dict:
+        import httpx
         provider = "google_analytics"
-        if not self._connected(company_id, provider):
+        if not is_provider_connected(self._integrations, company_id, provider):
+            return {"connected": False, "provider": provider}
+        account_id, eu = self._account(company_id, provider)
+        if not account_id:
             return {"connected": False, "provider": provider}
 
-        breakdown = ", ".join(dimensions) if dimensions else "date"
-        want = ", ".join(metrics) if metrics else "active users, sessions, page views and conversions"
-        goal = (
-            f"Run a GA4 report of website traffic for the last {days} days. "
-            f"Return these metrics: {want}. Break it down by {breakdown}. "
-            "Use the account's default property."
-        )
-        res = await self._discover(company_id, provider, goal)
-        return self._shape(res, provider, days)
+        metric_names = metrics or ["activeUsers", "sessions", "screenPageViews"]
+        dim_names = dimensions if dimensions is not None else ["date"]
+
+        async with httpx.AsyncClient(timeout=45) as c:
+            try:
+                token = await self._token(c)
+            except Exception as e:
+                log.warning(f"GA4: pipedream token failed: {e}")
+                return {"connected": True, "provider": provider, "resolved": False,
+                        "failure": "error", "error": "Couldn't reach the analytics service."}
+
+            # 1. Resolve a property id from the account's own GA4 properties.
+            st, body = await self._proxy(
+                c, token, account_id, eu, "GET",
+                "https://analyticsadmin.googleapis.com/v1beta/accountSummaries")
+            if st == 403:
+                return self._scope_failure(provider, body)
+            prop, prop_name = self._first_property(body)
+            if not prop:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "no_property",
+                        "error": ("The connected Google account has no GA4 property, so there's "
+                                  "nothing to report on yet. Connect a Google account that owns a "
+                                  "GA4 property, or create one at analytics.google.com and add this "
+                                  "site to it.")}
+
+            # 2. Run the report directly against the GA4 Data API.
+            pid = prop.split("/")[-1]
+            payload = {
+                "dateRanges": [{"startDate": f"{days}daysAgo", "endDate": "today"}],
+                "dimensions": [{"name": d} for d in dim_names],
+                "metrics": [{"name": m} for m in metric_names],
+                "limit": 100,
+            }
+            st, rep = await self._proxy(
+                c, token, account_id, eu, "POST",
+                f"https://analyticsdata.googleapis.com/v1beta/properties/{pid}:runReport", payload)
+            if st >= 400:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "error", "reconnect_helps": st in (401, 403),
+                        "error": self._api_error(rep, "GA4")}
+            return {"connected": True, "provider": provider, "resolved": True,
+                    "window_days": days, "property": prop_name or prop,
+                    "data": self._format_ga4(rep)}
 
     # ── Search Console ────────────────────────────────────────────────────────
 
@@ -66,87 +142,122 @@ class AnalyticsReportsService:
         dimensions: list[str] | None = None, row_limit: int = 10,
         site_hint: str | None = None,
     ) -> dict:
+        import httpx
+        from datetime import datetime, timezone, timedelta
         provider = "google_search_console"
-        if not self._connected(company_id, provider):
+        if not is_provider_connected(self._integrations, company_id, provider):
+            return {"connected": False, "provider": provider}
+        account_id, eu = self._account(company_id, provider)
+        if not account_id:
             return {"connected": False, "provider": provider}
 
-        breakdown = ", ".join(dimensions) if dimensions else "query"
-        site = f" for the site {site_hint}" if site_hint else ""
-        goal = (
-            f"Query Search Console search analytics{site} for the last {days} days. "
-            f"Return clicks, impressions, CTR and average position, broken down by "
-            f"{breakdown}, top {row_limit} rows."
-        )
-        res = await self._discover(company_id, provider, goal)
-        return self._shape(res, provider, days)
+        dims = dimensions or ["query"]
+        end = datetime.now(timezone.utc).date()
+        start = end - timedelta(days=days)
 
-    # ── Shared shaping ─────────────────────────────────────────────────────────
+        async with httpx.AsyncClient(timeout=45) as c:
+            try:
+                token = await self._token(c)
+            except Exception as e:
+                log.warning(f"GSC: pipedream token failed: {e}")
+                return {"connected": True, "provider": provider, "resolved": False,
+                        "failure": "error", "error": "Couldn't reach the analytics service."}
 
-    # Signatures of a crash INSIDE the Pipedream component's own code (a bug on their
-    # side), as opposed to an auth/scope problem on ours. When we see these, telling the
-    # founder to reconnect is wrong — reconnecting cannot fix someone else's broken
-    # component. This is exactly the failure a competitor also hit on the same GA4 chain.
-    _PLATFORM_CRASH_SIGNS = (
-        "cannot read properties of undefined", "is not a function",
-        "is not defined", "internal_error", "component_internal",
-        "unexpected token", "referenceerror",
-    )
+            # 1. Resolve a verified site.
+            st, body = await self._proxy(
+                c, token, account_id, eu, "GET",
+                "https://www.googleapis.com/webmasters/v3/sites")
+            if st == 403:
+                return self._scope_failure(provider, body)
+            site = self._pick_site(body, site_hint)
+            if not site:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "no_property",
+                        "error": ("The connected Google account has no verified Search Console "
+                                  "site, so there's nothing to report on yet. Verify this site in "
+                                  "Search Console, or connect an account that already has it.")}
 
-    @classmethod
-    def _component_error(cls, data) -> dict | None:
-        """Pipedream returns HTTP success even when the component's own JS threw — the real
-        error hides in data.os[] as an observation with k == 'error'. Classify it:
-          kind='platform' → the component itself crashed (their bug); a reconnect won't help.
-          kind='empty'    → it ran but the account had nothing to return (property/scope).
-        Either way it is a FAILURE, never data — we never hand a stack trace back as if it
-        were a report."""
-        if not isinstance(data, dict):
-            return None
-        for obs in (data.get("os") or []):
-            if isinstance(obs, dict) and obs.get("k") == "error":
-                err = obs.get("err") or {}
-                msg = (err.get("message") if isinstance(err, dict) else str(err)) or ""
-                low = msg.lower()
-                kind = "platform" if any(s in low for s in cls._PLATFORM_CRASH_SIGNS) else "empty"
-                return {"kind": kind, "message": msg or "the connected account returned no data"}
-        return None
-
-    @classmethod
-    def _shape(cls, res: dict, provider: str, days: int) -> dict:
-        label = "Google Analytics" if provider == "google_analytics" else "Search Console"
-        if res.get("success"):
-            data = res.get("data")
-            comp_err = cls._component_error(data)
-            if comp_err:
-                attempted = res.get("action")
-                if comp_err["kind"] == "platform":
-                    # Their component crashed before returning anything — reconnect is useless.
-                    return {
-                        "connected": True, "provider": provider, "resolved": True,
-                        "failure": "platform", "reconnect_helps": False,
-                        "attempted": attempted, "blocker": comp_err["message"],
-                        "error": (f"The {label} action crashed inside Pipedream's own component "
-                                  f"before returning data — a platform-side bug, not an auth or "
-                                  f"scope problem. Reconnecting will NOT fix it; the Pipedream "
-                                  f"component has to be fixed upstream."),
-                    }
-                return {
-                    "connected": True, "provider": provider, "resolved": True,
-                    "failure": "empty", "reconnect_helps": True,
-                    "attempted": attempted, "blocker": comp_err["message"],
-                    "error": (f"{label} is connected but returned no usable data — usually a "
-                              f"missing property/site behind the login, or the read scope wasn't "
-                              f"granted. Reconnect and grant read access, choosing an account "
-                              f"that has a {label} property with data."),
-                }
+            # 2. Query search analytics directly.
+            from urllib.parse import quote
+            target = (f"https://www.googleapis.com/webmasters/v3/sites/"
+                      f"{quote(site, safe='')}/searchAnalytics/query")
+            payload = {"startDate": start.isoformat(), "endDate": end.isoformat(),
+                       "dimensions": dims, "rowLimit": row_limit}
+            st, rep = await self._proxy(c, token, account_id, eu, "POST", target, payload)
+            if st >= 400:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "error", "reconnect_helps": st in (401, 403),
+                        "error": self._api_error(rep, "Search Console")}
             return {"connected": True, "provider": provider, "resolved": True,
-                    "window_days": days, "action": res.get("action"), "data": data}
-        # Hard failure before/without a component result.
-        if res.get("no_action"):
-            return {"connected": True, "provider": provider, "resolved": False,
-                    "failure": "no_action", "reconnect_helps": False,
-                    "error": (f"Couldn't find a usable {label} action to run for this — the "
-                              f"provider may not expose it, or the component is unavailable.")}
+                    "window_days": days, "site": site,
+                    "data": self._format_gsc(rep, dims)}
+
+    # ── Parsing / formatting (compact, for the model) ──────────────────────────
+
+    @staticmethod
+    def _first_property(body: dict) -> tuple[str | None, str | None]:
+        for acc in (body.get("accountSummaries") or []):
+            for ps in (acc.get("propertySummaries") or []):
+                if ps.get("property"):
+                    return ps["property"], ps.get("displayName")
+        return None, None
+
+    @staticmethod
+    def _pick_site(body: dict, hint: str | None) -> str | None:
+        entries = body.get("siteEntry") or body.get("_list") or []
+        sites = [e.get("siteUrl") for e in entries
+                 if isinstance(e, dict) and e.get("siteUrl")
+                 and (e.get("permissionLevel") != "siteUnverifiedUser")]
+        if not sites:
+            return None
+        if hint:
+            h = hint.lower().replace("https://", "").replace("http://", "").strip("/")
+            for s in sites:
+                if h and h in s.lower():
+                    return s
+        return sites[0]
+
+    @staticmethod
+    def _format_ga4(rep: dict) -> dict:
+        dim_h = [d.get("name") for d in rep.get("dimensionHeaders", [])]
+        met_h = [m.get("name") for m in rep.get("metricHeaders", [])]
+        rows = []
+        for r in rep.get("rows", []):
+            dvals = [d.get("value") for d in r.get("dimensionValues", [])]
+            mvals = [m.get("value") for m in r.get("metricValues", [])]
+            rows.append({**dict(zip(dim_h, dvals)), **dict(zip(met_h, mvals))})
+        totals = {}
+        for t in rep.get("totals", []):
+            totals = dict(zip(met_h, [m.get("value") for m in t.get("metricValues", [])]))
+        return {"dimensions": dim_h, "metrics": met_h, "totals": totals,
+                "rows": rows, "row_count": len(rows)}
+
+    @staticmethod
+    def _format_gsc(rep: dict, dims: list[str]) -> dict:
+        rows = []
+        for r in rep.get("rows", []):
+            keys = r.get("keys", [])
+            rows.append({
+                **dict(zip(dims, keys)),
+                "clicks": r.get("clicks"), "impressions": r.get("impressions"),
+                "ctr": r.get("ctr"), "position": r.get("position"),
+            })
+        agg = {
+            "clicks": sum((r.get("clicks") or 0) for r in rows),
+            "impressions": sum((r.get("impressions") or 0) for r in rows),
+        }
+        return {"dimensions": dims, "totals": agg, "rows": rows, "row_count": len(rows)}
+
+    @staticmethod
+    def _api_error(body: dict, label: str) -> str:
+        err = body.get("error") or {}
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        return f"The {label} API rejected the request: {msg or 'unknown error'}"
+
+    @staticmethod
+    def _scope_failure(provider: str, body: dict) -> dict:
+        label = "Google Analytics" if provider == "google_analytics" else "Search Console"
         return {"connected": True, "provider": provider, "resolved": True,
-                "failure": "error", "reconnect_helps": res.get("needs_reconnect", False),
-                "error": res.get("error"), "needs_reconnect": res.get("needs_reconnect", False)}
+                "failure": "empty", "reconnect_helps": True,
+                "error": (f"{label} is connected but read access wasn't granted. Reconnect and "
+                          f"allow the 'view your {label} data' permission.")}

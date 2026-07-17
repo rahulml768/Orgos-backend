@@ -3218,7 +3218,19 @@ class CeoAgent:
             "failure_type": res.get("failure"),
             "reconnecting_would_help": reconnect_helps,
         }
-        if res.get("failure") == "platform":
+        if res.get("failure") == "no_property":
+            steer = (
+                "This is NOT an error and NOT the founder's fault — the integration is "
+                "connected and working, there simply is no analytics property/site behind the "
+                "Google account they linked, so there's genuinely nothing to report yet. Be "
+                "warm and helpful, not apologetic: explain in one line that the account has no "
+                "GA4 property / verified site, then give the concrete way forward from the "
+                "`error` message (connect a Google account that already has one, or set one up "
+                "and add their site). Offer to walk them through it. Do NOT say anything "
+                "'failed', do NOT tell them to reconnect the same empty account, and never "
+                "invent numbers to fill the gap."
+            )
+        elif res.get("failure") == "platform":
             steer = (
                 "The pull FAILED because the integration's own component crashed on the "
                 "provider's side — this is NOT the founder's auth or scope. Say so plainly. "
