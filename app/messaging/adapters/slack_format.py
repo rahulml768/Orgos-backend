@@ -119,9 +119,25 @@ def _table_at(lines: list[str], i: int) -> list[str]:
     return lines[i:end]
 
 
+_EMPH_STAR_RE = re.compile(r"\*{1,2}(?=\S)(.+?)(?<=\S)\*{1,2}")
+_EMPH_USCORE_RE = re.compile(r"(?<!\w)_{1,2}(?=\S)(.+?)(?<=\S)_{1,2}(?!\w)")
+
+
+def _table_cell(text: str) -> str:
+    """Clean a cell for the monospace table block. Slack renders NOTHING inside a code
+    block, so emphasis markers must be stripped, not converted — otherwise *asterisks*
+    show literally — and a link has to become plain text, since it can't be clickable
+    there anyway."""
+    text = _IMAGE_RE.sub(lambda m: m.group(1) or "image", text)
+    text = _LINK_RE.sub(lambda m: m.group(1), text)
+    text = _EMPH_STAR_RE.sub(r"\1", text)
+    text = _EMPH_USCORE_RE.sub(r"\1", text)
+    return text.strip()
+
+
 def _render_table(rows: list[str]) -> list[str]:
     grid = [_cells(r) for r in rows if not _is_separator(r)]
-    grid = [[_inline(c) for c in row] for row in grid]
+    grid = [[_table_cell(c) for c in row] for row in grid]
     if not grid:
         return []
     cols = max(len(r) for r in grid)
