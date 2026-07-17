@@ -47,6 +47,57 @@ class MessagingGateway:
                                  "I'll post the result here.")
         return OutboundReply("")
 
+    def handle_interactivity(self, data: dict) -> None:
+        """A button decision on an approval card. Slack needs a 200 within 3s but the
+        action itself (publishing a post, launching a campaign) can take longer, so this
+        acks by returning immediately and does the work — decision + real execution + card
+        rewrite — in the background."""
+        threading.Thread(target=self._process_decision, args=(data,), daemon=True).start()
+
+    def _process_decision(self, data: dict) -> None:
+        from app.messaging.adapters.slack import replace_via_response_url
+        response_url = data.get("response_url") or ""
+        who = data.get("user_name") or "a teammate"
+        decision = data.get("decision")
+        title = (data.get("title") or "request").strip()
+        try:
+            company_id = self._company_id_for_workspace(data.get("workspace_id") or "")
+            if not company_id:
+                replace_via_response_url(response_url,
+                    ":warning: This workspace isn't linked to an OrgOS company.")
+                return
+            status = "approved" if decision == "approve" else "rejected"
+            from app.services.approval_service import ApprovalService
+            # No RBAC gate here: the click already came from an authenticated member of the
+            # workspace this company owns. Production can map the Slack identity to an OrgOS
+            # user for finer control; for now the workspace boundary is the authority.
+            result = ApprovalService().review_approval(
+                data.get("approval_id"), company_id, status,
+                feedback=f"via Slack by {who}", reviewer_id=None, rbac=None,
+            )
+            replace_via_response_url(response_url,
+                                     self._decision_outcome(status, who, title, result))
+        except Exception as e:
+            log.error(f"approval decision handling failed: {e}")
+            replace_via_response_url(response_url,
+                ":warning: Couldn't complete that just now — open OrgOS → Approvals to finish.")
+
+    @staticmethod
+    def _decision_outcome(status: str, who: str, title: str, result: dict | None) -> str:
+        if status == "rejected":
+            return f":x: *Rejected* by {who}\n_{title}_"
+        exec_result = (result or {}).get("execution_result") or {}
+        st = (exec_result.get("status") or "").replace("_", " ")
+        link = exec_result.get("link")
+        tail = f"\n:point_right: {st}" if st else ""
+        if link:
+            tail += f" — {link}"
+        return f":white_check_mark: *Approved* by {who}\n_{title}_{tail}"
+
+    def _company_id_for_workspace(self, workspace_id: str) -> str | None:
+        from app.messaging.links import resolve_company_id
+        return resolve_company_id("slack", workspace_id) if workspace_id else None
+
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _process(self, msg: InboundMessage, text: str) -> None:

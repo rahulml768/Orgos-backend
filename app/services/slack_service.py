@@ -40,6 +40,36 @@ def notify(company_id: str, text: str, *, channel: str | None = None) -> None:
     ).start()
 
 
+def _owns_workspace(company_id: str) -> bool:
+    """True when the bot token's single workspace is this company's — the guard that keeps
+    one company's Slack posts out of another's."""
+    try:
+        from app.messaging.adapters.slack import bot_team_id
+        from app.messaging.links import resolve_company_id
+        team = bot_team_id()
+        return bool(team and resolve_company_id("slack", team) == company_id)
+    except Exception:
+        return False
+
+
+def post_approval_card(company_id: str, *, approval_id: str, title: str,
+                       risk: str = "", detail: str = "", requested_by: str = "",
+                       channel: str | None = None) -> bool:
+    """Post an approval as interactive Approve/Reject buttons in Slack. Returns True if the
+    card went up — the caller falls back to a plain text nudge when it didn't (no bot token,
+    or the token isn't for this company's workspace). Fire-and-forget-safe: never raises."""
+    if not (company_id and approval_id and _owns_workspace(company_id)):
+        return False
+    ch = (channel or SLACK_NOTIFY_CHANNEL or "general").lstrip("#")
+    try:
+        from app.messaging.adapters.slack import post_approval_card as _post
+        return _post(ch, approval_id=approval_id, title=title, risk=risk,
+                     detail=detail, requested_by=requested_by)
+    except Exception as e:
+        log.warning(f"Slack approval card failed: {e}")
+        return False
+
+
 def _send_blocking(company_id: str, text: str, channel: str) -> None:
     # Preferred path: the bot token. Same mechanism as conversational replies, so it does
     # the Markdown→mrkdwn conversion (no literal **asterisks**) and needs no extra hop. A

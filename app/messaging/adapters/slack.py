@@ -328,3 +328,86 @@ def post_message(channel: str, text: str, *, thread_ts: str = "") -> bool:
     if thread_ts:
         body["thread_ts"] = thread_ts
     return bool(SlackAdapter._call("chat.postMessage", body).get("ok"))
+
+
+# ── Interactive approvals (Block Kit) ───────────────────────────────────────────
+# An approval is the one thing that genuinely needs the human, so instead of a nudge that
+# sends them back to the app, we put the decision itself in Slack: a card with Approve /
+# Reject buttons. Clicking runs the real action (publish the post, launch the campaign),
+# then the card rewrites itself to the outcome — the loop closes without leaving chat.
+
+def post_approval_card(channel: str, *, approval_id: str, title: str, risk: str = "",
+                       detail: str = "", requested_by: str = "") -> bool:
+    """Post an approval as an interactive card. The buttons carry the approval id, so the
+    click that comes back is self-describing — no state to store on our side."""
+    if not (SLACK_BOT_TOKEN and channel and approval_id):
+        return False
+    ctx = "  ·  ".join(p for p in (
+        f"Risk: {risk}" if risk else "",
+        f"Requested by {requested_by}" if requested_by else "",
+    ) if p)
+    blocks: list = [
+        {"type": "section", "text": {"type": "mrkdwn",
+         "text": f":hourglass_flowing_sand: *Approval needed*\n*{title}*"}},
+    ]
+    if detail:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn",
+                       "text": to_mrkdwn(detail)[:2900]}})
+    if ctx:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": ctx}]})
+    blocks.append({
+        "type": "actions", "block_id": f"approval::{approval_id}",
+        "elements": [
+            {"type": "button", "style": "primary", "action_id": "approve",
+             "text": {"type": "plain_text", "text": "Approve"}, "value": approval_id},
+            {"type": "button", "style": "danger", "action_id": "reject",
+             "text": {"type": "plain_text", "text": "Reject"}, "value": approval_id},
+        ],
+    })
+    body = {"channel": channel.lstrip("#"), "text": f"Approval needed: {title}",
+            "blocks": blocks}
+    return bool(SlackAdapter._call("chat.postMessage", body).get("ok"))
+
+
+def parse_interactivity(raw_body: bytes) -> dict | None:
+    """Decode a Block Kit interaction (button click). Slack sends it form-encoded as
+    `payload=<json>`. Returns the fields we act on, or None if it isn't a button decision."""
+    form = {k: v[0] for k, v in parse_qs(raw_body.decode("utf-8", "replace")).items()}
+    raw = form.get("payload")
+    if not raw:
+        return None
+    try:
+        p = json.loads(raw)
+    except ValueError:
+        return None
+    if p.get("type") != "block_actions":
+        return None
+    actions = p.get("actions") or []
+    if not actions:
+        return None
+    action = actions[0]
+    decision = action.get("action_id")           # "approve" | "reject"
+    approval_id = action.get("value") or ""
+    if decision not in ("approve", "reject") or not approval_id:
+        return None
+    user = p.get("user") or {}
+    return {
+        "decision": decision,
+        "approval_id": approval_id,
+        "workspace_id": (p.get("team") or {}).get("id") or "",
+        "user_name": user.get("name") or user.get("username") or "",
+        "response_url": p.get("response_url") or "",
+        "title": ((p.get("message") or {}).get("text") or "").replace("Approval needed: ", ""),
+    }
+
+
+def replace_via_response_url(response_url: str, text: str) -> None:
+    """Rewrite the original interactive message in place (replace_original) — this is how
+    the card stops being a pending question and becomes its own outcome. Never raises."""
+    if not response_url:
+        return
+    try:
+        httpx.post(response_url, json={"replace_original": True,
+                                       "text": to_mrkdwn(text)[:39000]}, timeout=10)
+    except Exception as e:
+        log.warning(f"Slack response_url replace failed: {e}")

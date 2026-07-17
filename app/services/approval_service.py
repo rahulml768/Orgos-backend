@@ -64,16 +64,25 @@ class ApprovalService:
             self._route_new_approval(company_id, department_id, row)
             row = self._approvals.get_by_id(row["id"], company_id) or row
             log.info(f"Approval requested: {type} '{title}' risk={risk_level} company={company_id}")
-            # Ping Slack if it's connected — an approval is the one thing that actually
-            # needs the founder, so it's worth a nudge outside the app. Fire-and-forget.
+            # An approval is the one thing that actually needs the founder, so surface it in
+            # Slack. Preferred: an interactive card they can approve/reject in place. If the
+            # bot can't post it (no token / not this workspace), fall back to a plain nudge
+            # that sends them to the app. Fire-and-forget.
             try:
-                from app.services.slack_service import notify
+                from app.services.slack_service import notify, post_approval_card
                 from app.core.config import SLACK_APPROVALS_CHANNEL
-                who = f" (from {created_by})" if created_by else ""
-                notify(company_id,
-                       f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
-                       f"Risk: {risk_level}. Open OrgOS → Approvals to review.",
-                       channel=SLACK_APPROVALS_CHANNEL)
+                detail = self._approval_detail(type, payload)
+                posted = post_approval_card(
+                    company_id, approval_id=row["id"], title=title, risk=risk_level,
+                    detail=detail, requested_by=created_by or "",
+                    channel=SLACK_APPROVALS_CHANNEL,
+                )
+                if not posted:
+                    who = f" (from {created_by})" if created_by else ""
+                    notify(company_id,
+                           f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
+                           f"Risk: {risk_level}. Open OrgOS → Approvals to review.",
+                           channel=SLACK_APPROVALS_CHANNEL)
             except Exception:
                 pass
             try:
@@ -93,6 +102,28 @@ class ApprovalService:
             except Exception as e:
                 log.warning(f"approval audit failed: {e}")
         return row
+
+    @staticmethod
+    def _approval_detail(type_: str, payload: dict) -> str:
+        """A short human preview of what's being approved, for the Slack card — so the
+        decision can be made from the message instead of opening the app. Draws from
+        whichever field carries the substance for this approval type."""
+        payload = payload or {}
+        if type_ == "social_post":
+            copy = (payload.get("post_copy") or "").strip()
+            platform = (payload.get("platform") or "").strip()
+            head = f"Post to {platform}:" if platform else "Post:"
+            return f"{head}\n{copy[:600]}" if copy else head
+        if type_ == "email_campaign":
+            subj = (payload.get("subject_line") or "").strip()
+            seg = (payload.get("segment") or "").strip()
+            return f"Email: *{subj}*" + (f"\nSegment: {seg}" if seg else "")
+        if type_ == "ads_campaign":
+            plat = payload.get("platform") or "ads"
+            budget = payload.get("budget")
+            return f"Launch {plat} campaign" + (f" · budget {budget}" if budget is not None else "")
+        # Generic: a summary if present, else nothing (the title already carries the gist).
+        return (payload.get("summary") or "").strip()[:600]
 
     def _route_new_approval(
         self, company_id: str, department_id: str | None, row: dict,

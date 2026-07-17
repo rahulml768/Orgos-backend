@@ -108,3 +108,21 @@ async def slack_events(request: Request):
     if msg is not None:
         _gateway.handle(msg)
     return PlainTextResponse("", status_code=200)
+
+
+@router.post("/slack/interactivity")
+async def slack_interactivity(request: Request):
+    """Slack Block Kit interactions — the Approve/Reject buttons on an approval card.
+    Slack wants a 200 within 3s, and executing the approved action can take longer, so we
+    verify, hand off to the background, and ack immediately. The card is rewritten to its
+    outcome later via the interaction's response_url."""
+    raw = await request.body()
+    headers = _headers(request)
+    if not _slack.verify(headers, raw):
+        return PlainTextResponse("invalid signature", status_code=401)
+
+    from app.messaging.adapters.slack import parse_interactivity
+    data = parse_interactivity(raw)
+    if data is not None:
+        _gateway.handle_interactivity(data)
+    return PlainTextResponse("", status_code=200)
