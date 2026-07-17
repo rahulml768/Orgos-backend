@@ -57,15 +57,11 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # ─── Snapshot micro-cache ───────────────────────────────────────────────────────
-# The company snapshot (depts, employees, OKRs, counts…) changes rarely, so cache
-# the built prompt. Invalidated immediately when Alex makes a change via
-# _SNAPSHOT_MUTATORS, so a long TTL is safe — stale only if the server crashes
-# between a write and the next cache-bust (extremely rare, low risk).
-import time as _time
-_SNAPSHOT_TTL = 120  # seconds — was 20; mutations bust it immediately anyway
-_snapshot_cache: dict[str, tuple] = {}  # company_id → (ts, prompt, departments)
 
-# Persistent thread pool for parallel snapshot queries. Reusing threads avoids
+import time as _time
+_SNAPSHOT_TTL = 120  
+_snapshot_cache: dict[str, tuple] = {}  
+
 # cold TLS handshakes (each thread warms its Supabase client on first use).
 _COLLECT_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="orgos-snap-")
 

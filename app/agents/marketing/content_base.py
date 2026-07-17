@@ -15,7 +15,14 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_WEB_CAP = 720          # max chars of web evidence per tool call
+# Web evidence handed to the writer. This was 720 characters — about two sentences —
+# and the blog path passed none at all, so a 1,500-word article was generated from its
+# own title. With nothing real to say, the model fills the space with structure: an
+# opener, an objection, a summary, repeated per section. That scaffolding is what reads
+# like a bot, and no prompt fixes it, because the prompt isn't the problem — the empty
+# context is. Give it material and it has something to write instead of a template.
+_WEB_CAP = 9000         # max chars of web evidence per tool call
+_SNIPPET_CAP = 900      # max chars kept from a single search result
 _MEM_CTX_CAP = 8        # max memory lines injected into LLM
 _RESULT_SAMPLE = 3        # max items returned in tool JSON (full data is in files)
 
@@ -522,9 +529,13 @@ class ContentBaseAgent(EmployeeAgent):
             lines = []
             for r in results[:max_results]:
                 title = r.get("title") or ""
-                snippet = (r.get("content") or r.get("snippet") or "")[:240]
+                # 240 chars is a headline, not evidence — you cannot write a paragraph
+                # from it, let alone an article. Keep enough of each source to actually
+                # learn something from it.
+                snippet = (r.get("content") or r.get("snippet") or "")[:_SNIPPET_CAP]
+                url = r.get("url") or r.get("link") or ""
                 if title or snippet:
-                    lines.append(f"- {title}: {snippet}")
+                    lines.append(f"- {title}{f' ({url})' if url else ''}: {snippet}")
             return "\n".join(lines)[:_WEB_CAP]
         except Exception as e:
             log.warning(f"search_web failed: {e}")

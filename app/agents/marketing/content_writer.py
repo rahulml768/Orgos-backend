@@ -223,6 +223,17 @@ class ContentWriter(ContentBaseAgent):
         wc = args.get("word_count") or "1000"
         destination = (args.get("destination") or "blog").lower()
 
+        # Research BEFORE writing. Without this the article is generated from its own
+        # title: nothing real to say, so the model pads with scaffolding (an opener, an
+        # objection, a summary — every section, identically), and that template is what
+        # reads like a bot. Evidence is what a writer turns into a specific sentence.
+        evidence = self._search_web(f"{topic} {kw}", max_results=6)
+        if evidence:
+            log.info(f"blog research: {len(evidence)} chars of evidence for '{topic[:60]}'")
+        else:
+            log.warning(f"blog research returned nothing for '{topic[:60]}' — "
+                        "the draft will be generic; say so rather than inventing detail")
+
         # Destination shapes the writing brief (own blog vs site page vs guest post).
         dest_brief = {
             "website": "This is for OUR OWN website page — concise, benefit-led, scannable, conversion-focused.",
@@ -262,9 +273,16 @@ class ContentWriter(ContentBaseAgent):
             "- Specific examples and numbers ONLY where they are real — from the research/context/"
             "memory above. Never invent a client, a case study, a percentage, a price or a timeline "
             "to sound concrete. If you have no real figure, make the point without one.\n"
+            "USE THE RESEARCH ABOVE. It is the only thing that makes this piece worth "
+            "reading rather than a template. Build paragraphs around what it actually says "
+            "— the specific constraint, the real number, the thing practitioners argue "
+            "about. A section grounded in one real fact beats three sections of 'here's an "
+            "objection, here's the answer'. If the research is thin, write a SHORTER honest "
+            "piece rather than padding to length with scaffolding.\n"
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"markdown\": str (THE ENTIRE ARTICLE as markdown — your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
+            evidence,
             recall_query=f"blog post {topic} brand voice",
             max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
@@ -280,7 +298,12 @@ class ContentWriter(ContentBaseAgent):
 
         # Surface the FULL article so the user reads it in chat (not just a summary).
         final_md = report["final"] if report else body
-        self._primary_deliverable = f"# {title}\n\n{final_md}"
+        # The writer owns the structure now, so the markdown usually opens with its own
+        # H1. Prepending the title regardless printed the headline twice at the top of
+        # every article — an artefact no human would leave in.
+        _first = final_md.lstrip().split("\n", 1)[0].strip()
+        _has_own_title = _first.startswith("#") or _first.rstrip(":") == title.strip()
+        self._primary_deliverable = final_md if _has_own_title else f"# {title}\n\n{final_md}"
 
         self._auto_save(f"Blog post '{title}' ({destination}): {len(sections)} sections, "
                         f"keyword='{kw}', tone={tone}")
