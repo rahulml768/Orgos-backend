@@ -74,6 +74,7 @@ class MessagingGateway:
             result = ApprovalService().review_approval(
                 data.get("approval_id"), company_id, status,
                 feedback=f"via Slack by {who}", reviewer_id=None, rbac=None,
+                via_slack=True,
             )
             replace_via_response_url(response_url,
                                      self._decision_outcome(status, who, title, result))

@@ -157,8 +157,13 @@ class ApprovalService:
         reviewer_id: str | None = None,
         rbac: dict | None = None,
         edited_inputs: dict | None = None,
+        via_slack: bool = False,
     ) -> dict | None:
-        """Approve/reject. On approve, execute the stored action and resume workflows."""
+        """Approve/reject. On approve, execute the stored action and resume workflows.
+
+        via_slack means the decision came from a Slack approval card, which rewrites itself
+        to the outcome — so the redundant Slack outcome nudge is suppressed to avoid a
+        double post in the same channel."""
         approval = self._approvals.get_by_id(approval_id, company_id)
         if not approval:
             return None
@@ -213,17 +218,19 @@ class ApprovalService:
             result = self._execute_approved(approval)
             payload["execution_result"] = result
             # Tell Slack the outcome — an approval nudge without a resolution leaves the
-            # team wondering. Fire-and-forget.
-            try:
-                from app.services.slack_service import notify
-                from app.core.config import SLACK_APPROVALS_CHANNEL
-                st = result.get("status", "done")
-                notify(company_id,
-                       f":white_check_mark: *Approved:* {approval.get('title', 'request')}"
-                       f" — {st.replace('_', ' ')}.",
-                       channel=SLACK_APPROVALS_CHANNEL)
-            except Exception:
-                pass
+            # team wondering. Skip it when the decision came from a Slack card, which already
+            # rewrites itself to the outcome. Fire-and-forget.
+            if not via_slack:
+                try:
+                    from app.services.slack_service import notify
+                    from app.core.config import SLACK_APPROVALS_CHANNEL
+                    st = result.get("status", "done")
+                    notify(company_id,
+                           f":white_check_mark: *Approved:* {approval.get('title', 'request')}"
+                           f" — {st.replace('_', ' ')}.",
+                           channel=SLACK_APPROVALS_CHANNEL)
+                except Exception:
+                    pass
             # Combine any manager edits (stored earlier) with the CEO's own edits.
             combined_edits = {**(payload.get("edited_inputs") or {}), **(edited_inputs or {})}
             if combined_edits and stage == "ceo":
@@ -322,15 +329,16 @@ class ApprovalService:
                 )
             except Exception as e:
                 log.warning(f"rejection learning capture failed: {e}")
-            try:
-                from app.services.slack_service import notify
-                from app.core.config import SLACK_APPROVALS_CHANNEL
-                notify(company_id,
-                       f":x: *Rejected:* {approval.get('title', 'request')}"
-                       + (f" — {feedback[:120]}" if feedback else ""),
-                       channel=SLACK_APPROVALS_CHANNEL)
-            except Exception:
-                pass
+            if not via_slack:
+                try:
+                    from app.services.slack_service import notify
+                    from app.core.config import SLACK_APPROVALS_CHANNEL
+                    notify(company_id,
+                           f":x: *Rejected:* {approval.get('title', 'request')}"
+                           + (f" — {feedback[:120]}" if feedback else ""),
+                           channel=SLACK_APPROVALS_CHANNEL)
+                except Exception:
+                    pass
             try:
                 from app.services.audit_service import AuditService
                 AuditService().log(
