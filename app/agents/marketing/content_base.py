@@ -457,14 +457,18 @@ class ContentBaseAgent(EmployeeAgent):
             return text, claims
         return out, unsourced_claims(out, sources)
 
-    def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
-                          target_words: int | None = None, sources: str | None = None) -> dict | None:
-        """Run prose through the human-touch gate (grammar + de-AI + meaning guard),
-        enforce the word count for real, publish the polished .md, and return the
-        quality report. Meaning never changes.
+    # Copy that ships as a CSV/xlsx table (email sequences, outreach steps, repurposed
+    # posts) still has to READ human — an AI-sounding cold email is deleted, not replied
+    # to. But it must NOT drag a stray .md into the workspace alongside its table. So the
+    # gate and the publish are separate: `_humanize_text` for anything, `_humanize_publish`
+    # for prose that also deserves a document.
+    def _humanize_text(self, full_text: str, *, destination: str = "blog",
+                       target_words: int | None = None, sources: str | None = None) -> dict | None:
+        """The human-touch gate WITHOUT publishing anything.
 
-        The report carries the MEASURED word count so the agent states a counted
-        number instead of inventing a plausible one.
+        Runs: word-count enforcement -> grammar -> de-AI rewrite -> meaning guard ->
+        truncation guard -> fabrication gate -> measured count. Returns the quality
+        report (with `final`), or None when there's too little text to be worth it.
         """
         if not full_text or len(full_text) < 200:
             return None
@@ -509,7 +513,72 @@ class ContentBaseAgent(EmployeeAgent):
         report["word_count_met"] = (
             target_words is None or counted >= int(target_words * WORD_COUNT_TOLERANCE)
         )
+        return report
 
+    def _humanize_items(self, items: list[str], *, destination: str = "blog") -> list[str]:
+        """Humanise several SHORT pieces (a cold-email sequence, LinkedIn steps) in one pass.
+
+        Why a batch: each piece is a few hundred characters — below the length where the
+        prose gate even engages, and running the full gate per item would cost N times the
+        calls for copy that is mostly subject lines. But this is exactly the copy where
+        sounding like AI is fatal: a cold email that reads generated gets deleted, not
+        replied to. So they go through together, keeping a consistent voice across the
+        sequence.
+
+        Guarded: if the rewrite doesn't come back as the same number of pieces, the
+        originals are kept. A sequence with its emails merged or reordered is worse than
+        one that reads slightly stiff.
+        """
+        clean = [(s or "").strip() for s in items]
+        if not any(clean):
+            return items
+        sep = "\n\n@@@ITEM@@@\n\n"
+        joined = sep.join(clean)
+        tone = {
+            "cold_email": "a real person typing a short, direct note — not a marketing sequence",
+            "linkedin": "a peer sending a short message, not a pitch",
+        }.get(destination, "natural and human")
+        try:
+            from app.agents.base import llm
+            resp = llm(
+                [{"role": "system", "content":
+                    f"Rewrite each piece to read like {tone}. Keep the meaning, the offer and "
+                    "any real facts EXACTLY. Contractions, short sentences, no corporate voice, "
+                    "no 'I hope this email finds you well', no 'I wanted to reach out'. Do NOT "
+                    "invent names, numbers, companies or results.\n"
+                    "Vary the pieces — if every one opens the same way it reads generated, which "
+                    "is the whole problem you are solving.\n"
+                    f"The pieces are separated by {sep.strip()}. Return EXACTLY the same number "
+                    "of pieces, in the same order, separated by that same marker. No preamble, "
+                    "no numbering, no commentary."},
+                 {"role": "user", "content": joined}],
+                None, 0.9, 4000,
+            )
+            out = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"batch humanise failed, keeping originals: {e}")
+            return items
+        parts = [p.strip() for p in out.split(sep.strip())]
+        if len(parts) != len(clean) or not all(parts):
+            log.warning(
+                f"batch humanise returned {len(parts)} pieces for {len(clean)} inputs — "
+                "keeping originals rather than shipping a scrambled sequence",
+            )
+            return items
+        return parts
+
+    def _humanize_publish(self, title: str, full_text: str, *, destination: str = "blog",
+                          target_words: int | None = None, sources: str | None = None) -> dict | None:
+        """The gate, plus a published .md of the result. For prose deliverables (blog,
+        landing page, case study, proposal) that the user should get as a document.
+
+        The report carries the MEASURED word count so the agent states a counted number
+        instead of inventing a plausible one.
+        """
+        report = self._humanize_text(
+            full_text, destination=destination, target_words=target_words, sources=sources)
+        if report is None:
+            return None
         manifest = self._files.write_doc(
             self.company_id,
             agent_role=self.node.get("role") or "",

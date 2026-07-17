@@ -164,6 +164,13 @@ class OutreachSpecialist(ContentBaseAgent):
         if not emails:
             return self._empty_llm("write_cold_email_sequence")
 
+        # Cold email is where an AI voice costs the most — a generated-sounding note gets
+        # deleted, not replied to. Gate the bodies before they ship.
+        _bodies = self._humanize_items([e.get("body") or "" for e in emails],
+                                       destination="cold_email")
+        for _e, _b in zip(emails, _bodies):
+            _e["body"] = _b
+
         rows = [[e.get("touch"), e.get("send_day"), e.get("subject"),
                  e.get("body"), e.get("goal")] for e in emails]
         self._publish_table(f"Cold email sequence — {target[:40]}",
@@ -194,6 +201,10 @@ class OutreachSpecialist(ContentBaseAgent):
         msgs = data.get("messages") or []
         if not msgs:
             return self._empty_llm("write_linkedin_outreach")
+
+        _texts = self._humanize_items([m.get("text") or "" for m in msgs], destination="linkedin")
+        for _m, _t in zip(msgs, _texts):
+            _m["text"] = _t
 
         rows = [[m.get("step"), m.get("wait_days"), m.get("text")] for m in msgs]
         self._publish_table(f"LinkedIn outreach — {prospect[:40]}",

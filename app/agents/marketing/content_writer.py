@@ -408,6 +408,13 @@ class ContentWriter(ContentBaseAgent):
         if not emails:
             return self._empty_llm("write_email_sequence")
 
+        # The bodies are the part a human reads — run them through the batch gate so the
+        # sequence doesn't land sounding generated. Subject lines are too short to gate.
+        bodies = self._humanize_items([e.get("body") or "" for e in emails],
+                                      destination="cold_email")
+        for e, b in zip(emails, bodies):
+            e["body"] = b
+
         rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
                  e.get("body"), e.get("cta_text"), e.get("send_day")] for e in emails]
         self._publish_table(f"Email sequence — {purpose}",
@@ -561,12 +568,30 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[s.get("section"), s.get("heading"), s.get("content")] for s in sections]
         self._publish_table(f"Case study — {client}", ["section", "heading", "content"], rows)
+
+        # A case study is prose a prospect reads, not a spreadsheet — it gets the gate and
+        # a real .md like every other long-form piece.
+        body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
+        report = self._humanize_publish(f"Case study — {client}", body, destination="website",
+                                        target_words=self._target_words())
+        if report:
+            self._primary_deliverable = f"# {data.get('headline') or client}\n\n{report['final']}"
+
         self._auto_save(f"Case study for '{client}': {len(sections)} sections")
-        return (
-            {"success": True, "client": client, "headline": data.get("headline"),
-             "sections_count": len(sections)},
-            {"type": "write_case_study", "client": client, "agent": self.ROLE},
-        )
+        result = {"success": True, "client": client, "headline": data.get("headline"),
+                  "sections_count": len(sections)}
+        if report:
+            result["content"] = self._primary_deliverable
+            result["instruction"] = "Show this full case study to the user verbatim."
+            result["quality"] = {"ai_score_before": report["ai_score_before"],
+                                 "ai_score_after": report["ai_score_after"],
+                                 "ai_score_verified": report.get("ai_score_verified"),
+                                 "human_touch_passed": report["passed"],
+                                 "fabrication_clean": report.get("fabrication_clean"),
+                                 "craft": report.get("craft")}
+            if report.get("unsourced_claims"):
+                result["unsourced_claims"] = report["unsourced_claims"]
+        return (result, {"type": "write_case_study", "client": client, "agent": self.ROLE})
 
     def _write_ad_copy(self, args: dict):
         channel = (args.get("channel") or "").strip()

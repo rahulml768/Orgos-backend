@@ -19,26 +19,31 @@ class SeoSpecialist(ContentBaseAgent):
     ROLE = "seo_specialist"
 
     def _specialty_brief(self) -> str:
-        has_data = (self.provider_connected("google_search_console")
-                    or self.provider_connected("semrush"))
-        if has_data:
-            data_rule = (
-                "A real SEO data source is connected — use its actual search volumes, "
-                "difficulty and rankings. State a missing metric as missing; never guess it."
-            )
-        else:
-            data_rule = (
-                "NO SEO DATA TOOL IS CONNECTED — so you do NOT have real search volumes, "
-                "keyword difficulty, or ranking positions, and you must not present guesses "
-                "as if you did. Your keyword strategy, clustering, intent mapping, on-page "
-                "and technical advice are genuinely valuable WITHOUT those numbers — lead "
-                "with that. When you do estimate volume or difficulty, every such figure "
-                "must be openly marked an ESTIMATE (e.g. a column header 'Est. Volume "
-                "(directional)') and the deliverable must say once, plainly, that exact "
-                "numbers need a keyword tool (Search Console, Semrush, or a keyword API) "
-                "connected. A founder must never mistake your directional guess for real "
-                "search data. Rankings you cannot measure, you do not state."
-            )
+        # `provider_connected` means a TOKEN EXISTS. It does not mean we have data.
+        #
+        # Nothing in this agent fetches from Search Console or Semrush — no SEO tool here
+        # calls IntegrationActionService, so not one real search volume ever reaches the
+        # model. This used to branch on `connected` and tell it "use its actual search
+        # volumes", which handed it permission to invent volumes and present them as real
+        # GSC figures. Connecting Search Console made the output LESS honest than leaving
+        # it disconnected: it swapped a labelled estimate for a confident fabrication, on
+        # a path the fabrication gate doesn't cover.
+        #
+        # Until a fetch tool lands, there is only one honest rule. When one does, gate it
+        # on data actually RETURNED this turn — never on a connection flag.
+        data_rule = (
+            "You do NOT have real search volumes, keyword difficulty, or ranking "
+            "positions. Even if Search Console or Semrush shows as connected in this "
+            "workspace, no tool here can query them yet — a connection is not data, and "
+            "you must never treat it as if it were. Your keyword strategy, clustering, "
+            "intent mapping, on-page and technical advice are genuinely valuable WITHOUT "
+            "those numbers — lead with that. When you do estimate volume or difficulty, "
+            "every such figure must be openly marked an ESTIMATE (e.g. a column header "
+            "'Est. Volume (directional)') and the deliverable must say once, plainly, "
+            "that exact numbers need a keyword tool connected AND queried. A founder must "
+            "never mistake your directional guess for real search data. Rankings you "
+            "cannot measure, you do not state."
+        )
         return (
             "You are the SEO & organic search specialist — deep organic execution ONLY.\n"
             "DO NOT: write full articles (Blake), set campaign budgets, run paid ads (Kai/Logan).\n"
@@ -49,10 +54,13 @@ class SeoSpecialist(ContentBaseAgent):
 
     def _role_status_extra(self) -> str:
         parts: list[str] = []
+        # Say "linked, not queryable" rather than "connected". Status lines are read by
+        # the model as capabilities: a bare "GSC connected" is enough for it to start
+        # citing search volumes it was never given.
         if self.provider_connected("google_search_console"):
-            parts.append("GSC connected")
+            parts.append("GSC linked but NOT queryable yet (no data — still estimate)")
         if self.provider_connected("semrush"):
-            parts.append("Semrush connected")
+            parts.append("Semrush linked but NOT queryable yet (no data — still estimate)")
         try:
             rows = self._cached_mem("seo_hint", lambda: self._memory.search(
                 self.company_id, "SEO keywords site audit", limit=1))
