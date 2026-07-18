@@ -2002,6 +2002,14 @@ class CeoAgent:
         """Return tool list for Groq, or None for chat-only mode."""
         if not self.auto_mode:
             return None
+        # A restricted toolset (e.g. the unsupervised proactive pass) is a hard capability
+        # boundary, not a prompt suggestion: with only safe tools present, the model
+        # physically cannot publish, spend, or send — no matter what it decides. This is a
+        # security scope like RBAC, not a behavioural gate.
+        override = getattr(self, "_tools_override", None)
+        if override is not None:
+            names = set(override)
+            return [t for t in TOOLS if t.get("function", {}).get("name") in names]
         if self.documents_enabled:
             return TOOLS
         return [t for t in TOOLS if t.get("function", {}).get("name") != "search_memory"]

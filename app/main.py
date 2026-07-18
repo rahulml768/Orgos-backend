@@ -41,6 +41,17 @@ async def _heartbeat_loop():
             now = datetime.now()
             if now.hour == BRIEFING_HOUR:
                 await asyncio.to_thread(container.briefing.generate_for_all_companies)
+                # Proactive Alex — a self-initiated daily review that acts on safe signals
+                # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
+                # the hour idempotent, so this runs once/day even though the clock matches
+                # for two ticks.
+                try:
+                    from app.services.proactive_service import ProactiveService
+                    pro = await asyncio.to_thread(ProactiveService().run_for_all_companies)
+                    if pro.get("posted"):
+                        log.info(f"Proactive tick: {pro}")
+                except Exception as e:
+                    log.warning(f"proactive heartbeat failed: {e}")
 
             slot = now.hour // NEWS_EVERY_HOURS
             if slot != last_news_slot:
