@@ -179,7 +179,8 @@ class ProactiveService:
             return "", []
 
     def _deliver(self, company_id: str, company: dict, digest: str,
-                 header: str = ":sunrise: *OrgOS — proactive check-in*\n\n") -> None:
+                 header: str = ":sunrise: *OrgOS — proactive check-in*\n\n",
+                 *, subject: str = "OrgOS — your proactive check-in") -> None:
         # Slack (bot token → the team channel), if linked.
         try:
             from app.services.slack_service import notify
@@ -188,12 +189,28 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"proactive slack deliver skipped: {e}")
         # In-app briefing for the owner.
+        owner = company.get("owner_id")
         try:
-            owner = company.get("owner_id")
             if owner:
                 self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
         except Exception as e:
             log.debug(f"proactive briefing save skipped: {e}")
+        # Email the founder too — the reliable channel when they aren't in Slack.
+        if owner:
+            self._email_owner(owner, subject, digest)
+
+    def _email_owner(self, owner_id: str, subject: str, digest: str) -> None:
+        try:
+            rows = (self._companies._db.table("users_profile")
+                    .select("email").eq("id", owner_id).limit(1).execute().data or [])
+            email = (rows[0].get("email") if rows else "") or ""
+            if not email:
+                return
+            import asyncio
+            from app.core.email import send_digest_email
+            asyncio.run(send_digest_email(email, subject, digest))
+        except Exception as e:
+            log.debug(f"proactive owner email skipped: {e}")
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 
@@ -230,7 +247,8 @@ class ProactiveService:
         if not clean:
             return {"posted": False, "did_nothing": True}
         self._deliver(company_id, company, clean,
-                      header=":calendar_spiral: *OrgOS — Weekly Review*\n\n")
+                      header=":calendar_spiral: *OrgOS — Weekly Review*\n\n",
+                      subject="OrgOS — your Weekly Review")
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
 

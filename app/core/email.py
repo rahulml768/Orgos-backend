@@ -120,6 +120,33 @@ async def send_task_stuck_owner_email(
         return False
 
 
+async def send_digest_email(to: str, subject: str, body: str) -> bool:
+    """Send a plain-text digest (proactive check-in / weekly review) to the founder's
+    inbox, so it reaches them even when they aren't watching Slack. No template — the body
+    is the digest text itself, lightly de-marked from Slack mrkdwn (*bold* → plain)."""
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured — skipped digest email to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    text = (body or "").replace("*", "").replace(":sunrise:", "").replace(
+        ":calendar_spiral:", "").strip()
+    message = MessageSchema(
+        subject=subject,
+        recipients=[to],
+        body=text,
+        subtype=MessageType.plain,
+    )
+    try:
+        await mail.send_message(message)
+        log.info(f"Digest email sent to {to}")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send digest email to {to}: {e}")
+        return False
+
+
 async def send_invitation_email(
     to: str, invited_by: str, company_name: str, role: str, invite_url: str
 ) -> bool:
