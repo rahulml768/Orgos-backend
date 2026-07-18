@@ -81,6 +81,31 @@ _REVIEW_PROMPT = (
 )
 
 
+_WEEKLY_PROMPT = (
+    "[WEEKLY REVIEW — no one asked. It's the end of the week and you, as chief of staff, are "
+    "writing the review the founder reads to know where the company stands and what matters "
+    "next week. Pull the real picture with your tools before you write; do not eyeball it.]\n\n"
+    "Gather the real picture first: task_overview and get_okrs for where things stand, "
+    "measure_goal on each metric goal to get its REAL current value and pace, team_standup to "
+    "hear what each department actually did, scan_opportunities for what's moved outside and "
+    "any emerging risk. Use what comes back — never fill a gap with a guess.\n\n"
+    "Then write the review as a clear, skimmable brief with EXACTLY these sections (use a "
+    "bold heading for each; drop a section only if it is genuinely empty):\n"
+    "*1. Company summary* — 2-3 lines: the real state of the business this week — momentum, "
+    "where goals actually stand (cite the measured numbers), the single most important thing.\n"
+    "*2. Department reports* — one tight line per active team on what they did / where they "
+    "are, from the standup. Only teams that exist.\n"
+    "*3. Risks* — real risks surfacing now (a goal off pace, a stalled thread, something from "
+    "the scan). Each with why it matters. Omit if genuinely none.\n"
+    "*4. Opportunities* — real openings worth taking, each tied to its signal and the move it "
+    "implies. Omit if none.\n"
+    "*5. Next week's priorities* — the 3-5 things that should actually get done next week, in "
+    "priority order, each concrete and owned. This is the part the founder acts on.\n\n"
+    "Keep it tight and real — a founder skims this. Every number must come from a tool this "
+    "run; every claim from the real data. No filler, no invented metrics, no placeholders."
+)
+
+
 class ProactiveService:
 
     def __init__(self) -> None:
@@ -136,20 +161,25 @@ class ProactiveService:
 
     # ── Core ───────────────────────────────────────────────────────────────────
 
-    def _review(self, company: dict) -> tuple[str, list]:
+    def _review(self, company: dict, prompt: str = _REVIEW_PROMPT,
+                *, max_iterations: int | None = None) -> tuple[str, list]:
         from app.agents.ceo_agent import CeoAgent
         agent = CeoAgent(company["id"])
         # The capability boundary: this run can only see safe tools.
         agent._tools_override = SAFE_TOOLS
+        # A comprehensive pass (weekly review) gathers several signals before writing,
+        # so it needs more tool rounds than a normal turn.
+        if max_iterations:
+            agent._max_iterations_override = max_iterations
         try:
-            reply, actions = agent.run(company, history=[], user_message=_REVIEW_PROMPT)
+            reply, actions = agent.run(company, history=[], user_message=prompt)
             return reply or "", actions or []
         except Exception as e:
             log.warning(f"proactive review failed: {e}")
             return "", []
 
-    def _deliver(self, company_id: str, company: dict, digest: str) -> None:
-        header = ":sunrise: *OrgOS — proactive check-in*\n\n"
+    def _deliver(self, company_id: str, company: dict, digest: str,
+                 header: str = ":sunrise: *OrgOS — proactive check-in*\n\n") -> None:
         # Slack (bot token → the team channel), if linked.
         try:
             from app.services.slack_service import notify
@@ -164,6 +194,45 @@ class ProactiveService:
                 self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
         except Exception as e:
             log.debug(f"proactive briefing save skipped: {e}")
+
+    # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
+
+    def run_weekly_for_all_companies(self) -> dict:
+        totals = {"ran": 0, "posted": 0}
+        try:
+            companies = self._companies.get_all()
+        except Exception as e:
+            log.warning(f"weekly: list companies failed: {e}")
+            return totals
+        for c in companies:
+            cid = c.get("id")
+            if not cid or not self._enabled(cid):
+                continue
+            try:
+                r = self.run_weekly_for_company(cid, company=c)
+                totals["ran"] += 1
+                totals["posted"] += 1 if r.get("posted") else 0
+            except Exception as e:
+                log.warning(f"weekly run failed for {cid}: {e}")
+        return totals
+
+    def run_weekly_for_company(self, company_id: str, *, company: dict | None = None,
+                               force: bool = False) -> dict:
+        if not force and self._already_ran_this_week(company_id):
+            return {"skipped": True, "reason": "already ran this week"}
+        company = company or self._companies.find_one(id=company_id)
+        if not company:
+            return {"skipped": True, "reason": "no company"}
+
+        digest, actions = self._review(company, _WEEKLY_PROMPT, max_iterations=9)
+        self._mark_ran_week(company_id)
+        clean = (digest or "").strip()
+        if not clean:
+            return {"posted": False, "did_nothing": True}
+        self._deliver(company_id, company, clean,
+                      header=":calendar_spiral: *OrgOS — Weekly Review*\n\n")
+        log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
+        return {"posted": True, "digest": clean}
 
     # ── Guards / dedupe ────────────────────────────────────────────────────────
 
@@ -192,3 +261,21 @@ class ProactiveService:
                               content=self._today(), source="proactive")
         except Exception as e:
             log.debug(f"proactive mark_ran skipped: {e}")
+
+    def _this_week(self) -> str:
+        y, w, _ = datetime.now(timezone.utc).isocalendar()
+        return f"{y}-W{w:02d}"
+
+    def _already_ran_this_week(self, company_id: str) -> bool:
+        try:
+            rows = self._memory.get_by_type(company_id, "weekly_review_run", limit=1)
+            return bool(rows) and (rows[0].get("content") or "").strip() == self._this_week()
+        except Exception:
+            return False
+
+    def _mark_ran_week(self, company_id: str) -> None:
+        try:
+            self._memory.save(company_id, "weekly_review_run", title=None,
+                              content=self._this_week(), source="proactive")
+        except Exception as e:
+            log.debug(f"weekly mark_ran skipped: {e}")

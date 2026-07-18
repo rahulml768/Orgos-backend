@@ -47,9 +47,16 @@ async def _heartbeat_loop():
                 # for two ticks.
                 try:
                     from app.services.proactive_service import ProactiveService
-                    pro = await asyncio.to_thread(ProactiveService().run_for_all_companies)
+                    pro_svc = ProactiveService()
+                    pro = await asyncio.to_thread(pro_svc.run_for_all_companies)
                     if pro.get("posted"):
                         log.info(f"Proactive tick: {pro}")
+                    # Autonomous weekly review — Fridays only (weekday 4). Its own
+                    # per-week dedupe makes repeat ticks idempotent.
+                    if now.weekday() == 4:
+                        wk = await asyncio.to_thread(pro_svc.run_weekly_for_all_companies)
+                        if wk.get("posted"):
+                            log.info(f"Weekly review tick: {wk}")
                 except Exception as e:
                     log.warning(f"proactive heartbeat failed: {e}")
 

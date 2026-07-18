@@ -1561,6 +1561,13 @@ class CeoAgent:
         if route_decision is None:
             from app.agents.intent_router import RouteDecision
             route_decision = RouteDecision(action="chat", source="keyword")
+        # A restricted context (proactive / weekly review) must not be steered into
+        # delegation or workflow creation — those router-driven paths call the executor
+        # directly, bypassing the safe-tool boundary. Force plain chat so the run stays a
+        # pure tool loop over only the allowed tools.
+        if getattr(self, "_tools_override", None) is not None:
+            from app.agents.intent_router import RouteDecision
+            route_decision = RouteDecision(action="chat", source="restricted")
 
         rejection_context = (
             self._get_rejection_context(thread_id) if thread_id else None
@@ -1633,11 +1640,16 @@ class CeoAgent:
         total_tokens = 0
         use_gemini = _default_use_gemini()
 
-        for iteration in range(MAX_ITERATIONS):
-            if skip_phase1 and iteration < MAX_ITERATIONS - 1:
+        # A caller doing a multi-signal pass (e.g. the weekly review, which pulls a
+        # standup + goals + opportunities before writing) needs more tool rounds than a
+        # normal chat turn — otherwise it runs out of room mid-gather and never writes.
+        max_iters = getattr(self, "_max_iterations_override", None) or MAX_ITERATIONS
+
+        for iteration in range(max_iters):
+            if skip_phase1 and iteration < max_iters - 1:
                 continue
             try:
-                if iteration == MAX_ITERATIONS - 1:
+                if iteration == max_iters - 1:
                     messages.append({
                         "role": "system",
                         "content": "Provide your final response now. No more tool calls.",
@@ -1690,12 +1702,17 @@ class CeoAgent:
                                 "After, ask if they want changes or if it's ready to publish."
                             })
 
-                is_final = iteration == MAX_ITERATIONS - 1
+                is_final = iteration == max_iters - 1
+                # Once tools have run, this call may be the one writing the ANSWER (the model
+                # stops emitting tool calls and replies), so it needs the full reply budget —
+                # not the 500-token tool-decision budget, which silently truncated long
+                # answers like the weekly review. Mirrors the streaming path.
+                answering = is_final or (iteration > 0 and bool(actions))
                 kwargs: dict = {
                     "model": GROQ_MODEL,
                     "messages": messages,
                     "temperature": GROQ_TEMPERATURE_CHAT if is_final else GROQ_TEMPERATURE_TOOL,
-                    "max_tokens": GROQ_MAX_TOKENS,
+                    "max_tokens": GROQ_MAX_TOKENS_REPLY if answering else GROQ_MAX_TOKENS,
                 }
                 if tools is not None:
                     kwargs["tools"] = tools
