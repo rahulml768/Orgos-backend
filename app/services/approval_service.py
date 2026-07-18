@@ -468,9 +468,20 @@ class ApprovalService:
             return {"status": "error", "message": str(e)}
 
     def _execute_ads_campaign(self, payload: dict) -> dict:
-        platform = payload.get("platform", "unknown")
+        """Launch an approved paid campaign. Runs ONLY after human approval and a spend-cap
+        check, then attempts the real launch through the connected ad platform via the same
+        dynamic discovery path the social/email publishers use. Honest by construction: if
+        the platform isn't connected, or doesn't expose a create-campaign action, or the API
+        rejects it, it says so and hands back the plan to launch manually — it never claims a
+        campaign is live that isn't, because that would be spending (or pretending to spend)
+        real money on a lie."""
+        platform = payload.get("platform") or "google_ads"
         budget = payload.get("budget")
         company_id = payload.get("company_id")
+        objective = (payload.get("objective") or payload.get("goal") or "").strip()
+        audience = (payload.get("audience") or "").strip()
+
+        # 1. Spend guardrail — the hard cap on how much can go out unattended.
         if company_id and budget is not None:
             from app.services.guardrail_service import GuardrailService
             gsvc = GuardrailService()
@@ -481,12 +492,52 @@ class ApprovalService:
                 company_id, verdict.get("amount_inr"),
                 {"platform": platform, "approval_id": payload.get("approval_id")},
             )
-        log.info(f"[ads] approved campaign on {platform}, budget={budget} -> queued for launch")
+
+        # 2. Can't launch what isn't connected.
+        from app.utils.provider_utils import is_provider_connected
+        from app.repositories.integration_repository import IntegrationRepository
+        if not (company_id and is_provider_connected(IntegrationRepository(), company_id, platform)):
+            return {
+                "status": "not_connected", "platform": platform, "budget": budget,
+                "message": (f"{platform.replace('_',' ').title()} isn't connected, so I can't "
+                            "launch this automatically. The plan is ready — connect it in "
+                            "Integrations and I'll launch + monitor it, or set it up on the "
+                            "platform yourself and I'll watch the spend."),
+            }
+
+        # 3. Attempt the real launch via discovery (finds the create-campaign action for the
+        # platform and fills its props). Money-touching, so every non-success is reported
+        # honestly rather than dressed up as launched.
+        goal = (f"Create and launch a {platform.replace('_',' ')} advertising campaign. "
+                f"Objective: {objective or 'drive results'}. Budget: {budget}. "
+                f"Target audience: {audience or 'the core audience'}.")
+        try:
+            from app.services.integration_discovery_service import IntegrationDiscoveryService
+            res = IntegrationDiscoveryService().run_for_goal(company_id, platform, goal)
+        except Exception as e:
+            log.error(f"[ads] launch failed: {e}")
+            return {"status": "error", "platform": platform, "message": str(e)}
+
+        if res.get("no_action"):
+            return {
+                "status": "launch_unavailable", "platform": platform, "budget": budget,
+                "message": (f"{platform.replace('_',' ').title()} is connected, but it doesn't "
+                            "expose a create-campaign action through the integration, so it "
+                            "can't be launched from here. The full plan is ready — create the "
+                            "campaign on the platform directly and I'll monitor it and "
+                            "auto-pause it if it starts to bleed."),
+            }
+        if not res.get("success"):
+            return {"status": "not_launched", "platform": platform, "budget": budget,
+                    "error": res.get("error"),
+                    "message": (f"Couldn't launch on {platform.replace('_',' ')}: "
+                                f"{res.get('error') or 'the platform rejected it'}. The plan is "
+                                "ready to launch manually.")}
+        log.info(f"[ads] launched campaign on {platform}, budget={budget}")
         return {
-            "status": "queued",
-            "platform": platform,
-            "budget": budget,
-            "message": f"Campaign approved and queued to launch on {platform}.",
+            "status": "launched", "platform": platform, "budget": budget,
+            "link": res.get("link"),
+            "message": res.get("message") or f"Campaign launched on {platform.replace('_',' ')}.",
         }
 
     # A personal-profile post action per platform. The generic discovery LLM sometimes
