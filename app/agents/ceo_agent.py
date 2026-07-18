@@ -1146,6 +1146,13 @@ TOOLS = [
            "dimensions": {"type": "array", "items": {"type": "string"}, "description": "What to break down by: ['query'] for top searches, ['page'] for top pages, ['date'] for a trend"},
            "row_limit": {"type": "integer", "description": "How many rows to return (default 10)"}},
           []),
+    _tool("measure_goal",
+          "Measure a goal's REAL current value from whichever connected data source can actually track it, and update its progress. Use to check where a metric goal/OKR really stands — 'how are we tracking on the traffic goal', or during a proactive review of an OKR. It looks at what THIS company has connected and picks the right source by itself (traffic→analytics, revenue→a billing tool, leads→a CRM, etc.) — you do NOT name the tool. If a key-result id is given it writes the measured value back so progress reflects reality. If nothing connected can measure it, it says so — never guess a number.",
+          {"metric": {"type": "string", "description": "What to measure, in plain words — e.g. 'organic search traffic', 'MRR', 'new leads this month'"},
+           "unit": {"type": "string", "description": "Optional unit, e.g. %, $, users"},
+           "kr_id": {"type": "string", "description": "Optional key-result id to update with the measured value (from the OKRs in your context)"},
+           "window_days": {"type": "integer", "description": "Look-back window in days (default 28)"}},
+          ["metric"]),
 ]
 
 
@@ -2405,6 +2412,9 @@ class CeoAgent:
             if name == "search_console_report":
                 return self._search_console_report(args)
 
+            if name == "measure_goal":
+                return self._measure_goal(args)
+
             if name == "present_visually":
                 return self._present_visually(args)
 
@@ -3212,6 +3222,64 @@ class CeoAgent:
             return (c.get("website") or "").strip() or None
         except Exception:
             return None
+
+    def _measure_goal(self, args: dict) -> tuple[dict, dict]:
+        metric = (args.get("metric") or "").strip()
+        if not metric:
+            return ({"error": "metric is required"},
+                    {"type": "error", "tool": "measure_goal", "message": "missing metric"})
+        unit = (args.get("unit") or "").strip()
+        kr_id = (args.get("kr_id") or "").strip()
+        window = int(args.get("window_days") or 28)
+        try:
+            from app.services.goal_measurement_service import GoalMeasurementService
+            res = GoalMeasurementService().measure(
+                self.company_id, metric, unit=unit, window_days=window)
+        except Exception as e:
+            log.warning(f"measure_goal failed: {e}")
+            return ({"error": str(e)}, {"type": "error", "tool": "measure_goal", "message": str(e)})
+
+        if not res.get("measured"):
+            return (
+                {"measured": False, "reason": res.get("reason"), "note": res.get("note"),
+                 "candidates": res.get("candidates"),
+                 "instruction": (
+                     "This metric can't be measured automatically right now. Tell the founder "
+                     "plainly why (per the note) and, if it just needs a source connected, say "
+                     "which kind. Do NOT invent a current value — if you need the number to judge "
+                     "progress, ask them for it.")},
+                {"type": "goal_measured", "measured": False, "metric": metric},
+            )
+
+        value = res.get("value")
+        source = res.get("source")
+        # Write it back so the goal's progress reflects reality, and compute pace vs target.
+        pace = None
+        target = None
+        if kr_id:
+            try:
+                kr = self._okrs.get_key_result(kr_id, self.company_id) or {}
+                target = kr.get("target_value")
+                self._okrs.update_key_result(kr_id, self.company_id, value)
+                if isinstance(target, (int, float)) and target:
+                    pace = round(float(value) / float(target) * 100)
+            except Exception as e:
+                log.warning(f"measure_goal KR update failed: {e}")
+
+        return (
+            {
+                "measured": True, "metric": metric, "value": value, "unit": unit,
+                "source": source, "target": target, "progress_pct": pace,
+                "instruction": (
+                    "This is a REAL measured value from a connected source — state it as fact. "
+                    + ("Progress is now written to the goal. " if kr_id else "")
+                    + "If it's behind where it should be for the timeframe, say so plainly and "
+                    "recommend the concrete next moves that would close the gap (grounded in this "
+                    "company's real levers), then offer to set them up. Never pad the number."),
+            },
+            {"type": "goal_measured", "measured": True, "metric": metric,
+             "value": value, "source": source, "progress_pct": pace},
+        )
 
     @staticmethod
     def _analytics_failure_payload(res: dict, what: str) -> dict:
@@ -5576,6 +5644,8 @@ class CeoAgent:
         "decisions_recalled", "timeline_recalled",
         # Real GA4 / Search Console numbers pulled from the connected accounts.
         "analytics_report", "search_console_report",
+        # A goal value measured from a connected source is real, not invented.
+        "goal_measured",
     }
 
     def _has_ungrounded_claim_figure(self, reply: str) -> bool:

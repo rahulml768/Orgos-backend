@@ -34,7 +34,7 @@ SAFE_TOOLS = {
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
     "task_overview", "team_standup",
     "search_memory", "recall_decisions", "recall_timeline",
-    "analytics_report", "search_console_report",
+    "analytics_report", "search_console_report", "measure_goal",
     # research (read-only external)
     "web_search", "deep_research", "analyze_competitor",
     # internal record / follow-up (all reversible, nothing leaves the company)
@@ -51,6 +51,12 @@ _REVIEW_PROMPT = (
     "or stalled tasks and who owns them, goals (OKRs) that are drifting, follow-ups you "
     "committed to, anything you've been tracking that may have moved. Then decide what "
     "GENUINELY deserves action or the founder's attention TODAY.\n\n"
+    "For any goal that is a measurable metric (traffic, revenue, leads, rankings, signups), "
+    "call measure_goal to pull its REAL current value from whatever source is connected and "
+    "update its progress — don't eyeball it. Then judge it against the target and the "
+    "timeframe: if it's behind the pace it needs, that is exactly the kind of thing to raise, "
+    "with the concrete moves that would close the gap. If nothing connected can measure it, "
+    "note that rather than guessing a number.\n\n"
     "For each real thing you find:\n"
     "- If it's a SAFE, reversible, internal move — research a change, record a decision or "
     "an observation, create or reassign an internal task, update a goal's progress, log a "
