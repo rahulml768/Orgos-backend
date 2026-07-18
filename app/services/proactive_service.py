@@ -241,6 +241,16 @@ class ProactiveService:
         if not company:
             return {"skipped": True, "reason": "no company"}
 
+        # Reflect first — synthesise fresh cross-memory insights so the review (and every
+        # reply after) draws on the bigger picture, not just this week's rows.
+        try:
+            from app.services.reflection_service import ReflectionService
+            ReflectionService().reflect(company_id)
+            from app.agents.ceo_agent import _invalidate_snapshot
+            _invalidate_snapshot(company_id)
+        except Exception as e:
+            log.debug(f"weekly reflection skipped: {e}")
+
         digest, actions = self._review(company, _WEEKLY_PROMPT, max_iterations=9)
         self._mark_ran_week(company_id)
         clean = (digest or "").strip()

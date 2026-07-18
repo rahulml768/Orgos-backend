@@ -1174,6 +1174,7 @@ def build_system_prompt(
     preferences: list | None = None,
     okrs: list | None = None,
     decisions: list | None = None,
+    insights: list | None = None,
     search_config: dict | None = None,
     pending_approvals_count: int = 0,
     pending_tasks_count: int = 0,
@@ -1324,6 +1325,18 @@ def build_system_prompt(
     else:
         decisions_str = ""
 
+    # Patterns Alex has noticed by reflecting across memory — so daily replies can draw on
+    # the bigger picture the founder may not see, not just this turn.
+    insight_list = [i for i in (insights or []) if i]
+    if insight_list:
+        insights_str = (
+            "\n\n── PATTERNS I'VE NOTICED (from reflecting across our history) ──\n"
+            "Bring these up when they're relevant — once, as an observation, not on every turn.\n"
+            + "\n".join(f"  ✦ {i}" for i in insight_list)
+        )
+    else:
+        insights_str = ""
+
     from datetime import datetime
     current_dt = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
 
@@ -1335,7 +1348,7 @@ Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}
-Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{decisions_str}{prefs_str}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals — answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
 CRITICAL — TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) — never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet — never imply it exists or is standing by; (2) offer BOTH paths, never just one — you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
@@ -1966,13 +1979,14 @@ class CeoAgent:
                     "preferences": lambda: self._preferences.get_active(cid),
                     "okrs": lambda: self._okrs.get_okrs(cid, "active"),
                     "decisions": lambda: self._decisions.recent(cid, limit=6),
+                    "insights": lambda: self._recent_insights(cid),
                     "search_config": lambda: self._search_cfg.get(cid),
                 },
                 defaults={
                     "connected": [], "departments": [], "pending_approvals": 0,
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
-                    "search_config": None,
+                    "insights": [], "search_config": None,
                 },
             )
             base = build_system_prompt(
@@ -1984,6 +1998,7 @@ class CeoAgent:
                 preferences=data["preferences"],
                 okrs=data["okrs"],
                 decisions=data["decisions"],
+                insights=data["insights"],
                 search_config=data["search_config"],
                 pending_approvals_count=data["pending_approvals"],
                 pending_tasks_count=data["pending_tasks"],
@@ -1996,6 +2011,13 @@ class CeoAgent:
             import re as _re
             base = _re.sub(r'\| Now: [^\n|]+', f'| Now: {self.local_time}', base, count=1)
         return base
+
+    def _recent_insights(self, company_id: str) -> list:
+        try:
+            from app.services.reflection_service import ReflectionService
+            return ReflectionService().recent_insights(company_id, limit=4)
+        except Exception:
+            return []
 
     def _cached_departments(self) -> list:
         cached = _snapshot_cache.get(self.company_id)
