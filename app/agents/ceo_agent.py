@@ -4216,6 +4216,9 @@ class CeoAgent:
                 prepared["slug"],
                 prepared["inputs"],
                 started_by="alex",
+                # Remember the chat this started in, so the finished deliverables post back
+                # here instead of vanishing behind a bare "Complete".
+                chat_session_id=getattr(self, "_thread_id", None),
             )
         except ValueError as e:
             # Pre-flight found unconnected publish platforms — same gate as delegation:

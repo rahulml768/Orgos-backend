@@ -136,6 +136,7 @@ def start_workflow_run(
     try:
         run = container.workflow.start_run(
             company_id, body.department_id, body.slug, body.inputs, started_by=started_by,
+            chat_session_id=body.chat_session_id,
         )
     except ValueError as e:
         return error(str(e), status_code=400)

@@ -109,6 +109,7 @@ class WorkflowService:
         *,
         started_by: str | None = None,
         background: bool = False,
+        chat_session_id: str | None = None,
     ) -> dict:
         tpl_id = self._dept_template_id(department_id)
         if not tpl_id:
@@ -131,6 +132,7 @@ class WorkflowService:
         runner = self._engine.start_and_run_async if background else self._engine.start_and_run
         run = runner(
             company_id, department_id, template, inputs, started_by=started_by,
+            chat_session_id=chat_session_id,
         )
         # Let Slack know a workflow kicked off — a campaign going live is worth surfacing.
         try:

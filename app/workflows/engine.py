@@ -112,6 +112,7 @@ class WorkflowEngine:
         inputs: dict,
         *,
         started_by: str | None = None,
+        chat_session_id: str | None = None,
     ) -> dict:
         run = self._repo.create_run(
             company_id=company_id,
@@ -122,6 +123,7 @@ class WorkflowEngine:
         )
         if not run:
             raise RuntimeError("Could not create workflow run")
+        run = self._seed_chat_session(company_id, run, chat_session_id)
         _audit(
             company_id, "workflow_run_started",
             f"Started workflow '{template.get('name') or template.get('slug')}'",
@@ -139,6 +141,7 @@ class WorkflowEngine:
         inputs: dict,
         *,
         started_by: str | None = None,
+        chat_session_id: str | None = None,
     ) -> dict:
         """Create run and execute in a background thread — returns immediately."""
         run = self._repo.create_run(
@@ -150,6 +153,7 @@ class WorkflowEngine:
         )
         if not run:
             raise RuntimeError("Could not create workflow run")
+        run = self._seed_chat_session(company_id, run, chat_session_id)
         _audit(
             company_id, "workflow_run_started",
             f"Started workflow '{template.get('name') or template.get('slug')}'",
@@ -159,6 +163,22 @@ class WorkflowEngine:
         )
         _WORKFLOW_POOL.submit(self._run_safe, run, company_id, template)
         return self._enrich_run({**run, "status": RUN_RUNNING}, template)
+
+    def _seed_chat_session(self, company_id: str, run: dict, chat_session_id: str | None) -> dict:
+        """Store the originating chat session in the run's state up front, so when the run
+        completes its deliverables can be posted back to the exact chat it was started from."""
+        if not chat_session_id:
+            return run
+        state = dict(run.get("state") or {})
+        ctx = dict(state.get("context") or {})
+        ctx["chat_session_id"] = chat_session_id
+        state["context"] = ctx
+        try:
+            updated = self._repo.update_run(run["id"], company_id, {"state": state})
+            return updated or {**run, "state": state}
+        except Exception as e:
+            log.debug(f"seed chat session failed: {e}")
+            return {**run, "state": state}
 
     def advance_async(self, run_id: str, company_id: str, template: dict) -> dict:
         """Queue continuation after approval without blocking the HTTP response."""
@@ -725,12 +745,76 @@ class WorkflowEngine:
                 )
             except Exception as e:
                 log.warning(f"handoff router submit failed: {e}")
+            # Surface the actual deliverables into the chat the workflow was started from —
+            # the whole point of running it is the work it produced, and "Complete" with
+            # nothing to show reads as if nothing happened.
+            try:
+                self._surface_deliverables(company_id, state, template)
+            except Exception as e:
+                log.warning(f"deliverable surfacing failed: {e}")
 
         updated = self._repo.update_run(run_id, company_id, {
             "status": final_status, "current_step_index": done, "state": state,
         })
         run = updated or {**run, "status": final_status, "current_step_index": done, "state": state}
         return self._enrich_run(run, template)
+
+    def _surface_deliverables(self, company_id: str, state: dict, template: dict) -> None:
+        """Post the workflow's real deliverables into the chat it was started from, and
+        register them in Documents — so a finished run shows the work, not just 'Complete'."""
+        ctx = state.get("context") or {}
+        session_id = ctx.get("chat_session_id")
+        steps_state = state.get("steps") or {}
+        items = list(steps_state.values()) if isinstance(steps_state, dict) else list(steps_state)
+
+        blocks: list[str] = []
+        for s in items:
+            if not isinstance(s, dict):
+                continue
+            out = (s.get("output") or "").strip()
+            # Skip the approval marker, empties, and pure connect/no-op stubs.
+            if not out or out.strip().lower() in ("approved", "rejected", "done"):
+                continue
+            who = s.get("agent") or ""
+            role = (s.get("role") or s.get("kind") or "").replace("_", " ").strip()
+            label = f"*{role.title()}*" + (f" · {who}" if who else "")
+            body = out if len(out) <= 2600 else out[:2600].rstrip() + "\n… _(full version saved to Documents)_"
+            blocks.append(f"{label}\n{body}")
+
+        if not blocks:
+            return
+        name = template.get("name") or template.get("slug") or "Workflow"
+        message = (f":white_check_mark: *{name} — here's what the team delivered:*\n\n"
+                   + "\n\n———\n\n".join(blocks))
+
+        # 1. Save the deliverables to memory so they're searchable/recallable later, not
+        # lost in the chat scroll.
+        try:
+            from app.repositories.memory_repository import MemoryRepository
+            MemoryRepository().save(company_id, "workflow_deliverable",
+                                    title=f"{name} deliverables",
+                                    content=message[:8000], source="workflow")
+        except Exception as e:
+            log.debug(f"deliverable memory save skipped: {e}")
+
+        # 2. Post into the originating chat so the founder actually sees the work.
+        if session_id:
+            try:
+                from app.repositories.chat_repository import ChatMessageRepository, ChatSessionRepository
+                sessions = ChatSessionRepository()
+                if sessions.belongs_to_company(session_id, company_id):
+                    ChatMessageRepository().add(session_id, "assistant", message,
+                                                metadata={"workflow_deliverables": True})
+                    sessions.touch(session_id)
+            except Exception as e:
+                log.warning(f"deliverable chat post failed: {e}")
+
+        # 3. Slack + the founder's channel, so it lands even outside the app.
+        try:
+            from app.services.slack_service import notify
+            notify(company_id, message)
+        except Exception as e:
+            log.debug(f"deliverable slack notify skipped: {e}")
 
     def _run_one_dag_step(
         self,
