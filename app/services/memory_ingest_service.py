@@ -27,9 +27,16 @@ _SYS = (
     "Read the text and extract structured memory. Capture ONLY what the text actually "
     "states — never infer facts that aren't there. Return four lists (any may be empty):\n"
     '- "entities": concrete named things (company, client, person, competitor, product, '
-    "deliverable, goal, decision) with a short lowercase \"type\".\n"
+    "deliverable, goal, decision) with a short lowercase \"type\". EVERY named person gets "
+    "an entity, including ones mentioned only in passing — a person dropped here is a person "
+    "the company no longer knows about.\n"
     '- "relationships": links between two of those entities as {source, relation, target}, '
     "relation a short verb phrase (is_client_of, wrote, competes_with, owns, works_on).\n"
+    "  When the text describes who works under whom, keep the chain intact: record the "
+    "person-to-person link (reports_to / manages) AND each person's own link to what they "
+    "handle. Never shortcut a senior person straight to a junior person's area — "
+    "'Parker leads, Kai runs Meta ads' is parker→manages→kai plus kai→runs→meta ads, "
+    "NOT parker→manages→meta ads, which erases Kai.\n"
     '- "decisions": ONLY a genuine consequential choice that was made — a direction chosen, '
     "a strategy locked, something explicitly ruled out. Each {summary, decision, rationale}. "
     "Routine tasks, drafts and questions are NOT decisions. Usually empty.\n"

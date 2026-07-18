@@ -155,6 +155,38 @@ def _parse_gemini_tool_code(text: str) -> list[tuple[str, dict]]:
     return out
 
 
+# Some models narrate the tool call as a bare JSON envelope in the reply text —
+#   {"action":"track_commitment","description":"..."}✅ Commitment logged: ...
+# The call itself still runs; what leaks is the envelope, and the user sees machine
+# guts before the sentence. Three guards keep this from eating real content: the
+# object's first key must be action/tool/name with a bare identifier value, it must
+# start a line (a leak is emitted before the prose, whereas JSON the user is being
+# shown sits inside a sentence — "the webhook body is {...}"), and anything inside a
+# code fence is left completely alone.
+_ACTION_ENVELOPE = re.compile(
+    r'(?:(?<=\A)|(?<=\n))[ \t]*'
+    r'\{\s*"(?:action|tool|tool_name|name)"\s*:\s*"[a-z][a-z0-9_]{2,}"\s*(?:,[\s\S]*?)?\}',
+    re.IGNORECASE,
+)
+_FENCE = re.compile(r"```[\s\S]*?```")
+
+
+def _strip_action_envelopes(text: str) -> str:
+    if '"action"' not in text and '"tool"' not in text and '"name"' not in text:
+        return text
+    fences: list[str] = []
+
+    def keep(m):
+        fences.append(m.group(0))
+        return f"\x00FENCE{len(fences) - 1}\x00"
+
+    guarded = _FENCE.sub(keep, text)
+    guarded = _ACTION_ENVELOPE.sub("", guarded)
+    for i, block in enumerate(fences):
+        guarded = guarded.replace(f"\x00FENCE{i}\x00", block)
+    return guarded
+
+
 def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     """
     When the model prints tool markup in content instead of using tool_calls
@@ -176,5 +208,7 @@ def strip_embedded_tool_markup(text: str) -> str:
         return ""
     cleaned = _strip_embedded_dsml(text)
     cleaned = _GEMINI_TOOL_CODE_FENCE.sub("", cleaned)
+    cleaned = _strip_action_envelopes(cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
