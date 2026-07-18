@@ -1153,6 +1153,9 @@ TOOLS = [
            "kr_id": {"type": "string", "description": "Optional key-result id to update with the measured value (from the OKRs in your context)"},
            "window_days": {"type": "integer", "description": "Look-back window in days (default 28)"}},
           ["metric"]),
+    _tool("scan_opportunities",
+          "Gather the REAL signals that have moved lately — fresh competitor/industry news, changes you've been tracking over time, and our own site's live performance — so you can spot a genuine opportunity or an emerging risk. Returns only real signals (it invents nothing); you then judge which, if any, are worth the founder's attention and what the concrete move is. Use it in a proactive review, or when the founder asks 'any opportunities?' / 'what should we jump on?'. If a signal looks promising, dig deeper with your research tools before recommending.",
+          {}),
 ]
 
 
@@ -2415,6 +2418,9 @@ class CeoAgent:
             if name == "measure_goal":
                 return self._measure_goal(args)
 
+            if name == "scan_opportunities":
+                return self._scan_opportunities(args)
+
             if name == "present_visually":
                 return self._present_visually(args)
 
@@ -3222,6 +3228,41 @@ class CeoAgent:
             return (c.get("website") or "").strip() or None
         except Exception:
             return None
+
+    def _scan_opportunities(self, args: dict) -> tuple[dict, dict]:
+        try:
+            from app.services.opportunity_service import OpportunityService
+            signals = OpportunityService().gather(self.company_id)
+        except Exception as e:
+            log.warning(f"scan_opportunities failed: {e}")
+            return ({"error": str(e)}, {"type": "error", "tool": "scan_opportunities", "message": str(e)})
+
+        has_any = any(signals.get(k) for k in ("news", "tracked_changes", "site_health"))
+        if not has_any:
+            return (
+                {"signals": {}, "instruction": (
+                    "No fresh signals to work with right now — no recent news, no tracked "
+                    "changes, no site data. That's fine; say there's nothing notable to jump on "
+                    "today rather than inventing an opportunity.")},
+                {"type": "opportunities_scanned", "found_signals": False},
+            )
+        return (
+            {
+                "signals": signals,
+                "instruction": (
+                    "These are REAL signals — recent news, changes you've tracked, and live site "
+                    "health. Reason over them as a chief of staff: is there a genuine OPPORTUNITY "
+                    "to seize or a RISK emerging? Judge against this company's goals and what you "
+                    "know. Surface only the ones that genuinely matter — each tied to the specific "
+                    "signal it came from (never a generic or invented one), with the concrete next "
+                    "move and an offer to set it up (e.g. 'I can have the SEO specialist build a "
+                    "content plan for this — want that?'). If a signal is promising but thin, dig "
+                    "deeper with your research tools first. If nothing here is genuinely worth "
+                    "acting on, say so plainly — a quiet day is a real answer."),
+            },
+            {"type": "opportunities_scanned", "found_signals": True,
+             "sources": [k for k in ("news", "tracked_changes", "site_health") if signals.get(k)]},
+        )
 
     def _measure_goal(self, args: dict) -> tuple[dict, dict]:
         metric = (args.get("metric") or "").strip()
@@ -5879,7 +5920,8 @@ class CeoAgent:
                          "research_done", "integration_checked", "commitments_fetched",
                          "task_overview_fetched", "okrs_fetched",
                          "decisions_recalled", "timeline_recalled",
-                         "analytics_report", "search_console_report"):
+                         "analytics_report", "search_console_report",
+                         "goal_measured", "opportunities_scanned"):
                 continue  # read-only / non-committal — nothing was changed
             label = (
                 a.get("title")

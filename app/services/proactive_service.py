@@ -34,7 +34,7 @@ SAFE_TOOLS = {
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
     "task_overview", "team_standup",
     "search_memory", "recall_decisions", "recall_timeline",
-    "analytics_report", "search_console_report", "measure_goal",
+    "analytics_report", "search_console_report", "measure_goal", "scan_opportunities",
     # research (read-only external)
     "web_search", "deep_research", "analyze_competitor",
     # internal record / follow-up (all reversible, nothing leaves the company)
@@ -57,6 +57,11 @@ _REVIEW_PROMPT = (
     "timeframe: if it's behind the pace it needs, that is exactly the kind of thing to raise, "
     "with the concrete moves that would close the gap. If nothing connected can measure it, "
     "note that rather than guessing a number.\n\n"
+    "Also look OUTWARD, not just at problems: call scan_opportunities to see what has moved "
+    "lately — competitor/industry news, changes you've tracked, our own site's health — and "
+    "judge whether there's a genuine opportunity to seize or a risk emerging. Surface only the "
+    "real ones, each tied to its signal, with the concrete move and an offer to set it up. A "
+    "quiet day with nothing worth jumping on is a fine answer.\n\n"
     "For each real thing you find:\n"
     "- If it's a SAFE, reversible, internal move — research a change, record a decision or "
     "an observation, create or reassign an internal task, update a goal's progress, log a "

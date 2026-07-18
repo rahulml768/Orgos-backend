@@ -99,6 +99,23 @@ class TemporalRepository(BaseRepository):
         rows.sort(key=lambda r: r.get("observed_at") or r.get("created_at") or "")
         return rows
 
+    def recent(self, company_id: str, *, limit: int = 12) -> list:
+        """The latest observations, newest first — the raw material for spotting what has
+        moved lately (an opportunity scan reads these for changes worth acting on)."""
+        try:
+            return (
+                self._db.table(self._table)
+                .select("subject, detail, kind, observed_at, source")
+                .eq("company_id", company_id)
+                .order("observed_at", desc=True)
+                .limit(limit)
+                .execute()
+                .data or []
+            )
+        except Exception as e:
+            log.warning(f"temporal recent fetch failed: {e}")
+            return []
+
     def recurrence(self, company_id: str, query: str, *, days: int = 30, limit: int = 30) -> dict:
         """How often something matching `query` has shown up within the last `days`.
         Returns {count, since, items} — the raw material for 'this keeps coming up',
