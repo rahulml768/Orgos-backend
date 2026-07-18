@@ -33,7 +33,7 @@ SAFE_TOOLS = {
     # look
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
     "task_overview", "team_standup",
-    "search_memory", "recall_decisions", "recall_timeline",
+    "search_memory", "recall_decisions", "recall_timeline", "graph_lookup",
     "analytics_report", "search_console_report", "measure_goal", "scan_opportunities",
     # research (read-only external)
     "web_search", "deep_research", "analyze_competitor",

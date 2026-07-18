@@ -1156,6 +1156,10 @@ TOOLS = [
     _tool("scan_opportunities",
           "Gather the REAL signals that have moved lately — fresh competitor/industry news, changes you've been tracking over time, and our own site's live performance — so you can spot a genuine opportunity or an emerging risk. Returns only real signals (it invents nothing); you then judge which, if any, are worth the founder's attention and what the concrete move is. Use it in a proactive review, or when the founder asks 'any opportunities?' / 'what should we jump on?'. If a signal looks promising, dig deeper with your research tools before recommending.",
           {}),
+    _tool("graph_lookup",
+          "See how something CONNECTS across the company's knowledge graph — a client, a person, a competitor, a project, a decision. Returns the entity and its relationships (who worked on it, what it's linked to, decisions around it), following links a couple of hops out. Use when the answer depends on CONNECTIONS, not a single fact — 'show me everything about NCA', 'what have we done for this client', 'how is X connected to Y'. Built from what's actually been said; if the thing isn't in the graph yet, it says so — never invents links.",
+          {"entity": {"type": "string", "description": "The thing to look up — a name (client, person, competitor, project, etc.)"}},
+          ["entity"]),
 ]
 
 
@@ -2438,6 +2442,9 @@ class CeoAgent:
             if name == "scan_opportunities":
                 return self._scan_opportunities(args)
 
+            if name == "graph_lookup":
+                return self._graph_lookup(args)
+
             if name == "present_visually":
                 return self._present_visually(args)
 
@@ -3245,6 +3252,41 @@ class CeoAgent:
             return (c.get("website") or "").strip() or None
         except Exception:
             return None
+
+    def _graph_lookup(self, args: dict) -> tuple[dict, dict]:
+        entity = (args.get("entity") or "").strip()
+        if not entity:
+            return ({"error": "entity is required"},
+                    {"type": "error", "tool": "graph_lookup", "message": "missing entity"})
+        try:
+            from app.services.graph_service import GraphService
+            res = GraphService().lookup(self.company_id, entity)
+        except Exception as e:
+            log.warning(f"graph_lookup failed: {e}")
+            return ({"error": str(e)}, {"type": "error", "tool": "graph_lookup", "message": str(e)})
+
+        if not res.get("found"):
+            return (
+                {"found": False, "instruction": (
+                    f"Nothing on '{entity}' in the knowledge graph yet — we haven't recorded "
+                    "connections for it. Say so plainly and answer from what you DO know or offer "
+                    "to look it up; do not invent relationships.")},
+                {"type": "graph_looked_up", "found": False, "entity": entity},
+            )
+        return (
+            {
+                "entity": res.get("entity"), "connected_count": res.get("connected_count"),
+                "relationships": res.get("relationships"),
+                "instruction": (
+                    "This is the REAL connected picture from the company's knowledge graph. "
+                    "Answer the founder's question from these relationships — trace the "
+                    "connections that matter (who did what, what links to what, decisions "
+                    "around it). State only what the graph shows; if a link they expect isn't "
+                    "here, say it isn't recorded rather than guessing."),
+            },
+            {"type": "graph_looked_up", "found": True, "entity": entity,
+             "connected_count": res.get("connected_count")},
+        )
 
     def _scan_opportunities(self, args: dict) -> tuple[dict, dict]:
         try:
@@ -4974,6 +5016,27 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Failed to save response memory: {e}")
 
+        # Feed the knowledge graph from the same turn — extract the named entities and how
+        # they connect, so the graph builds itself from real conversation. Background +
+        # best-effort: it's an extra LLM call and must never slow or break the turn.
+        self._ingest_graph_async(content)
+
+    def _ingest_graph_async(self, text: str) -> None:
+        if not text or len(text) < 40:
+            return
+        cid = self.company_id
+        def _work():
+            try:
+                from app.services.graph_service import GraphService
+                GraphService().extract(cid, text, source="conversation")
+            except Exception as e:
+                log.debug(f"graph ingest skipped: {e}")
+        try:
+            import threading
+            threading.Thread(target=_work, daemon=True).start()
+        except Exception:
+            pass
+
     # ── Confirm-before-create ─────────────────────────────────────────────────
 
     def _agent_creation_proposal(self, dept_name: str, task: str) -> tuple[dict, dict]:
@@ -5938,7 +6001,7 @@ class CeoAgent:
                          "task_overview_fetched", "okrs_fetched",
                          "decisions_recalled", "timeline_recalled",
                          "analytics_report", "search_console_report",
-                         "goal_measured", "opportunities_scanned"):
+                         "goal_measured", "opportunities_scanned", "graph_looked_up"):
                 continue  # read-only / non-committal — nothing was changed
             label = (
                 a.get("title")
