@@ -163,17 +163,50 @@ def _parse_gemini_tool_code(text: str) -> list[tuple[str, dict]]:
 # start a line (a leak is emitted before the prose, whereas JSON the user is being
 # shown sits inside a sentence — "the webhook body is {...}"), and anything inside a
 # code fence is left completely alone.
-_ACTION_ENVELOPE = re.compile(
+_ENVELOPE_START = re.compile(
     r'(?:(?<=\A)|(?<=\n))[ \t]*'
-    r'\{\s*"(?:action|tool|tool_name|name)"\s*:\s*"[a-z][a-z0-9_]{2,}"\s*(?:,[\s\S]*?)?\}',
+    r'\{\s*"(?:action|tool|tool_name|name)"\s*:\s*"[a-z][a-z0-9_]{2,}"',
     re.IGNORECASE,
 )
 _FENCE = re.compile(r"```[\s\S]*?```")
 
 
+def _match_object(text: str, start: int) -> int | None:
+    """Index just past the object opening at `start`, counting nested braces.
+
+    Regex cannot do this: a non-greedy match stops at the first `}`, which for
+    {"tool":"web_search","parameters":{...}} is the one closing `parameters` —
+    leaving a stray brace on screen. Quotes are tracked so a `}` inside a string
+    value doesn't end the object early.
+    """
+    depth = 0
+    in_str = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
+
+
 def _strip_action_envelopes(text: str) -> str:
-    if '"action"' not in text and '"tool"' not in text and '"name"' not in text:
+    if not any(k in text for k in ('"action"', '"tool"', '"tool_name"', '"name"')):
         return text
+
     fences: list[str] = []
 
     def keep(m):
@@ -181,7 +214,16 @@ def _strip_action_envelopes(text: str) -> str:
         return f"\x00FENCE{len(fences) - 1}\x00"
 
     guarded = _FENCE.sub(keep, text)
-    guarded = _ACTION_ENVELOPE.sub("", guarded)
+
+    while True:
+        m = _ENVELOPE_START.search(guarded)
+        if not m:
+            break
+        end = _match_object(guarded, guarded.index("{", m.start()))
+        if end is None:                     # unterminated — leave it rather than
+            break                           # truncate the rest of the reply
+        guarded = guarded[:m.start()] + guarded[end:]
+
     for i, block in enumerate(fences):
         guarded = guarded.replace(f"\x00FENCE{i}\x00", block)
     return guarded
