@@ -47,7 +47,8 @@ class GraphRepository(BaseRepository):
         return self._create_entity(company_id, type_, name, vec, attributes)
 
     def _best_match(self, company_id: str, vec, name: str) -> dict | None:
-        # Exact name/alias hit first — cheap and certain.
+        nl = name.lower().strip()
+        # 1. Exact name/alias hit — cheap and certain.
         try:
             rows = (self._db.table(self._table)
                     .select("*").eq("company_id", company_id)
@@ -56,12 +57,33 @@ class GraphRepository(BaseRepository):
                 return rows[0]
         except Exception:
             pass
+        # 2. Name containment, word-aware — "NCA" resolves to the existing "NCA Excavating"
+        # and vice versa, so a shortened later mention doesn't splinter the node. Guarded by
+        # length so tiny tokens ('us', 'AI') don't over-merge, and by a word-boundary check
+        # so 'nca' matches 'NCA Excavating' but not an unrelated 'financial' etc.
+        if len(nl) >= 3:
+            try:
+                cands = (self._db.table(self._table)
+                         .select("*").eq("company_id", company_id)
+                         .ilike("name", f"%{name}%").limit(5).execute().data or [])
+                best = None
+                for c in cands:
+                    cn = (c.get("name") or "").lower()
+                    if nl in cn.split() or cn in nl.split() or (len(nl) >= 4 and nl in cn):
+                        # Prefer the shortest containing name (closest canonical).
+                        if best is None or len(cn) < len(best.get("name") or ""):
+                            best = c
+                if best:
+                    return best
+            except Exception:
+                pass
+        # 3. Embedding — semantic match for differently-worded names.
         if vec is None:
             return None
         try:
             hits = self._db.rpc("match_entities", {
                 "p_company_id": company_id, "p_query_embedding": vec,
-                "p_match_count": 1, "p_min_similarity": 0.82,
+                "p_match_count": 1, "p_min_similarity": 0.80,
             }).execute().data or []
             if hits:
                 return self.get_by_id(hits[0]["id"])
