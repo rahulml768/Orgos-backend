@@ -5016,21 +5016,22 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Failed to save response memory: {e}")
 
-        # Feed the knowledge graph from the same turn — extract the named entities and how
-        # they connect, so the graph builds itself from real conversation. Background +
-        # best-effort: it's an extra LLM call and must never slow or break the turn.
-        self._ingest_graph_async(content)
+        # Feed structured memory from the same turn — one background pass extracts the
+        # entities+relationships (knowledge graph), any consequential decision, and any
+        # trackable fact (temporal), so capture is reliable instead of depending on Alex
+        # remembering to call a tool. Best-effort: never slows or breaks the turn.
+        self._ingest_memory_async(content)
 
-    def _ingest_graph_async(self, text: str) -> None:
+    def _ingest_memory_async(self, text: str) -> None:
         if not text or len(text) < 40:
             return
         cid = self.company_id
         def _work():
             try:
-                from app.services.graph_service import GraphService
-                GraphService().extract(cid, text, source="conversation")
+                from app.services.memory_ingest_service import MemoryIngestService
+                MemoryIngestService().ingest(cid, text, source="conversation")
             except Exception as e:
-                log.debug(f"graph ingest skipped: {e}")
+                log.debug(f"memory ingest skipped: {e}")
         try:
             import threading
             threading.Thread(target=_work, daemon=True).start()
