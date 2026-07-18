@@ -316,15 +316,18 @@ class MetaAdsManager(AdsChannelAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("propose_meta_scale", "campaign required")
-        perf = (args.get("performance") or "").strip()
-        if not perf and self.provider_connected(self.PLATFORM):
-            targets = self._campaign_targets(campaign)
-            if targets:
-                perf = self._fetch_compact_metrics(targets[0])
+        # "Scale this ad set by 30%" is only meaningful against real performance —
+        # without it the percentages are invented advice about live money.
+        perf, measured = self._performance_evidence(campaign, args.get("performance") or "")
+        if not measured:
+            return self._needs_platform_data("propose_meta_scale", "propose scaling moves")
         spec = self._llm_json_ctx(
             'Return JSON {"moves":[{"target":"campaign|ad_set","name":"","action":"scale|hold|'
-            'reduce|test","change_pct":0,"rationale":"","risk":""}],"summary":""}',
-            f"Campaign: {campaign}\nPerformance: {perf or '(not provided)'}\n"
+            'reduce|test","change_pct":0,"rationale":"","risk":""}],"summary":""} — every move must '
+            'cite the metric that justifies it, and only at the level the data covers: if you were '
+            'given campaign totals, do not quote ad-set figures you were not given. Label any '
+            'industry benchmark you use as a general benchmark, never as this account\'s data.',
+            f"Campaign: {campaign}\nPerformance (actual): {perf}\n"
             f"Goal: {args.get('goal','')}",
             recall_query=f"Meta scale {campaign} past performance",
         )
@@ -367,33 +370,50 @@ class MetaAdsManager(AdsChannelAgent):
                 if compact != "(no data)":
                     parts.append(f"{camp.get('name')}: {compact}")
             metrics_ctx = "\n".join(parts)
-        spec = self._llm_json_ctx(
-            'Return JSON {"creatives":[{"name":"","format":"","ctr":"","cpa":"","verdict":'
-            '"top|average|underperform","fatigue_risk":"low|medium|high","action":""}],'
-            '"refresh_priority":[""],"summary":""}',
-            f"Campaign: {campaign}\nLive campaign metrics: {metrics_ctx or '(limited — infer test plan)'}\n"
-            "Infer plausible creative slots when ad-level data unavailable; flag uncertainty.",
-            max_tokens=2200,
-            recall_query=f"Meta creatives {campaign} performance CTR CPA",
-        )
+        # With ad-level data this is a performance report. Without it, asking for CTR and
+        # CPA per creative produced invented figures for creatives that were themselves
+        # invented — so drop to a forward-looking test plan and carry no metric columns.
+        measured = bool(metrics_ctx)
+        if measured:
+            spec = self._llm_json_ctx(
+                'Return JSON {"creatives":[{"name":"","format":"","ctr":"","cpa":"","verdict":'
+                '"top|average|underperform","fatigue_risk":"low|medium|high","action":""}],'
+                '"refresh_priority":[""],"summary":""} — use only the metrics given; leave a field '
+                'empty rather than estimating it.',
+                f"Campaign: {campaign}\nLive campaign metrics: {metrics_ctx}",
+                max_tokens=2200,
+                recall_query=f"Meta creatives {campaign} performance CTR CPA",
+            )
+        else:
+            spec = self._llm_json_ctx(
+                'Return JSON {"creatives":[{"name":"","format":"","hypothesis":"",'
+                '"fatigue_risk":"low|medium|high","action":""}],"refresh_priority":[""],'
+                '"summary":""}. No ad-level data is available, so propose creative concepts to '
+                'TEST — never report performance. Give no CTR, CPA or spend figures, and open the '
+                'summary by stating that no performance data exists yet.',
+                f"Campaign: {campaign}\nAd-level performance data: none available",
+                max_tokens=2200,
+                recall_query=f"Meta creatives {campaign} test plan formats",
+            )
         if not spec.get("creatives"):
             return self._empty_llm("meta_creative_report")
+
+        headers = (["creative", "format", "ctr", "cpa", "verdict", "fatigue", "action"] if measured
+                   else ["proposed_creative", "format", "hypothesis", "fatigue_risk", "action"])
         rows = []
         for c in spec.get("creatives") or []:
             if not isinstance(c, dict):
                 continue
-            rows.append([
-                c.get("name", ""),
-                c.get("format", ""),
-                c.get("ctr", ""),
-                c.get("cpa", ""),
-                c.get("verdict", ""),
-                c.get("fatigue_risk", ""),
-                c.get("action", ""),
-            ])
+            rows.append(
+                [c.get("name", ""), c.get("format", ""), c.get("ctr", ""), c.get("cpa", ""),
+                 c.get("verdict", ""), c.get("fatigue_risk", ""), c.get("action", "")]
+                if measured else
+                [c.get("name", ""), c.get("format", ""), c.get("hypothesis", ""),
+                 c.get("fatigue_risk", ""), c.get("action", "")]
+            )
         self._publish_table(
-            f"Meta creative report — {campaign[:40]}",
-            ["creative", "format", "ctr", "cpa", "verdict", "fatigue", "action"],
+            f"Meta creative {'report' if measured else 'test plan'} — {campaign[:40]}",
+            headers,
             rows,
         )
         tops = [c.get("name","") for c in spec.get("creatives",[])
@@ -402,7 +422,11 @@ class MetaAdsManager(AdsChannelAgent):
                         f"top={', '.join(tops[:3]) or 'none'}, "
                         f"refresh={', '.join(spec.get('refresh_priority',[])[:3])}")
         return (
-            {"success": True, "report": spec,
-             "instruction": "Creative-level view for Meta — Parker owns cross-channel performance summary."},
+            {"success": True, "report": spec, "has_performance_data": measured,
+             "instruction": ("Creative-level view for Meta — Parker owns cross-channel performance "
+                             "summary." if measured else
+                             "This is a creative TEST PLAN, not a performance report — no ad-level "
+                             "data exists yet. Say that up front and do not describe how any "
+                             "creative performed.")},
             {"type": "meta_creative_reported", "campaign": campaign, "agent": self.ROLE},
         )

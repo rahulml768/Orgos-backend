@@ -13,6 +13,16 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 
+def _platform_console(platform: str) -> str:
+    """Where a human goes to stop the spend themselves."""
+    return {
+        "google_ads": "https://ads.google.com/aw/campaigns",
+        "meta_ads": "https://adsmanager.facebook.com/adsmanager/manage/campaigns",
+        "linkedin_ads": "https://www.linkedin.com/campaignmanager/accounts",
+        "tiktok_ads": "https://ads.tiktok.com/i18n/perf/campaign",
+    }.get((platform or "").lower(), "your ad platform's campaign dashboard")
+
+
 def evaluate_guardrails(guardrails: dict, metrics: dict) -> dict:
     """Pure breach check. Returns {breach: bool, reasons: [..], severity: str}."""
     reasons: list[str] = []
@@ -59,27 +69,55 @@ class CampaignGuardian:
         self._companies = CompanyRepository()
         self._ads = AdsPlatformService()
 
+    def enforce(self, company_id: str, campaign: dict, metrics: dict,
+                *, source: str = "live") -> dict:
+        """Judge one campaign against its guardrails and act. The single place where a
+        breach turns into a pause + alert, so numbers a human typed in are policed
+        exactly like numbers pulled from the platform.
+
+        `source` is how the metrics arrived: "live", "last_recorded" or "manual".
+        """
+        verdict = evaluate_guardrails(campaign.get("guardrails") or {}, metrics)
+        if not verdict["breach"]:
+            return {"breach": False, "severity": verdict["severity"], "reasons": []}
+
+        reason = "; ".join(verdict["reasons"])
+        if source == "last_recorded":
+            reason += " (based on the last recorded figures — live pull unavailable)"
+        elif source == "manual":
+            reason += " (based on figures entered by the account owner)"
+
+        self._campaigns.pause(campaign["id"], company_id, reason)
+        platform_result = self._pause_on_platform(company_id, campaign)
+        self._alert(company_id, campaign, reason, verdict["severity"], platform_result)
+        log.warning(f"[guardian] AUTO-PAUSED '{campaign.get('name')}' — {reason}")
+        return {
+            "breach": True,
+            "severity": verdict["severity"],
+            "reasons": verdict["reasons"],
+            "reason": reason,
+            "platform_paused": bool(platform_result.get("success")),
+            "platform_error": platform_result.get("error"),
+        }
+
     def guard_company(self, company_id: str) -> dict:
         active = self._campaigns.get_active(company_id)
         paused, checked = [], 0
         for c in active:
-            metrics = self._live_metrics(company_id, c)
+            metrics, fresh = self._live_metrics(company_id, c)
             if metrics is None:
                 continue
             checked += 1
-            self._campaigns.record_metrics(c["id"], company_id, metrics)
-            verdict = evaluate_guardrails(c.get("guardrails") or {}, metrics)
-            if verdict["breach"]:
-                reason = "; ".join(verdict["reasons"])
-                self._campaigns.pause(c["id"], company_id, reason)
-                platform_result = self._pause_on_platform(company_id, c)
-                self._alert(company_id, c, reason, verdict["severity"], platform_result)
+            if fresh:
+                self._campaigns.record_metrics(c["id"], company_id, metrics)
+            outcome = self.enforce(company_id, c, metrics,
+                                   source="live" if fresh else "last_recorded")
+            if outcome["breach"]:
                 paused.append({
                     "campaign": c.get("name"),
-                    "reason": reason,
-                    "platform_paused": platform_result.get("success"),
+                    "reason": outcome["reason"],
+                    "platform_paused": outcome["platform_paused"],
                 })
-                log.warning(f"[guardian] AUTO-PAUSED '{c.get('name')}' — {reason}")
         return {"checked": checked, "paused": paused}
 
     def guard_all_companies(self) -> int:
@@ -101,14 +139,15 @@ class CampaignGuardian:
             log.info(f"Guardian: auto-paused {total} bleeding campaign(s)")
         return total
 
-    def _live_metrics(self, company_id: str, campaign: dict) -> dict | None:
+    def _live_metrics(self, company_id: str, campaign: dict) -> tuple[dict | None, bool]:
+        """(metrics, fresh). Stale figures still guard spend, but are flagged as stale."""
         platform = campaign.get("platform")
         if not platform or not is_provider_connected(self._integrations, company_id, platform):
-            return None
+            return None, False
         live = self._ads.fetch_metrics_sync(company_id, campaign)
         if live:
-            return live
-        return campaign.get("last_metrics") or None
+            return live, True
+        return (campaign.get("last_metrics") or None), False
 
     def _pause_on_platform(self, company_id: str, campaign: dict) -> dict:
         return self._ads.pause_on_platform_sync(company_id, campaign)
@@ -117,21 +156,58 @@ class CampaignGuardian:
         self, company_id: str, campaign: dict, reason: str, severity: str,
         platform_result: dict | None = None,
     ) -> None:
+        name = campaign.get("name")
+        platform = campaign.get("platform") or ""
+        stopped = bool(platform_result and platform_result.get("success"))
         try:
             owner = (self._companies.get_by_id(company_id) or {}).get("owner_id")
-            plat_note = ""
-            if platform_result is not None:
-                plat_note = (
-                    " Platform pause confirmed."
-                    if platform_result.get("success")
-                    else f" Platform pause failed: {platform_result.get('error', 'unknown')}."
+
+            if stopped:
+                content = (
+                    f"⛔ AUTO-PAUSED campaign '{name}' ({platform}) — {reason}. "
+                    "Spend is stopped on the platform. Review before relaunching."
                 )
-            content = (
-                f"⛔ AUTO-PAUSED campaign '{campaign.get('name')}' "
-                f"({campaign.get('platform')}) — {reason}.{plat_note} "
-                "Review before relaunching."
-            )
+            else:
+                # The dangerous case: our records say paused, the ad account says running.
+                # Money is still going out and only the founder can stop it, so this must
+                # not read like the resolved case above — it is a call to act, now.
+                err = (platform_result or {}).get("error", "no ad-platform connection")
+                content = (
+                    f"🚨 MONEY STILL BURNING — '{name}' ({platform}) breached its safety limits "
+                    f"({reason}), but OrgOS could NOT stop it on the platform: {err}.\n\n"
+                    f"👉 Pause it manually now: {_platform_console(platform)}\n\n"
+                    "It is marked paused in OrgOS, so nothing here will spend against it again — "
+                    "but the ad account keeps charging until you pause it there."
+                )
+
             if owner:
                 self._briefings.save(company_id, owner, content, approvals_count=0, tasks_count=0)
+
+            # A breach we could not stop is worth interrupting someone for: push it to
+            # Slack and email as well, not just the in-app briefing.
+            if not stopped:
+                self._escalate(company_id, owner, name, content)
         except Exception as e:
             log.warning(f"guardian alert failed: {e}")
+
+    def _escalate(self, company_id: str, owner: str | None, campaign_name: str, content: str) -> None:
+        try:
+            from app.services.slack_service import notify
+            from app.core.config import SLACK_BRIEFING_CHANNEL
+            notify(company_id, content, channel=SLACK_BRIEFING_CHANNEL)
+        except Exception as e:
+            log.debug(f"guardian slack escalation skipped: {e}")
+        if not owner:
+            return
+        try:
+            rows = (self._companies._db.table("users_profile")
+                    .select("email").eq("id", owner).limit(1).execute().data or [])
+            email = (rows[0].get("email") if rows else "") or ""
+            if not email:
+                return
+            import asyncio
+            from app.core.email import send_digest_email
+            asyncio.run(send_digest_email(
+                email, f"🚨 Ad spend not stopped — {campaign_name}", content))
+        except Exception as e:
+            log.debug(f"guardian owner email skipped: {e}")

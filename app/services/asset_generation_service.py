@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -33,6 +34,23 @@ log = get_logger(__name__)
 
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "assets"
 _IMAGEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict"
+_GEMINI_IMAGE_URL_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_IMAGE_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+# Gemini only accepts this fixed set of ratios; anything else (1.91:1, say) is rejected,
+# so snap to the closest supported one rather than silently getting a square back.
+_GEMINI_RATIOS = {
+    "1:1": 1.0, "2:3": 0.667, "3:2": 1.5, "3:4": 0.75, "4:3": 1.333,
+    "4:5": 0.8, "5:4": 1.25, "9:16": 0.563, "16:9": 1.778, "21:9": 2.333,
+}
+
+
+def _gemini_aspect(aspect_ratio: str) -> str:
+    try:
+        w, h = (float(p) for p in str(aspect_ratio).split(":"))
+        target = w / h
+    except Exception:
+        return "1:1"
+    return min(_GEMINI_RATIOS, key=lambda r: abs(_GEMINI_RATIOS[r] - target))
 _RECRAFT_URL = "https://external.api.recraft.ai/v1/images/generations"
 # Recraft only accepts sizes from a fixed list — pick the one closest to each ratio.
 _RECRAFT_SIZES = {
@@ -105,10 +123,13 @@ class AssetGenerationService:
         elif provider == "huggingface":
             image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
             if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
-                log.info("HF image failed — falling back to Gemini Imagen")
-                image_bytes = self._call_imagen(full_prompt, aspect_ratio)
+                log.info("HF image failed — falling back to Gemini")
+                image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
         else:
-            image_bytes = self._call_imagen(full_prompt, aspect_ratio)
+            # generateContent first: the Imagen :predict models are closed to new keys.
+            image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
+            if not image_bytes:
+                image_bytes = self._call_imagen(full_prompt, aspect_ratio)
             if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
                 log.info("Imagen failed — falling back to Hugging Face")
                 image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
@@ -291,9 +312,13 @@ class AssetGenerationService:
             return "huggingface" if HF_TOKEN else None
         if IMAGE_PROVIDER == "gemini":
             return "gemini" if GEMINI_API_KEY else None
-        # auto — best available first.
+        # auto — best available first. Gemini outranks HF because HF's free inference
+        # provider no longer serves image models at all (410 deprecated), so trying it
+        # first only buys two timeouts before the same fallback.
         if RECRAFT_API_KEY:
             return "recraft"
+        if GEMINI_API_KEY:
+            return "gemini"
         if HF_TOKEN:
             return "huggingface"
         if GEMINI_API_KEY:
@@ -465,11 +490,60 @@ class AssetGenerationService:
             }
             parts.append(style_hints.get(style, f"Style: {style}"))
         if platform:
-            parts.append(f"Optimized for {platform} social media.")
+            parts.append(f"Composed for {platform.replace('_', ' ')} placement.")
         if context:
             parts.append(context)
-        parts.append("No text in the image unless specifically requested. High quality, professional.")
+        parts.append(
+            "High quality, professional. Render only the ad's own copy as text — never draw "
+            "platform names, technical labels, watermarks, or logos of the ad network."
+        )
         return " ".join(parts)
+
+    def _call_gemini_image(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
+        """Generate via Gemini's image model (generateContent, inline image parts).
+
+        The Imagen `:predict` models are closed to new API keys, so this is the path
+        that actually works with an AI Studio key.
+        """
+        key = GEMINI_API_KEY or ""
+        if not key:
+            return None
+
+        url = f"{_GEMINI_IMAGE_URL_BASE}/{GEMINI_IMAGE_MODEL}:generateContent"
+        ratio = _gemini_aspect(aspect_ratio)
+
+        try:
+            with httpx.Client(timeout=120) as client:
+                resp = client.post(
+                    url,
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
+                    },
+                )
+
+            if resp.status_code >= 400:
+                detail = resp.text[:200]
+                log.error(f"Gemini image API error {resp.status_code}: {detail}")
+                self._last_image_error = f"Gemini image generation failed ({resp.status_code}): {detail}"
+                return None
+
+            for part in (
+                (resp.json().get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+            ):
+                data = (part.get("inlineData") or {}).get("data")
+                if data:
+                    return base64.b64decode(data)
+
+            log.warning("Gemini image returned no inline image data")
+            self._last_image_error = "Gemini image model returned no image (prompt may have been blocked)"
+            return None
+
+        except Exception as e:
+            log.error(f"Gemini image generation failed: {e}")
+            self._last_image_error = f"Gemini image generation failed: {e}"
+            return None
 
     def _call_imagen(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
         """Call Gemini Imagen 3 API and return raw image bytes."""

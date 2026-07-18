@@ -62,8 +62,15 @@ class CampaignManager(EmployeeAgent):
             "5) launch_campaign for any paid spend — it ALWAYS goes through human approval; never "
             "claim a campaign is live before approval.\n"
             "6) Once live, check_performance and optimise (reallocate / pause / scale).\n"
-            "RULES: never invent performance numbers; reuse past learnings (recall); save durable "
-            "decisions (save_learning)."
+            "7) When the owner tells you real figures from their ad account — spend, conversions, "
+            "CPA, ROAS — record_campaign_metrics them immediately. That is what puts the campaign "
+            "under guardrail protection when the platform's API cannot be read; numbers left only "
+            "in the chat protect nobody.\n"
+            "RULES: never invent performance numbers — if a tool returns no data, say so and ask for "
+            "the platform to be connected instead of estimating. Ground plans and budgets in what "
+            "this company's past campaigns actually did, and name that campaign when you do; call "
+            "unmeasured figures assumptions. Reuse past learnings (recall); save durable decisions "
+            "(save_learning)."
         )
 
     # ── Tools ─────────────────────────────────────────────────────────────────
@@ -124,6 +131,18 @@ class CampaignManager(EmployeeAgent):
                  "Manually pause an active campaign (stops spend). Protective, so it runs directly.",
                  {"campaign": {"type": "string"}, "reason": {"type": "string"}},
                  ["campaign"]),
+            tool("record_campaign_metrics",
+                 "Log real numbers the account owner read off the ad platform (spend, conversions, "
+                 "CPA, ROAS, CTR, clicks, impressions) against a campaign. Use this whenever they "
+                 "paste or state figures from their ad account. The guardrails are checked "
+                 "immediately, so a breach pauses the campaign and alerts them just as a live pull "
+                 "would. Only ever pass numbers they actually gave you — never your own estimates.",
+                 {"campaign": {"type": "string"},
+                  "spend_today": {"type": "number"}, "conversions": {"type": "number"},
+                  "cpa": {"type": "number"}, "roas": {"type": "number"},
+                  "ctr": {"type": "number"}, "clicks": {"type": "number"},
+                  "impressions": {"type": "number"}},
+                 ["campaign"]),
             tool("check_performance",
                  "Pull LIVE performance from Meta/Google Ads (spend today, conversions, CPA, ROAS, "
                  "CTR, clicks, impressions). Records metrics + exports performance.csv/xlsx. "
@@ -159,6 +178,7 @@ class CampaignManager(EmployeeAgent):
             "launch_campaign": self._launch_campaign,
             "set_guardrails": self._set_guardrails,
             "pause_campaign": self._pause_campaign,
+            "record_campaign_metrics": self._record_campaign_metrics,
             "check_performance": self._check_performance,
             "optimize_budget": self._optimize_budget,
             "campaign_report": self._campaign_report,
@@ -174,33 +194,50 @@ class CampaignManager(EmployeeAgent):
         objective = (args.get("objective") or "").strip()
         if not objective:
             return self._err("plan_campaign", "objective required")
+        past = self._past_performance()
         spec = self.llm_json(
-            "Design a campaign brief. Return JSON {\"objective\":\"\",\"audience\":\"\","
-            "\"channel_mix\":[{\"channel\":\"\",\"role\":\"\"}],\"core_message\":\"\","
-            "\"kpis\":[\"\"],\"timeline\":\"\",\"risks\":[\"\"]}.",
+            "Design a campaign brief. Where this company's own past campaigns are given, let their "
+            "real results drive channel choice and KPI targets, and name the campaign you learned it "
+            "from. Where there is no such history, say the targets are assumptions to confirm — never "
+            "state an invented number as if it were this company's track record. Return JSON "
+            "{\"objective\":\"\",\"audience\":\"\",\"channel_mix\":[{\"channel\":\"\",\"role\":\"\"}],"
+            "\"core_message\":\"\",\"kpis\":[\"\"],\"timeline\":\"\",\"risks\":[\"\"],"
+            "\"learned_from_past\":[\"\"]}.",
             f"Objective: {objective}\nAudience: {args.get('audience','')}\n"
             f"Channels: {', '.join(args.get('channels') or [])}\nBudget: {args.get('budget','')}\n"
-            f"Timeline: {args.get('timeline','')}")
-        return ({"success": True, "brief": spec,
-                 "instruction": "Present the campaign brief clearly; suggest budgeting + KPIs next."},
+            f"Timeline: {args.get('timeline','')}\n"
+            f"Past campaigns (actuals): {past or 'none — this is the first tracked campaign'}")
+        return ({"success": True, "brief": spec, "grounded_in_past_campaigns": len(past),
+                 "instruction": "Present the campaign brief clearly; suggest budgeting + KPIs next."
+                                + (" No past campaign data exists yet — present the KPI targets as "
+                                   "assumptions to confirm, not as forecasts." if not past else "")},
                 {"type": "campaign_planned", "objective": objective, "agent": self.ROLE})
 
     def _allocate_budget(self, args: dict):
         total = self._to_float(args.get("total_budget"))
         if total is None:
             return self._err("allocate_budget", "total_budget required")
+        past = self._past_performance()
         spec = self.llm_json(
-            f"Allocate a {total} budget across channels for this objective. Return JSON "
-            "{\"currency\":\"\",\"allocations\":[{\"channel\":\"\",\"amount\":0,\"pct\":0,"
-            "\"projected_cac\":\"\",\"projected_leads\":\"\",\"rationale\":\"\"}],\"notes\":\"\"}.",
-            f"Objective: {args.get('objective','')}\nChannels: {', '.join(args.get('channels') or [])}")
+            f"Allocate a {total} budget across channels for this objective. Base each projected CAC "
+            "on this company's own past campaign actuals where a channel has them, and set "
+            "\"basis\" to the campaign it came from. Where a channel has no history, still give your "
+            "best estimate but set \"basis\" to \"assumption — no history\" so the operator knows it "
+            "is not measured. Return JSON {\"currency\":\"\",\"allocations\":[{\"channel\":\"\","
+            "\"amount\":0,\"pct\":0,\"projected_cac\":\"\",\"projected_leads\":\"\",\"basis\":\"\","
+            "\"rationale\":\"\"}],\"notes\":\"\"}.",
+            f"Objective: {args.get('objective','')}\nChannels: {', '.join(args.get('channels') or [])}\n"
+            f"Past campaigns (actuals): {past or 'none — no measured CAC for any channel yet'}")
         rows = [[a.get("channel", ""), a.get("amount", ""), a.get("pct", ""),
-                 a.get("projected_cac", ""), a.get("projected_leads", ""), a.get("rationale", "")]
+                 a.get("projected_cac", ""), a.get("projected_leads", ""),
+                 a.get("basis", ""), a.get("rationale", "")]
                 for a in (spec.get("allocations") or [])]
         manifest = self._publish("Budget allocation",
-                                 ["channel", "amount", "pct", "proj_cac", "proj_leads", "rationale"], rows)
-        return ({"success": True, "allocation": spec, "artifacts": manifest["files"] if manifest else [],
-                 "instruction": "Summarise the split and name the Excel file."},
+                                 ["channel", "amount", "pct", "proj_cac", "proj_leads", "basis", "rationale"], rows)
+        return ({"success": True, "allocation": spec, "grounded_in_past_campaigns": len(past),
+                 "artifacts": manifest["files"] if manifest else [],
+                 "instruction": "Summarise the split and name the Excel file. State which projections "
+                                "come from real past campaigns and which are unmeasured assumptions."},
                 {"type": "budget_allocated", "total": total, "agent": self.ROLE,
                  "files": [f["name"] for f in manifest["files"]] if manifest else []})
 
@@ -274,11 +311,20 @@ class CampaignManager(EmployeeAgent):
             self.company_id, name=objective[:80], platform=platform, objective=objective,
             budget=budget, guardrails=guardrails, department_id=self._dept_id,
             created_by=self.node.get("name"))
+        # OrgOS's auto-pause can only fire if the ad platform's API answers us. The one
+        # limit nobody can break is the daily cap set inside the ad account itself, so
+        # say that before the money moves rather than after it has gone.
+        daily_cap_note = (
+            f" Also set a daily budget cap of about ₹{max(int(budget / 30), 1)} inside the "
+            f"{platform.replace('_', ' ')} account itself — that limit is enforced by the ad "
+            "platform even if OrgOS cannot reach it to pause anything."
+        )
         return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
                  "guardrails_set": bool(guardrails),
                  "message": f"Campaign queued — needs approval before spending ₹{budget} on {platform}. "
                             + ("Guardrails set — Guardian will auto-pause if it bleeds cash."
-                               if guardrails else "TIP: set guardrails so it can auto-pause on overspend.")},
+                               if guardrails else "TIP: set guardrails so it can auto-pause on overspend.")
+                            + daily_cap_note},
                 {"type": "approval_requested", "approval_id": approval["id"],
                  "title": approval.get("title"), "risk": "high", "agent": self.ROLE})
 
@@ -314,6 +360,63 @@ class CampaignManager(EmployeeAgent):
         return ({"success": True, "campaign": camp.get("name"), "status": "paused",
                  "platform_pause": plat},
                 {"type": "campaign_paused", "campaign": camp.get("name"), "agent": self.ROLE})
+
+    def _record_campaign_metrics(self, args: dict):
+        """Owner-reported figures. Until the ad platform's API is reachable this is the
+        only way real numbers enter the system, so they get the same enforcement as a
+        live pull rather than sitting in the chat as commentary."""
+        name = (args.get("campaign") or "").strip()
+        if not name:
+            return self._err("record_campaign_metrics", "campaign required")
+        camp = self._campaigns.find_by_name(self.company_id, name, active_only=False)
+        if not camp:
+            return self._err("record_campaign_metrics", f"no campaign matching '{name}'")
+
+        fields = ("spend_today", "conversions", "cpa", "roas", "ctr", "clicks", "impressions")
+        metrics = {k: self._to_float(args.get(k)) for k in fields if args.get(k) is not None}
+        metrics = {k: v for k, v in metrics.items() if v is not None}
+        if not metrics:
+            return self._err("record_campaign_metrics",
+                             "at least one figure required (spend_today, conversions, cpa, roas, "
+                             "ctr, clicks or impressions)")
+
+        metrics["source"] = "owner_reported"
+        merged = {**(camp.get("last_metrics") or {}), **metrics}
+
+        # Derived figures must be recomputed from THIS report, never carried over: a CPA
+        # left from an earlier day sits beside today's numbers and contradicts them
+        # (₹410 spent, 0 conversions, "CPA ₹60").
+        if "cpa" not in metrics and ("conversions" in metrics or "spend_today" in metrics):
+            conv, spend = merged.get("conversions"), merged.get("spend_today")
+            if conv and spend is not None:
+                merged["cpa"] = round(spend / conv, 2)
+            else:
+                merged.pop("cpa", None)
+        self._campaigns.record_metrics(camp["id"], self.company_id, merged)
+
+        from app.services.campaign_guardian import CampaignGuardian
+        outcome = CampaignGuardian().enforce(self.company_id, camp, merged, source="manual")
+
+        if outcome["breach"]:
+            stopped = outcome["platform_paused"]
+            return ({"success": True, "campaign": camp.get("name"), "metrics": merged,
+                     "guardrail_breach": True, "severity": outcome["severity"],
+                     "reasons": outcome["reasons"], "platform_paused": stopped,
+                     "instruction": (
+                         "Tell them plainly the campaign breached its limits and is now paused"
+                         + (" on the platform — spend is stopped." if stopped else
+                            " in OrgOS, but the ad platform could NOT be stopped automatically "
+                            f"({outcome.get('platform_error')}) — they must pause it in their ad "
+                            "account themselves, right now. Say this first, before anything else.")
+                     )},
+                    {"type": "campaign_paused", "campaign": camp.get("name"), "agent": self.ROLE})
+
+        return ({"success": True, "campaign": camp.get("name"), "metrics": merged,
+                 "guardrail_breach": False, "severity": outcome["severity"],
+                 "guardrails": camp.get("guardrails") or {},
+                 "instruction": "Confirm the figures are recorded and say how they sit against the "
+                                "guardrails. If no guardrails are set, recommend setting them."},
+                {"type": "metrics_recorded", "campaign": camp.get("name"), "agent": self.ROLE})
 
     def _check_performance(self, args: dict):
         platform = (args.get("platform") or "").strip().lower()
@@ -398,13 +501,45 @@ class CampaignManager(EmployeeAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("optimize_budget", "campaign required")
+
+        camp = self._campaigns.find_by_name(self.company_id, campaign, active_only=False)
+        if not camp:
+            return self._err("optimize_budget", f"no campaign matching '{campaign}'")
+
+        # Pull the numbers here rather than trusting whatever the model typed into the
+        # `performance` arg — an optimisation call with no real data is a guess.
+        metrics, source = self._live_metrics(camp)
+        if not metrics:
+            platform = camp.get("platform") or "the ad platform"
+            return ({"success": False, "status": "no_data", "campaign": camp.get("name"),
+                     "message": f"No performance data for '{camp.get('name')}' — {platform} isn't "
+                                "connected and nothing has been recorded yet. Connect it (or run "
+                                "check_performance) first.",
+                     "instruction": "Say plainly that you cannot recommend budget moves without "
+                                    "real numbers. Do NOT suggest scaling, pausing or reallocating."},
+                    {"type": "connect_tool_suggestion", "provider": camp.get("platform"),
+                     "reason": "to optimise budget on real numbers", "agent": self.ROLE})
+
+        guard = evaluate_guardrails(camp.get("guardrails") or {}, metrics)
         rec = self.llm_json(
-            "Recommend budget optimisation. Return JSON {\"moves\":[{\"channel\":\"\",\"action\":"
-            "\"scale|pause|hold|reallocate\",\"reason\":\"\"}],\"summary\":\"\"}.",
-            f"Campaign: {campaign}\nPerformance: {args.get('performance','(not provided)')}")
-        return ({"success": True, "recommendation": rec,
-                 "instruction": "Present moves; note that changing live spend needs approval."},
-                {"type": "optimization_recommended", "campaign": campaign, "agent": self.ROLE})
+            "Recommend budget optimisation from the ACTUAL numbers given. Every move must cite the "
+            "metric that justifies it. If the data is too thin to justify a move, say hold. Return "
+            "JSON {\"moves\":[{\"channel\":\"\",\"action\":\"scale|pause|hold|reallocate\","
+            "\"reason\":\"\"}],\"summary\":\"\"}.",
+            f"Campaign: {camp.get('name')}\nPlatform: {camp.get('platform')}\n"
+            f"Status: {camp.get('status')}\nBudget: {camp.get('budget')}\n"
+            f"Metrics ({source}): {metrics}\nGuardrails: {camp.get('guardrails') or {}}\n"
+            f"Guardrail check: {guard['severity']} {'; '.join(guard['reasons'])}\n"
+            f"Operator note: {args.get('performance', '')}")
+
+        return ({"success": True, "campaign": camp.get("name"), "recommendation": rec,
+                 "metrics": metrics, "metrics_source": source,
+                 "guardrail_status": guard["severity"], "guardrail_reasons": guard["reasons"],
+                 "instruction": "Present the moves WITH the numbers they came from"
+                                + (" (these are the last recorded figures, not live — say so)"
+                                   if source == "last_recorded" else "")
+                                + ". Changing live spend needs approval."},
+                {"type": "optimization_recommended", "campaign": camp.get("name"), "agent": self.ROLE})
 
     # ── Reporting / status / creative ───────────────────────────────────────────
 
@@ -417,12 +552,30 @@ class CampaignManager(EmployeeAgent):
         kpi_rows = [[k.get("description"), k.get("current_value"), k.get("target_value"),
                      k.get("unit"), f"{k.get('progress', 0)}%"]
                     for k in (match.get("key_results") if match else [])]
+
+        # A performance report without platform spend isn't one — pull what the campaign
+        # actually did alongside the KPI targets.
+        camp = self._campaigns.find_by_name(self.company_id, campaign, active_only=False)
+        metrics, source, guard = {}, "none", None
+        if camp:
+            metrics, source = self._live_metrics(camp)
+            guard = evaluate_guardrails(camp.get("guardrails") or {}, metrics)
+            for label in ("spend_today", "conversions", "cpa", "roas", "ctr", "clicks", "impressions"):
+                if metrics.get(label) is not None:
+                    kpi_rows.append([f"actual: {label}", metrics[label], "", "", ""])
+
         manifest = self._publish(f"Report — {campaign}",
                                  ["kpi", "current", "target", "unit", "progress"], kpi_rows) if kpi_rows else None
         summary = self.llm_json(
-            "Write a short campaign performance report. Return JSON {\"headline\":\"\","
-            "\"highlights\":[\"\"],\"concerns\":[\"\"],\"next_steps\":[\"\"]}.",
-            f"Campaign: {campaign}\nKPIs: {kpi_rows}")
+            "Write a short campaign performance report from the data given. Use only these numbers — "
+            "if a figure is absent, say it isn't available rather than estimating. Return JSON "
+            "{\"headline\":\"\",\"highlights\":[\"\"],\"concerns\":[\"\"],\"next_steps\":[\"\"]}.",
+            f"Campaign: {campaign}\nKPI targets: {kpi_rows}\n"
+            f"Platform status: {camp.get('status') if camp else 'not tracked'}\n"
+            f"Actual metrics ({source}): {metrics or 'none recorded'}\n"
+            + (f"Guardrails: {guard['severity']} {'; '.join(guard['reasons'])}\n" if guard else "")
+            + (f"Paused because: {camp.get('pause_reason')}\n"
+               if camp and camp.get("pause_reason") else ""))
         try:
             self._memory.save(self.company_id, "agent_work",
                               title=f"Campaign report: {campaign}",
@@ -431,18 +584,70 @@ class CampaignManager(EmployeeAgent):
                               department_id=self._dept_id, agent_id=self._agent_id)
         except Exception:
             pass
-        return ({"success": True, "report": summary,
+        return ({"success": True, "report": summary, "metrics": metrics, "metrics_source": source,
                  "artifacts": manifest["files"] if manifest else [],
-                 "instruction": "Present the report; name the Excel file if one was produced."},
+                 "instruction": "Present the report; name the Excel file if one was produced."
+                                + (" No platform metrics exist for this campaign yet — say so "
+                                   "instead of describing performance." if source == "none" else "")},
                 {"type": "campaign_reported", "campaign": campaign, "agent": self.ROLE})
 
     def _campaign_status(self, args: dict):
+        # Campaigns table is the source of truth: one launched without set_campaign_kpis
+        # has no OKR, and paused/breached state lives here, not in the OKR.
+        rows = self._campaigns.list_for_company(self.company_id)
         okrs = self._okrs.get_okrs(self.company_id, "active")
-        campaigns = [{"campaign": o.get("title"), "progress": o.get("progress", 0),
-                      "key_results": len(o.get("key_results", []))}
-                     for o in okrs if (o.get("title") or "").lower().startswith("campaign:")]
-        return ({"active_campaigns": campaigns, "count": len(campaigns),
-                 "instruction": "Summarise each campaign and how it's tracking."},
+
+        campaigns = []
+        for c in rows:
+            name = c.get("name") or ""
+            okr = next((o for o in okrs
+                        if name and name.lower() in (o.get("title") or "").lower()), None)
+            metrics = c.get("last_metrics") or {}
+            guard = evaluate_guardrails(c.get("guardrails") or {}, metrics)
+            campaigns.append({
+                "campaign": name,
+                "platform": c.get("platform"),
+                "status": c.get("status"),
+                "budget": c.get("budget"),
+                "spend_today": metrics.get("spend_today"),
+                "conversions": metrics.get("conversions"),
+                "cpa": metrics.get("cpa"),
+                "roas": metrics.get("roas"),
+                "metrics_recorded": bool(metrics),
+                "guardrails_set": bool(c.get("guardrails")),
+                "guardrail_status": guard["severity"],
+                "guardrail_reasons": guard["reasons"],
+                "pause_reason": c.get("pause_reason"),
+                "kpi_progress": okr.get("progress") if okr else None,
+                "kpis_tracked": len(okr.get("key_results", [])) if okr else 0,
+            })
+
+        # OKR-only campaigns (planned, never launched) still belong in the picture.
+        tracked = {(c["campaign"] or "").lower() for c in campaigns}
+        for o in okrs:
+            title = o.get("title") or ""
+            if not title.lower().startswith("campaign:"):
+                continue
+            label = title.split(":", 1)[1].strip()
+            if label.lower() in tracked:
+                continue
+            campaigns.append({
+                "campaign": label, "status": "planned (no paid launch)",
+                "kpi_progress": o.get("progress", 0),
+                "kpis_tracked": len(o.get("key_results", [])),
+                "metrics_recorded": False, "guardrails_set": False,
+            })
+
+        active = sum(1 for c in campaigns if c.get("status") == "active")
+        breached = [c["campaign"] for c in campaigns if c.get("guardrail_status") in ("warning", "critical")]
+        unprotected = [c["campaign"] for c in campaigns
+                       if c.get("status") == "active" and not c.get("guardrails_set")]
+        return ({"campaigns": campaigns, "count": len(campaigns), "active": active,
+                 "guardrail_breaches": breached, "active_without_guardrails": unprotected,
+                 "instruction": "Summarise each campaign: status, spend vs budget, and how it's "
+                                "tracking. Flag guardrail breaches and any live campaign running "
+                                "without guardrails. Where metrics_recorded is false, say no data "
+                                "has come back yet rather than describing performance."},
                 {"type": "campaign_status_fetched", "count": len(campaigns), "agent": self.ROLE})
 
     def _coordinate_creative(self, args: dict):
@@ -458,6 +663,39 @@ class CampaignManager(EmployeeAgent):
                 {"type": "creative_briefed", "campaign": campaign, "agent": self.ROLE})
 
     # ── Internals ───────────────────────────────────────────────────────────────
+
+    def _past_performance(self, limit: int = 6) -> list[dict]:
+        """What earlier campaigns actually did — the only honest basis for a projection."""
+        out = []
+        for c in self._campaigns.list_for_company(self.company_id):
+            m = c.get("last_metrics") or {}
+            if not m:
+                continue
+            out.append({
+                "campaign": c.get("name"), "platform": c.get("platform"),
+                "budget": c.get("budget"), "status": c.get("status"),
+                "spend": m.get("spend_today"), "conversions": m.get("conversions"),
+                "cpa": m.get("cpa"), "roas": m.get("roas"), "ctr": m.get("ctr"),
+                "ended_because": c.get("pause_reason"),
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    def _live_metrics(self, camp: dict) -> tuple[dict, str]:
+        """Best available metrics for a campaign + where they came from.
+
+        Returns ({}, "none") when the platform isn't connected and nothing was ever
+        recorded — callers must refuse to reason rather than fill the gap themselves.
+        """
+        platform = (camp.get("platform") or "").lower()
+        if platform and self.provider_connected(platform):
+            live = self._ads.fetch_metrics_sync(self.company_id, camp)
+            if live:
+                self._campaigns.record_metrics(camp["id"], self.company_id, live)
+                return live, "live"
+        last = camp.get("last_metrics") or {}
+        return (last, "last_recorded") if last else ({}, "none")
 
     def _publish(self, title: str, headers: list[str], rows: list[list]) -> dict | None:
         if not rows:

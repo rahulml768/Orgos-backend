@@ -241,33 +241,51 @@ class GoogleAdsManager(AdsChannelAgent):
         if not campaign:
             return self._err("search_terms_audit", "campaign required")
         terms = args.get("search_terms") or []
-        terms_blob = ("\n".join(f"- {t}" for t in terms[:200])
-                      if terms else "(none pasted — infer common waste patterns)")
-        spec = self._llm_json_ctx(
-            'Return JSON {"terms":[{"term":"","clicks":"","cost":"","intent":"high|medium|low|waste",'
-            '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""}',
-            f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
-            f"Search terms:\n{terms_blob}",
-            max_tokens=2200,
-            recall_query=f"search terms {campaign} negative keywords wasted spend",
-        )
+        # Auditing terms nobody has seen means inventing both the queries AND their
+        # clicks and cost — a fabricated spend report. With no real terms, this becomes
+        # an honest pre-launch negatives plan instead, with no numeric columns at all.
+        if terms:
+            spec = self._llm_json_ctx(
+                'Return JSON {"terms":[{"term":"","clicks":"","cost":"","intent":"high|medium|low|waste",'
+                '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""} — audit '
+                'ONLY the terms given. Leave clicks and cost empty unless those figures appear in the '
+                'pasted data; never estimate them.',
+                f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
+                f"Search terms:\n" + "\n".join(f"- {t}" for t in terms[:200]),
+                max_tokens=2200,
+                recall_query=f"search terms {campaign} negative keywords wasted spend",
+            )
+        else:
+            spec = self._llm_json_ctx(
+                'Return JSON {"terms":[{"term":"","intent":"high|medium|low|waste",'
+                '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""}. '
+                'No search-term report was provided, so these are ANTICIPATED query patterns for '
+                'this product, not observed ones — say so in the summary and give no click, cost '
+                'or spend figures.',
+                f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
+                f"No search-term report available — plan negatives ahead of spend.",
+                max_tokens=2200,
+                recall_query=f"search terms {campaign} negative keywords wasted spend",
+            )
         if not spec.get("terms") and not spec.get("negatives"):
             return self._empty_llm("search_terms_audit")
+
+        observed = bool(terms)
+        headers = (["term", "clicks", "cost", "intent", "verdict", "reason"] if observed
+                   else ["anticipated_term", "intent", "verdict", "reason"])
         rows = []
         for t in spec.get("terms") or []:
             if not isinstance(t, dict):
                 continue
-            rows.append([
-                t.get("term", ""),
-                t.get("clicks", ""),
-                t.get("cost", ""),
-                t.get("intent", ""),
-                t.get("verdict", ""),
-                t.get("reason", ""),
-            ])
+            rows.append(
+                [t.get("term", ""), t.get("clicks", ""), t.get("cost", ""),
+                 t.get("intent", ""), t.get("verdict", ""), t.get("reason", "")]
+                if observed else
+                [t.get("term", ""), t.get("intent", ""), t.get("verdict", ""), t.get("reason", "")]
+            )
         self._publish_table(
-            f"Search terms audit — {campaign[:40]}",
-            ["term", "clicks", "cost", "intent", "verdict", "reason"],
+            f"Search terms {'audit' if observed else 'plan (pre-launch)'} — {campaign[:40]}",
+            headers,
             rows,
         )
         negatives = spec.get("negatives") or []
@@ -281,8 +299,11 @@ class GoogleAdsManager(AdsChannelAgent):
         self._auto_save(f"Search terms audit '{campaign[:30]}': {len(rows)} terms, "
                         f"{waste} waste/negative, {len(negatives)} negatives suggested")
         return (
-            {"success": True, "audit": spec,
-             "instruction": "Paste real search terms from Google for higher accuracy; export negatives for upload."},
+            {"success": True, "audit": spec, "observed_data": observed,
+             "instruction": ("Export negatives for upload." if observed else
+                             "These are ANTICIPATED query patterns, not a real search-terms report — "
+                             "say that explicitly, and ask for the Google Ads search-terms export (or "
+                             "connect Google Ads) to audit actual wasted spend.")},
             {"type": "search_terms_audited", "campaign": campaign, "agent": self.ROLE},
         )
 
@@ -334,16 +355,19 @@ class GoogleAdsManager(AdsChannelAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("propose_google_bid_adjust", "campaign required")
-        perf = (args.get("performance") or "").strip()
-        if not perf and self.provider_connected(self.PLATFORM):
-            targets = self._campaign_targets(campaign)
-            if targets:
-                perf = self._fetch_compact_metrics(targets[0])
+        # A bid proposal is nothing but numbers — current bid, proposed bid, change %.
+        # Without real account data every one of them would be fiction.
+        perf, measured = self._performance_evidence(campaign, args.get("performance") or "")
+        if not measured:
+            return self._needs_platform_data("propose_google_bid_adjust", "propose bid changes")
         spec = self._llm_json_ctx(
             'Return JSON {"adjustments":[{"level":"campaign|ad_group|keyword","name":"",'
             '"current_bid":"","proposed_bid":"","change_pct":0,"rationale":"","risk":""}],'
-            '"summary":""}',
-            f"Campaign: {campaign}\nPerformance: {perf or '(not provided)'}\n"
+            '"summary":""} — every adjustment must cite the metric that justifies it, and only at '
+            'the level the data covers: if you were given campaign totals, do not quote ad-group or '
+            'keyword figures you were not given. Label any industry benchmark you use as a general '
+            'benchmark, never as this account\'s data.',
+            f"Campaign: {campaign}\nPerformance (actual): {perf}\n"
             f"Goal: {args.get('goal','')}",
             recall_query=f"Google bid adjust {campaign} CPA ROAS",
         )

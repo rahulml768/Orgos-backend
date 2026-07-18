@@ -107,23 +107,35 @@ class AdsPlatformService:
         if not self.is_connected(company_id, platform):
             return None
 
+        # Google Ads has no working prebuilt component — go straight to its API through
+        # the Connect Proxy instead of burning three retries on a 404.
+        if platform == "google_ads":
+            api = self._google_ads()
+            if api:
+                return await api.campaign_metrics(company_id, campaign.get("name") or "")
+
+        # A failed pull returns None, never the stored `last_metrics`. Handing back stale
+        # figures dressed as a fresh read is indistinguishable from a live pull to every
+        # caller — it let a broken platform report "live" numbers that were days old.
+        # Callers that can still use stale data fall back to `last_metrics` themselves,
+        # and label it as such.
         action = await self._resolve_action(platform, "metrics")
         if not action:
             log.warning(f"No metrics action for {platform}")
-            return campaign.get("last_metrics") or None
+            return None
 
         props = self._metrics_props(platform, campaign)
         result = await self._actions.execute(company_id, platform, action, props)
         if not result.get("success"):
             log.warning(f"Metrics pull failed [{platform}/{action}]: {result.get('error')}")
-            return campaign.get("last_metrics") or None
+            return None
 
         metrics = normalize_metrics(result.get("data"))
         if metrics:
             metrics["source_action"] = action
             metrics["platform"] = platform
             return metrics
-        return campaign.get("last_metrics") or None
+        return None
 
     async def pause_on_platform(self, company_id: str, campaign: dict) -> dict:
         platform = normalize_provider(campaign.get("platform") or "")
@@ -131,6 +143,13 @@ class AdsPlatformService:
             return {"success": False, "error": "unsupported platform"}
         if not self.is_connected(company_id, platform):
             return {"success": False, "error": "platform not connected"}
+
+        if platform == "google_ads":
+            api = self._google_ads()
+            if api:
+                result = await api.pause_campaign(company_id, campaign.get("name") or "")
+                log.info(f"Platform pause via Google Ads API: {result}")
+                return result
 
         action = await self._resolve_action(platform, "pause")
         if not action:
@@ -143,6 +162,17 @@ class AdsPlatformService:
         else:
             log.warning(f"Platform pause failed: {result.get('error')}")
         return result
+
+    def _google_ads(self):
+        """The direct Google Ads API path, or None if no developer token is configured."""
+        try:
+            from app.services.google_ads_api_service import GoogleAdsApiService
+            api = getattr(self, "_gads", None) or GoogleAdsApiService()
+            self._gads = api
+            return api if api.configured() else None
+        except Exception as e:
+            log.warning(f"google ads api unavailable: {e}")
+            return None
 
     # ── Action resolution ─────────────────────────────────────────────────────
 

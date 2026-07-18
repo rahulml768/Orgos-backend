@@ -22,6 +22,50 @@ async def get_provider_actions(provider: str):
     return success(data=actions)
 
 
+@router.get("/google-ads/authorize")
+async def google_ads_authorize(auth: dict = Depends(get_current_user_with_session)):
+    """Start Google Ads consent. Google Ads is the one provider we authorise ourselves:
+    its developer token is rejected unless the OAuth client sits in the same Cloud
+    project, which rules out Pipedream's client."""
+    from app.services.google_ads_oauth_service import GoogleAdsOAuthService
+    company_id = auth["session"]["active_company_id"]
+    if not company_id:
+        raise AppException(400, "NO_WORKSPACE", "No active workspace")
+    svc = GoogleAdsOAuthService()
+    if not svc.configured():
+        raise AppException(400, "NOT_CONFIGURED",
+                           "Google Ads OAuth client is not configured on the server "
+                           "(GOOGLE_ADS_CLIENT_ID / GOOGLE_ADS_CLIENT_SECRET).")
+    return success(data={"authorize_url": svc.authorize_url(company_id)})
+
+
+@router.get("/google-ads/callback")
+async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
+    """Google redirects here after consent. `state` carries the company id."""
+    from fastapi.responses import HTMLResponse
+    from app.services.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.core.config import FRONTEND_URL
+
+    def page(title: str, detail: str) -> HTMLResponse:
+        return HTMLResponse(
+            f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
+            f"<h2>{title}</h2><p>{detail}</p>"
+            f"<p><a href='{FRONTEND_URL}/integrations'>Back to OrgOS</a></p></body></html>"
+        )
+
+    if error:
+        return page("Google Ads not connected", f"Google returned: {error}")
+    if not code or not state:
+        return page("Google Ads not connected", "Missing authorisation code.")
+
+    result = await GoogleAdsOAuthService().exchange_code(state, code)
+    if not result.get("success"):
+        return page("Google Ads not connected", result.get("error", "Token exchange failed."))
+    return page("Google Ads connected ✅",
+                "OrgOS can now read campaign performance and pause campaigns that breach "
+                "your safety limits.")
+
+
 @router.post("/connect")
 async def connect_integration(
     body: dict = Body(...),

@@ -222,6 +222,38 @@ class AdsChannelAgent(EmployeeAgent):
         self._targets_cache[cache_key] = result
         return result
 
+    def _performance_evidence(self, campaign_name: str = "",
+                              operator_note: str = "") -> tuple[str, bool]:
+        """Real performance numbers for a campaign, and whether any exist.
+
+        `measured=False` means nothing real is available — the platform is disconnected
+        and the operator pasted nothing. Callers must then refuse to emit figures rather
+        than let the model fill the columns, because an invented bid or CTR table is
+        indistinguishable from a genuine platform export once it lands in a file.
+        """
+        note = (operator_note or "").strip()
+        if note:
+            return note, True
+        if self.provider_connected(self.PLATFORM):
+            for camp in self._campaign_targets(campaign_name)[:1]:
+                compact = self._fetch_compact_metrics(camp)
+                if compact != "(no data)":
+                    return compact, True
+        return "", False
+
+    def _needs_platform_data(self, tool_name: str, what: str) -> tuple[dict, dict]:
+        """Honest refusal for tools whose output would otherwise be entirely invented."""
+        return (
+            {"success": False, "status": "no_data",
+             "message": f"{self.PLATFORM_LABEL} isn't connected and no performance data was "
+                        f"pasted in, so there are no real numbers to {what}.",
+             "instruction": f"Say plainly that {self.PLATFORM_LABEL} has to be connected (or the "
+                            "report pasted in) before this is possible. Do NOT invent bids, spend, "
+                            "CTR or CPA figures, and do not present a plausible-looking table."},
+            {"type": "connect_tool_suggestion", "provider": self.PLATFORM,
+             "reason": f"to {what} on real numbers", "agent": self.node.get("role")},
+        )
+
     def _fetch_compact_metrics(self, campaign: dict) -> str:
         """Fetch + return bounded string (not raw dict dump)."""
         metrics = self._ads.fetch_metrics_sync(self.company_id, campaign) or {}

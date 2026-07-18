@@ -542,9 +542,20 @@ class CreativeDesigner(ContentBaseAgent):
                 "success": result.get("success", False),
                 "asset_id": result.get("asset_id", ""),
                 "file_path": result.get("relative_path", ""),
+                "error": result.get("error", ""),
             })
 
         success_count = sum(1 for g in generated if g.get("success"))
+
+        # Nothing generated is a failure, not a success with a zero count — otherwise the
+        # agent narrates a reason it invented for an error it never saw.
+        if success_count == 0:
+            reason = next((g["error"] for g in generated if g.get("error")), "image generation failed")
+            return self._err(
+                "generate_ad_creative",
+                f"No creatives were generated — {reason}. This is an image provider problem, "
+                f"not a brief problem: report this error as-is and do not guess at another cause.",
+            )
         rows = [[g["variation"], "Yes" if g["success"] else "No",
                  g.get("asset_id", "")[:8], g.get("file_path", "")]
                 for g in generated]
@@ -559,8 +570,9 @@ class CreativeDesigner(ContentBaseAgent):
             {"success": True, "platform": platform, "headline": headline,
              "variations_generated": success_count,
              "variations": generated,
-             "instruction": f"{success_count} ad creative variations generated for {platform}. "
-                           f"All stored and reusable for A/B testing."},
+             "instruction": f"{success_count} of {variations} ad creative variations generated for "
+                           f"{platform}, stored and reusable for A/B testing."
+                           + (f" {variations - success_count} failed — say so." if success_count < variations else "")},
             {"type": "ad_creative_generated", "platform": platform,
              "variations": success_count, "agent": self.ROLE},
         )

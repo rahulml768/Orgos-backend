@@ -87,6 +87,28 @@ PIPEDREAM_CLIENT_SECRET = os.getenv("PIPEDREAM_CLIENT_SECRET")
 PIPEDREAM_PROJECT_ID = os.getenv("PIPEDREAM_PROJECT_ID")
 PIPEDREAM_ENVIRONMENT = os.getenv("PIPEDREAM_ENVIRONMENT", "development")
 
+# Google Ads API needs a developer token identifying THIS software, on top of each
+# customer's OAuth. One token serves every customer — it belongs to OrgOS, not to them.
+# Obtained from a Google Ads manager account → API Center. A "test access" token only
+# works against Google's test accounts; real ad accounts need Basic access.
+GOOGLE_ADS_DEVELOPER_TOKEN = (os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN") or "").strip()
+GOOGLE_ADS_API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v22").strip()
+# Our own OAuth client, from the same Cloud project as the developer token above.
+# Pipedream's client cannot be used: Google rejects a developer token paired with an
+# OAuth client from a different project.
+# Accepts the generic GOOGLE_CLIENT_* names too — one Cloud OAuth client can serve
+# several Google APIs, so it is not necessarily Ads-specific.
+GOOGLE_ADS_CLIENT_ID = (
+    os.getenv("GOOGLE_ADS_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID") or ""
+).strip()
+GOOGLE_ADS_CLIENT_SECRET = (
+    os.getenv("GOOGLE_ADS_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET") or ""
+).strip()
+GOOGLE_ADS_REDIRECT_URI = (
+    os.getenv("GOOGLE_ADS_REDIRECT_URI")
+    or "http://localhost:8000/api/v1/integrations/google-ads/callback"
+).strip()
+
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 # Accept both generic SMTP_* names and the Gmail-specific aliases in .env
