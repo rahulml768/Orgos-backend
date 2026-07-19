@@ -14,6 +14,8 @@ from app.agents.marketing.campaign_manager import CampaignManager
 from app.agents.marketing.meta_ads_manager import MetaAdsManager
 from app.agents.marketing.google_ads_manager import GoogleAdsManager
 from app.agents.marketing.seo_specialist import SeoSpecialist
+from app.agents.marketing.demand_gen_specialist import DemandGenSpecialist
+from app.agents.marketing.marketing_analyst import MarketingAnalyst
 from app.agents.marketing.content_writer import ContentWriter
 from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
 from app.agents.marketing.email_marketing_manager import EmailMarketingManager
@@ -52,6 +54,8 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "meta_ads_manager": MetaAdsManager,
     "google_ads_manager": GoogleAdsManager,
     "seo_specialist": SeoSpecialist,
+    "demand_gen_specialist": DemandGenSpecialist,
+    "marketing_analyst": MarketingAnalyst,
     "content_writer": ContentWriter,
     "brand_voice_specialist": BrandVoiceSpecialist,
     "email_marketing_manager": EmailMarketingManager,

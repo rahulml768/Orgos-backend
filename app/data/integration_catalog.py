@@ -56,7 +56,10 @@ CONNECTOR_CATALOG: list[dict] = [
         "id": "salesforce",
         "name": "Salesforce",
         "description": "Sync leads, opportunities, and accounts.",
-        "pipedream_app": "salesforce",
+        # Pipedream publishes Salesforce's actions under `salesforce_rest_api`;
+        # querying plain "salesforce" returns an empty action list, which read as
+        # "Salesforce supports nothing" rather than "wrong app slug".
+        "pipedream_app": "salesforce_rest_api",
         "icon_slug": "salesforce",
         "brand_color": "#00A1E0",
     },
@@ -416,7 +419,24 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
         {"id": "slack-list-channels", "name": "List Channels", "description": "List workspace channels", "default_permission": "allow"},
         {"id": "slack-find-user", "name": "Find User", "description": "Look up a Slack user", "default_permission": "allow"},
     ],
+    # CRM lead-creation actions, each verified against Pipedream's live registry rather
+    # than inferred from the app name — the live list is paginated, so these are what a
+    # lookup falls back to when the action sits past the returned page.
+    "salesforce_rest_api": [
+        {"id": "salesforce_rest_api-create-lead", "name": "Create Lead", "description": "Create a lead in Salesforce", "default_permission": "ask"},
+        {"id": "salesforce_rest_api-create-contact", "name": "Create Contact", "description": "Create a contact in Salesforce", "default_permission": "ask"},
+    ],
+    "pipedrive": [
+        {"id": "pipedrive-add-lead", "name": "Add Lead", "description": "Create a lead in Pipedrive", "default_permission": "ask"},
+        {"id": "pipedrive-add-person", "name": "Add Person", "description": "Create a person in Pipedrive", "default_permission": "ask"},
+    ],
+    "zoho_crm": [
+        # Zoho has no dedicated create-lead action; records go through the generic
+        # object writer with the module named in props.
+        {"id": "zoho_crm-create-object", "name": "Create Object", "description": "Create a record (module: Leads)", "default_permission": "ask"},
+    ],
     "hubspot": [
+        {"id": "hubspot-create-lead", "name": "Create Lead", "description": "Create a lead in HubSpot", "default_permission": "ask"},
         {"id": "hubspot-create-contact", "name": "Create Contact", "description": "Create a new CRM contact", "default_permission": "ask"},
         {"id": "hubspot-update-deal", "name": "Update Deal", "description": "Update deal stage or amount", "default_permission": "ask"},
         {"id": "hubspot-search-contacts", "name": "Search Contacts", "description": "Search contacts by query", "default_permission": "allow"},

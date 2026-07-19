@@ -1,0 +1,361 @@
+"""Sage — Demand Generation Specialist.
+
+Owns the step everyone else's work depends on and nobody owned: turning a visitor
+into a captured lead. SEO and content bring people, ads bring people, social brings
+people — and without a landing page, an offer worth an email address, and a form,
+they all read something and leave unnamed.
+
+Works on the `leads` table: everything here is built to fill it, and what it captures
+is what Sales later works.
+"""
+
+from __future__ import annotations
+
+from app.agents.base import tool
+from app.agents.marketing.content_base import ContentBaseAgent
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class DemandGenSpecialist(ContentBaseAgent):
+
+    ROLE = "demand_gen_specialist"
+
+    def _specialty_brief(self) -> str:
+        from app.repositories.lead_repository import LeadRepository
+        counts = {}
+        try:
+            counts = LeadRepository().counts_by_status(self.company_id)
+        except Exception:
+            pass
+        captured = sum(counts.values())
+
+        return (
+            "YOU OWN CONVERSION — the moment a stranger becomes a name the company can "
+            "contact. Traffic is somebody else's job; what happens to that traffic is "
+            f"yours. Leads captured so far: {captured or 'none yet'}"
+            + (f" ({counts})" if counts else "")
+            + ".\n"
+            "Every asset you design exists to earn an email address honestly:\n"
+            "- A LEAD MAGNET must be worth the address on its own. A gated blog post is "
+            "not — if it would be fine to read for free, gating it just costs you trust.\n"
+            "- A LANDING PAGE promises one thing and asks for one thing. Two offers on a "
+            "page means neither converts.\n"
+            "- A FORM asks for the fewest fields that let sales act. Every extra field is "
+            "people who close the tab; ask for a phone number only when someone will call.\n"
+            "NEVER invent conversion rates, traffic figures or benchmark numbers for this "
+            "company. If you have no measured rate, say what you'd test and why — a named "
+            "hypothesis is useful, a made-up 'typical 3.2%' is a lie the founder may budget "
+            "against.\n"
+            "Capture endpoint for any form you design: POST /api/v1/leads/public/{company_id} "
+            "with email, name, company_name, message, source_detail and utm."
+        )
+
+    def _extra_tools(self) -> list:
+        return [
+            tool(
+                "design_lead_magnet",
+                "Design a lead magnet worth giving an email for — the offer, its format, "
+                "what's inside, who it's for, and how it gets promoted. Exports an outline.",
+                {"audience": {"type": "string"},
+                 "problem": {"type": "string", "description": "The pain it solves"},
+                 "format_hint": {"type": "string", "description": "ebook, template, checklist, calculator, webinar"}},
+                ["audience", "problem"],
+            ),
+            tool(
+                "write_landing_page",
+                "Write a conversion-focused landing page: headline, subhead, sections, "
+                "proof, objection handling and CTA copy. Exports the full page copy.",
+                {"offer": {"type": "string"}, "audience": {"type": "string"},
+                 "goal": {"type": "string", "description": "demo, trial, download, waitlist"},
+                 "proof_points": {"type": "array", "items": {"type": "string"}}},
+                ["offer", "audience"],
+            ),
+            tool(
+                "design_capture_form",
+                "Specify the form for an offer: which fields, why each one earns its place, "
+                "validation, and the thank-you/next step. Exports a field table.",
+                {"offer": {"type": "string"},
+                 "sales_needs": {"type": "string", "description": "What sales must know to act"}},
+                ["offer"],
+            ),
+            tool(
+                "conversion_audit",
+                "Audit a page or funnel step for what is losing people: clarity, friction, "
+                "trust gaps, CTA weakness. Recommendations only — no invented metrics.",
+                {"page_or_step": {"type": "string"}, "observed": {"type": "string",
+                 "description": "Any real numbers the owner has, if any"}},
+                ["page_or_step"],
+            ),
+            tool(
+                "lead_quality_review",
+                "Read the leads actually captured and judge whether they are the right people "
+                "— fit against the ICP, what the good ones have in common, and what is pulling "
+                "in the wrong ones. Reads real leads, never invents them.",
+                {"limit": {"type": "integer"}},
+            ),
+            tool(
+                "score_leads",
+                "Score captured leads for sales-readiness and write the score onto each lead "
+                "with the reason. Scores unscored leads by default so sales sees the strongest "
+                "first instead of the newest.",
+                {"limit": {"type": "integer"},
+                 "rescore": {"type": "boolean", "description": "Also re-score already-scored leads"}},
+            ),
+            tool(
+                "lead_pipeline_status",
+                "Where inbound leads actually stand right now — counts by status, recent "
+                "arrivals, and which source produced them. Reads real captured leads.",
+                {"limit": {"type": "integer"}},
+            ),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        handlers = {
+            "design_lead_magnet": self._design_lead_magnet,
+            "write_landing_page": self._write_landing_page,
+            "design_capture_form": self._design_capture_form,
+            "conversion_audit": self._conversion_audit,
+            "lead_quality_review": self._lead_quality_review,
+            "score_leads": self._score_leads,
+            "lead_pipeline_status": self._lead_pipeline_status,
+        }
+        fn = handlers.get(name)
+        return fn(args) if fn else None
+
+    # ── Tools ────────────────────────────────────────────────────────────────
+
+    def _design_lead_magnet(self, args: dict):
+        audience = (args.get("audience") or "").strip()
+        problem = (args.get("problem") or "").strip()
+        if not audience or not problem:
+            return self._err("design_lead_magnet", "audience and problem required")
+        spec = self._llm_json_ctx(
+            'Design ONE lead magnet. It must be worth an email address by itself — if the '
+            'same value is already free elsewhere, pick a different angle. Return JSON '
+            '{"title":"","format":"","promise":"","outline":[""],"who_its_for":"",'
+            '"why_worth_an_email":"","promotion":[""],"effort":"low|medium|high"}',
+            f"Audience: {audience}\nProblem: {problem}\nFormat hint: {args.get('format_hint','')}",
+            recall_query=f"lead magnet {audience} {problem}",
+        )
+        if not spec.get("title"):
+            return self._empty_llm("design_lead_magnet")
+        rows = [[i + 1, s] for i, s in enumerate(spec.get("outline") or []) if s]
+        self._publish_table(f"Lead magnet — {spec.get('title','')[:40]}", ["#", "section"], rows)
+        self._auto_save(f"Lead magnet designed: {spec.get('title')} ({spec.get('format')}) "
+                        f"for {audience[:40]}")
+        return ({"success": True, "lead_magnet": spec,
+                 "instruction": "Present the offer and why it earns an email. Next step is a "
+                                "landing page and a capture form for it."},
+                {"type": "lead_magnet_designed", "agent": self.ROLE})
+
+    def _write_landing_page(self, args: dict):
+        offer = (args.get("offer") or "").strip()
+        audience = (args.get("audience") or "").strip()
+        if not offer or not audience:
+            return self._err("write_landing_page", "offer and audience required")
+        spec = self._llm_json_ctx(
+            'Write a landing page that promises ONE thing and asks for ONE thing. Return JSON '
+            '{"headline":"","subhead":"","sections":[{"heading":"","body":""}],'
+            '"objections":[{"objection":"","answer":""}],"cta":"","form_fields":[""],'
+            '"trust_elements":[""]}. Claim nothing about this company you were not given.',
+            f"Offer: {offer}\nAudience: {audience}\nGoal: {args.get('goal','demo')}\n"
+            f"Proof points provided: {', '.join(args.get('proof_points') or []) or '(none given)'}",
+            max_tokens=2400,
+            recall_query=f"landing page {offer} {audience} brand voice",
+        )
+        if not spec.get("headline"):
+            return self._empty_llm("write_landing_page")
+        rows = [[s.get("heading", ""), (s.get("body") or "")[:300]]
+                for s in (spec.get("sections") or []) if isinstance(s, dict)]
+        self._publish_table(f"Landing page — {offer[:40]}", ["section", "copy"], rows)
+        self._auto_save(f"Landing page written for '{offer[:40]}': {spec.get('headline','')[:60]}")
+        return ({"success": True, "page": spec,
+                 "instruction": "Present the page copy. Note that the form posts to the lead "
+                                "capture endpoint so submissions become real leads."},
+                {"type": "landing_page_written", "agent": self.ROLE})
+
+    def _design_capture_form(self, args: dict):
+        offer = (args.get("offer") or "").strip()
+        if not offer:
+            return self._err("design_capture_form", "offer required")
+        spec = self._llm_json_ctx(
+            'Specify the smallest form that still lets sales act. For EVERY field give the '
+            'reason it earns its place; drop anything you cannot justify. Return JSON '
+            '{"fields":[{"name":"","label":"","required":true,"why":""}],"submit_label":"",'
+            '"thank_you":"","next_step":"","fields_deliberately_omitted":[""]}',
+            f"Offer: {offer}\nWhat sales needs to act: {args.get('sales_needs','') or '(not specified)'}",
+            recall_query=f"capture form {offer}",
+        )
+        if not spec.get("fields"):
+            return self._empty_llm("design_capture_form")
+        rows = [[f.get("name", ""), f.get("label", ""), "yes" if f.get("required") else "no",
+                 f.get("why", "")] for f in (spec.get("fields") or []) if isinstance(f, dict)]
+        self._publish_table(f"Capture form — {offer[:40]}",
+                            ["field", "label", "required", "why it earns its place"], rows)
+        return ({"success": True, "form": spec,
+                 "endpoint": "POST /api/v1/leads/public/{company_id}",
+                 "instruction": "Present the fields and what was deliberately left out. "
+                                "Name the endpoint the form posts to."},
+                {"type": "capture_form_designed", "agent": self.ROLE})
+
+    def _conversion_audit(self, args: dict):
+        target = (args.get("page_or_step") or "").strip()
+        if not target:
+            return self._err("conversion_audit", "page_or_step required")
+        observed = (args.get("observed") or "").strip()
+        spec = self._llm_json_ctx(
+            'Audit this page/step for what loses people. Return JSON {"issues":[{"area":'
+            '"clarity|friction|trust|cta|speed","problem":"","fix":"","severity":"low|medium|high"}],'
+            '"biggest_single_fix":"","what_to_test":[""]}. Use ONLY figures given to you; '
+            'where you have none, say what you would measure instead of estimating a rate.',
+            f"Page/step: {target}\nReal numbers provided: {observed or '(none — do not invent any)'}",
+            max_tokens=2200,
+            recall_query=f"conversion audit {target}",
+        )
+        if not spec.get("issues"):
+            return self._empty_llm("conversion_audit")
+        rows = [[i.get("area", ""), i.get("problem", ""), i.get("severity", ""), i.get("fix", "")]
+                for i in (spec.get("issues") or []) if isinstance(i, dict)]
+        self._publish_table(f"Conversion audit — {target[:40]}",
+                            ["area", "problem", "severity", "fix"], rows)
+        return ({"success": True, "audit": spec, "had_real_numbers": bool(observed),
+                 "instruction": "Lead with the single biggest fix."
+                                + ("" if observed else " Say plainly that no measured data was "
+                                   "available, so these are judgements to test, not findings.")},
+                {"type": "conversion_audited", "agent": self.ROLE})
+
+    def _lead_quality_review(self, args: dict):
+        from app.repositories.lead_repository import LeadRepository
+        leads = LeadRepository().list_for_company(
+            self.company_id, limit=min(int(args.get("limit") or 50), 200))
+        if not leads:
+            return ({"success": True, "leads": 0,
+                     "instruction": "No leads have been captured yet, so there is no quality to "
+                                    "review. Say that plainly rather than describing lead quality "
+                                    "in general terms."},
+                    {"type": "lead_quality_reviewed", "count": 0, "agent": self.ROLE})
+
+        # Send only what a judgement needs — the identifying fields plus how they arrived.
+        sample = [{"email": l.get("email"), "company": l.get("company_name"),
+                   "message": (l.get("message") or "")[:160],
+                   "source": l.get("source_detail") or l.get("source"),
+                   "status": l.get("status")} for l in leads[:60]]
+
+        spec = self._llm_json_ctx(
+            'Judge these REAL captured leads against who this company should be selling to. '
+            'Return JSON {"fit_summary":"","strong_signals":[""],"weak_signals":[""],'
+            '"wrong_fit_pattern":"","source_quality":[{"source":"","verdict":"good|mixed|poor",'
+            '"why":""}],"recommendation":""}. Judge ONLY the leads given — never estimate how '
+            'many more there might be, and if the sample is too small to conclude, say so.',
+            f"Leads captured ({len(leads)} total, showing {len(sample)}):\n{sample}",
+            max_tokens=2200,
+            recall_query="ideal customer profile target audience",
+        )
+        if not spec.get("fit_summary"):
+            return self._empty_llm("lead_quality_review")
+
+        rows = [[s.get("source", ""), s.get("verdict", ""), s.get("why", "")]
+                for s in (spec.get("source_quality") or []) if isinstance(s, dict)]
+        if rows:
+            self._publish_table("Lead quality by source", ["source", "verdict", "why"], rows)
+        self._auto_save(f"Lead quality review over {len(leads)} leads: "
+                        f"{(spec.get('fit_summary') or '')[:140]}")
+        return ({"success": True, "reviewed": len(leads), "review": spec,
+                 "instruction": "Lead with whether the right people are arriving. If a source is "
+                                "producing poor-fit leads, say which and what to change — more "
+                                "bad leads is worse than fewer good ones."},
+                {"type": "lead_quality_reviewed", "count": len(leads), "agent": self.ROLE})
+
+    def _score_leads(self, args: dict):
+        """Write a real score onto each lead, with the reason kept beside it.
+
+        The score column existed and nothing ever set it, so sales saw leads in arrival
+        order — newest first, not strongest first. A score with no stated reason is just
+        as useless, which is why the justification is stored with it.
+        """
+        from app.repositories.lead_repository import LeadRepository
+        repo = LeadRepository()
+        limit = min(int(args.get("limit") or 25), 100)
+        rescore = bool(args.get("rescore"))
+
+        leads = [l for l in repo.list_for_company(self.company_id, limit=200)
+                 if rescore or l.get("score") is None][:limit]
+        if not leads:
+            return ({"success": True, "scored": 0,
+                     "instruction": "There are no unscored leads. Say so; do not re-score "
+                                    "silently unless asked."},
+                    {"type": "leads_scored", "count": 0, "agent": self.ROLE})
+
+        payload = [{"email": l.get("email"), "company": l.get("company_name"),
+                    "message": (l.get("message") or "")[:200],
+                    "source": l.get("source_detail") or l.get("source")} for l in leads]
+
+        spec = self._llm_json_ctx(
+            'Score each lead 0-100 for how ready they are for a sales conversation, based ONLY '
+            'on what is given: what they said, where they came from, and who they appear to be. '
+            'Return JSON {"scores":[{"email":"","score":0,"reason":"","band":"hot|warm|cold"}]}. '
+            'A missing signal is not a negative — say "not enough signal" and score in the middle '
+            'rather than inventing a reason to rank someone low.',
+            f"Leads to score:\n{payload}",
+            max_tokens=2400,
+            recall_query="ideal customer profile qualification criteria",
+        )
+        scores = {(s.get("email") or "").lower(): s
+                  for s in (spec.get("scores") or []) if isinstance(s, dict)}
+        if not scores:
+            return self._empty_llm("score_leads")
+
+        written, rows = 0, []
+        for lead in leads:
+            s = scores.get((lead.get("email") or "").lower())
+            if not s:
+                continue
+            try:
+                value = max(0, min(100, int(s.get("score") or 0)))
+            except (TypeError, ValueError):
+                continue
+            repo.update(lead["id"], self.company_id, {
+                "score": value,
+                "qualification": {"reason": s.get("reason"), "band": s.get("band"),
+                                  "scored_by": self.ROLE},
+            })
+            written += 1
+            rows.append([lead.get("email"), value, s.get("band", ""), s.get("reason", "")])
+
+        rows.sort(key=lambda r: -r[1])
+        self._publish_table("Lead scores", ["email", "score", "band", "why"], rows)
+        return ({"success": True, "scored": written, "of": len(leads),
+                 "instruction": "Present the strongest leads first and why they scored that way. "
+                                "These scores are now saved on the leads themselves, so sales "
+                                "sees the same ranking."},
+                {"type": "leads_scored", "count": written, "agent": self.ROLE})
+
+    def _lead_pipeline_status(self, args: dict):
+        from app.repositories.lead_repository import LeadRepository
+        repo = LeadRepository()
+        limit = min(int(args.get("limit") or 25), 100)
+        leads = repo.list_for_company(self.company_id, limit=limit)
+        counts = repo.counts_by_status(self.company_id)
+        if not leads:
+            return ({"success": True, "leads": [], "counts": {},
+                     "instruction": "No inbound leads have been captured yet. Say so plainly — "
+                                    "do not describe a pipeline that doesn't exist. Suggest what "
+                                    "would create the first one."},
+                    {"type": "lead_pipeline_checked", "count": 0, "agent": self.ROLE})
+
+        by_source: dict[str, int] = {}
+        for l in leads:
+            by_source[l.get("source_detail") or l.get("source") or "unknown"] = \
+                by_source.get(l.get("source_detail") or l.get("source") or "unknown", 0) + 1
+        rows = [[l.get("email"), l.get("name") or "", l.get("company_name") or "",
+                 l.get("status"), l.get("source_detail") or l.get("source") or "",
+                 (l.get("captured_at") or "")[:10]] for l in leads]
+        self._publish_table("Inbound leads",
+                            ["email", "name", "company", "status", "source", "captured"], rows)
+        return ({"success": True, "count": len(leads), "counts_by_status": counts,
+                 "by_source": by_source,
+                 "instruction": "Summarise where leads stand and which source is producing them. "
+                                "These are real captured leads, not estimates."},
+                {"type": "lead_pipeline_checked", "count": len(leads), "agent": self.ROLE})
