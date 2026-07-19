@@ -9,6 +9,8 @@ from app.repositories.invitation_repository import InvitationRepository
 from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 from app.repositories.company_repository import CompanyMemberRepository, CompanyRepository
 from app.repositories.role_repository import RoleRepository
+from app.repositories.agent_repository import AgentRepository
+from app.repositories.department_repository import DepartmentRepository
 from app.repositories.user_repository import UserRepository, UserSessionRepository
 from app.services.rbac_service import RbacService
 from app.core.config import FRONTEND_URL
@@ -30,6 +32,8 @@ class InvitationService:
         self._users = UserRepository()
         self._sessions = UserSessionRepository()
         self._rbac = RbacService()
+        self._agents = AgentRepository()
+        self._departments = DepartmentRepository()
 
     def list_invitations(self, company_id: str) -> list[dict]:
         rows = self._invites.list_for_company(company_id)
@@ -40,6 +44,32 @@ class InvitationService:
 
     def list_authorities(self, company_id: str) -> list[dict]:
         return self._authorities.list_for_company(company_id)
+
+    def list_department_roles(self, company_id: str, department_id: str) -> list[dict]:
+        """Roles a person could be invited into for this department.
+
+        Read from the department's actual roster rather than a fixed list, so a
+        department that was customised — or a whole new department — offers the roles
+        it really has instead of a menu someone forgot to update. The caller can still
+        send any other role as free text; this is a starting point, not a whitelist.
+        """
+        dept = self._departments.find_one(id=department_id) if self._departments else None
+        if not dept or dept.get("company_id") != company_id:
+            raise AppException(404, "DEPARTMENT_NOT_FOUND", "Department not found")
+
+        seen: dict[str, dict] = {}
+        for emp in (self._agents.get_by_department(department_id) or []):
+            role = (emp.get("role") or "").strip().lower()
+            if not role or role in seen:
+                continue
+            seen[role] = {
+                "role": role,
+                "label": role.replace("_", " ").title(),
+                # Naming who currently covers it tells the inviter whether this human
+                # is taking work over from an AI teammate or joining alongside one.
+                "currently": emp.get("name"),
+            }
+        return sorted(seen.values(), key=lambda r: r["label"])
 
     def get_public_invite(self, token: str) -> dict:
         inv = self._invites.get_by_token(token)
@@ -80,15 +110,22 @@ class InvitationService:
         last_name: str = "",
         authority_type: str = "head",
         department_role: str | None = None,
+        role_name: str | None = None,
     ) -> dict:
         email = (email or "").strip().lower()
         if not email or not department_id:
             raise AppException(400, "INVALID_INVITE", "Email and department are required")
         department_role = (department_role or "").strip().lower() or None
 
-        manager_role = self._roles.get_by_name("manager")
-        if not manager_role:
-            raise AppException(500, "ROLE_MISSING", "Manager role not configured")
+        # Who they are in the org is a separate question from what they do in the
+        # department: someone can write content without being able to approve spend.
+        # Owner is never grantable by invitation — a company has one.
+        wanted = (role_name or "").strip().lower() or "manager"
+        if wanted == "owner":
+            raise AppException(403, "ROLE_FORBIDDEN", "Ownership cannot be granted by invitation")
+        assigned_role = self._roles.get_by_name(wanted)
+        if not assigned_role:
+            raise AppException(400, "ROLE_UNKNOWN", f"No such role: {wanted}")
 
         company = self._companies.find_one(id=company_id)
         if not company:
@@ -102,7 +139,7 @@ class InvitationService:
             "company_id": company_id,
             "invited_by": invited_by,
             "email": email.strip().lower(),
-            "role_id": manager_role["id"],
+            "role_id": assigned_role["id"],
             "department_id": department_id,
             "first_name": first_name.strip() or None,
             "last_name": last_name.strip() or None,

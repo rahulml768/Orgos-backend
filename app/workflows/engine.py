@@ -328,6 +328,25 @@ class WorkflowEngine:
         _WORKFLOW_POOL.submit(self._run_safe, run, company_id, template)
         return self._enrich_run({**run, "status": RUN_RUNNING}, template)
 
+    @staticmethod
+    def _assignee_name(company_id: str, user_id: str | None) -> str:
+        """A person's name for crediting their work, or "" when we can't name them."""
+        if not user_id:
+            return ""
+        try:
+            from app.repositories.department_authority_repository import (
+                DepartmentAuthorityRepository,
+            )
+            # list_for_company joins the user record; the authority row alone has no name.
+            for row in (DepartmentAuthorityRepository().list_for_company(company_id) or []):
+                if row.get("user_id") != user_id:
+                    continue
+                name = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+                return name or row.get("email") or ""
+        except Exception:
+            pass
+        return ""
+
     def resume_after_human_task(
         self,
         run_id: str,
@@ -373,12 +392,30 @@ class WorkflowEngine:
         steps_state = state.setdefault("steps", {})
 
         output = task.get("output")
-        output_text = (
-            json.dumps(output) if isinstance(output, dict) else str(output or "")
-        ).strip() or (task.get("description") or "Completed")
+        if isinstance(output, dict):
+            # Name any attached files in the step's text output. A later step reads
+            # this as its context, so a doc the person uploaded is invisible unless it
+            # is mentioned — the work would look empty to everyone downstream.
+            note = (output.get("note") or "").strip()
+            files = [a.get("name") for a in (output.get("attachments") or [])
+                     if isinstance(a, dict) and a.get("name")]
+            if note or files:
+                parts = [note] if note else []
+                if files:
+                    parts.append("Attached files: " + ", ".join(files))
+                output_text = "\n\n".join(parts)
+            else:
+                output_text = json.dumps(output)
+        else:
+            output_text = str(output or "")
+        output_text = output_text.strip() or (task.get("description") or "Completed")
 
+        # Credit the person by name. The raw column holds a user id, so using it
+        # directly stamped a UUID — or the word "None" — onto the front of the step's
+        # output, which then travels into every later step and the final deliverable.
+        who = self._assignee_name(company_id, task.get("assigned_to"))
         partials = state.setdefault("split_task_partial_outputs", {}).setdefault(step_id, {})
-        partials[str(task_id)] = f"{task.get('assigned_to')}: {output_text}"
+        partials[str(task_id)] = f"{who}: {output_text}" if who else output_text
 
         remaining = [t for t in pending_ids if t != task_id]
         if remaining:

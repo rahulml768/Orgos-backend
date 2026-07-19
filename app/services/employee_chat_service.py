@@ -505,19 +505,18 @@ class EmployeeChatService:
         return self._generate_referral_reply(emp, colleague, needed, user_message)
 
     def _reply_language_instruction(self, user_message: str) -> str:
-        """Tell the LLM to mirror how the founder wrote (English vs Hinglish in Roman script)."""
-        m = user_message or ""
-        if any("\u0900" <= c <= "\u097f" for c in m):
-            return (
-                "LANGUAGE: Reply in Hindi but use Roman/English letters (Hinglish), "
-                "same casual style as the founder — e.g. 'ye mera kaam nahi hai, Blake se baat karo.'"
-            )
-        # No keyword sniffing beyond the deterministic script check above — the
-        # reply model can mirror language by principle better than a word list.
+        """Tell the LLM to mirror how the founder wrote — language AND script.
+
+        No sniffing: the reply model reads the message anyway and mirrors it by
+        principle better than a script check could. The earlier version forced Roman
+        letters even when the founder wrote Devanagari, overriding a choice that was
+        theirs to make.
+        """
         return (
-            "LANGUAGE: Mirror the founder's language and register. If they wrote Hinglish "
-            "(Hindi in Roman letters), reply in natural Hinglish; if English, natural English. "
-            "Match their casual/formal tone."
+            "LANGUAGE: Mirror the founder's language AND the script they wrote in. "
+            "Hinglish — Hindi in Roman letters — is its own register: answer it in Roman "
+            "letters and never convert them into Devanagari. If they wrote Devanagari, "
+            "reply in Devanagari. If English, natural English. Match their casual/formal tone."
         )
 
     def _llm_in_character(

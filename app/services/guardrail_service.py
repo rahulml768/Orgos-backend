@@ -24,6 +24,10 @@ DEFAULT_GUARDRAILS: dict = {
     "max_daily_agent_failures": 25,
     "monitoring_enabled": True,
     "alert_stale_approval_hours": 48,
+    # How long a human's workflow task may sit past its deadline before an AI
+    # teammate covers it so the workflow can move. Set to None to never cover —
+    # then the run waits for that person however long it takes.
+    "cover_human_task_after_hours": 48,
 }
 
 _FAILURE_ACTIONS = frozenset({

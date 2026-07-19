@@ -1,5 +1,8 @@
 from datetime import date, datetime, timezone
 from app.db.base_repository import BaseRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
 
 # Stored completed status (kept as 'done' for frontend compatibility; presented
 # as "Completed" in the UI/agent layer).
@@ -36,6 +39,51 @@ class TaskRepository(BaseRepository):
 
     def __init__(self):
         super().__init__("tasks")
+
+    def get_open_workflow_tasks(self, company_id: str, limit: int = 500) -> list:
+        """Every open task a workflow is blocked on, filtered in the database.
+
+        Monitoring used to read `get_by_company`, which returns the 100 newest tasks.
+        Past a hundred tasks the oldest — exactly the ones most likely to be stuck —
+        fell off the end, so reminders and AI cover silently stopped working for them.
+        The fix is to ask for the right rows rather than slice the recent ones.
+        """
+        try:
+            rows = (
+                self._db.table(self._table)
+                .select("*")
+                .eq("company_id", company_id)
+                .in_("status", list(_OPEN_STATUSES))
+                .not_.is_("workflow_run_id", "null")
+                .order("created_at", desc=False)   # oldest first: most overdue first
+                .limit(limit)
+                .execute()
+            ).data or []
+        except Exception as e:
+            log.warning(f"get_open_workflow_tasks failed: {e}")
+            return []
+        return [_annotate(r) for r in rows]
+
+    def open_task_counts_by_assignee(self, company_id: str) -> dict[str, int]:
+        """How much open work each person already carries, for load-aware assignment."""
+        try:
+            rows = (
+                self._db.table(self._table)
+                .select("assigned_to")
+                .eq("company_id", company_id)
+                .in_("status", list(_OPEN_STATUSES))
+                .limit(2000)
+                .execute()
+            ).data or []
+        except Exception as e:
+            log.warning(f"open_task_counts_by_assignee failed: {e}")
+            return {}
+        counts: dict[str, int] = {}
+        for r in rows:
+            uid = r.get("assigned_to")
+            if uid:
+                counts[uid] = counts.get(uid, 0) + 1
+        return counts
 
     def get_by_company(self, company_id: str, status: str | None = None) -> list:
         # 'overdue' / 'completed' are display states — resolve to a real query.

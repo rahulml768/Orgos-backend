@@ -201,6 +201,10 @@ class EmployeeAgent:
         self._search = ContextualSearch()
         self._news = NewsRepository()
         self._children = self._agents.get_children(node["id"]) if depth < MAX_DELEGATION_DEPTH else []
+        # run() sets this to the real brief. Defaulted here so a tool invoked outside
+        # run() — a retry path, a service calling one directly — degrades to "no brief"
+        # instead of raising AttributeError halfway through the work.
+        self._task: str = ""
         self._orch_emit: Callable[[dict], None] | None = None
         self._orch_node_id: str | None = None
         # Set by director before calling sub.run() — enables specialist→director clarification

@@ -68,10 +68,12 @@ class MonitoringService:
         runtime_stopped = self._stop_overtime_workflows(company_id, g)
         stale_alerts = self._alert_stale_approvals(company_id, g)
         task_reminders = self._remind_overdue_human_tasks(company_id)
+        tasks_covered = self._cover_stalled_human_tasks(company_id, g)
         return {
             "runtime_stopped": runtime_stopped,
             "stale_alerts": stale_alerts,
             "task_reminders": task_reminders,
+            "tasks_covered": tasks_covered,
         }
 
     def _stop_overtime_workflows(self, company_id: str, guardrails: dict) -> int:
@@ -172,12 +174,115 @@ class MonitoringService:
             return 0
         return len(stale)
 
+    def _cover_stalled_human_tasks(self, company_id: str, guardrails: dict) -> int:
+        """Let an AI teammate finish a human's workflow task once it is far enough
+        past due, so one person's absence doesn't hold a whole run.
+
+        Deliberately makes no attempt to work out WHY it stalled — leave, illness, a
+        forgotten task or someone quietly ignoring it all look identical from here,
+        and guessing would only produce a wrong accusation. The trigger is simply that
+        the work is late and the run is blocked.
+
+        The AI's answer is not published on the person's behalf: completing with
+        `used_ai_assistance` routes it into the existing review gate first, so a human
+        still signs off before it counts. The assignee is told, not bypassed silently.
+        """
+        hours = guardrails.get("cover_human_task_after_hours")
+        if hours is None:
+            return 0
+        try:
+            hours = float(hours)
+        except (TypeError, ValueError):
+            return 0
+
+        try:
+            tasks = self._tasks.get_open_workflow_tasks(company_id)
+        except Exception:
+            return 0
+
+        now = datetime.now(timezone.utc)
+        covered = 0
+        for t in tasks:
+            if not t.get("workflow_run_id") or t.get("status") not in ("pending", "in_progress"):
+                continue
+            if t.get("used_ai_assistance"):
+                continue          # already went down the assisted path
+
+            overdue_hours = self._hours_past_due(t, now)
+            if overdue_hours is None or overdue_hours < hours:
+                continue
+
+            # Reuse the draft the reminder pass already produced where there is one;
+            # only ask an agent to write from scratch when there isn't.
+            from app.services.task_service import TaskService
+            draft = ((t.get("output") or {}) or {}).get("note") if isinstance(t.get("output"), dict) else None
+            if not draft:
+                try:
+                    draft = TaskService().request_assistance(t["id"], company_id, unattended=True)
+                except Exception as e:
+                    log.warning(f"cover draft failed for task {t.get('id')}: {e}")
+                    continue
+            if not draft:
+                continue
+
+            try:
+                TaskService().update_task(t["id"], company_id, {
+                    "status": "completed",
+                    "output": {"note": draft, "covered_by_ai": True},
+                    "used_ai_assistance": True,
+                })
+                covered += 1
+                log.info(
+                    f"[monitoring] AI covered stalled task '{t.get('title')}' "
+                    f"({overdue_hours:.0f}h past due) — queued for review"
+                )
+                self._notify_task_covered(company_id, t, overdue_hours)
+            except Exception as e:
+                log.warning(f"could not cover task {t.get('id')}: {e}")
+        return covered
+
+    def _notify_task_covered(self, company_id: str, task: dict, overdue_hours: float) -> None:
+        """Tell the assignee it was covered — being quietly replaced is worse than
+        being late, and they may have been mid-way through it."""
+        try:
+            roster = self._authorities.list_for_company(company_id)
+            email = next((r.get("email") for r in roster
+                          if r.get("user_id") == task.get("assigned_to")), None)
+            if not email:
+                return
+            from app.core.email import send_digest_email
+            import asyncio
+            asyncio.run(send_digest_email(
+                email,
+                f"Covered for you: {task.get('title') or 'your task'}",
+                f"'{task.get('title')}' was {overdue_hours:.0f} hours past due and a workflow "
+                "was waiting on it, so an AI teammate drafted it to keep the run moving. "
+                "It is queued for review, not published — if you were already working on "
+                "this, reply on the task and your version replaces the draft.",
+            ))
+        except Exception as e:
+            log.debug(f"cover notice skipped for task {task.get('id')}: {e}")
+
+    @staticmethod
+    def _hours_past_due(task: dict, now: datetime) -> float | None:
+        """Hours past the deadline, or past creation when no deadline was set."""
+        stamp = task.get("due_date") or task.get("created_at")
+        if not stamp:
+            return None
+        try:
+            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return (now - when).total_seconds() / 3600.0
+
     def _remind_overdue_human_tasks(self, company_id: str) -> int:
         """Email the assignee of any workflow-linked human_task that's overdue
         (past due_date) or stale (no due_date, sitting untouched for days) —
         throttled so the same person isn't emailed more than once a day."""
         try:
-            tasks = self._tasks.get_by_company(company_id)
+            tasks = self._tasks.get_open_workflow_tasks(company_id)
         except Exception:
             return 0
 
@@ -219,7 +324,10 @@ class MonitoringService:
             if not t.get("used_ai_assistance"):
                 try:
                     from app.services.task_service import TaskService
-                    draft = TaskService().request_assistance(t["id"], company_id)
+                    # Unattended here too: they are already past due and not replying,
+                    # so a finished draft they can edit beats a list of questions —
+                    # and the cover pass may later submit this very draft.
+                    draft = TaskService().request_assistance(t["id"], company_id, unattended=True)
                     if draft:
                         self._tasks.update(t["id"], company_id, {"output": {"note": draft}})
                 except Exception as e:

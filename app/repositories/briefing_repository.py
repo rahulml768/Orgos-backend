@@ -18,6 +18,8 @@ class BriefingRepository(BaseRepository):
         content: str,
         approvals_count: int = 0,
         tasks_count: int = 0,
+        kind: str = "daily",
+        subject_id: str | None = None,
     ) -> dict | None:
         record = {
             "company_id": company_id,
@@ -26,27 +28,56 @@ class BriefingRepository(BaseRepository):
             "approvals_count": approvals_count,
             "tasks_count": tasks_count,
         }
+        # kind/subject_id land with migration 058; stay writable before it has run.
+        if kind and kind != "daily":
+            record["kind"] = kind
+        if subject_id:
+            record["subject_id"] = subject_id
         try:
             result = self._db.table(self._table).insert(record).execute()
             return result.data[0] if result.data else None
         except Exception as e:
+            if kind != "daily" or subject_id:
+                log.warning(f"Briefing save with kind failed ({e}) — retrying plain")
+                return self.save(company_id, user_id, content, approvals_count, tasks_count)
             log.warning(f"Briefing save failed: {e}")
             return None
 
     def get_latest(self, company_id: str) -> dict | None:
+        """Newest briefing that is still true.
+
+        An incident alert is only news while its subject exists: a guardrail alert
+        about a campaign that has since been deleted would otherwise sit on the
+        dashboard forever, reporting spend on something that is gone. Skip those and
+        fall through to the last briefing that still stands.
+        """
         try:
-            result = (
+            rows = (
                 self._db.table(self._table)
                 .select("*")
                 .eq("company_id", company_id)
                 .order("sent_at", desc=True)
-                .limit(1)
+                .limit(10)
                 .execute()
-            )
-            return result.data[0] if result.data else None
+            ).data or []
         except Exception as e:
             log.warning(f"Briefing get_latest failed: {e}")
             return None
+
+        for row in rows:
+            if row.get("kind") == "campaign_alert" and row.get("subject_id"):
+                if not self._subject_alive("campaigns", row["subject_id"]):
+                    continue
+            return row
+        return None
+
+    def _subject_alive(self, table: str, subject_id: str) -> bool:
+        try:
+            found = (self._db.table(table).select("id").eq("id", subject_id)
+                     .limit(1).execute()).data
+            return bool(found)
+        except Exception:
+            return True   # can't tell → keep showing it rather than hide a real alert
 
     def exists_today(self, company_id: str) -> bool:
         """Has a briefing already been generated today (UTC)? Prevents duplicates."""

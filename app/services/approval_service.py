@@ -147,6 +147,62 @@ class ApprovalService:
             "assigned_to_user_id": owner_id,
         })
 
+    # Risk ranks, so "up to medium" is a comparison rather than a list to keep in sync.
+    _RISK_ORDER = {"low": 1, "medium": 2, "high": 3}
+    # Defaults when a department has set no authority of its own: a head may finalise
+    # ordinary work, but anything that spends money or carries high risk reaches the
+    # founder. Silence should never widen someone's authority.
+    _DEFAULT_MAX_RISK = "medium"
+    _DEFAULT_MAX_AMOUNT = 0.0
+
+    def _within_department_authority(self, company_id: str, approval: dict) -> tuple[bool, str]:
+        """Can the department head finalise this, or must the CEO see it?"""
+        dept_id = approval.get("department_id")
+        authority: dict = {}
+        if dept_id:
+            try:
+                rows = (self._approvals._db.table("departments")
+                        .select("approval_authority,name").eq("id", dept_id)
+                        .limit(1).execute()).data or []
+                if rows:
+                    authority = rows[0].get("approval_authority") or {}
+            except Exception as e:
+                # Before migration 059 the column doesn't exist. Fail closed: the CEO
+                # keeps seeing everything, which is the behaviour that existed before.
+                log.debug(f"approval authority lookup failed: {e}")
+                return False, "department authority not configured"
+
+        max_risk = str(authority.get("max_risk") or self._DEFAULT_MAX_RISK).lower()
+        try:
+            max_amount = float(authority.get("max_amount", self._DEFAULT_MAX_AMOUNT))
+        except (TypeError, ValueError):
+            max_amount = self._DEFAULT_MAX_AMOUNT
+
+        risk = str(approval.get("risk_level") or "medium").lower()
+        if self._RISK_ORDER.get(risk, 3) > self._RISK_ORDER.get(max_risk, 2):
+            return False, f"{risk} risk exceeds this department's limit of {max_risk}"
+
+        amount = self._approval_amount(approval)
+        if amount is not None and amount > max_amount:
+            return False, (f"spends {amount:g}, above the {max_amount:g} this department "
+                           "can approve alone")
+        return True, (f"{risk} risk"
+                      + (f", {amount:g} spend" if amount is not None else ", no spend"))
+
+    @staticmethod
+    def _approval_amount(approval: dict) -> float | None:
+        """Money at stake, if this approval spends any."""
+        payload = approval.get("payload") or {}
+        for key in ("budget", "amount", "total_budget", "spend", "value"):
+            raw = payload.get(key)
+            if raw is None:
+                continue
+            try:
+                return float(str(raw).replace(",", "").strip())
+            except (TypeError, ValueError):
+                continue
+        return None
+
     def review_approval(
         self,
         approval_id: str,
@@ -188,26 +244,42 @@ class ApprovalService:
 
         stage = (approval.get("approval_stage") or "ceo").lower()
 
-        # Department authority approved → escalate to CEO (do not execute yet)
+        # Department authority approved → final if it sits inside the authority their
+        # department carries, otherwise up to the CEO. Escalating everything made the
+        # head a speed bump rather than a decision-maker; escalating nothing would put
+        # spend and high-risk actions beyond the founder's sight. The line between
+        # those is what a department's authority actually means.
         if status == "approved" and stage == "department_authority":
-            company = self._companies.find_one(id=company_id)
-            owner_id = company.get("owner_id") if company else None
             payload = dict(approval.get("payload") or {})
             payload["department_review"] = {
                 "approved_by": reviewer_id,
                 "feedback": feedback,
             }
             if edited_inputs:
-                # Manager's edits become the new baseline the CEO reviews/edits further.
+                # The head's edits become the new baseline, whether this executes now
+                # or the CEO reviews it next.
                 payload["edited_inputs"] = {**(payload.get("edited_inputs") or {}), **edited_inputs}
                 payload["inputs"] = {**(payload.get("inputs") or {}), **edited_inputs}
-            self._approvals.update_routing(approval_id, company_id, {
-                "approval_stage": "ceo",
-                "assigned_to_user_id": owner_id,
-                "status": "pending",
-                "payload": payload,
-            })
-            return self._approvals.get_by_id(approval_id, company_id)
+
+            within, reason = self._within_department_authority(company_id, approval)
+            if not within:
+                company = self._companies.find_one(id=company_id)
+                owner_id = company.get("owner_id") if company else None
+                payload["escalated_because"] = reason
+                self._approvals.update_routing(approval_id, company_id, {
+                    "approval_stage": "ceo",
+                    "assigned_to_user_id": owner_id,
+                    "status": "pending",
+                    "payload": payload,
+                })
+                log.info(f"Approval {approval_id} escalated to CEO — {reason}")
+                return self._approvals.get_by_id(approval_id, company_id)
+
+            # Final at the department: record the decision and fall through to execute.
+            payload["decided_at_department"] = True
+            self._approvals.update_routing(approval_id, company_id, {"payload": payload})
+            approval = {**approval, "payload": payload}
+            log.info(f"Approval {approval_id} finalised by department authority — {reason}")
 
         payload = dict(approval.get("payload") or {})
         workflow_run_id = payload.get("workflow_run_id")

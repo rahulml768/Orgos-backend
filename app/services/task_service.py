@@ -55,9 +55,34 @@ class TaskService:
                     log.error(f"Workflow resume failed for task {task_id}: {e}")
         return updated
 
-    def request_assistance(self, task_id: str, company_id: str) -> str:
+    @staticmethod
+    def _assignee_role(company_id: str, task: dict) -> str | None:
+        """The department role the task's assignee holds, if they are a person."""
+        user_id = task.get("assigned_to")
+        if not user_id:
+            return None
+        try:
+            from app.repositories.department_authority_repository import (
+                DepartmentAuthorityRepository,
+            )
+            for row in (DepartmentAuthorityRepository().get_active_for_user(company_id, user_id) or []):
+                if row.get("department_id") == task.get("department_id"):
+                    return (row.get("department_role") or "").strip().lower() or None
+        except Exception:
+            return None
+        return None
+
+    def request_assistance(self, task_id: str, company_id: str,
+                           *, unattended: bool = False) -> str:
         """Draft a response from the most relevant AI agent in the task's
-        department — the assignee reviews/edits it before submitting."""
+        department — the assignee reviews/edits it before submitting.
+
+        `unattended` means nobody is waiting to answer: the assignee is absent and a
+        workflow is blocked on this. Asking clarifying questions is the right move
+        when a person is sitting there to answer them, and useless when there is no
+        one — it turns "cover the work" into a note that helps nobody. In that mode
+        the agent must produce the actual deliverable and name its assumptions.
+        """
         task = self._tasks.get_by_id(task_id, company_id)
         if not task:
             raise ValueError("Task not found")
@@ -71,11 +96,34 @@ class TaskService:
         nodes = AgentRepository().get_by_department(department_id)
         if not nodes:
             raise ValueError("No AI agents available in this department")
-        node = next((n for n in nodes if (n.get("role") or "").endswith("_director")), nodes[0])
+
+        # Cover someone with their counterpart, not with their manager. A director's
+        # job is to delegate, so asking one to "do" a writing task returns a delegation
+        # instruction rather than the writing — useless as a draft. Match the AI to the
+        # role the assignee actually holds, and fall back to the director only when the
+        # department has no such specialist.
+        peer_role = self._assignee_role(company_id, task)
+        node = None
+        if peer_role:
+            node = next((n for n in nodes if (n.get("role") or "").lower() == peer_role), None)
+        if not node:
+            node = next((n for n in nodes if (n.get("role") or "").endswith("_director")), nodes[0])
 
         agent = agent_for(company_id, node, depth=0)
         task_text = task.get("description") or task.get("title") or ""
-        result = agent.run(task_text, "")
+        context = ""
+        if unattended:
+            context = (
+                "The teammate this task belongs to is unavailable and a workflow is "
+                "blocked waiting on it, so you are covering for them. NOBODY WILL ANSWER "
+                "QUESTIONS: do not ask any, and do not return a list of things you need. "
+                "Produce the finished deliverable itself, using the company context you "
+                "already have to fill the gaps. Where you had to assume something that "
+                "matters, state it in one short line at the end under 'Assumptions', so "
+                "the reviewer can correct it — a stated assumption is useful, an unasked "
+                "question is not."
+            )
+        result = agent.run(task_text, context)
         draft = (result.get("output") or "").strip()
 
         self._tasks.update(task_id, company_id, {"used_ai_assistance": True})

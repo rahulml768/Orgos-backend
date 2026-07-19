@@ -30,6 +30,23 @@ def list_invitations(
     return success(data={"invitations": invites, "authorities": authorities})
 
 
+@router.get("/departments/{department_id}/roles")
+def list_department_roles(
+    department_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+    rbac: dict = Depends(get_rbac_context),
+):
+    """Roles this department actually has — for the invite form's role picker.
+    The picker is a starting point, not a limit: any other role can be typed in."""
+    require_permission(rbac, "team.invite")
+    company_id = auth["session"]["active_company_id"]
+    try:
+        roles = container.invitation.list_department_roles(company_id, department_id)
+    except AppException as e:
+        return error(e.message, code=e.code, status_code=e.status_code)
+    return success(data=roles)
+
+
 @router.post("/")
 async def create_invitation(
     body: CreateInvitationRequest,
@@ -48,6 +65,7 @@ async def create_invitation(
             last_name=body.last_name,
             authority_type=body.authority_type,
             department_role=body.department_role,
+            role_name=body.role_name,
         )
     except AppException as e:
         return error(e.message, code=e.code, status_code=e.status_code)

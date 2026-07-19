@@ -62,7 +62,15 @@ class WorkDistributionPlanner:
         self._authorities = authorities_repo
 
     def _real_people(self, company_id: str, department_id: str) -> list[dict]:
-        """Live roster of real invited humans in this department."""
+        """Live roster of real invited humans in this department, with what each is
+        already carrying — a roster of bare names gives the model no way to spread work,
+        so on a large team it keeps picking the same person while others sit idle."""
+        try:
+            from app.repositories.task_repository import TaskRepository
+            load = TaskRepository().open_task_counts_by_assignee(company_id)
+        except Exception:
+            load = {}
+
         people = []
         for r in self._authorities.list_for_company(company_id):
             if str(r.get("department_id")) != str(department_id):
@@ -70,7 +78,12 @@ class WorkDistributionPlanner:
             name = f"{r.get('first_name') or ''} {r.get('last_name') or ''}".strip()
             if not name or not r.get("user_id"):
                 continue
-            people.append({"user_id": r["user_id"], "name": name})
+            people.append({
+                "user_id": r["user_id"],
+                "name": name,
+                "role": (r.get("department_role") or "").replace("_", " ").strip(),
+                "open_tasks": load.get(r["user_id"], 0),
+            })
         return people
 
     def _ai_agents(self, department_id: str) -> list[dict]:
@@ -117,7 +130,14 @@ class WorkDistributionPlanner:
     def _llm_allocate(
         self, task_text, context, people, agents, *, allow_ai, total_units,
     ) -> dict:
-        people_desc = "\n".join(f"- {p['name']} (real person)" for p in people) or "  (none)"
+        people_desc = "\n".join(
+            f"- {p['name']} (real person"
+            + (f", {p['role']}" if p.get("role") else "")
+            + f", currently has {p.get('open_tasks', 0)} open task"
+            + ("s" if p.get("open_tasks", 0) != 1 else "")
+            + ")"
+            for p in people
+        ) or "  (none)"
         agents_desc = (
             "\n".join(f"- {a['name']} (AI agent, role: {a['role']})" for a in agents)
             or "  (none)"
@@ -129,6 +149,9 @@ class WorkDistributionPlanner:
             "human judgment, physical presence, relationships, or final accountability "
             "matters."
             if allow_ai else
+            "Between people who could both do it well, give it to the one carrying "
+            "less — a queue on one person is the whole team's delay. Skill fit still "
+            "wins over an even split; balance only breaks the tie.\n"
             "This step must be handled by a REAL PERSON (no AI). Choose exactly the "
             "single most suitable person."
         )

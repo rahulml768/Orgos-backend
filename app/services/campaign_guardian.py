@@ -181,7 +181,11 @@ class CampaignGuardian:
                 )
 
             if owner:
-                self._briefings.save(company_id, owner, content, approvals_count=0, tasks_count=0)
+                # Tag it with the campaign so the dashboard can drop this alert once
+                # the campaign is gone, instead of reporting spend on a dead campaign.
+                self._briefings.save(company_id, owner, content, approvals_count=0,
+                                     tasks_count=0, kind="campaign_alert",
+                                     subject_id=campaign.get("id"))
 
             # A breach we could not stop is worth interrupting someone for: push it to
             # Slack and email as well, not just the in-app briefing.
