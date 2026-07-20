@@ -1531,6 +1531,9 @@ class CeoAgent:
         # Memo for the platform-detection LLM call — the hard integration gate and
         # the advisory pre-flight both analyse the SAME task, so one call serves both.
         self._task_platforms_memo: dict[str, dict | None] = {}
+        # Memo for the "which installed team owns this task" routing call, so an
+        # unmatched delegate reuses an existing team instead of forking a temp one.
+        self._dept_route_memo: dict[str, str | None] = {}
         # (metric_name, period) already written this turn — guards against the same
         # figure being logged twice under different units. See _log_metric.
         self._logged_metrics: dict[tuple[str, str], object] = {}
@@ -3837,6 +3840,19 @@ class CeoAgent:
         except Exception:
             pass
 
+        # The named team didn't resolve — but before proposing a brand-new team,
+        # route the task to an EXISTING installed team that covers it (a social/blog
+        # task → the Marketing team we already have). Only genuinely new domains fall
+        # through to creation. Skipped when the user is explicitly adding an agent.
+        if dept is None and not wants_provision:
+            routed = self._route_task_to_installed_dept(task)
+            if routed:
+                dept = routed
+                log.info(
+                    f"delegate: '{dept_name or '(none)'}' unmatched → routed to "
+                    f"existing team '{dept['name']}'"
+                )
+
         if not dept and not self.confirm_agent_creation:
             # Don't build anything yet — propose creating the agent and wait for
             # the user to confirm via the "Create & run" button.
@@ -5689,6 +5705,89 @@ class CeoAgent:
         # agents so a follow-up continues with the existing (incl. just-created
         # ephemeral) team instead of proposing a duplicate.
         return self._find_dept_by_agent_name(name, depts)
+
+    def _route_task_to_installed_dept(self, task: str) -> dict | None:
+        """When a delegate names no team (or one that doesn't resolve), pick the
+        BEST-FIT team the company ALREADY has — so a marketing task goes to the
+        installed Marketing team instead of spinning up a duplicate temporary one.
+
+        One small LLM classification (intent, not keywords) over the real installed
+        teams + their rosters. Returns an existing department dict, or None when the
+        task genuinely belongs to a domain no current team covers (then the caller
+        creates the team as before). Memoized per task."""
+        task = (task or "").strip()
+        if not task:
+            return None
+
+        depts = self._departments.get_by_company(self.company_id) or []
+        # Real, installed teams only — never route work into a leftover temporary one.
+        depts = [d for d in depts if d.get("name") and not d.get("is_temporary")]
+        if not depts:
+            return None
+
+        key = task.lower()[:1500]
+        if key in self._dept_route_memo:
+            name = self._dept_route_memo[key]
+            return next((d for d in depts if d.get("name") == name), None) if name else None
+
+        # Roster per team so the model routes on what each team can actually do.
+        try:
+            emps = self._dept_employees.get_all_active_by_company(self.company_id) or []
+        except Exception:
+            emps = []
+        roles_by_dept: dict[str, list[str]] = {}
+        for e in emps:
+            label = (e.get("field") or (e.get("role") or "").replace("_", " ")).strip()
+            if label:
+                roles_by_dept.setdefault(e.get("department_id"), []).append(label)
+        roster = "\n".join(
+            f"- {d['name']}"
+            + (f" (does: {', '.join(roles_by_dept.get(d['id'], [])[:8])})"
+               if roles_by_dept.get(d["id"]) else "")
+            for d in depts
+        )
+
+        system = (
+            "You route a work request to the team that should own it, choosing ONLY "
+            "from the company's existing teams below. Judge by what each team actually "
+            "does (its roster), not by surface keywords — a social-media / blog / SEO / "
+            "campaign task belongs to a Marketing team even if it never says 'marketing'.\n\n"
+            f"Existing teams:\n{roster}\n\n"
+            "Reply with ONLY the EXACT team name that should own this task. If NO existing "
+            "team plausibly covers it (it needs a genuinely different function — e.g. Legal, "
+            "Finance, Engineering — that isn't listed), reply with exactly NONE."
+        )
+        try:
+            _kwargs = dict(
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": task[:1000]}],
+                temperature=0,
+                max_tokens=24,
+            )
+            try:
+                resp = _llm_call(False, model=GROQ_MODEL, **_kwargs)
+            except Exception:
+                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
+            answer = (resp.choices[0].message.content or "").strip().strip('"').strip()
+        except Exception as e:
+            log.warning(f"_route_task_to_installed_dept failed: {e}")
+            self._dept_route_memo[key] = None
+            return None
+
+        if not answer or answer.upper() == "NONE":
+            self._dept_route_memo[key] = None
+            return None
+        # Match the model's answer back to a real team (exact, then overlap).
+        al = answer.lower()
+        match = next((d for d in depts if d["name"].lower() == al), None)
+        if not match and len(al) >= 4:
+            match = next(
+                (d for d in depts
+                 if al in d["name"].lower() or d["name"].lower() in al),
+                None,
+            )
+        self._dept_route_memo[key] = match["name"] if match else None
+        return match
 
     def _find_dept_by_agent_name(self, name: str, depts: list | None = None) -> dict | None:
         """Find the department that owns an agent matching `name` by name/role/field.
