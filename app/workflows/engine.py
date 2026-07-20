@@ -896,6 +896,37 @@ class WorkflowEngine:
             log.warning(f"guardrail check failed: {e}")
             return {"allowed": True, "reason": ""}
 
+    _REVIEW_ITEM_CAP = 3000
+    _REVIEW_MAX_ITEMS = 6
+
+    def _pending_review_items(self, steps: list, steps_state: dict) -> list[dict]:
+        """The actual work produced so far — surfaced at an approval gate so the
+        founder reviews the deliverable (the post, the report) BEFORE approving,
+        instead of okaying a title blind. Ordered by the template's step order;
+        approval markers and empty/no-op stubs are skipped."""
+        items: list[dict] = []
+        for s in steps:
+            sid = s.get("id")
+            ss = steps_state.get(sid) or {}
+            if ss.get("status") != STEP_DONE:
+                continue
+            if (s.get("kind") or ss.get("kind")) == "approval":
+                continue
+            out = (ss.get("output") or "").strip()
+            if not out or out.lower() in ("approved", "rejected", "done"):
+                continue
+            body = out if len(out) <= self._REVIEW_ITEM_CAP else (
+                out[: self._REVIEW_ITEM_CAP].rstrip() + "\n\n… _(truncated — full version in Documents)_"
+            )
+            items.append({
+                "step_id": sid,
+                "role": ss.get("role") or s.get("role"),
+                "agent": ss.get("agent"),
+                "title": s.get("title") or s.get("task"),
+                "output": body,
+            })
+        return items[-self._REVIEW_MAX_ITEMS:]
+
     def _prior_outputs_context(self, state: dict) -> str:
         """Compact digest of already-completed step outputs, handed to each agent
         as context. A synthesis step (e.g. the director's final report) then builds
@@ -1446,10 +1477,18 @@ class WorkflowEngine:
             (p["name"] for p in phases if p.get("id") == progress["current_phase_id"]),
             None,
         )
-        return {
+        enriched = {
             **run,
             "template_name": template.get("name"),
             "progress": progress,
             "phases": phases,
             "pending_approval_id": state.get("pending_approval_id"),
         }
+        # When paused on a human approval, hand back the work produced so far so the
+        # review UI can show the founder WHAT they're approving (the post, the report)
+        # — not just the gate's title.
+        if state.get("pending_approval_id"):
+            review = self._pending_review_items(steps, steps_state)
+            if review:
+                enriched["pending_review"] = review
+        return enriched
