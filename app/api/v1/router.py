@@ -26,6 +26,7 @@ from app.api.v1.hiring_controller import router as hiring_router
 from app.api.v1.marketplace_controller import router as marketplace_router
 from app.api.v1.proactive_controller import router as proactive_router
 from app.api.v1.lead_controller import router as lead_router
+from app.api.v1.blog_controller import router as blog_router, lp_router as landing_page_router
 
 api_router = APIRouter(prefix="/api/v1")
 
@@ -56,3 +57,5 @@ api_router.include_router(workspace_router)
 api_router.include_router(hiring_router)
 api_router.include_router(marketplace_router)
 api_router.include_router(lead_router)
+api_router.include_router(blog_router)
+api_router.include_router(landing_page_router)

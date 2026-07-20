@@ -120,6 +120,43 @@ class OutreachSpecialist(ContentBaseAgent):
                 },
                 ["their_reply"],
             ),
+            tool(
+                "send_outreach_email",
+                "Actually SEND one outreach email to one person. Goes through human "
+                "approval first — nothing leaves until a person reads it. Use after the "
+                "copy is written and the recipient is a real address you were given or "
+                "that exists in the leads table. One recipient per call, never a list.",
+                {
+                    "to": {"type": "string", "description": "The recipient's email address"},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string", "description": "Final email body, personalised"},
+                    "lead_id": {"type": "string", "description": "Lead this belongs to, if it came from the leads table"},
+                    "why_them": {"type": "string", "description": "Why this person, in one line — shown to the approver"},
+                },
+                ["to", "subject", "body"],
+            ),
+            tool(
+                "add_to_outreach_campaign",
+                "Push a person into a connected cold-email platform's campaign (Instantly, "
+                "Lemlist, Reply.io, Apollo) so IT sends with warmup, inbox rotation and reply "
+                "detection. This is the right route for cold outreach at any volume — "
+                "send_outreach_email is only for a genuine one-off. Human approves first.",
+                {
+                    "to": {"type": "string", "description": "The person's email address"},
+                    "campaign_id": {"type": "string", "description": "Campaign/sequence to add them to"},
+                    "name": {"type": "string"},
+                    "company_name": {"type": "string"},
+                    "lead_id": {"type": "string", "description": "Lead this belongs to, if any"},
+                },
+                ["to", "campaign_id"],
+            ),
+            tool(
+                "outreach_route",
+                "Check HOW outreach would actually be sent for this company right now — "
+                "which platform is connected, or whether it would fall back to Gmail. Use "
+                "before promising to send anything at volume.",
+                {},
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -133,6 +170,12 @@ class OutreachSpecialist(ContentBaseAgent):
             return self._objection_playbook(args)
         if name == "write_followup_reply":
             return self._write_followup_reply(args)
+        if name == "add_to_outreach_campaign":
+            return self._add_to_outreach_campaign(args)
+        if name == "outreach_route":
+            return self._outreach_route(args)
+        if name == "send_outreach_email":
+            return self._send_outreach_email(args)
         return None
 
     # ── Tool implementations ───────────────────────────────────────────────────
@@ -325,4 +368,122 @@ class OutreachSpecialist(ContentBaseAgent):
             {"success": True, "offer": offer[:80], "objections_count": len(objs),
              "sample": self._sample(objs)},
             {"type": "objection_playbook_built", "offer": offer[:60], "agent": self.ROLE},
+        )
+
+    def _send_outreach_email(self, args: dict):
+        """Queue one outreach email for human approval — never sends directly.
+
+        A cold email cannot be unsent, and the person receiving it did not ask to hear
+        from us. That asymmetry is why this is the one place an agent must not act
+        alone, however good the copy is.
+        """
+        to = (args.get("to") or "").strip()
+        subject = (args.get("subject") or "").strip()
+        body = (args.get("body") or "").strip()
+        if not to or "@" not in to:
+            return self._err("send_outreach_email", "a real recipient email address is required")
+        if not subject or not body:
+            return self._err("send_outreach_email", "subject and body are required")
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Send outreach email to {to}: {subject[:60]}",
+            type="outreach_email",
+            payload={
+                "to": to,
+                "subject": subject,
+                "body": body,
+                "lead_id": (args.get("lead_id") or "").strip() or None,
+                "why_them": (args.get("why_them") or "").strip(),
+                "provider": "gmail",
+                "drafted_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="medium",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("send_outreach_email", "could not create the approval")
+
+        return (
+            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+             "to": to,
+             "message": f"Drafted and queued for approval — nothing has been sent to {to} yet.",
+             "instruction": "Say clearly that it is waiting for approval and NOT sent. Show the "
+                            "subject and body so the approver reads the actual words before "
+                            "deciding, and never imply the email has gone out."},
+            {"type": "approval_requested", "approval_id": approval["id"],
+             "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
+        )
+
+    def _outreach_route(self, args: dict):
+        """How mail would actually leave here — asked before promising to send."""
+        from app.services.outreach_send_service import OutreachSendService
+        route = OutreachSendService().route(self.company_id)
+        return (
+            {"success": True, **route,
+             "instruction": (
+                 "State the route plainly and what it means for volume. If it is Gmail, say "
+                 "that cold email in volume through it risks the founder's own mailbox, and "
+                 "that connecting Instantly, Lemlist, Reply.io or Apollo is the safe route. "
+                 "If nothing is connected, do NOT promise to send anything."
+             )},
+            {"type": "outreach_route_checked", "route": route.get("route"), "agent": self.ROLE},
+        )
+
+    def _add_to_outreach_campaign(self, args: dict):
+        """Queue a push into the sending platform's campaign — approval first."""
+        to = (args.get("to") or "").strip()
+        campaign_id = (args.get("campaign_id") or "").strip()
+        if not to or "@" not in to:
+            return self._err("add_to_outreach_campaign", "a real email address is required")
+        if not campaign_id:
+            return self._err("add_to_outreach_campaign",
+                             "a campaign id is required — the platform's campaign controls the "
+                             "sending schedule and follow-ups")
+
+        from app.services.outreach_send_service import OutreachSendService
+        route = OutreachSendService().route(self.company_id)
+        if route.get("route") != "sequence":
+            return (
+                {"success": False, "status": "no_platform", **route,
+                 "message": "No cold-email platform is connected, so there is no campaign to "
+                            "add anyone to.",
+                 "instruction": "Say which platforms would work (Instantly, Lemlist, Reply.io, "
+                                "Apollo) and why they matter — warmup, inbox rotation, reply "
+                                "detection. Do not fall back to Gmail for bulk outreach."},
+                {"type": "connect_tool_suggestion", "provider": "instantly",
+                 "reason": "to send cold outreach without burning the company's own mailbox",
+                 "agent": self.ROLE},
+            )
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Add {to} to {route['provider']} campaign {campaign_id}",
+            type="outreach_sequence",
+            payload={
+                "to": to, "campaign_id": campaign_id,
+                "name": (args.get("name") or "").strip(),
+                "company_name": (args.get("company_name") or "").strip(),
+                "lead_id": (args.get("lead_id") or "").strip() or None,
+                "provider": route["provider"],
+                "drafted_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="medium",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("add_to_outreach_campaign", "could not create the approval")
+        return (
+            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+             "provider": route["provider"], "to": to,
+             "message": f"Queued for approval — {to} has NOT been added to the "
+                        f"{route['provider']} campaign yet.",
+             "instruction": "Say it is awaiting approval and nothing has been sent. Name the "
+                            "platform that will do the sending."},
+            {"type": "approval_requested", "approval_id": approval["id"],
+             "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
         )

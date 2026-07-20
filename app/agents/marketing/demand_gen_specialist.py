@@ -89,6 +89,30 @@ class DemandGenSpecialist(ContentBaseAgent):
                 ["page_or_step"],
             ),
             tool(
+                "publish_landing_page",
+                "Put a landing page on the live site so it can start capturing leads. Saves "
+                "a draft and requests approval — nothing is public until a human agrees. Use "
+                "after write_landing_page: pass that page's actual sections, not a summary.",
+                {
+                    "title": {"type": "string", "description": "Internal name and page title"},
+                    "offer": {"type": "string"},
+                    "headline": {"type": "string"},
+                    "subhead": {"type": "string"},
+                    "sections": {"type": "array", "description": "[{heading, body}]",
+                                 "items": {"type": "object", "properties": {
+                                     "heading": {"type": "string"}, "body": {"type": "string"}}}},
+                    "objections": {"type": "array", "description": "[{objection, answer}]",
+                                   "items": {"type": "object", "properties": {
+                                       "objection": {"type": "string"}, "answer": {"type": "string"}}}},
+                    "trust_elements": {"type": "array", "items": {"type": "string"}},
+                    "cta": {"type": "string", "description": "Button text"},
+                    "goal": {"type": "string", "description": "demo | trial | download | waitlist"},
+                    "meta_description": {"type": "string"},
+                    "slug": {"type": "string", "description": "URL slug — from the title if omitted"},
+                },
+                ["title", "headline"],
+            ),
+            tool(
                 "lead_quality_review",
                 "Read the leads actually captured and judge whether they are the right people "
                 "— fit against the ICP, what the good ones have in common, and what is pulling "
@@ -117,6 +141,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             "write_landing_page": self._write_landing_page,
             "design_capture_form": self._design_capture_form,
             "conversion_audit": self._conversion_audit,
+            "publish_landing_page": self._publish_landing_page,
             "lead_quality_review": self._lead_quality_review,
             "score_leads": self._score_leads,
             "lead_pipeline_status": self._lead_pipeline_status,
@@ -225,6 +250,78 @@ class DemandGenSpecialist(ContentBaseAgent):
                                 + ("" if observed else " Say plainly that no measured data was "
                                    "available, so these are judgements to test, not findings.")},
                 {"type": "conversion_audited", "agent": self.ROLE})
+
+    def _publish_landing_page(self, args: dict):
+        """Save the page as a draft and ask a human before it goes live.
+
+        A landing page is the one asset whose whole purpose is to be found and filled
+        in, so putting it up is not reversible in any meaningful sense — it gets linked,
+        shared and indexed. The draft is stored either way, and the approval carries the
+        headline and URL so whoever approves sees the promise being made in their name.
+        """
+        title = (args.get("title") or "").strip()
+        headline = (args.get("headline") or "").strip()
+        if not title or not headline:
+            return self._err("publish_landing_page", "title and headline are both required")
+
+        sections = [s for s in (args.get("sections") or []) if isinstance(s, dict)]
+        if not sections:
+            return self._err(
+                "publish_landing_page",
+                "a page needs its sections — pass the ones write_landing_page produced, "
+                "not just a headline",
+            )
+
+        content = {
+            "headline": headline,
+            "subhead": (args.get("subhead") or "").strip(),
+            "sections": sections,
+            "objections": [o for o in (args.get("objections") or []) if isinstance(o, dict)],
+            "trust_elements": [t for t in (args.get("trust_elements") or []) if t],
+            "cta": (args.get("cta") or "Request a demo").strip(),
+        }
+
+        from app.repositories.landing_page_repository import LandingPageRepository
+        page = LandingPageRepository().create_draft(self.company_id, {
+            "title": title,
+            "offer": args.get("offer"),
+            "content": content,
+            "goal": args.get("goal") or "demo",
+            "meta_description": args.get("meta_description"),
+            "slug": args.get("slug"),
+            "author": self.node.get("name"),
+        })
+        if not page:
+            return self._err("publish_landing_page", "could not save the draft")
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Publish landing page: {title[:70]}",
+            type="landing_page_publish",
+            payload={
+                "page_id": page["id"], "slug": page["slug"], "title": title,
+                "headline": headline, "offer": args.get("offer"),
+                "goal": page.get("goal"), "written_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="medium",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("publish_landing_page",
+                             "draft saved but the approval could not be created")
+
+        return ({"success": True, "status": "pending_approval", "page_id": page["id"],
+                 "slug": page["slug"], "url_path": f"/p/{page['slug']}",
+                 "approval_id": approval["id"],
+                 "message": f"Draft saved. It will be live at /p/{page['slug']} once approved — "
+                            "it is NOT public yet.",
+                 "instruction": "Say it is a draft awaiting approval, not live. Give the URL it "
+                                "will take and the headline, since that is the promise going out "
+                                "under the company's name."},
+                {"type": "approval_requested", "approval_id": approval["id"],
+                 "title": approval.get("title"), "risk": "medium", "agent": self.ROLE})
 
     def _lead_quality_review(self, args: dict):
         from app.repositories.lead_repository import LeadRepository

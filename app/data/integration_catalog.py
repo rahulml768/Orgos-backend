@@ -336,6 +336,30 @@ CONNECTOR_CATALOG: list[dict] = [
         "icon_slug": "lemlist",
         "brand_color": "#4636E3",
     },
+    {
+        "id": "hunter",
+        "name": "Hunter",
+        "description": "Find and verify work email addresses before you send to them.",
+        "pipedream_app": "hunter",
+        "icon_slug": "hunter",
+        "brand_color": "#FF5722",
+    },
+    {
+        "id": "instantly",
+        "name": "Instantly",
+        "description": "Cold email at scale with inbox rotation, warmup and reply detection.",
+        "pipedream_app": "instantly",
+        "icon_slug": "instantly",
+        "brand_color": "#2563EB",
+    },
+    {
+        "id": "reply_io",
+        "name": "Reply.io",
+        "description": "Multichannel sales sequences with deliverability handling built in.",
+        "pipedream_app": "reply_io",
+        "icon_slug": "reply",
+        "brand_color": "#0F62FE",
+    },
     # ── SEO / competitive intelligence ──────────────────────────────────────────
     {
         "id": "ubersuggest",
@@ -419,6 +443,40 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
         {"id": "slack-list-channels", "name": "List Channels", "description": "List workspace channels", "default_permission": "allow"},
         {"id": "slack-find-user", "name": "Find User", "description": "Look up a Slack user", "default_permission": "allow"},
     ],
+    # Cold-outreach platforms. OrgOS never sends the sequence itself — it pushes the
+    # person into a campaign and the platform handles delivery: inbox rotation, warmup,
+    # throttling, bounce handling and stopping the sequence when someone replies. That
+    # is a specialist job, and doing it badly burns the company's sending domain.
+    # (Smartlead has no Pipedream connector at all; these four do.)
+    "instantly": [
+        {"id": "instantly-add-lead-campaign", "name": "Add Lead to Campaign", "description": "Push a lead into an Instantly campaign", "default_permission": "ask"},
+        {"id": "instantly-update-lead-status", "name": "Update Lead Status", "description": "Change a lead's status in Instantly", "default_permission": "ask"},
+    ],
+    "lemlist": [
+        {"id": "lemlist-add-lead-to-campaign", "name": "Add Lead to Campaign", "description": "Push a lead into a Lemlist campaign", "default_permission": "ask"},
+        {"id": "lemlist-unsubscribe-lead-from-a-campaign", "name": "Unsubscribe Lead", "description": "Stop contacting a lead", "default_permission": "allow"},
+        {"id": "lemlist-mark-lead-from-one-campaigns-as-interested", "name": "Mark Interested", "description": "Flag a lead as interested", "default_permission": "allow"},
+    ],
+    "reply_io": [
+        {"id": "reply_io-create-and-push-to-campaign", "name": "Push to Campaign", "description": "Create a contact and add them to a sequence", "default_permission": "ask"},
+        {"id": "reply_io-mark-replied", "name": "Mark Replied", "description": "Stop the sequence for someone who replied", "default_permission": "allow"},
+    ],
+    "apollo_io": [
+        {"id": "apollo_io-add-contacts-to-sequence", "name": "Add to Sequence", "description": "Add contacts to an Apollo sequence", "default_permission": "ask"},
+        {"id": "apollo_io-search-sequences", "name": "Search Sequences", "description": "Find available sequences", "default_permission": "allow"},
+        {"id": "apollo_io-people-search", "name": "People Search", "description": "Find people at a company by role/title", "default_permission": "allow"},
+        {"id": "apollo_io-people-enrichment", "name": "People Enrichment", "description": "Get a person's contact details", "default_permission": "allow"},
+        {"id": "apollo_io-organization-search", "name": "Organization Search", "description": "Find companies matching criteria", "default_permission": "allow"},
+    ],
+    # Hunter is email-only but does the one thing that decides whether outreach lands:
+    # verifying an address before anyone sends to it.
+    "hunter": [
+        {"id": "hunter-domain-search", "name": "Domain Search", "description": "Find email addresses at a domain", "default_permission": "allow"},
+        {"id": "hunter-email-finder", "name": "Email Finder", "description": "Find a specific person's email", "default_permission": "allow"},
+        {"id": "hunter-email-verifier", "name": "Email Verifier", "description": "Check whether an address is deliverable", "default_permission": "allow"},
+        {"id": "hunter-combined-enrichment", "name": "Combined Enrichment", "description": "Person + company details for an email", "default_permission": "allow"},
+    ],
+
     # CRM lead-creation actions, each verified against Pipedream's live registry rather
     # than inferred from the app name — the live list is paginated, so these are what a
     # lookup falls back to when the action sits past the returned page.

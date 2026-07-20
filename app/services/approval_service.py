@@ -534,6 +534,14 @@ class ApprovalService:
                 return self._execute_social_post(payload)
             if type_ == "email_campaign":
                 return self._execute_email_campaign(payload)
+            if type_ == "outreach_email":
+                return self._execute_outreach_email(payload)
+            if type_ == "outreach_sequence":
+                return self._execute_outreach_sequence(payload)
+            if type_ == "blog_publish":
+                return self._execute_blog_publish(payload)
+            if type_ == "landing_page_publish":
+                return self._execute_landing_page_publish(payload)
             return {"status": "no_executor", "message": f"No executor wired for type '{type_}'."}
         except Exception as e:
             log.error(f"Approval execution failed [{type_}]: {e}")
@@ -685,6 +693,141 @@ class ApprovalService:
             return m.group(0)
         m = re.search(r"https?://[^\s\"']+", blob)
         return m.group(0) if m else None
+
+    def _execute_landing_page_publish(self, payload: dict) -> dict:
+        """Take an approved landing page live so it can start capturing leads."""
+        company_id = payload.get("company_id")
+        page_id = payload.get("page_id")
+        if not company_id or not page_id:
+            return {"status": "error", "message": "page_id is required"}
+        try:
+            from app.repositories.landing_page_repository import LandingPageRepository
+            repo = LandingPageRepository()
+            if not repo.get_by_id(page_id, company_id):
+                return {"status": "error", "message": "that draft no longer exists"}
+            published = repo.publish(page_id, company_id)
+            if not published:
+                return {"status": "error", "message": "could not publish the page"}
+        except Exception as e:
+            log.error(f"[landing page] publish failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        slug = published.get("slug")
+        log.info(f"[landing page] published /p/{slug}")
+        return {"status": "published", "slug": slug, "title": published.get("title"),
+                "url_path": f"/p/{slug}", "message": f"Live at /p/{slug}."}
+
+    def _execute_blog_publish(self, payload: dict) -> dict:
+        """Take an approved draft live on the site."""
+        company_id = payload.get("company_id")
+        post_id = payload.get("post_id")
+        if not company_id or not post_id:
+            return {"status": "error", "message": "post_id is required"}
+        try:
+            from app.repositories.blog_repository import BlogRepository
+            repo = BlogRepository()
+            post = repo.get_by_id(post_id, company_id)
+            if not post:
+                return {"status": "error", "message": "that draft no longer exists"}
+            published = repo.publish(post_id, company_id)
+            if not published:
+                return {"status": "error", "message": "could not publish the draft"}
+        except Exception as e:
+            log.error(f"[blog] publish failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        slug = published.get("slug")
+        log.info(f"[blog] published /blog/{slug}")
+        return {"status": "published", "slug": slug, "title": published.get("title"),
+                "url_path": f"/blog/{slug}",
+                "message": f"Live at /blog/{slug}."}
+
+    def _execute_outreach_sequence(self, payload: dict) -> dict:
+        """Hand an approved person to the cold-email platform's campaign.
+
+        The platform sends, paces and follows up from here — which is the point: warmup
+        and inbox rotation are what keep mail out of spam, and neither is something to
+        reimplement.
+        """
+        company_id = payload.get("company_id")
+        provider = (payload.get("provider") or "").strip().lower()
+        campaign_id = (payload.get("campaign_id") or "").strip()
+        to = (payload.get("to") or "").strip()
+        if not company_id or not provider or not to or not campaign_id:
+            return {"status": "error",
+                    "message": "provider, recipient and campaign id are all required"}
+
+        try:
+            from app.services.outreach_send_service import OutreachSendService
+            import asyncio
+            result = asyncio.run(OutreachSendService().push_to_sequence(
+                company_id, provider,
+                {"email": to, "name": payload.get("name"),
+                 "company_name": payload.get("company_name")},
+                campaign_id,
+            ))
+        except Exception as e:
+            log.error(f"[outreach] sequence push failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        if not result.get("success"):
+            return {"status": "not_added", "to": to, "provider": provider,
+                    "error": result.get("error"),
+                    "message": f"Approved, but the push failed: {result.get('error')}"}
+
+        lead_id = payload.get("lead_id")
+        if lead_id:
+            try:
+                from app.repositories.lead_repository import LeadRepository
+                LeadRepository().update(lead_id, company_id, {"status": "contacted"})
+            except Exception as e:
+                log.warning(f"[outreach] lead status not updated: {e}")
+        return {"status": "added_to_campaign", "to": to, "provider": provider,
+                "campaign_id": campaign_id, "message": result.get("message")}
+
+    def _execute_outreach_email(self, payload: dict) -> dict:
+        """Send one approved outreach email to one person.
+
+        Deliberately one recipient per approval, unlike a campaign blast. Cold outreach
+        is the one send where a mistake is unrecoverable — you cannot unsend to a
+        prospect — so each message is read by a human before it leaves, and a failure to
+        send is reported rather than swallowed.
+        """
+        company_id = payload.get("company_id")
+        to = (payload.get("to") or "").strip()
+        subject = (payload.get("subject") or "").strip()
+        body = (payload.get("body") or "").strip()
+        if not company_id or not to or not subject or not body:
+            return {"status": "error", "message": "recipient, subject and body are all required"}
+
+        provider = (payload.get("provider") or "gmail").strip().lower()
+        try:
+            from app.services.integration_action_service import IntegrationActionService
+            import asyncio
+            result = asyncio.run(IntegrationActionService().execute(
+                company_id, provider, f"{provider}-send-email",
+                {"to": to, "subject": subject, "body": body, "bodyType": "plain"},
+            ))
+        except Exception as e:
+            log.error(f"[outreach] send failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        if not result.get("success"):
+            return {"status": "not_sent", "to": to, "provider": provider,
+                    "error": result.get("error"),
+                    "message": f"Approved, but the send failed: {result.get('error')}"}
+
+        # Mark the lead as contacted so nobody emails them twice from a different screen.
+        lead_id = payload.get("lead_id")
+        if lead_id:
+            try:
+                from app.repositories.lead_repository import LeadRepository
+                LeadRepository().update(lead_id, company_id, {"status": "contacted"})
+            except Exception as e:
+                log.warning(f"[outreach] lead status not updated: {e}")
+        log.info(f"[outreach] sent to {to} via {provider}")
+        return {"status": "sent", "to": to, "provider": provider,
+                "message": f"Sent to {to}."}
 
     def _execute_email_campaign(self, payload: dict) -> dict:
         """Send an approved email via the connected provider (Gmail today, an ESP later),

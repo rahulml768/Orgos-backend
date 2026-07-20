@@ -132,6 +132,21 @@ class ResearchAnalyst(EmployeeAgent):
                 ["icp"],
             ),
             tool(
+                "find_contacts_at_company",
+                "Turn a target company into people you can actually email — names, roles and "
+                "verified addresses — and put them into the leads pipeline. Needs Apollo or "
+                "Hunter connected. Use after find_leads: that gives companies, this gives humans.",
+                {"company_name": {"type": "string"},
+                 "domain": {"type": "string", "description": "Company website, e.g. acme.com"},
+                 "titles": {"type": "array", "items": {"type": "string"},
+                            "description": "Roles worth contacting, e.g. ['Head of Marketing','CMO']"},
+                 "limit": {"type": "integer", "description": "How many people, default 3"},
+                 "save_to_pipeline": {"type": "boolean",
+                                      "description": "Save them as leads so sales can work them. "
+                                                     "Default true."}},
+                ["company_name"],
+            ),
+            tool(
                 "enrich_lead",
                 "Enrich one company with firmographics (what they do, size signals, industry, "
                 "HQ/markets, website) from live evidence. Returns a structured profile.",
@@ -251,6 +266,7 @@ class ResearchAnalyst(EmployeeAgent):
             "compare_matrix": self._tool_compare_matrix,
             "track_trend": self._tool_track_trend,
             "find_leads": self._tool_find_leads,
+            "find_contacts_at_company": self._tool_find_contacts_at_company,
             "enrich_lead": self._tool_enrich_lead,
             "dedupe_data": self._tool_dedupe_data,
             "export_table": self._tool_export_table,
@@ -697,3 +713,87 @@ class ResearchAnalyst(EmployeeAgent):
         if hasattr(report, "findings") and report.findings:
             return "; ".join(f.headline for f in report.findings[:4])
         return getattr(report, "positioning", "")[:300] or "Research complete — see structured output."
+
+    def _tool_find_contacts_at_company(self, args: dict):
+        """Company → named people with addresses → the leads pipeline.
+
+        This is the step that was missing between research and outreach: a list of
+        target companies is real work, but nobody can email a company. Without a
+        connected finder the honest answer is that it cannot be done — a guessed
+        address bounces, and bounces are what get a sending domain blocked.
+        """
+        company_name = (args.get("company_name") or "").strip()
+        if not company_name:
+            return ({"error": "company_name required"},
+                    {"type": "error", "tool": "find_contacts_at_company"})
+
+        import asyncio
+        from app.services.prospect_enrichment_service import ProspectEnrichmentService
+        svc = ProspectEnrichmentService()
+
+        limit = min(int(args.get("limit") or 3), 10)
+        try:
+            found = asyncio.run(svc.find_contacts(
+                self.company_id,
+                company_name=company_name,
+                domain=(args.get("domain") or "").strip(),
+                titles=[t for t in (args.get("titles") or []) if t],
+                limit=limit,
+            ))
+        except Exception as e:
+            return ({"error": f"lookup failed: {str(e)[:120]}"},
+                    {"type": "error", "tool": "find_contacts_at_company"})
+
+        if not found.get("success"):
+            return (
+                {"success": False, "reason": found.get("reason"),
+                 "message": found.get("message"),
+                 "instruction": "Say plainly that contacts cannot be found without a connected "
+                                "provider, and name Apollo or Hunter. Do NOT guess email "
+                                "addresses from a name and domain — guessed addresses bounce, "
+                                "and bounces damage the company's ability to send at all."},
+                {"type": "connect_tool_suggestion", "provider": "apollo",
+                 "reason": "to turn target companies into contactable people",
+                 "agent": self.ROLE},
+            )
+
+        contacts = found.get("contacts") or []
+        if not contacts:
+            return ({"success": True, "contacts": [], "company": company_name,
+                     "provider": found.get("provider"), "message": found.get("message"),
+                     "instruction": "Report that nobody was found for this company, and that "
+                                    "this means the provider has no one listed — not that the "
+                                    "company has no staff."},
+                    {"type": "contacts_searched", "company": company_name, "count": 0,
+                     "agent": self.ROLE})
+
+        # Verify what we can before anyone emails it. An unverified address is kept but
+        # labelled, so the person deciding to send knows what they are sending into.
+        for c in contacts:
+            if c.get("email"):
+                try:
+                    c["verification"] = asyncio.run(svc.verify_email(self.company_id, c["email"]))
+                except Exception:
+                    c["verification"] = {"verified": False, "checked": False}
+
+        saved = 0
+        if args.get("save_to_pipeline", True):
+            saved = svc.save_as_leads(self.company_id, contacts, company_name=company_name)
+
+        rows = [[c.get("name", ""), c.get("title", ""), c.get("email", ""),
+                 (c.get("verification") or {}).get("status", "not checked")]
+                for c in contacts]
+        self._publish_table(f"Contacts — {company_name[:40]}",
+                            ["name", "title", "email", "verified"], rows)
+
+        with_email = sum(1 for c in contacts if c.get("email"))
+        return (
+            {"success": True, "company": company_name, "provider": found.get("provider"),
+             "contacts": contacts, "with_email": with_email, "saved_as_leads": saved,
+             "instruction": "List who was found and which addresses are verified. Say clearly "
+                            "how many have no address yet — those cannot be emailed. "
+                            + (f"{saved} are now in the leads pipeline for sales to work."
+                               if saved else "")},
+            {"type": "contacts_found", "company": company_name, "count": len(contacts),
+             "saved": saved, "agent": self.ROLE},
+        )

@@ -190,9 +190,33 @@ class ContentWriter(ContentBaseAgent):
                 },
                 ["source_content", "target_formats"],
             ),
+            tool(
+                "publish_blog_post",
+                "Put a written post on the live site. Saves it as a draft and requests "
+                "approval — nothing appears publicly until a human says yes. Use after the "
+                "post is actually written; pass the full Markdown body, not a summary.",
+                {
+                    "title": {"type": "string"},
+                    "body_markdown": {"type": "string", "description": "The complete post in Markdown"},
+                    "excerpt": {"type": "string", "description": "One or two lines for the listing page"},
+                    "meta_description": {"type": "string", "description": "Under 160 characters, for search results"},
+                    "keywords": {"type": "array", "items": {"type": "string"},
+                                 "description": "What this post targets, from the SEO specialist"},
+                    "slug": {"type": "string", "description": "URL slug — derived from the title if omitted"},
+                    "og_image_path": {"type": "string",
+                                      "description": "Path of an image the designer already made, if there is one"},
+                    "generate_image": {"type": "boolean",
+                                       "description": "Make a header image for this post now. Do this when no "
+                                                      "image exists — a post published without one looks bare and "
+                                                      "shares as a blank card."},
+                },
+                ["title", "body_markdown"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "publish_blog_post":
+            return self._publish_blog_post(args)
         if name == "write_blog_post":
             return self._write_blog_post(args)
         if name == "write_email_sequence":
@@ -683,4 +707,97 @@ class ContentWriter(ContentBaseAgent):
         return (
             {"success": True, "source_format": source_fmt, "repurposed_count": len(items)},
             {"type": "repurpose_content", "source_format": source_fmt, "agent": self.ROLE},
+        )
+
+    def _publish_blog_post(self, args: dict):
+        """Save the post as a draft and ask a human before it goes live.
+
+        Publishing is the one content action that cannot be taken back quietly — the
+        page is indexed, shared and linked from the moment it exists. So the draft is
+        stored (nothing is lost) and the approval carries the real title and slug, so
+        whoever approves knows exactly what address is about to appear.
+        """
+        title = (args.get("title") or "").strip()
+        body = (args.get("body_markdown") or "").strip()
+        if not title or not body:
+            return self._err("publish_blog_post", "title and body_markdown are both required")
+        if len(body) < 200:
+            return self._err(
+                "publish_blog_post",
+                "that body is too short to be the finished post — pass the full Markdown, "
+                "not a summary or an outline",
+            )
+
+        # A post with no image shares as a blank card and reads as unfinished, so one is
+        # made here rather than left as a follow-up nobody does. A failure to generate is
+        # not a reason to block publishing — the words are the post.
+        image_path = (args.get("og_image_path") or "").strip() or None
+        if not image_path and args.get("generate_image"):
+            try:
+                from app.services.asset_generation_service import AssetGenerationService
+                result = AssetGenerationService().generate_image(
+                    self.company_id,
+                    prompt=f"Header image for an article titled '{title}'. "
+                           f"{(args.get('excerpt') or '')[:200]}",
+                    platform="blog",
+                    style="corporate",
+                    dimensions="1200x630",
+                    aspect_ratio="1.91:1",
+                    agent_role=self.ROLE,
+                    department_id=self._dept_id,
+                    tags=["blog", "og_image"],
+                    context="Blog header / social share image",
+                )
+                if result.get("success"):
+                    image_path = result.get("relative_path")
+                else:
+                    log.warning(f"blog header image failed: {result.get('error')}")
+            except Exception as e:
+                log.warning(f"blog header image failed: {e}")
+
+        from app.repositories.blog_repository import BlogRepository
+        post = BlogRepository().create_draft(self.company_id, {
+            "title": title,
+            "body_markdown": body,
+            "excerpt": args.get("excerpt"),
+            "meta_description": args.get("meta_description"),
+            "keywords": args.get("keywords"),
+            "slug": args.get("slug"),
+            "og_image_path": image_path,
+            "author": self.node.get("name"),
+        })
+        if not post:
+            return self._err("publish_blog_post", "could not save the draft")
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Publish blog post: {title[:70]}",
+            type="blog_publish",
+            payload={
+                "post_id": post["id"],
+                "slug": post["slug"],
+                "title": title,
+                "excerpt": post.get("excerpt"),
+                "word_count": len(body.split()),
+                "written_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="medium",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("publish_blog_post", "draft saved but the approval could not be created")
+
+        return (
+            {"success": True, "status": "pending_approval", "post_id": post["id"],
+             "slug": post["slug"], "url_path": f"/blog/{post['slug']}",
+             "approval_id": approval["id"], "has_image": bool(image_path),
+             "message": f"Draft saved. It will be live at /blog/{post['slug']} once approved — "
+                        "it is NOT public yet.",
+             "instruction": "Say clearly that it is saved as a draft awaiting approval and is not "
+                            "live. Give the URL it will take, so they know the address before "
+                            "agreeing to it."},
+            {"type": "approval_requested", "approval_id": approval["id"],
+             "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
         )
