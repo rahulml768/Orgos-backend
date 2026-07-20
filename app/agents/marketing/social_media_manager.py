@@ -253,10 +253,16 @@ class SocialMediaManager(ContentBaseAgent):
         self._publish_table(f"Adapted posts — {topic}",
                             ["platform", "copy", "hashtags", "format", "char_count", "cta"], rows)
         self._auto_save(f"Adapted social posts for '{topic}': {len(posts)} platforms")
+        # The adapted copy IS the deliverable — return it, not just a count. Handing back
+        # only {posts: 6, platforms: [...]} left this agent unable to show the post it had
+        # just written, so it described the exported spreadsheet's columns instead.
         return (
-            {"success": True, "topic": topic, "posts": len(posts),
-             "platforms": [p.get("platform") for p in self._sample(posts)],
-             "instruction": self._file_instruction("adapted posts per platform")},
+            {"success": True, "topic": topic, "posts_count": len(posts),
+             "posts": self._sample(posts),
+             "status": "DRAFT — needs user approval before publishing",
+             "instruction": "Present the adapted post copy itself, in full, per platform. "
+                            "The CSV/xlsx is a convenience export — never describe the file "
+                            "or its columns in place of the actual post."},
             {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE},
         )
 

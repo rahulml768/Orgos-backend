@@ -196,7 +196,14 @@ class ContentBaseAgent(EmployeeAgent):
             "marked [PLACEHOLDER — needs a real figure] for them to fill in.\n"
             "OUTPUT: produce the FULL finished deliverable as readable text the user can see in chat. "
             "Prose (blogs, landing pages, posts) → readable .md, never a spreadsheet. "
-            "Structured data (calendars, email sequences, ad variants) → CSV/xlsx tables."
+            "Structured data (calendars, email sequences, ad variants) → CSV/xlsx tables.\n"
+            "NEVER PROMISE VISUALS YOU DID NOT PRODUCE. You write words; you cannot create "
+            "images. Do not add an 'Image assets (to attach)' list, a 'suggested visuals' "
+            "section, or describe a hero shot / screenshot / illustration as though it is "
+            "part of the delivery — the user reads that as a file they are about to receive, "
+            "and nothing was ever generated. If the piece needs a visual, say so in ONE plain "
+            "line ('needs a hero image — the designer has not made one yet') and stop there. "
+            "A described image is not an image."
         )
 
     def _live_status(self) -> str:
