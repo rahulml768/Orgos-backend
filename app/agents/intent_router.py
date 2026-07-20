@@ -299,6 +299,17 @@ def _route_cache_get(key: str) -> "RouteDecision | None":
     return decision
 
 
+_CACHEABLE_CHAT_WORDS = 4
+
+
+def _chat_verdict_is_safe_to_cache(message: str) -> bool:
+    """Replaying a cached 'chat' is only harmless for greetings and acknowledgements.
+    Length is the test rather than a keyword list: any vocabulary would have to be
+    extended forever (new formats, other languages, typos), whereas 'hi' / 'ok cool' /
+    'shukriya' are short in every language and a real work request never is."""
+    return len((message or "").split()) <= _CACHEABLE_CHAT_WORDS
+
+
 def _route_cache_put(key: str, decision: "RouteDecision") -> None:
     if len(_route_cache) >= _ROUTE_CACHE_MAX:
         # Drop the oldest entries (dict preserves insertion order).
@@ -384,8 +395,19 @@ class IntentRouter:
         self._memo[key] = decision
         # Only LLM-judged decisions are worth reusing; keyword fallbacks are what we
         # produce when the LLM is down and shouldn't outlive that outage.
-        if decision.source == "llm":
+        #
+        # One exception: a "chat" verdict on anything longer than an acknowledgement is
+        # the router's worst failure — Alex answers instead of routing, and the work
+        # silently never happens. Caching that repeats it for the full TTL, right when
+        # the user retries the same words to see if it behaves. Greetings still cache,
+        # which is what the cache was for.
+        cacheable = decision.source == "llm" and (
+            decision.action != "chat" or _chat_verdict_is_safe_to_cache(message)
+        )
+        if cacheable:
             _route_cache_put(shared_key, decision)
+        elif decision.source == "llm":
+            log.info("IntentRouter: not caching 'chat' verdict on a substantive message")
         return decision
 
     # ── LLM path (primary) ──────────────────────────────────────────────────────
@@ -414,6 +436,26 @@ class IntentRouter:
             if not dept_names else ""
         )
 
+        # The mirror of the block above, and the more common case. Knowing the teams
+        # exist is not the same as being told the work belongs to them: the router
+        # would read a politely-phrased request ("can you write the post") as a
+        # question and answer it in chat, so the team it just listed never got used.
+        has_teams_block = (
+            f"\n\nIMPORTANT: this company HAS teams installed ({', '.join(dept_names)}), "
+            "and they exist to do the work. Producing something — copy, a post, images, a "
+            "campaign, research, a deck, an email — is THEIR job, never Alex's. If the user "
+            "asks for any deliverable a team could produce, route it (delegate / "
+            "propose_workflow / coordinate). Writing it yourself in the chat reply is a "
+            "FAILURE even if the answer is good, because the specialists, brand voice, "
+            "approvals and saved files are all skipped.\n"
+            "Judge INTENT, not grammar. Requests arrive as questions ('can you...', "
+            "'could you...'), as commands ('write the post'), as statements of need ('need "
+            "images too'), in Hinglish or with typos — all of them mean DO IT. Reserve "
+            "\"chat\" for when the user genuinely wants information or an opinion and no "
+            "artefact is expected to exist afterwards.\n"
+            if dept_names else ""
+        )
+
         # Only offer the review_approval action when a gate is actually open — otherwise
         # a stray "approve"/"ok do it" (which usually means 'proceed') must NOT be read as
         # reviewing a non-existent approval.
@@ -434,12 +476,14 @@ class IntentRouter:
             "with typos, abbreviations, slang, Hinglish or other languages.\n\n"
             f"Installed AI teams (departments): {', '.join(dept_names) or 'none installed yet'}\n"
             f"Specialist roles you can route to:\n{roles}\n"
-            f"{no_teams_block}\n"
+            f"{no_teams_block}{has_teams_block}\n"
             "Choose exactly one action:\n"
             "  • \"chat\" — ADVICE / STRATEGY / QUESTIONS — user is NOT asking you to execute yet:\n"
             "    'how can I grow', 'what should I do for marketing', 'give me ideas', 'how to improve',\n"
             "    'what do you suggest', general learning. Alex answers with helpful suggestions in text.\n"
             "    Do NOT propose_workflow or delegate for pure advice questions.\n"
+            "    A POLITE REQUEST IS NOT A QUESTION: 'can you write the post' wants the post, not "
+            "an opinion about posts. Chat is for wanting to KNOW, not wanting something DONE.\n"
             "    This ALSO covers greetings, small talk, thanks, and acknowledgements in ANY "
             "language or spelling (e.g. a bare 'hi', 'namaste', 'hola', 'oi', 'thx', 'ok cool') "
             "— when the message carries no work request, it is chat.\n"
