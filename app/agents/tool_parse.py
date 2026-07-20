@@ -230,18 +230,77 @@ def _strip_action_envelopes(text: str) -> str:
     return guarded
 
 
+# ── "(tool_name){json}" leak ─────────────────────────────────────────────────
+# A third shape, seen in production from Grok: the model narrates its own plan and
+# then prints the call as a paren-wrapped name followed by a JSON argument object —
+#
+#   We need to call delegate_to_department now.Now call the tool.(delegate_to_department){
+#     "department": "Marketing", "task": "Create a LinkedIn post ..."
+#   }Here's the post ...
+#
+# Neither the DSML nor the tool_code parser matches that, so it executed nothing and
+# the raw call sat in the user's transcript. Matches `(name){...}` and `name({...})`;
+# the body must parse as a JSON object, which keeps ordinary prose from matching.
+_PAREN_JSON_CALL = re.compile(
+    r"\(\s*([a-z][a-z0-9_]{3,40})\s*\)\s*(\{.*?\})"      # (delegate_to_department){...}
+    r"|\b([a-z][a-z0-9_]{3,40})\s*\(\s*(\{.*?\})\s*\)",  # delegate_to_department({...})
+    re.DOTALL,
+)
+
+# The thinking-out-loud that surrounds such a leak. This is the model instructing ITSELF
+# ("Now call the tool.") — internal monologue that means nothing to the reader and makes
+# the product look broken. Each alternative is a whole sentence, so removing one never
+# clips real prose mid-thought.
+# Deliberately narrow. An earlier, looser version matched the verb "use" on its own and
+# deleted ordinary sentences ("I will use these numbers from the research you gave me."
+# vanished entirely). Only two things are stripped now, and neither occurs in real copy:
+#   1. an explicit reference to "the tool"/"the function"
+#   2. calling something snake_cased — a tool identifier, never English prose
+_TOOL_NARRATION = re.compile(
+    r"(?:"
+    r"\s*(?:now,?\s*)?(?:let'?s\s+|let\s+me\s+|we\s+(?:should|will|'ll)\s+|i\s+(?:should|will|'ll)\s+)?"
+    r"(?:call|invoke)\s+the\s+(?:tool|function)\b[^.\n]{0,30}\.?"
+    r"|\s*(?:we|i)\s*(?:'ll|'m)?\s*(?:will\s+|need\s+to\s+|should\s+|am\s+going\s+to\s+)?"
+    r"(?:call|invoke)\s+(?:the\s+)?[a-z]+_[a-z_]{2,40}\b[^.\n]{0,30}\.?"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _parse_paren_json_calls(text: str) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    seen: set[str] = set()
+    for m in _PAREN_JSON_CALL.finditer(text or ""):
+        name = m.group(1) or m.group(3)
+        raw = m.group(2) or m.group(4)
+        if not name or not raw or name in seen:
+            continue
+        try:
+            args = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(args, dict):
+            continue
+        seen.add(name)
+        out.append((name, args))
+    return out
+
+
 def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     """
     When the model prints tool markup in content instead of using tool_calls
-    (DeepSeek's DSML leak, Gemini's tool_code leak), salvage (function_name,
-    args) pairs so we can still execute them.
+    (DeepSeek's DSML leak, Gemini's tool_code leak, Grok's "(name){json}" leak),
+    salvage (function_name, args) pairs so we can still execute them.
     """
     if not text:
         return []
     dsml = _parse_embedded_dsml(text)
     if dsml:
         return dsml
-    return _parse_gemini_tool_code(text)
+    gemini = _parse_gemini_tool_code(text)
+    if gemini:
+        return gemini
+    return _parse_paren_json_calls(text)
 
 
 def strip_embedded_tool_markup(text: str) -> str:
@@ -251,6 +310,8 @@ def strip_embedded_tool_markup(text: str) -> str:
         return ""
     cleaned = _strip_embedded_dsml(text)
     cleaned = _GEMINI_TOOL_CODE_FENCE.sub("", cleaned)
+    cleaned = _PAREN_JSON_CALL.sub("", cleaned)
+    cleaned = _TOOL_NARRATION.sub("", cleaned)
     cleaned = _strip_action_envelopes(cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)

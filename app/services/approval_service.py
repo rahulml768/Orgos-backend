@@ -9,6 +9,7 @@ the same gate. On rejection the workflow service builds a revised plan.
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 from app.repositories.company_repository import CompanyRepository
+from app.repositories.user_repository import UserRepository
 from app.services.rbac_service import RbacService
 from app.core.logger import get_logger
 
@@ -21,7 +22,14 @@ class ApprovalService:
         self._approvals = ApprovalRepository()
         self._authorities = DepartmentAuthorityRepository()
         self._companies = CompanyRepository()
+        self._users = UserRepository()
         self._rbac = RbacService()
+
+    def _reviewer_name(self, reviewer_id: str | None) -> str | None:
+        """An audit entry that cannot name its actor is not much of an audit trail."""
+        if not reviewer_id:
+            return None
+        return self._users.get_display_names([reviewer_id]).get(str(reviewer_id))
 
     def get_approvals(
         self,
@@ -242,6 +250,7 @@ class ApprovalService:
         )
         log.info(f"Approval {approval_id} -> {status}")
 
+        reviewer_name = self._reviewer_name(reviewer_id)
         stage = (approval.get("approval_stage") or "ceo").lower()
 
         # Department authority approved → final if it sits inside the authority their
@@ -314,6 +323,8 @@ class ApprovalService:
                     "approval_reviewed",
                     f"Approved: {approval.get('title', 'request')}",
                     actor_type="user",
+                    actor_id=reviewer_id,
+                    actor_name=reviewer_name,
                     entity_type="approval",
                     entity_id=approval_id,
                     payload={"status": status, "feedback": feedback, "type": approval.get("type")},
@@ -383,6 +394,8 @@ class ApprovalService:
                     "approval_reviewed",
                     f"Rejected: {approval.get('title', 'request')}",
                     actor_type="user",
+                    actor_id=reviewer_id,
+                    actor_name=reviewer_name,
                     entity_type="approval",
                     entity_id=approval_id,
                     payload={"status": status, "feedback": feedback, "type": approval.get("type")},
@@ -418,6 +431,8 @@ class ApprovalService:
                     "approval_reviewed",
                     f"Rejected: {approval.get('title', 'request')}",
                     actor_type="user",
+                    actor_id=reviewer_id,
+                    actor_name=reviewer_name,
                     entity_type="approval",
                     entity_id=approval_id,
                     payload={"status": status, "feedback": feedback, "type": approval.get("type")},

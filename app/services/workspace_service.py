@@ -6,6 +6,7 @@ import re
 
 from app.repositories.task_repository import TaskRepository
 from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.user_repository import UserRepository
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -42,6 +43,7 @@ class WorkspaceService:
     def __init__(self) -> None:
         self._tasks = TaskRepository()
         self._approvals = ApprovalRepository()
+        self._users = UserRepository()
 
     def list_workspaces(
         self,
@@ -98,6 +100,7 @@ class WorkspaceService:
         if rbac and user_id:
             approvals = self._filter_approvals(approvals, rbac, user_id)
 
+        self._attach_reviewer_names(approvals)
         pending = [a for a in approvals if (a.get("status") or "").lower() == "pending"]
         summary = self._to_summary(task, {}, {})
         return {
@@ -110,6 +113,18 @@ class WorkspaceService:
             "preview": summary["preview"],
             "is_active": summary["is_active"],
         }
+
+    def _attach_reviewer_names(self, approvals: list[dict]) -> None:
+        """A decided approval stores only the reviewer's id. Coming back to a workspace
+        should say who made the call, not show a uuid — so resolve the names in one hit."""
+        ids = [a.get("reviewed_by_user_id") for a in approvals if a.get("reviewed_by_user_id")]
+        if not ids:
+            return
+        names = self._users.get_display_names(ids)
+        for a in approvals:
+            uid = a.get("reviewed_by_user_id")
+            if uid:
+                a["reviewer_name"] = names.get(str(uid))
 
     def complete_workspace(self, company_id: str, workspace_id: str) -> dict | None:
         task = self._tasks.get_by_id(workspace_id, company_id)

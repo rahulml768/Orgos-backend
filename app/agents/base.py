@@ -71,6 +71,43 @@ def tool(name: str, desc: str, props: dict, required: list | None = None) -> dic
         "name": name, "description": desc, "parameters": params}}
 
 
+_PROSE_KEYS = ("draft", "content", "copy", "text", "output", "body", "message",
+               "deliverable", "post", "caption")
+
+
+def _unwrap_json_deliverable(output: str) -> str:
+    """Agents sometimes answer with the raw JSON they were assembling internally —
+    the user then sees {"platform": ..., "draft": ...} instead of the post. That dict
+    is a machine artefact, so lift the prose out of it and render the rest as notes."""
+    text = (output or "").strip()
+    if not (text.startswith("{") and text.endswith("}")):
+        return output
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return output
+    if not isinstance(data, dict) or not data:
+        return output
+
+    def scalars(skip: str = "") -> list[str]:
+        return [
+            f"**{k.replace('_', ' ').title()}:** {v}"
+            for k, v in data.items()
+            if k != skip and isinstance(v, (str, int, float)) and str(v).strip()
+        ]
+
+    # The deliverable itself lives under one of the content keys — everything else
+    # (tone, word_count, platform) is metadata that belongs below it, not instead of it.
+    for key in _PROSE_KEYS:
+        val = data.get(key)
+        if isinstance(val, str) and len(val.strip()) >= 40:
+            rest = scalars(skip=key)
+            return val.strip() + ("\n\n" + "  \n".join(rest) if rest else "")
+
+    lines = scalars()
+    return "\n\n".join(lines) if lines else output
+
+
 def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
     """Merge sub-tasks that map to the SAME role into one, so a director never
     delegates to (and re-runs) the same specialist multiple times in one pass —
@@ -508,7 +545,13 @@ class EmployeeAgent:
                 "NEVER write content, posts, emails, or any deliverable yourself. "
                 "NEVER do research yourself when you have a researcher on the team. "
                 "ALWAYS delegate to the right specialist. If the task is simple (one blog, one set of posts), "
-                "delegate the entire thing to the one right person (e.g. Blake for content)."
+                "delegate the entire thing to the one right person (e.g. Blake for content).\n"
+                "YOUR OUTPUT IS THE FINISHED ARTEFACT, NOT A PROJECT PLAN. Hand back the actual "
+                "copy/visuals/analysis, ready to use. Never reply with a status report: no "
+                "'Pending' or 'Action Required' rows, no owner/status tables, no 'Next Steps' "
+                "checklist, and never ask the user for permission to keep going. If a specialist "
+                "left a gap, send it back to that specialist or close it yourself — do not list it "
+                "as an open item for the user to chase."
             )
 
         brief = self._role_brief()
@@ -1253,6 +1296,32 @@ class EmployeeAgent:
         if not child:
             return ({"error": f"no team member matching '{target}'"},
                     {"type": "error", "tool": "delegate_to", "message": "target not found"})
+
+        # The same-turn merge above only covers delegate_to calls issued together. A
+        # director that delegates, sees the result, then re-plans (e.g. decompose_task
+        # after a fast-path delegation) would delegate to the same specialist a second
+        # time and pay for the work twice. Match on the RESOLVED role so "Blake" and
+        # "content_writer" count as one specialist. Hand back what they already
+        # produced so the director synthesises instead of re-running them.
+        prior = next(
+            (d for d in delegations if d.get("to") == child.get("role")), None,
+        )
+        if prior:
+            log.info(
+                f"[{self.node.get('role')}] skipping repeat delegation to "
+                f"{child.get('role')} — already ran this turn"
+            )
+            return ({
+                "already_delegated": True,
+                "delegated_to": child.get("role"),
+                "earlier_subtask": prior.get("subtask"),
+                "output": prior.get("output"),
+                "note": "This specialist already ran this turn — their output is above. "
+                        "Use it. Do NOT delegate to them again; if something is genuinely "
+                        "missing, delegate that piece to a DIFFERENT specialist.",
+            }, {"type": "delegated", "to": child.get("role"),
+                "subtask": subtask, "deduped": True})
+
         node_id = str(uuid.uuid4())
         dept = self._agents.get_department(self.node.get("department_id")) or {}
         self._emit_orch(
@@ -1487,7 +1556,12 @@ class EmployeeAgent:
                 trimmed.append(m)
         trimmed.append({"role": "user", "content":
             "Now write your final deliverable based on the work above. "
-            "Synthesise all tool results and delegations into one concrete output."})
+            "Synthesise all tool results and delegations into one concrete output.\n"
+            "Output the ARTEFACT itself — the actual copy, design notes, plan or analysis, "
+            "ready to use. Do NOT write a status report: no 'Pending' / 'Action Required' / "
+            "'Next Steps' checklists, no owner-status tables, and no asking whether you should "
+            "continue. Where a contributor left a gap, close it yourself and flag that line in "
+            "one sentence."})
         try:
             resp = llm(trimmed, None, GROQ_TEMPERATURE_CHAT, max_tokens=4096)
             return (resp.choices[0].message.content or "").strip() or "(no output produced)"
@@ -1508,6 +1582,7 @@ class EmployeeAgent:
             single = strip_embedded_tool_markup(delegations[0].get("output") or "").strip()
             if len(single) >= 80:
                 clean_output = single
+        clean_output = _unwrap_json_deliverable(clean_output)
         self._save_memory(getattr(self, "_task", ""), clean_output)
         result = {
             "agent": self.node.get("name"),

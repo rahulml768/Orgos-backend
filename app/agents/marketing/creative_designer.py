@@ -54,11 +54,19 @@ class CreativeDesigner(ContentBaseAgent):
         return super().run(task, context)
 
     def _delegated_task_suffix(self) -> str:
+        # A delegated subtask has already cleared the vague-brief check in run(), so
+        # there is nothing left to clarify — and the director is waiting, not the user.
+        # Offering a "just ask a question" escape here made this agent hand back a
+        # request for a reference file instead of the image it was asked to produce.
         return (
-            "\n\nThis is a delegated visual-design subtask. If the brief already says WHAT to show "
-            "and WHERE to use it, call your generation tools (generate_social_graphic, "
-            "design_carousel, generate_blog_header, etc.) to produce REAL image files. "
-            "If the brief is vague, ask ONE clarifying question — do not call generate tools yet."
+            "\n\nThis is a delegated visual-design subtask. Call your generation tools "
+            "(generate_social_graphic, design_carousel, generate_blog_header, etc.) NOW to "
+            "produce REAL image files.\n"
+            "Do NOT ask questions — the director is waiting on the asset, not on a reply. "
+            "A missing reference asset (a logo, an avatar, an existing photo) is NEVER a "
+            "blocker: design an original that fits the brief and brand, and note in one line "
+            "what you assumed. Handing back a spec, a checklist, or a request for files "
+            "instead of a generated image is a failed subtask."
         )
 
     def _force_tool_on_delegate(self) -> bool:

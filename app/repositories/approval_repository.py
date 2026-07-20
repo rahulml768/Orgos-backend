@@ -1,5 +1,14 @@
 from app.db.base_repository import BaseRepository
 
+# Workspace detail renders decided approvals too, so the reviewer and the time they
+# decided travel with every row — not just the pending ones' routing fields.
+_WORKSPACE_FIELDS = (
+    "id, title, type, status, payload, created_by, created_at, "
+    "approval_stage, assigned_to_user_id, reviewed_by_user_id, reviewed_at, "
+    "revision_number, department_id, risk_level, feedback, thread_id, task_id, "
+    "departments(name)"
+)
+
 
 class ApprovalRepository(BaseRepository):
 
@@ -125,12 +134,7 @@ class ApprovalRepository(BaseRepository):
         if task_id:
             result = (
                 self._db.table(self._table)
-                .select(
-                    "id, title, type, status, payload, created_by, created_at, "
-                    "approval_stage, assigned_to_user_id, reviewed_by_user_id, "
-                    "revision_number, department_id, risk_level, feedback, thread_id, task_id, "
-                    "departments(name)"
-                )
+                .select(_WORKSPACE_FIELDS)
                 .eq("company_id", company_id)
                 .eq("task_id", task_id)
                 .order("created_at", desc=True)
@@ -146,12 +150,7 @@ class ApprovalRepository(BaseRepository):
         if chat_session_id:
             result = (
                 self._db.table(self._table)
-                .select(
-                    "id, title, type, status, payload, created_by, created_at, "
-                    "approval_stage, assigned_to_user_id, reviewed_by_user_id, "
-                    "revision_number, department_id, risk_level, feedback, thread_id, task_id, "
-                    "departments(name)"
-                )
+                .select(_WORKSPACE_FIELDS)
                 .eq("company_id", company_id)
                 .eq("thread_id", chat_session_id)
                 .order("created_at", desc=True)

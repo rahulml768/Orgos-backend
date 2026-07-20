@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,14 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "research"
+
+
+def _slug(text: str, fallback: str = "table") -> str:
+    """Filename stem from a human title. Several agents each export a table in one
+    run, so a fixed name left the user staring at eight identical 'table.csv' rows
+    with no way to tell which was which."""
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[:60].rstrip("-") or fallback
 
 
 class ResearchDeliverableService:
@@ -276,19 +285,21 @@ class ResearchDeliverableService:
         base.mkdir(parents=True, exist_ok=True)
         files: list[dict] = []
 
-        xlsx_path = base / "table.xlsx"
+        stem = _slug(title)
+
+        xlsx_path = base / f"{stem}.xlsx"
         try:
             self._write_xlsx(xlsx_path, headers, rows, sheet_title=title)
-            files.append(self._file_entry(xlsx_path, "xlsx", "table.xlsx"))
+            files.append(self._file_entry(xlsx_path, "xlsx", xlsx_path.name))
         except Exception as exc:
             log.warning(f"XLSX write failed: {exc}")
 
-        csv_path = base / "table.csv"
+        csv_path = base / f"{stem}.csv"
         with csv_path.open("w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(headers)
             w.writerows(rows)
-        files.append(self._file_entry(csv_path, "csv", "table.csv"))
+        files.append(self._file_entry(csv_path, "csv", csv_path.name))
 
         manifest = {
             "report_id": report_id, "title": title, "report_type": "table",

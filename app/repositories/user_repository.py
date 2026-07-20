@@ -11,6 +11,31 @@ class UserRepository(BaseRepository):
     def get_by_user_id(self, user_id: str):
         return self.find_one(id=user_id)
 
+    def get_display_names(self, user_ids: list) -> dict:
+        """Map user id -> display name, for attributing a recorded action to a person.
+        Falls back to email when a profile has no name set."""
+        ids = [str(u) for u in dict.fromkeys(user_ids) if u]
+        if not ids:
+            return {}
+        try:
+            result = (
+                self._db.table(self._table)
+                .select("id, email, first_name, last_name")
+                .in_("id", ids)
+                .execute()
+            )
+        except Exception:
+            return {}
+        names = {}
+        for row in result.data or []:
+            full = " ".join(
+                p for p in (row.get("first_name"), row.get("last_name")) if p
+            ).strip()
+            name = full or row.get("email")
+            if name:
+                names[str(row.get("id"))] = name
+        return names
+
     def find_by_email(self, email: str) -> dict | None:
         normalized = (email or "").strip().lower()
         if not normalized:
