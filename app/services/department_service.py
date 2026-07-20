@@ -67,9 +67,15 @@ class DepartmentService:
                 "department_role": auth_row.get("department_role"),
             })
 
+        from app.data.agent_avatars import avatar_slug
+
         overview: list[dict] = []
         for d in departments:
             employees = d.pop("department_employees", []) or []
+            # Name the portrait each agent wears, so the UI renders a face instead of
+            # guessing from the role string on the client.
+            for e in employees:
+                e["avatar"] = avatar_slug(e.get("role"), e.get("name"))
             template = template_by_name.get((d.get("name") or "").lower())
             required_tools = []
             optional_tools = []

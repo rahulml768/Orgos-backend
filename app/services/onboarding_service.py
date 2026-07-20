@@ -135,10 +135,18 @@ class OnboardingService:
 
     def get_department_templates(self) -> list:
         """The platform catalog — core teams only (see CORE_DEPARTMENTS)."""
-        return [
+        from app.data.agent_avatars import avatar_slug
+
+        templates = [
             t for t in self._template_repo.get_active_templates()
             if t.get("name") in CORE_DEPARTMENTS
         ]
+        # Name each template specialist's portrait so the install card can preview the
+        # team's faces, not initials.
+        for t in templates:
+            for e in t.get("department_template_employees", []) or []:
+                e["avatar"] = avatar_slug(e.get("role"), e.get("name"))
+        return templates
 
     def install_departments(self, company_id: str, template_ids: list) -> list:
         installed = []

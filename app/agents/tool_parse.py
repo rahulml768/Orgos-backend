@@ -28,6 +28,7 @@ _DSML_CLOSE_PARAM_B = r"</\|+\s*DSML\s*\|+parameter>"
 _INVOKE_OPENS = (
     _DSML_TAG + r">invoke\s+name=[\"']([^\"']+)[\"'][^>]*>",
     _DSML_TAG + r"invoke\s+name=[\"']([^\"']+)[\"'][^>]*>",
+    
 )
 _PARAM_PATTERNS = (
     _DSML_TAG + r">parameter\s+name=[\"']([^\"']+)[\"'][^>]*>(.*?)(?=" + _DSML_CLOSE_PARAM_A + r")",
