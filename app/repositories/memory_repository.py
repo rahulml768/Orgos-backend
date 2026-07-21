@@ -77,6 +77,45 @@ class MemoryRepository(BaseRepository):
 
         return self._keyword_search(company_id, query, limit)
 
+    def search_by_type(self, company_id: str, query: str, memory_type: str,
+                       limit: int = 5) -> list:
+        """Semantic search scoped to one memory_type.
+
+        A company accumulates thousands of facts and a few dozen conversation
+        summaries. Ranking them together buries the summaries, so "which past
+        conversation covered this" needs its own ranking pool, not a filter applied
+        after the fact.
+
+        Prefers the scoped RPC (migration 064). Without it, over-fetches from the
+        unscoped one and filters here — weaker, but never broken by a migration
+        that hasn't been applied yet.
+        """
+        vec = embed_text(query)
+        if vec is None:
+            return [r for r in self._keyword_search(company_id, query, limit * 4)
+                    if r.get("memory_type") == memory_type][:limit]
+        try:
+            resp = self._db.rpc("match_memories_by_type", {
+                "p_company_id": company_id,
+                "p_query_embedding": vec,
+                "p_memory_type": memory_type,
+                "p_match_count": limit,
+            }).execute()
+            return resp.data or []
+        except Exception as e:
+            log.debug(f"scoped match unavailable ({e}); over-fetching instead")
+        try:
+            resp = self._db.rpc("match_memories", {
+                "p_company_id": company_id,
+                "p_query_embedding": vec,
+                "p_match_count": limit * 10,
+            }).execute()
+            rows = [r for r in (resp.data or []) if r.get("memory_type") == memory_type]
+            return rows[:limit]
+        except Exception as e:
+            log.warning(f"search_by_type failed: {e}")
+            return []
+
     def _keyword_search(self, company_id: str, query: str, limit: int = 5) -> list:
         """Keyword + synonym fallback when semantic search is unavailable."""
         terms = _expand_terms(query)

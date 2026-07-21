@@ -167,6 +167,33 @@ def _generate_session_title(user_message: str, reply: str) -> str:
     return _fallback_title(msg)
 
 
+def _capture_turn(company_id: str, user_message: str, reply: str) -> None:
+    """Feed the finished turn to memory capture, off the response path.
+
+    Without this the extraction in MemoryIngestService never runs, and everything
+    downstream of it goes quiet: the knowledge graph stops learning who's who, no
+    decision is recorded unless someone says the word, and a date mentioned in
+    passing ("demo day is the 27th") is never stored as a dated event — so nothing
+    can notice it approaching later. Fire-and-forget in a daemon thread: capture is
+    a side benefit of the turn and must never slow it down or fail it.
+    """
+    text = f"User: {(user_message or '').strip()}\nAssistant: {(reply or '').strip()}"
+    if len(text.strip()) < 60:
+        return
+
+    def _work():
+        try:
+            from app.services.memory_ingest_service import MemoryIngestService
+            counts = MemoryIngestService().ingest(company_id, text, source="conversation")
+            if counts and any(counts.values()):
+                log.info(f"memory capture: {counts}")
+        except Exception as e:
+            log.debug(f"memory capture skipped: {e}")
+
+    import threading
+    threading.Thread(target=_work, daemon=True).start()
+
+
 def _collect_connect_suggestions(actions: list, integrations, company_id: str) -> list[dict]:
     """Deduplicate connect suggestions, drop already-connected providers."""
     seen: set[str] = set()
@@ -517,6 +544,8 @@ class ChatService:
         else:
             self._sessions.touch(session_id)
 
+        _capture_turn(company_id, user_message, reply)
+
         log.info(f"Chat: session={session_id} company={company_id} reply={len(reply)}chars")
 
         return {
@@ -690,6 +719,8 @@ class ChatService:
                     target=lambda: _sessions.update_title(_sid, _generate_session_title(_msg, _reply)),
                     daemon=True,
                 ).start()
+
+            _capture_turn(company_id, metadata_source or user_message, full_reply)
 
             log.info(f"Stream done: session={session_id} company={company_id} reply={len(full_reply)}chars")
 

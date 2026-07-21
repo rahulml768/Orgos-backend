@@ -85,6 +85,19 @@ async def _heartbeat_loop():
             if recovered:
                 log.info(f"Workflow watchdog: recovered {recovered} stuck run(s)")
 
+            # ── Conversation recall: summarise chats that have gone quiet ──
+            # Every tick, not once a day: the summary is what makes an old thread
+            # findable, and a founder who chats in the evening should be able to ask
+            # about it the same night, not after tomorrow's briefing hour.
+            try:
+                from app.services.conversation_recall_service import ConversationRecallService
+                rec = await asyncio.to_thread(
+                    ConversationRecallService().summarize_idle_for_all_companies)
+                if rec.get("written"):
+                    log.info(f"Conversation recall tick: {rec}")
+            except Exception as e:
+                log.warning(f"conversation recall failed: {e}")
+
             # ── Memory maintenance: prune+dedupe daily, compress weekly (Sun) ──
             today = now.date()
             if last_maint_date is not None and today != last_maint_date:
