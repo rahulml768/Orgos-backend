@@ -62,7 +62,27 @@ class OpportunityService:
         except Exception as e:
             log.debug(f"opportunity changes gather skipped: {e}")
 
-        # 3. Our own site's live health — a slow site is a concrete opportunity.
+        # 3. Watched entities: run the sweep, then read what is new. This is the only
+        #    signal source that is about the outside world on OUR terms — someone on a
+        #    team said "tell me when this moves" — so it runs before we report, not on a
+        #    separate schedule the founder would have to reason about.
+        try:
+            from app.services.signal_watch_service import SignalWatchService
+            from app.repositories.watch_repository import SignalRepository
+            SignalWatchService().sweep(company_id)
+            found = SignalRepository().unsurfaced(company_id, limit=15)
+            if found:
+                signals["watched_entities"] = [
+                    {"entity": s.get("entity_name"), "headline": s.get("headline"),
+                     "detail": (s.get("detail") or "")[:220], "type": s.get("signal_type"),
+                     "watch_for": s.get("watch_for"), "url": s.get("source_url")}
+                    for s in found
+                ]
+                SignalRepository().mark_surfaced([s["id"] for s in found if s.get("id")])
+        except Exception as e:
+            log.debug(f"opportunity watch sweep skipped: {e}")
+
+        # 4. Our own site's live health — a slow site is a concrete opportunity.
         if include_site:
             site = self._site_health(company_id)
             if site:

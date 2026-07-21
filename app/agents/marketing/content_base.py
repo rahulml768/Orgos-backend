@@ -329,19 +329,35 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── File publishing ─────────────────────────────────────────────────────────
 
+    def _keep(self, manifest: dict) -> dict:
+        """Record a published manifest, superseding any earlier one with the same title.
+
+        Every publish mints a fresh report_id but the filename is a slug of the title,
+        so an agent that exports the same thing twice in a run (a retry, or once per
+        platform) produced N identical-looking files the user then had to choose
+        between. The later export is the corrected one, so it replaces the earlier
+        rather than sitting beside it.
+        """
+        title = (manifest.get("title") or "").strip().lower()
+        if title:
+            for i, existing in enumerate(self._artifacts):
+                if (existing.get("title") or "").strip().lower() == title:
+                    self._artifacts[i] = manifest
+                    return manifest
+        self._artifacts.append(manifest)
+        return manifest
+
     def _publish_table(self, title: str, headers: list[str], rows: list[list]) -> dict | None:
         if not rows:
             return None
-        manifest = self._files.write_table(
+        return self._keep(self._files.write_table(
             self.company_id,
             agent_role=self.node.get("role") or "",
             department_id=self._dept_id,
             title=title,
             headers=headers,
             rows=rows,
-        )
-        self._artifacts.append(manifest)
-        return manifest
+        ))
 
     # ── Human-touch quality gate ────────────────────────────────────────────────
 
@@ -586,14 +602,13 @@ class ContentBaseAgent(EmployeeAgent):
             full_text, destination=destination, target_words=target_words, sources=sources)
         if report is None:
             return None
-        manifest = self._files.write_doc(
+        self._keep(self._files.write_doc(
             self.company_id,
             agent_role=self.node.get("role") or "",
             department_id=self._dept_id,
             title=title,
             markdown=report["final"],
-        )
-        self._artifacts.append(manifest)
+        ))
         return report
 
     # ── Helpers ─────────────────────────────────────────────────────────────────

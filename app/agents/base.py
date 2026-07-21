@@ -617,6 +617,14 @@ class EmployeeAgent:
                      {"title": {"type": "string"}, "summary": {"type": "string"},
                       "risk_level": {"type": "string", "enum": ["low", "medium", "high"]}},
                      ["title", "summary"]),
+                # A director decides where the team's effort goes, so they need to know
+                # what changed outside before assigning any of it.
+                tool("check_signals",
+                     "Read what has actually moved on things your team is watching. Check this "
+                     "before deciding what the team works on — a plan built on last month's "
+                     "picture of the outside world is the expensive kind of wrong. Empty means "
+                     "nothing moved, which is a real answer.",
+                     {"entity_name": {"type": "string", "description": "Optional — omit for all"}}),
             ]
             roles = ", ".join(sorted({(c.get("role") or "") for c in self._children}))
             tools.append(tool(
@@ -662,6 +670,25 @@ class EmployeeAgent:
                  "the company's whitelisted sources. PREFER this over web_search for 'latest news / "
                  "what's happening' — it's curated, dated and reliable (no random/fake results).",
                  {"days": {"type": "integer"}}),
+            tool("watch_entity",
+                 "Keep watching something OUTSIDE the company so we hear about it when it moves, "
+                 "instead of only when someone thinks to ask: an account you are selling to, a "
+                 "competitor, a market, a person. Set watch_for to why YOUR team cares — that is "
+                 "what later findings get judged against, so be specific about what would change "
+                 "your next move. Use this whenever you find yourself researching something whose "
+                 "answer will go stale.",
+                 {"entity_name": {"type": "string"},
+                  "entity_type": {"type": "string", "enum": ["company", "person", "market", "topic"]},
+                  "watch_for": {"type": "string",
+                                "description": "Why your team cares — what change would matter"}},
+                 ["entity_name"]),
+            tool("check_signals",
+                 "Read what has actually moved on things we are watching. Call this BEFORE "
+                 "planning outreach, a campaign, or any move that depends on the outside world "
+                 "being how you last left it. Pass entity_name to look at one thing, or omit it "
+                 "for everything your team watches. An empty result means nothing moved — that is "
+                 "a real answer, not a failure.",
+                 {"entity_name": {"type": "string", "description": "Optional — omit for all"}}),
             tool("read_image", "Look at an image and get a text description or answer a question about "
                  "it. Pass an image URL (http/https or a data: URL). Use for screenshots, charts, "
                  "photos, mockups, scanned documents — anything you need to 'see' to do the work.",
@@ -758,6 +785,10 @@ class EmployeeAgent:
             return self._get_news(args)
         if name == "read_image":
             return self._read_image(args)
+        if name == "watch_entity":
+            return self._watch_entity(args)
+        if name == "check_signals":
+            return self._check_signals(args)
         if name == "delegate_to":
             return self._delegate(args, delegations)
         if name == "run_command":
@@ -1016,6 +1047,72 @@ class EmployeeAgent:
                  "instruction": "Use ONLY these curated items; cite the source for each claim. "
                                 "If empty, say no recent trusted news is available."},
                 {"type": "news_fetched", "count": len(items), "agent": self.node.get("role")})
+
+    def _watch_entity(self, args: dict) -> tuple[dict, dict]:
+        name = (args.get("entity_name") or "").strip()
+        if not name:
+            return {"error": "entity_name required"}, {"type": "error", "tool": "watch_entity"}
+        try:
+            from app.repositories.watch_repository import WatchRepository
+            row = WatchRepository().add(
+                self.company_id, name,
+                department_id=self._dept_id,
+                entity_type=(args.get("entity_type") or "company"),
+                watch_for=args.get("watch_for"),
+                added_by=self.node.get("name"),
+            )
+        except Exception as e:
+            log.warning(f"watch_entity failed: {e}")
+            return ({"error": str(e)[:200]}, {"type": "error", "tool": "watch_entity"})
+        if not row:
+            return ({"error": "could not start the watch"},
+                    {"type": "error", "tool": "watch_entity"})
+        return (
+            {"success": True, "watching": name, "watch_for": row.get("watch_for"),
+             "instruction": "The watch is now running on a schedule — say what you'll be "
+                            "told about and that it arrives on its own. Nothing has been "
+                            "found yet, so do not describe any finding."},
+            {"type": "entity_watched", "entity": name, "agent": self.node.get("role")},
+        )
+
+    def _check_signals(self, args: dict) -> tuple[dict, dict]:
+        entity = (args.get("entity_name") or "").strip()
+        try:
+            from app.repositories.watch_repository import SignalRepository
+            repo = SignalRepository()
+            rows = (repo.recent(self.company_id, entity_name=entity, limit=15) if entity
+                    else repo.unsurfaced(self.company_id, department_id=self._dept_id, limit=15))
+        except Exception as e:
+            log.warning(f"check_signals failed: {e}")
+            return ({"error": str(e)[:200]}, {"type": "error", "tool": "check_signals"})
+
+        if not rows:
+            return (
+                {"signals": [], "instruction": (
+                    "Nothing has moved on what we're watching. Say that plainly and carry on "
+                    "with the work — an absence of news is not a reason to hedge, and it is "
+                    "certainly not a reason to invent a development.")},
+                {"type": "signals_checked", "count": 0, "agent": self.node.get("role")},
+            )
+
+        signals = [{"entity": r.get("entity_name"), "headline": r.get("headline"),
+                    "detail": (r.get("detail") or "")[:300], "type": r.get("signal_type"),
+                    "source": r.get("source_url"), "watch_for": r.get("watch_for"),
+                    "observed_at": r.get("observed_at")} for r in rows]
+        # Reading them counts as surfacing: the next pass should show what is new since
+        # now, not repeat these back every time anyone asks.
+        try:
+            repo.mark_surfaced([r["id"] for r in rows if r.get("id")])
+        except Exception:
+            pass
+        return (
+            {"count": len(signals), "signals": signals,
+             "instruction": "These are real, sourced movements. Say what each one CHANGES "
+                            "about our plan — a signal repeated back without a consequence is "
+                            "just news. Use only what is here; do not extrapolate a number, "
+                            "date or intention that the signal does not state."},
+            {"type": "signals_checked", "count": len(signals), "agent": self.node.get("role")},
+        )
 
     def _web_search(self, args: dict) -> tuple[dict, dict]:
         query = (args.get("query") or "").strip()

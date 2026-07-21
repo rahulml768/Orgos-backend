@@ -115,6 +115,13 @@ def _harvest_artifacts(agent_result: dict) -> list[dict]:
     frontend can link to."""
     seen: set[str] = set()
     out: list[dict] = []
+    # filename -> index in `out`. A file's name is a slug of its title, so when several
+    # agents in one run export the same thing (the writer drafts it, the manager
+    # re-exports it, the director wraps it) the report_ids differ but the file is the
+    # same deliverable. Keying on report_id showed the founder six identical chips to
+    # pick between; keying on the name shows one, and the last writer wins because
+    # later in the walk means further down the delegation chain — closer to final.
+    by_name: dict[str, int] = {}
 
     def add_manifest(m: dict) -> None:
         report_id = m.get("report_id")
@@ -126,11 +133,7 @@ def _harvest_artifacts(agent_result: dict) -> list[dict]:
             name = f.get("name")
             if not name:
                 continue
-            key = f"{report_id}/{name}"
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({
+            entry = {
                 "report_id": report_id,
                 "name": name,
                 "title": title,
@@ -138,7 +141,12 @@ def _harvest_artifacts(agent_result: dict) -> list[dict]:
                 "format": f.get("format") or name.rsplit(".", 1)[-1],
                 "size_bytes": f.get("size_bytes"),
                 "url": f"/api/v1/deliverables/{report_id}/{name}",
-            })
+            }
+            if name in by_name:
+                out[by_name[name]] = entry
+            else:
+                by_name[name] = len(out)
+                out.append(entry)
 
     def add_presentation(p: dict) -> None:
         link = p.get("link")
@@ -309,12 +317,14 @@ def _delegation_user_instruction(
     if connect_suggestions and not _has_real_deliverable(result, artifacts, generated_assets):
         who = specialist_name or "Our specialist"
         return (
-            f"DO NOT say 'Here's the draft' — nothing was built yet. "
+            "NOTHING WAS BUILT YET — do not present this as a finished or drafted artefact. "
             f"{who} at {dept_name} is ready but {prov_label} must be connected first. "
-            "Tell the user in 2-3 short sentences: (1) what you'll create once connected "
-            "(e.g. a Google Slides deck with a shareable link), (2) tap the Connect button below — "
-            "after connecting we'll resume automatically and deliver the real presentation. "
-            "No intake questions. Do NOT claim the deck already exists."
+            "Tell the user in 2-3 short sentences: (1) what specifically gets created once "
+            "connected — describe the actual artefact this request calls for, in the form "
+            "they would receive it, never a generic 'content'; (2) that the Connect button "
+            "below is the only thing standing in the way, and the work resumes on its own "
+            "afterwards. No intake questions, and no wording that implies the thing already "
+            "exists."
         )
 
     result_actions = result.get("actions") or []
@@ -337,10 +347,20 @@ def _delegation_user_instruction(
         )
 
     instruction = (
-        "Reply like a sharp human colleague, not a form. Present the deliverable with a "
-        "brief natural intro ('Here's the draft:'; if the user corrected/redirected you, "
-        "briefly own it — 'Sam's take this time:'). SHOW THE FULL DELIVERABLE: do NOT "
+        "Reply like a sharp human colleague, not a form. Open with a short natural hand-off "
+        "line — write it fresh for this moment rather than reaching for a stock opener, and "
+        "let it carry whatever the moment actually contains: if the user had to correct or "
+        "redirect you to get here, own that in the same breath instead of presenting the "
+        "second attempt as if it were the first. SHOW THE FULL DELIVERABLE: do NOT "
         "summarize or paraphrase, copy the content VERBATIM. "
+        "\n\nWORK CARRIES THE NAME OF WHOEVER DID IT. "
+        f"{specialist_name or 'A specialist'} in {dept_name or 'the team'} produced what "
+        "you are about to show, so name them where you hand it over, in whatever phrasing "
+        "is natural to the moment; when several people contributed, say who did which "
+        "part. The founder needs to know who to send changes back to, and a department "
+        "whose work always arrives in your voice looks like scenery. The same rule points "
+        "the other way and you apply it just as plainly: whatever you did yourself in this "
+        "turn is yours, and you say it as yours. "
         "\n\nYOU ARE THE LAST SET OF EYES, NOT A DELIVERY PIPE. You just read this work "
         "before the founder does — so react to it like an operator who is accountable for "
         "it, not a courier who is handing over an envelope. Read the deliverable against "
@@ -364,7 +384,8 @@ def _delegation_user_instruction(
         "do with this artefact once it exists, and offer that. A document meant to guide "
         "other work leads somewhere different from a document meant to go public — never "
         "default to publishing something that was never going to be published. "
-        "NEVER say 'they will draft' — the work IS DONE, show it."
+        "The work is already DONE — never describe it in the future tense or as something "
+        "someone is about to start. Show it."
     )
     if connect_suggestions:
         instruction += (
@@ -1075,7 +1096,7 @@ TOOLS = [
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
-    _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team — all of those go to delegate_to_department(Marketing) so the director coordinates. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
+    _tool("delegate_to_specialist", "FAST PATH — directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy — use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team — all of those go to delegate_to_department(Marketing) so the director coordinates. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something — every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise — you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name — will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("coordinate_departments",
           "Run a task that genuinely needs MULTIPLE teams working together "
@@ -3324,7 +3345,8 @@ class CeoAgent:
             log.warning(f"scan_opportunities failed: {e}")
             return ({"error": str(e)}, {"type": "error", "tool": "scan_opportunities", "message": str(e)})
 
-        has_any = any(signals.get(k) for k in ("news", "tracked_changes", "site_health"))
+        has_any = any(signals.get(k) for k in
+                      ("news", "tracked_changes", "watched_entities", "site_health"))
         if not has_any:
             return (
                 {"signals": {}, "instruction": (
