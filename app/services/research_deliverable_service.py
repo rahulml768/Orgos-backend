@@ -309,6 +309,67 @@ class ResearchDeliverableService:
         log.info(f"Table deliverable published: {report_id} ({len(rows)} rows)")
         return manifest
 
+    def list_recent(self, company_id: str, limit: int = 25) -> list[dict]:
+        """Deliverables already produced, newest first — title, id and date only.
+
+        Deliberately no content and no search: an agent deciding whether the work
+        already exists needs to see the shelf, and it can judge titles better than a
+        substring match can. It reads the one it wants with `read`.
+        """
+        base = _STORAGE_ROOT / company_id
+        if not base.is_dir():
+            return []
+        out: list[dict] = []
+        try:
+            dirs = sorted(base.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        except Exception as e:
+            log.warning(f"deliverable list failed: {e}")
+            return []
+        for d in dirs[: limit * 2]:
+            manifest = d / "manifest.json"
+            if not manifest.is_file():
+                continue
+            try:
+                m = json.loads(manifest.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            out.append({
+                "report_id": m.get("report_id") or d.name,
+                "title": m.get("title"),
+                "report_type": m.get("report_type"),
+                "created": datetime.fromtimestamp(
+                    d.stat().st_mtime, tz=timezone.utc).date().isoformat(),
+                "files": [f.get("name") for f in (m.get("files") or [])],
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    def read(self, company_id: str, report_id: str) -> dict | None:
+        """Full text of a deliverable's primary readable file, if it has one."""
+        # report_id reaches here from a model, so it is untrusted input on a filesystem
+        # path — anchor it and confirm the resolved directory is still inside this
+        # company's own storage before reading anything.
+        base = (_STORAGE_ROOT / company_id).resolve()
+        try:
+            target = (base / report_id).resolve()
+            if not target.is_dir() or base not in target.parents:
+                return None
+            m = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        for f in (m.get("files") or []):
+            name = f.get("name") or ""
+            if not name.endswith((".md", ".csv")):
+                continue
+            try:
+                return {"report_id": m.get("report_id") or report_id,
+                        "title": m.get("title"),
+                        "content": (target / name).read_text(encoding="utf-8")}
+            except Exception:
+                continue
+        return None
+
     def _file_entry(self, path: Path, fmt: str, name: str) -> dict:
         rel = path.relative_to(_STORAGE_ROOT.parent.parent)
         return {

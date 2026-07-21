@@ -101,12 +101,17 @@ class TemporalRepository(BaseRepository):
 
     def recent(self, company_id: str, *, limit: int = 12) -> list:
         """The latest observations, newest first — the raw material for spotting what has
-        moved lately (an opportunity scan reads these for changes worth acting on)."""
+        moved lately (an opportunity scan reads these for changes worth acting on).
+
+        Bounded to observed_at <= now: an event dated in the FUTURE hasn't moved lately,
+        it's still ahead of us, and letting it sort to the top here would push the actual
+        recent changes out of the window. Those belong to `upcoming`."""
         try:
             return (
                 self._db.table(self._table)
                 .select("subject, detail, kind, observed_at, source")
                 .eq("company_id", company_id)
+                .lte("observed_at", datetime.now(timezone.utc).isoformat())
                 .order("observed_at", desc=True)
                 .limit(limit)
                 .execute()
@@ -114,6 +119,32 @@ class TemporalRepository(BaseRepository):
             )
         except Exception as e:
             log.warning(f"temporal recent fetch failed: {e}")
+            return []
+
+    def upcoming(self, company_id: str, *, days: int = 14, limit: int = 15) -> list:
+        """Dated events still ahead of us, soonest first.
+
+        An event whose date was stated in conversation is written with observed_at set to
+        the date it happens — 'when this is true' — so the same column that answers "what
+        was believed then" also answers "what lands next", with no separate calendar and
+        no parsing of text at read time. This is what lets a pass notice a deadline
+        approaching before anyone asks about it."""
+        now = datetime.now(timezone.utc)
+        try:
+            return (
+                self._db.table(self._table)
+                .select("subject, detail, kind, observed_at, source")
+                .eq("company_id", company_id)
+                .eq("kind", "event")
+                .gt("observed_at", now.isoformat())
+                .lte("observed_at", (now + timedelta(days=days)).isoformat())
+                .order("observed_at", desc=False)
+                .limit(limit)
+                .execute()
+                .data or []
+            )
+        except Exception as e:
+            log.warning(f"temporal upcoming fetch failed: {e}")
             return []
 
     def recurrence(self, company_id: str, query: str, *, days: int = 30, limit: int = 30) -> dict:

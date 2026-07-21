@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 from app.core.logger import get_logger
 
@@ -41,10 +42,17 @@ _SYS = (
     "a strategy locked, something explicitly ruled out. Each {summary, decision, rationale}. "
     "Routine tasks, drafts and questions are NOT decisions. Usually empty.\n"
     '- "observations": ONLY a fact or event worth tracking over time — a competitor price, a '
-    "metric as-of-now, a recurring ask. Each {subject, detail, kind:'fact'|'event'}. Usually "
-    "empty.\n"
+    "metric as-of-now, a recurring ask. Each {subject, detail, kind:'fact'|'event', date}. "
+    "Usually empty.\n"
+    '  "date" is optional and ONLY for something that happens on a specific day the text '
+    "actually pins down — a launch, a deadline, a meeting, a review, a renewal, a trip. "
+    "Resolve it against TODAY (given below) into YYYY-MM-DD, including relative wording "
+    "('next Tuesday', 'end of the month', 'in three weeks'). If the text does not pin a day, "
+    "omit the field — never guess one, and never date a fact that simply is the case.\n"
     'Return ONLY JSON: {"entities":[],"relationships":[],"decisions":[],"observations":[]}'
 )
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class MemoryIngestService:
@@ -102,8 +110,16 @@ class MemoryIngestService:
             detail = (obs.get("detail") or "").strip()
             if not subject or not detail:
                 continue
+            # A dated event is stamped with the day it HAPPENS, not the day it was
+            # mentioned — that's what makes it findable later as "landing soon" rather
+            # than something only a keyword search would ever surface again.
+            when = (obs.get("date") or "").strip()
+            observed_at = f"{when}T00:00:00+00:00" if _DATE_RE.match(when) else None
+            kind = obs.get("kind") or "fact"
+            if observed_at and kind != "event":
+                kind = "event"
             self._temporal.record(company_id, subject, detail,
-                                  kind=(obs.get("kind") or "fact"), source=source)
+                                  kind=kind, observed_at=observed_at, source=source)
             counts["observations"] += 1
 
         return counts
@@ -119,7 +135,10 @@ class MemoryIngestService:
 
     def _extract(self, text: str) -> dict:
         from app.agents.ceo_agent import _llm_call, GROQ_MODEL
-        msgs = [{"role": "system", "content": _SYS},
+        # Today is part of the instruction, not the content — without it a relative date
+        # ("next Tuesday", "in three weeks") can't be resolved and the event is lost.
+        today = datetime.now(timezone.utc).date().isoformat()
+        msgs = [{"role": "system", "content": f"{_SYS}\n\nTODAY is {today}."},
                 {"role": "user", "content": text[:4000]}]
         # Groq first (fast, clean JSON); fall back to the primary reasoning model with a
         # bigger budget when Groq's daily cap is hit, so capture never silently stops.
