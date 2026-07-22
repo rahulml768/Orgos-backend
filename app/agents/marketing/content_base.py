@@ -256,6 +256,12 @@ class ContentBaseAgent(EmployeeAgent):
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
 
+        # Who we are, always first — so the model builds for THIS company, not a
+        # generic one, even when memory is thin. See _company_profile_line.
+        profile = self._company_profile_line()
+        if profile:
+            ctx_parts.append(profile)
+
         try:
             company = self._memory.search(self.company_id, query, limit=2)
             for r in (company or []):

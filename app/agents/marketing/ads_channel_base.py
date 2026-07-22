@@ -134,6 +134,12 @@ class AdsChannelAgent(EmployeeAgent):
         doesn't operate in a vacuum."""
         ctx_parts: list[str] = []
 
+        # Who we are, always first — grounds the copy in THIS company even when the
+        # memory buckets below come back thin. See _company_profile_line.
+        profile = self._company_profile_line()
+        if profile:
+            ctx_parts.append(profile)
+
         if recall_query:
             try:
                 mem_rows = self._memory.search(self.company_id, recall_query, limit=3)

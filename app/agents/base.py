@@ -255,6 +255,47 @@ class EmployeeAgent:
         # Lazily-created code-execution sandbox session (only for shell-capable agents).
         self._sandbox_started = False
         self._sandbox_session = f"{self._agent_id}-{uuid.uuid4().hex[:8]}"
+        # Built once, reused every LLM call this run — see _company_profile_line.
+        self._profile_line_memo: str | None = None
+
+    def _company_profile_line(self) -> str:
+        """One line describing WHO this company is — name, what it does, industry,
+        audience — always injected into a deliverable's context.
+
+        The reason a deck came back as generic 'Transforming workflows with innovation'
+        boilerplate: the only grounding was a semantic memory search, so a company whose
+        memory hadn't been filled in yet gave the model nothing to anchor on and it made
+        up a plausible startup. Company IDENTITY doesn't belong in fuzzy recall — it's a
+        fixed fact on the company profile, so it's read straight from there and always
+        present, even on the very first deliverable before any memory exists."""
+        if self._profile_line_memo is not None:
+            return self._profile_line_memo
+        parts: list[str] = []
+        try:
+            c = self._agents.get_company(self.company_id) or {}
+            name = (c.get("name") or "").strip()
+            desc = (c.get("description") or "").strip()
+            industry = (c.get("industry") or "").strip()
+            if name:
+                parts.append(name)
+            if industry:
+                parts.append(f"industry: {industry}")
+            if desc:
+                parts.append(desc[:400])
+        except Exception:
+            pass
+        try:
+            cfg = self._search.profile(self.company_id) or {}
+            aud = ", ".join(cfg.get("target_audience") or [])[:160]
+            mkt = ", ".join(cfg.get("target_markets") or [])[:120]
+            if aud:
+                parts.append(f"audience: {aud}")
+            if mkt:
+                parts.append(f"markets: {mkt}")
+        except Exception:
+            pass
+        self._profile_line_memo = ("OUR COMPANY — " + " · ".join(parts)) if parts else ""
+        return self._profile_line_memo
 
     def _emit_orch(self, **payload) -> None:
         emit = self._orch_emit

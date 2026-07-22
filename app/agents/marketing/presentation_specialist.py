@@ -75,6 +75,10 @@ class PresentationSpecialist(ContentBaseAgent):
         plan = self._llm_json_ctx(
             "Plan a professional slide deck for the task below.\n"
             f"TASK:\n{task}\n\nOUTLINE SO FAR:\n{output[:2500]}\n\n"
+            "Ground every slide in OUR COMPANY from the context above — our real product, "
+            "who we serve, what we actually do. Headlines and visual_prompts must be "
+            "specific to us; do NOT fall back on generic startup lines like 'Transforming "
+            "workflows with innovation' or stock 'Our Solution' phrasing.\n"
             'Return JSON: {"title": str, "slides": [{"num": int, "headline": str, '
             '"visual_prompt": str}]}. Include 6–10 slides with distinct visual_prompt '
             "descriptions (16:9 presentation art, navy #1A1F36 + coral #E8915A accents).",

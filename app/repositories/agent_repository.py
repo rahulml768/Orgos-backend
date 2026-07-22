@@ -104,7 +104,7 @@ class AgentRepository(BaseRepository):
         try:
             res = (
                 self._db.table("companies")
-                .select("id, name, industry")
+                .select("id, name, industry, description, website")
                 .eq("id", company_id)
                 .limit(1)
                 .execute()
