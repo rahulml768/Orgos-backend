@@ -2376,6 +2376,16 @@ class CeoAgent:
         # `_why` is narration for the activity trail, not an argument any tool takes.
         # Dropped at the single choke point so no handler has to know it exists.
         args = {k: v for k, v in (args or {}).items() if k != "_why"}
+        # The other half of the capability boundary. _get_tools controls what the model is
+        # OFFERED; this controls what can actually run. Both are needed: a model can emit a
+        # call for a tool it was never shown — carried over from earlier context, or simply
+        # made up — and without this the call would land in the handler and take effect.
+        # Enforcing at the single choke point means no future tool can forget to opt in.
+        override = getattr(self, "_tools_override", None)
+        if override is not None and name not in override:
+            log.warning(f"blocked out-of-scope tool '{name}' in restricted run")
+            return ({"error": f"'{name}' is not available in this run."},
+                    {"type": "error", "message": f"tool '{name}' not permitted"})
         try:
             if name == "check_integration":
                 return self._check_integration(args["provider"])
