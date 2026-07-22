@@ -157,18 +157,26 @@ class ContextualSearch:
         *,
         include_domains: list[str] | None = None,
         factual: bool = False,
+        recency: str | None = None,
     ) -> dict:
         """factual=True → a precise lookup of a named thing (a competitor, a price, a
         fact). The query is sent AS WRITTEN: no profile terms appended (they only add
         noise around a proper noun), no time window, no trusted-source whitelist, and
         no company-alignment re-rank — a competitor's own site scores 0 on alignment
         yet is exactly the page we want. Default (False) is the contextual mode used
-        for market/trend research."""
+        for market/trend research.
+
+        `recency` (a Tavily time_range like 'week' or 'month') forces a time window on
+        top of either mode. Watching a named company needs both halves at once — the
+        clean proper-noun query of factual mode AND a window — because without the
+        window the top result for a company name is its encyclopedia entry, and a
+        funding round from three years ago is not news that anything moved."""
         prof = self.profile(company_id)
         if factual:
-            enriched, recency = query, None
+            enriched, auto_recency = query, None
         else:
-            enriched, recency = self.enrich(query, prof)
+            enriched, auto_recency = self.enrich(query, prof)
+        recency = recency or auto_recency
 
         trusted = prof.get("trusted_sources") or []
         if include_domains is not None:

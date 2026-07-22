@@ -1,14 +1,5 @@
--- =====================================
--- LEADS — where an inbound lead actually lands.
---
--- Marketing could bring traffic and Sales could chase prospects, but there was no
--- table between them: a lead list lived in a chat reply and was gone by morning.
--- This is the handoff point — marketing captures, sales works it.
---
--- `source` is how they arrived (form, chat, import, agent), `source_detail` is the
--- specific page/campaign, and `utm` keeps whatever the link carried so attribution
--- is possible later without guessing.
--- =====================================
+
+
 
 create table if not exists leads (
     id uuid primary key default gen_random_uuid(),

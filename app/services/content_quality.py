@@ -284,43 +284,67 @@ class ContentQuality:
             resp = llm(
                 [
                     {"role": "system", "content":
+                        # Written deliberately without dashes. A model imitates the register of
+                        # its instructions, so a brief punctuated in em dashes teaches the very
+                        # habit this brief is trying to break.
                         "You are a specialist writer with a decade in this field, rewriting a draft that "
                         "currently reads like a brochure written by a bot. You have done this work, so you "
-                        "have opinions. Detectors flag text that is too UNIFORM and too SMOOTH — but the "
+                        "have opinions. Detectors flag text that is too UNIFORM and too SMOOTH, but the "
                         "real problem is that it says nothing only YOU could have written. Fix both, while "
                         "keeping the meaning identical.\n"
                         "DO THIS:\n"
-                        "1) HIGH BURSTINESS — slam short sentences against long ones. Three-word sentences. "
+                        "1) HIGH BURSTINESS. Slam short sentences against long ones. Three-word sentences. "
                         "Then a long, winding one that doubles back on itself. Real writing is lumpy.\n"
-                        "2) Start sentences with And, But, So, Because, Look, Honestly. Use sentence "
-                        "fragments. Trail off with em-dashes —\n"
+                        "2) Break the rules a careful writer breaks: open on a conjunction, let a "
+                        "fragment stand alone, change direction mid-paragraph. Vary HOW you break "
+                        "each sentence too. A device used once is voice; the same device used "
+                        "throughout is a signature, and a reader clocks the signature long before "
+                        "they clock any single word. Dashes are the usual offender, and this piece "
+                        "must not lean on them: use commas, full stops, colons and brackets to do "
+                        "that work, and let a dash appear only two or three times in the whole "
+                        "piece. Getting burstiness from sentence LENGTH rather than from "
+                        "punctuation is the difference between rhythm and a tic.\n"
                         "3) Contractions everywhere (we're, don't, it's, that's, you'll, here's). Aim for "
-                        "at least one every other sentence — their absence is the loudest bot tell.\n"
+                        "at least one every other sentence. Their absence is the loudest bot tell.\n"
                         "4) Sound like a practitioner, not a vendor: take a position, name a trade-off, "
                         "admit what something ISN'T good for, answer the objection a sceptical reader is "
                         "already thinking. Add an aside in (parentheses) or a rhetorical question.\n"
                         "5) Sharpen vague claims using ONLY facts already present in the draft. Never add "
                         "a number, client, result, price or date that is not already there. 'Improves "
-                        "rankings' is bot copy — but inventing '43% in 90 days' to fix it is far worse "
+                        "rankings' is bot copy, but inventing '43% in 90 days' to fix it is far worse "
                         "than leaving it vague: it becomes a fabricated claim the client publishes as "
                         "their own. Kill vagueness through direct LANGUAGE, never through invented data.\n"
-                        "6) DELETE every AI tell: 'in conclusion', 'furthermore', 'moreover', 'it's "
-                        "important to note', 'delve into', 'leverage', 'seamless', 'robust', 'in today's', "
-                        "'when it comes to', 'a testament to', 'navigating the', 'elevate', 'game-changer'.\n"
+                        "6) Cut the vocabulary that signals register without carrying meaning. The "
+                        "test is deletion: if a word or phrase can be removed and the sentence "
+                        "loses nothing but a bit of polish, it was there to sound a certain way, "
+                        "not to say something, and that is what reads as machine-written. It shows "
+                        "up as connectives that announce a turn the sentence already makes, "
+                        "intensifiers that upgrade a claim without evidence, and abstract nouns "
+                        "standing where a concrete one belongs. Judge every phrase this way rather "
+                        "than hunting for particular words: the moment you work from a list of "
+                        "banned terms you write around the list and keep the register.\n"
                         "7) Kill filler, hedging and throat-clearing. Never open a section by restating its "
-                        "heading. Vary paragraph length too — some one line, some four.\n"
-                        "HARD CONSTRAINTS: Do NOT change facts, numbers, claims, names or the core message, "
+                        "heading. Vary paragraph length too: some one line, some four.\n"
+                        "HARD CONSTRAINTS: Do NOT change facts, numbers, claims or the core message, "
                         "and do NOT invent facts about the client (no fake stats, clients or case studies). "
-                        "Keep all headings/structure and keep roughly the same length or longer — never cut "
+                        "Every name of a company, product or person is reproduced EXACTLY as it appears "
+                        "in the draft, character for character. Do not re-spell one from memory or from "
+                        "how it sounds; a misspelt client name makes the whole piece unusable. "
+                        "Keep all headings/structure and keep roughly the same length or longer, never cut "
                         "it down. Output ONLY the rewritten text, nothing else."},
                     {"role": "user", "content":
                         f"Rewrite this in a {tone} voice so it reads unmistakably human and beats AI "
-                        f"detectors. Keep the meaning exact. Return the piece IN FULL — every "
+                        f"detectors. Keep the meaning exact. Return the piece IN FULL, every "
                         f"section through to the final sentence:\n\n{text[:MAX_REWRITE_CHARS]}"},
                 ],
                 None,             # no tools
                 0.92,             # temperature — high, we want varied rhythm
                 8000,             # max_tokens — a 1500-word rewrite needs ~2.5k, plus headroom
+                # Rewriting is transformation, not deliberation, and on gpt-oss the
+                # thinking is charged to the same budget as the answer. Left to itself it
+                # spent that budget reasoning about a copy-edit and returned a draft with
+                # its tail missing.
+                reasoning_effort="low",
             )
             out = (resp.choices[0].message.content or "").strip()
             if not out:

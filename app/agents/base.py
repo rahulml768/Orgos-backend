@@ -130,7 +130,8 @@ def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
 
 
 def llm(messages: list, tools: list | None, temperature: float,
-        max_tokens: int | None = None, *, tool_choice: str = "auto"):
+        max_tokens: int | None = None, *, tool_choice: str = "auto",
+        reasoning_effort: str | None = None):
     """Sync LLM call. Provider order follows LLM_PROVIDER:
       - 'groq': Groq primary, primary-provider fallback on rate-limit / malformed tool call.
       - 'deepseek': DeepSeek primary, Groq fallback.
@@ -140,6 +141,10 @@ def llm(messages: list, tools: list | None, temperature: float,
     isn't truncated mid-string."""
     kwargs = {"model": GROQ_MODEL, "messages": messages,
               "temperature": temperature, "max_tokens": max_tokens or GROQ_MAX_TOKENS}
+    # Only Cerebras' gpt-oss understands this; _llm_call drops it for every other
+    # provider, so a caller can ask for it unconditionally and fallbacks still work.
+    if reasoning_effort:
+        kwargs["reasoning_effort"] = reasoning_effort
     if tools:
         kwargs["tools"] = tools
         # DeepSeek V4 thinking mode rejects tool_choice="required".

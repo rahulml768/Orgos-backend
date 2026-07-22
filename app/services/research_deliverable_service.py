@@ -247,6 +247,36 @@ class ResearchDeliverableService:
             ws.column_dimensions[col[0].column_letter].width = width
         wb.save(path)
 
+    # Look-alike characters models reach for that behave differently from the plain ones.
+    # A non-breaking hyphen renders identically to a hyphen but is a different codepoint,
+    # so a reader searching the published page for "cost-per-acquisition" finds nothing,
+    # and CMSes and spellcheckers treat the word as unknown. Zero-width characters are
+    # worse for being invisible: they survive every copy-paste and corrupt slugs, anchors
+    # and diffs with no visible cause. Normalised at the point of writing, because this is
+    # the file a human is going to publish.
+    _CHAR_FIXES = {
+        "‑": "-",        # non-breaking hyphen  -> hyphen-minus
+        "‐": "-",        # unicode hyphen       -> hyphen-minus
+        " ": " ",        # non-breaking space   -> space
+        "​": "",         # zero-width space     -> gone
+        "‌": "",         # zero-width non-joiner
+        "‍": "",         # zero-width joiner
+        "﻿": "",         # byte-order mark
+    }
+
+    @classmethod
+    def _clean_text(cls, text: str) -> str:
+        """Replace invisible and look-alike characters with their plain equivalents.
+
+        Deliberately narrow: em dashes, curly quotes and accented letters are left
+        alone. Those are real typography a writer may have meant. Only characters that
+        LOOK like something they are not are touched.
+        """
+        for bad, good in cls._CHAR_FIXES.items():
+            if bad in text:
+                text = text.replace(bad, good)
+        return text
+
     def write_doc(
         self,
         company_id: str,
@@ -261,7 +291,8 @@ class ResearchDeliverableService:
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
         md_path = base / "content.md"
-        md_path.write_text(f"# {title}\n\n{markdown}\n", encoding="utf-8")
+        md_path.write_text(
+            self._clean_text(f"# {title}\n\n{markdown}\n"), encoding="utf-8")
         files = [self._file_entry(md_path, "markdown", "content.md")]
         manifest = {"report_id": report_id, "title": title, "report_type": "document",
                     "department_id": department_id, "files": files}

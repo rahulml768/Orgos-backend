@@ -423,6 +423,21 @@ GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"   # 20K TPM free — used when 70b 
 GROQ_TEMPERATURE_TOOL = 0.1  # low = deterministic tool routing (no hallucination on decisions)
 GROQ_TEMPERATURE_CHAT = 0.4  # slightly higher for final natural-language reply
 GROQ_MAX_TOKENS = 500       # was 900 — enough for tool decisions + concise replies
+# Reasoning models (gpt-oss on Cerebras, DeepSeek's thinking mode, grok-4.3) think INSIDE
+# this same budget. 500 tokens is right for a model that answers immediately and far too
+# little for one that deliberates first: measured, gpt-oss spent the whole ceiling on
+# reasoning and returned finish=length with no tool call and no text at all, which the
+# runtime then papered over with a generic sign-off. The ceiling has to cover the
+# thinking AND the call it is thinking about.
+REASONING_MAX_TOKENS = 3000
+_REASONING_PROVIDERS = {"cerebras", "deepseek", "grok"}
+
+
+def _tool_turn_budget(provider: str | None = None) -> int:
+    """Token ceiling for a turn that decides on a tool rather than writing the reply."""
+    return (REASONING_MAX_TOKENS
+            if (provider or LLM_PROVIDER) in _REASONING_PROVIDERS
+            else GROQ_MAX_TOKENS)
 GROQ_MAX_TOKENS_REPLY = 4096  # Phase 2 final reply — may include full deliverable copy
 HISTORY_WINDOW = 8          # legacy cap (unused since history compaction landed)
 RECENT_TURNS = 10           # turns kept verbatim; older turns get summarized
@@ -728,6 +743,10 @@ def _llm_call(
     """
     import time as _time
     _t0 = _time.perf_counter()
+    # Cerebras-only knob. Stripped everywhere else rather than guarded at each call
+    # site, so a caller can request it once and every fallback path stays valid —
+    # Groq and Gemini reject an unknown field outright.
+    _effort = kwargs.pop("reasoning_effort", None)
     if use_gemini:
         # "use_gemini" really means "use the configured primary (non-Groq) provider".
         provider = provider_override or LLM_PROVIDER
@@ -743,6 +762,8 @@ def _llm_call(
             resp = get_deepseek().chat.completions.create(**kwargs)
         elif provider == "cerebras":
             kwargs["model"] = CEREBRAS_MODEL
+            if _effort:
+                kwargs["reasoning_effort"] = _effort
             resp = get_cerebras().chat.completions.create(**kwargs)
         elif provider == "grok":
             kwargs["model"] = GROK_CHAT_MODEL if grok_fast else GROK_MODEL
@@ -978,6 +999,24 @@ def _stream_chunks(text: str, max_len: int = 12) -> list[str]:
     return parts
 
 
+def _why_or_label(name: str, args: dict) -> str:
+    """The model's own reason for this step, falling back to the deterministic label.
+
+    Guarded rather than trusted outright: a model that ignores the field, echoes the
+    request back, or writes a paragraph would each make the trail worse than the plain
+    label it replaced.
+    """
+    why = (args.get("_why") or "").strip()
+    if not why:
+        return _status_for_tool(name, args)
+    first = why.split("\n", 1)[0].strip()
+    # A trail line is glanced at, not read. Anything long enough to need wrapping is
+    # the model explaining itself rather than narrating, so the label serves better.
+    if len(first) < 8 or len(first) > 120:
+        return _status_for_tool(name, args)
+    return first[:1].upper() + first[1:]
+
+
 def _status_for_tool(name: str, args: dict) -> str:
     """Human-readable live status for the chat activity panel."""
     if name == "search_memory":
@@ -1063,8 +1102,21 @@ def _status_for_tool(name: str, args: dict) -> str:
 
 # ─── Tool Definitions ────────────────────────────────────────────────────────
 
+# Attached to every tool below, so the live activity trail can show WHY a step is
+# happening rather than only what it is. It rides on the tool call because the models
+# here return no text alongside tool calls — there is nowhere else for a reason to
+# live. Kept to one line: this string is repeated once per tool in every request.
+_WHY_PROP = {
+    "_why": {
+        "type": "string",
+        "description": "One short first-person line: what you noticed that made this the "
+                       "next move. Not a restatement of the request.",
+    }
+}
+
+
 def _tool(name: str, desc: str, props: dict, required: list | None = None) -> dict:
-    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": required or []}}}
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": {**props, **_WHY_PROP}, "required": required or []}}}
 
 
 TOOLS = [
@@ -1759,8 +1811,17 @@ class CeoAgent:
                     "model": GROQ_MODEL,
                     "messages": messages,
                     "temperature": GROQ_TEMPERATURE_CHAT if is_final else GROQ_TEMPERATURE_TOOL,
-                    "max_tokens": GROQ_MAX_TOKENS_REPLY if answering else GROQ_MAX_TOKENS,
+                    "max_tokens": (GROQ_MAX_TOKENS_REPLY if answering
+                                   else _tool_turn_budget(_active_provider(use_gemini))),
                 }
+                # Unprompted passes get more thinking per step. Nobody is waiting on a
+                # daily review, and it is the one run where the model has to decide what
+                # matters rather than answer what was asked, so the extra deliberation
+                # buys judgement instead of latency. Its output is a short digest, so
+                # the reasoning cannot crowd out the answer the way it does in a rewrite.
+                _effort = getattr(self, "_reasoning_effort_override", None)
+                if _effort:
+                    kwargs["reasoning_effort"] = _effort
                 if tools is not None:
                     kwargs["tools"] = tools
                     if is_final:
@@ -2312,6 +2373,9 @@ class CeoAgent:
         return result, action
 
     def _dispatch_tool(self, name: str, args: dict) -> tuple[dict, dict]:
+        # `_why` is narration for the activity trail, not an argument any tool takes.
+        # Dropped at the single choke point so no handler has to know it exists.
+        args = {k: v for k, v in (args or {}).items() if k != "_why"}
         try:
             if name == "check_integration":
                 return self._check_integration(args["provider"])
@@ -7208,7 +7272,8 @@ class CeoAgent:
                         "model": GROQ_MODEL,
                         "messages": messages,
                         "temperature": GROQ_TEMPERATURE_TOOL,
-                        "max_tokens": GROQ_MAX_TOKENS_REPLY if answering else GROQ_MAX_TOKENS,
+                        "max_tokens": (GROQ_MAX_TOKENS_REPLY if answering
+                                       else _tool_turn_budget(_active_provider(use_gemini))),
                     }
                     if answering:
                         kwargs["grok_fast"] = True
@@ -7466,7 +7531,11 @@ class CeoAgent:
 
                 log.info(f"CeoAgent stream tool: {fn_name}({list(fn_args.keys())})")
                 if fn_name not in ("delegate_to_department", "delegate_to_specialist"):
-                    status_msg = _status_for_tool(fn_name, fn_args)
+                    # Prefer the model's own reason over the generic label. "Reading the
+                    # measurement-gaps table nothing followed up on" tells the user the
+                    # agent is on the right track; "Fetching tasks" only tells them it is
+                    # busy. Falls back to the label whenever the model left it out.
+                    status_msg = _why_or_label(fn_name, fn_args)
                     yield {"type": "status", "message": status_msg}
                     await asyncio.sleep(0)
 

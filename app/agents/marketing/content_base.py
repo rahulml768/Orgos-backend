@@ -186,14 +186,21 @@ class ContentBaseAgent(EmployeeAgent):
             f"STATUS: {status}\n"
             "MEMORY: recall before starting — build on past work, don't repeat. "
             "save_learning after every deliverable.\n"
-            "NEVER INVENT FACTS ABOUT THE CLIENT OR THEIR CUSTOMERS. No case studies, client "
-            "names, results, percentages, prices, timelines, headcounts or awards unless they are "
-            "in the research/context/memory you were given. \"A manufacturing supplier saw "
-            "qualified leads jump 68%\" on a page you cannot source is not persuasive copy — it is "
-            "a fabricated testimonial the client would publish as their own claim, and that is "
-            "false advertising they get sued for, not you. Sounding concrete is never worth "
-            "inventing a number: write the real benefit without the fake proof, or leave a clearly "
-            "marked [PLACEHOLDER — needs a real figure] for them to fill in.\n"
+            "NEVER INVENT FACTS ABOUT THE CLIENT OR THEIR CUSTOMERS. The test is whether you "
+            "are ASSERTING SOMETHING HAPPENED that you cannot point to in the research, context "
+            "or memory you were given — not whether you named it precisely. Stripping the "
+            "specifics does not make an invented claim safe: an unnamed customer, an unquantified "
+            "improvement and a vague timeframe are still a story about work that may never have "
+            "been done, and it reads to the public as the client's own testimony. A page you "
+            "cannot source is false advertising the CLIENT gets sued for, not you. So a client "
+            "engagement, an outcome, a credential, a partnership or a track record either came "
+            "from your material or does not go in — write the real benefit without the fake "
+            "proof, or leave a clearly marked [PLACEHOLDER — needs a real example] for them to "
+            "fill in. Sounding concrete is never worth manufacturing evidence.\n"
+            "GET PROPER NOUNS EXACTLY RIGHT. A company, product or person's name is copied "
+            "character-for-character from what you were given, never re-spelled from memory or "
+            "from how it sounds. Copy that misspells the client's own name is unusable no matter "
+            "how good the writing is, and it is the first thing they will notice.\n"
             "OUTPUT: produce the FULL finished deliverable as readable text the user can see in chat. "
             "Prose (blogs, landing pages, posts) → readable .md, never a spreadsheet. "
             "Structured data (calendars, email sequences, ad variants) → CSV/xlsx tables.\n"
@@ -409,8 +416,10 @@ class ContentBaseAgent(EmployeeAgent):
                         "it was written at this length the first time.\n"
                         "Keep the existing structure, headings, facts and voice intact. Keep it "
                         "sounding human: contractions, varied sentence length (short punchy ones "
-                        "next to long winding ones), no AI tells ('leverage', 'seamless', "
-                        "'in today's', 'furthermore', 'delve into', 'robust', 'cutting-edge').\n"
+                        "next to long winding ones), and no phrasing that is there for register "
+                        "rather than meaning — if a word can be cut and the sentence loses nothing "
+                        "but polish, cut it. Vary punctuation as well as sentence length: leaning "
+                        "on one device throughout is as recognisable as any single word.\n"
                         "Output ONLY the full expanded piece — no preamble, no word count, no notes."},
                      {"role": "user", "content":
                         f"This draft is {n} words. It must be at least {target} words "
@@ -460,7 +469,7 @@ class ContentBaseAgent(EmployeeAgent):
                     + "\n".join(f"- {c}" for c in claims[:40])
                     + "\n\nReturn the piece IN FULL — every section through to the final "
                       f"sentence.\n\nDRAFT:\n{text[:40000]}"}],
-                None, 0.2, 8000,
+                None, 0.2, 8000, reasoning_effort="low",
             )
             out = (resp.choices[0].message.content or "").strip()
         except Exception as e:
@@ -479,6 +488,134 @@ class ContentBaseAgent(EmployeeAgent):
             )
             return text, claims
         return out, unsourced_claims(out, sources)
+
+    # ── Style gate (measure, then correct) ─────────────────────────────────────
+    #
+    # Telling the humaniser what not to do does not hold: it runs at high temperature
+    # and its first instruction is to make the rhythm dramatic, which pushes it straight
+    # back to the same devices. Measured across runs, prompt-only guidance left dash
+    # density unchanged. What works in this codebase is the shape the fabrication gate
+    # already uses — measure the finished text, and if it is out, spend one bounded
+    # rewrite fixing exactly that.
+
+    # A couple of dashes in a page reads as voice. A dozen reads as a signature, and it
+    # is the first thing a reader clocks as machine-written.
+    _DASH_PER_1000 = 8
+    _MIN_WORDS_TO_JUDGE = 200
+
+    @staticmethod
+    def _dash_rate(text: str) -> tuple[int, float]:
+        words = count_words(text)
+        dashes = text.count("—") + text.count("–")
+        return dashes, (dashes / words * 1000) if words else 0.0
+
+    @staticmethod
+    def _misspelt_names(text: str, sources: str) -> list[tuple[str, str]]:
+        """Names the draft spells differently from the material it was written from.
+
+        Checked against the SOURCE rather than for internal disagreement, because the
+        common failure is not a draft that wavers between two spellings: it is a draft
+        that is confidently and uniformly wrong, having reconstructed the name from how
+        it sounds. Nothing inside the text can reveal that; only the source can.
+
+        Returns (as_written, as_in_source) pairs. Near-misses only: a token that already
+        appears in the source is correct by definition, and one with no close relative
+        there is a different word, not a misspelling.
+        """
+        import difflib
+        from collections import Counter
+
+        if not sources:
+            return []
+        # Only PROPER NOUNS from the source may act as corrections. Built from every
+        # word, this compared names against ordinary vocabulary and rewrote "Ready" to
+        # "reads" in a heading, because they share a prefix and most letters. A name can
+        # only be a misspelling of another name.
+        #
+        # A capital alone does not make one: sentence-initial capitals are grammar. The
+        # test is whether the word is capitalised MID-SENTENCE somewhere, which ordinary
+        # vocabulary never is and a name almost always is.
+        # Keyed lowercase for matching, but the VALUE keeps the source's own casing —
+        # the correction that goes to the editor has to be the exact string to write, and
+        # a lowercased one turns a fixed name into a differently broken one.
+        ref: dict[str, str] = {}
+        for m in re.finditer(r"\b[A-Z][A-Za-z]{3,}\b", sources):
+            before = sources[:m.start()].rstrip()
+            if before and before[-1] not in ".!?\n":
+                ref.setdefault(m.group(0).lower(), m.group(0))
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for word, n in Counter(re.findall(r"\b[A-Z][A-Za-z]{4,}\b", text)).items():
+            low = word.lower()
+            if n < 2 or low in seen or low in ref:
+                continue
+            # A source token this one was probably meant to be. Prefix agreement is the
+            # discriminator: a genuine misspelling keeps the opening and fumbles the
+            # tail, while two unrelated words usually diverge from the start.
+            near = [r for r in ref
+                    if r[:4] == low[:4]
+                    and difflib.SequenceMatcher(None, r, low).ratio() >= 0.8]
+            if not near:
+                continue
+            seen.add(low)
+            best = max(near, key=lambda r: difflib.SequenceMatcher(None, r, low).ratio())
+            out.append((word, ref[best]))
+        return out
+
+    def _style_pass(self, text: str, sources: str = "") -> str:
+        """One corrective rewrite for the tells a measurement can catch. Any failure
+        returns the text untouched — a flagged draft beats a damaged one."""
+        try:
+            if count_words(text) < self._MIN_WORDS_TO_JUDGE:
+                return text
+            dashes, rate = self._dash_rate(text)
+            # The task carries names too, often as the URL the user pasted, and it is
+            # the one piece of source material we always have.
+            reference = f"{sources}\n{self._task or ''}"
+            clashes = self._misspelt_names(text, reference)
+            problems = []
+            if rate > self._DASH_PER_1000:
+                problems.append(
+                    f"This piece uses {dashes} dashes ({rate:.0f} per 1000 words). Bring that "
+                    "down to a handful across the whole piece. Re-punctuate those sentences with "
+                    "commas, full stops, colons or brackets — recast the sentence where the dash "
+                    "was doing real work. Do not simply delete them and run clauses together."
+                )
+            for written, correct in clashes[:5]:
+                problems.append(
+                    f"The draft writes \"{written}\", but the source material spells it "
+                    f"\"{correct}\". Correct every mention to the source spelling."
+                )
+            if not problems:
+                return text
+
+            log.warning(f"style gate: {len(problems)} issue(s); dashes={dashes} ({rate:.1f}/1k)"
+                        + (f", name clashes={clashes[:3]}" if clashes else ""))
+            from app.agents.base import llm
+            resp = llm(
+                [{"role": "system", "content":
+                    "You are a copy editor doing a final pass. Fix ONLY what is listed. Keep the "
+                    "meaning, facts, structure, headings, voice and length exactly as they are — "
+                    "this is punctuation and spelling, not a rewrite. Output ONLY the corrected "
+                    "text, in full, through to the final sentence."},
+                 {"role": "user", "content":
+                    "Fix these and nothing else:\n"
+                    + "\n".join(f"- {p}" for p in problems)
+                    + (f"\n\nSOURCE MATERIAL (authoritative for spellings):\n{sources[:2000]}"
+                       if sources else "")
+                    + f"\n\nDRAFT:\n{text[:40000]}"}],
+                None, 0.3, 8000, reasoning_effort="low",
+            )
+            out = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.error(f"style gate failed, keeping original: {e}")
+            return text
+        if not out or ContentQuality.looks_truncated(text, out):
+            log.error("style gate: rewrite empty or truncated — keeping the original")
+            return text
+        _, new_rate = self._dash_rate(out)
+        log.info(f"style gate: dash rate {rate:.1f} -> {new_rate:.1f} per 1000 words")
+        return out
 
     # Copy that ships as a CSV/xlsx table (email sequences, outreach steps, repurposed
     # posts) still has to READ human — an AI-sounding cold email is deleted, not replied
@@ -528,6 +665,14 @@ class ContentBaseAgent(EmployeeAgent):
             final, extra = self._expand_to_word_count(final, target_words)
             rounds += extra
             report["final"] = final
+
+        # Style gate AFTER the expansion, not before. Measured: a pass placed earlier
+        # took dash density from 27 to 5, and the expander then wrote the piece back up
+        # to 25 — every stage that generates prose reintroduces the tell, so the check
+        # only means anything once nothing else is going to rewrite the text.
+        final = self._style_pass(final, src or "")
+        report["final"] = final
+        report["dash_per_1000"] = round(self._dash_rate(final)[1], 1)
 
         counted = count_words(final)
         report["word_count"] = counted

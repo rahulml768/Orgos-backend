@@ -33,13 +33,22 @@ _sync_instance = None
 _async_instance = None
 
 
-def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict:
+def _build(model, messages, temperature, max_tokens, tools, tool_choice,
+           reasoning_effort=None) -> dict:
     p: dict = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    # gpt-oss thinks inside the SAME budget it answers from, so this is not a quality
+    # dial, it is an allocation one. Measured on a 1370-word copy-edit: the default
+    # spent 10,630 characters reasoning about a mechanical rewrite, while "low" did the
+    # identical job on 200 and left the whole budget for output. Left unset, long
+    # rewrites lose their tail to deliberation nobody asked for, and short judgement
+    # calls get less thought than they deserve.
+    if reasoning_effort:
+        p["reasoning_effort"] = reasoning_effort
     if tools:
         p["tools"] = tools
         if tool_choice and tool_choice != "none":
@@ -65,9 +74,11 @@ class _CompletionsSync:
         max_tokens=500,
         tools=None,
         tool_choice=None,
+        reasoning_effort=None,
         **_,
     ) -> _Completion:
-        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        payload = _build(model, messages or [], temperature, max_tokens, tools,
+                         tool_choice, reasoning_effort)
         with httpx.Client(timeout=90) as c:
             res = c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
@@ -107,11 +118,14 @@ class _CompletionsAsync:
         tools=None,
         tool_choice=None,
         stream=False,
+        reasoning_effort=None,
         **_,
     ):
         if stream:
-            return self._stream(model, messages or [], temperature, max_tokens, tools, tool_choice)
-        payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
+            return self._stream(model, messages or [], temperature, max_tokens, tools,
+                                tool_choice, reasoning_effort)
+        payload = _build(model, messages or [], temperature, max_tokens, tools,
+                         tool_choice, reasoning_effort)
         async with httpx.AsyncClient(timeout=90) as c:
             res = await c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
@@ -120,10 +134,12 @@ class _CompletionsAsync:
         log.info(f"Cerebras async call OK (model={model})")
         return _Completion(res.json())
 
-    def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice):
+    def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice,
+                reasoning_effort=None):
         """Async generator yielding _StreamChunk objects (matches Groq's stream)."""
         async def _gen():
-            payload = _build(model, messages, temperature, max_tokens, tools, tool_choice)
+            payload = _build(model, messages, temperature, max_tokens, tools,
+                             tool_choice, reasoning_effort)
             payload["stream"] = True
             async with httpx.AsyncClient(timeout=90) as client:
                 async with client.stream("POST", _CEREBRAS_URL, headers=_headers(), json=payload) as resp:

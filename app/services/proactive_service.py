@@ -78,10 +78,20 @@ _REVIEW_PROMPT = (
     "Then use your read tools for anything the signals don't cover — overdue or stalled tasks "
     "and who owns them, follow-ups you committed to, what memory says about a thread you're "
     "picking up. Decide what GENUINELY deserves action or the founder's attention TODAY.\n\n"
-    "Before acting on anything that continues earlier work, call recall_conversations to "
-    "see what was already said about it, and find_deliverable to see whether a file for it "
-    "already exists. Restarting something the founder already worked through with you is "
-    "worse than not acting — it reads as not having been paying attention.\n\n"
+    "WHAT WE'VE PRODUCED LATELY is the shelf of real files this company already has. Read "
+    "it as unfinished business, not as a receipt. Almost nothing is finished when the file "
+    "is written: copy still needs the metadata that ships with it, research still needs the "
+    "decision it was gathered for, a plan still needs its first step taken. For each recent "
+    "piece, ask what a competent colleague would obviously do NEXT with it — and if that "
+    "next thing is a document you can write from real context, write it now and say what it "
+    "builds on. Use find_deliverable to read the piece properly first, and "
+    "recall_conversations to see what was being attempted around it, so you continue the "
+    "actual thread rather than a guess at it.\n"
+    "The judgement is whether the next step is genuinely obvious and useful, not whether "
+    "you can think of one — every file can have something bolted onto it, and manufacturing "
+    "busywork off a finished document is its own kind of noise. Equally, never redo what is "
+    "already there: restarting something the founder already worked through with you reads "
+    "as not having been paying attention.\n\n"
     "For each real thing you find:\n"
     "- If it's a SAFE, reversible, internal move — research a change, record a decision or "
     "an observation, create or reassign an internal task, update a goal's progress, log a "
@@ -193,7 +203,11 @@ class ProactiveService:
         if not company:
             return {"skipped": True, "reason": "no company"}
 
-        digest, actions = self._review(company)
+        # The pass now reads the shelf of produced work and follows threads into it
+        # (find_deliverable, recall_conversations) before it decides anything, so it
+        # needs the same room the weekly review gets. With the default budget it spent
+        # every round gathering and had none left to write the digest.
+        digest, actions = self._review(company, max_iterations=9)
         # Record the run regardless, so a restart doesn't re-trigger it the same day.
         self._mark_ran(company_id)
 
@@ -201,6 +215,21 @@ class ProactiveService:
         if not clean or "NOTHING_TO_REPORT" in clean.upper():
             log.info(f"proactive[{company_id[:8]}]: nothing to report ({len(actions)} tool calls)")
             return {"posted": False, "skipped": False, "did_nothing": True}
+        # A run that hit its iteration ceiling ends in an apology addressed to someone
+        # who is mid-conversation. Nobody is: this is unprompted mail. Delivering it
+        # would ask the founder to "tell me to continue" about a thread they never
+        # started, so treat exhaustion as a failed run and stay silent.
+        if self._is_truncated(clean):
+            log.warning(f"proactive[{company_id[:8]}]: ran out of iterations, not delivering "
+                        f"({len(actions)} tool calls)")
+            return {"posted": False, "skipped": False, "truncated": True}
+        # A pass that called no tools looked at nothing. Whatever it wrote came from the
+        # prompt alone, so it cannot be a finding — and the model fills that void with a
+        # cheerful sign-off rather than silence. Mailing "all set, anything else?" to
+        # someone who did not ask anything is worse than sending nothing at all.
+        if not actions:
+            log.warning(f"proactive[{company_id[:8]}]: no tool calls made, not delivering")
+            return {"posted": False, "skipped": False, "empty_run": True}
 
         self._deliver(company_id, company, clean)
         log.info(f"proactive[{company_id[:8]}]: posted digest ({len(actions)} tool calls)")
@@ -221,6 +250,12 @@ class ProactiveService:
         agent = CeoAgent(company["id"])
         # The capability boundary: this run can only see safe tools.
         agent._tools_override = SAFE_TOOLS
+        # Reasoning effort is deliberately NOT raised here. It looks like the obvious
+        # win — nobody is waiting on a daily review, so let it think — but gpt-oss draws
+        # its thinking from the same budget as its answer, and a tool-calling turn's
+        # budget is sized for a tool call. Measured: "high" returned finish=length with
+        # zero tool calls and no text, and the run mailed out a content-free pleasantry.
+        # The default already reasons plenty here; the ceiling is the budget, not effort.
         # A comprehensive pass (weekly review) gathers several signals before writing,
         # so it needs more tool rounds than a normal turn.
         if max_iterations:
@@ -232,6 +267,15 @@ class ProactiveService:
         except Exception as e:
             log.warning(f"proactive review failed: {e}")
             return "", []
+
+    @staticmethod
+    def _is_truncated(digest: str) -> bool:
+        """Did the run stop because it ran out of tool rounds rather than finishing?
+
+        Matched on the agent's own exhaustion phrasing. Kept narrow and anchored to the
+        opening, so a digest that merely discusses running out of something is unaffected.
+        """
+        return digest.lstrip().lower().startswith("that took more steps than expected")
 
     # ── Signals (gathered in Python, before the model runs) ────────────────────
 
@@ -247,7 +291,8 @@ class ProactiveService:
         """
         blocks = [b for b in (self._horizon(company_id),
                               self._measured_goals(company_id),
-                              self._outside(company_id)) if b]
+                              self._outside(company_id),
+                              self._recent_work(company_id)) if b]
         if not blocks:
             return ("\n\n=== SIGNALS ===\nNothing dated is coming up, no goal could be "
                     "measured, and nothing has moved outside. That is a real result, not a "
@@ -359,6 +404,32 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"goal measurement skipped: {e}")
             return ""
+
+    def _recent_work(self, company_id: str, limit: int = 8) -> str:
+        """What the company has actually PRODUCED lately.
+
+        The other three blocks all look outward or at the calendar, which left the most
+        obvious material invisible: a draft written on Tuesday that nothing has happened
+        to since. Finished work is the strongest signal a chief of staff has, because it
+        is the only one that already carries the founder's intent — they asked for it.
+        A piece of work with no follow-up is either a next step nobody took, or a thing
+        that quietly died; both are worth a sentence.
+
+        Gathered here rather than left to find_deliverable, for the same reason as the
+        horizon: noticing cannot depend on the model remembering to go and look.
+        """
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            rows = ResearchDeliverableService().list_recent(company_id, limit=limit)
+        except Exception as e:
+            log.debug(f"recent work gather skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+        lines = [f"- {r.get('created')}: {r.get('title')} "
+                 f"[{r.get('report_type')}, id {r.get('report_id')}]"
+                 for r in rows]
+        return "WHAT WE'VE PRODUCED LATELY (real files, already on the shelf):\n" + "\n".join(lines)
 
     def _outside(self, company_id: str) -> str:
         """News, tracked changes and site health — what has actually moved lately."""

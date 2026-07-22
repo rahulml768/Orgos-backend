@@ -39,7 +39,13 @@ async def _heartbeat_loop():
     while True:
         try:
             now = datetime.now()
-            if now.hour == BRIEFING_HOUR:
+            # At or PAST the briefing hour, not only during it. `== BRIEFING_HOUR` meant
+            # the whole day was skipped if the process happened to be down or restarting
+            # for that one hour — a deploy at 9am silently cost the founder their morning
+            # check-in, with nothing in the logs to say so. Both the briefing and the
+            # proactive pass carry their own per-day dedupe, so a later tick catches up
+            # exactly once instead of re-sending.
+            if now.hour >= BRIEFING_HOUR:
                 await asyncio.to_thread(container.briefing.generate_for_all_companies)
                 # Proactive Alex — a self-initiated daily review that acts on safe signals
                 # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
@@ -51,9 +57,11 @@ async def _heartbeat_loop():
                     pro = await asyncio.to_thread(pro_svc.run_for_all_companies)
                     if pro.get("posted"):
                         log.info(f"Proactive tick: {pro}")
-                    # Autonomous weekly review — Fridays only (weekday 4). Its own
-                    # per-week dedupe makes repeat ticks idempotent.
-                    if now.weekday() == 4:
+                    # Autonomous weekly review — Friday onward (weekday 4-6), for the
+                    # same catch-up reason: a Friday spent down should not cost the week's
+                    # review. Sat/Sun are still the same ISO week, so the per-week marker
+                    # keeps it to exactly one.
+                    if now.weekday() >= 4:
                         wk = await asyncio.to_thread(pro_svc.run_weekly_for_all_companies)
                         if wk.get("posted"):
                             log.info(f"Weekly review tick: {wk}")

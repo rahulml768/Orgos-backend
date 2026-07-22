@@ -12,6 +12,8 @@
 -- Empty {} keeps the safe defaults below.
 -- =====================================
 
+
+
 alter table departments
     add column if not exists approval_authority jsonb not null default '{}'::jsonb;
 
