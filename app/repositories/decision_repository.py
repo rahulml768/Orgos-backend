@@ -1,10 +1,10 @@
 """
-Decision memory — a durable record of consequential choices.
+Decision memory - a durable record of consequential choices.
 
 A decision is the one thing a prompt alone can't remember: what was chosen, why,
 what was passed over, and (later) whether it worked. Recall is by MEANING via an
 embedding + the match_decisions RPC, so "have we decided anything about pricing?"
-finds the pricing call however it was worded — no keyword list, no fixed taxonomy.
+finds the pricing call however it was worded - no keyword list, no fixed taxonomy.
 A reversed decision stays fully searchable: the mistake you already made is exactly
 the thing you must be reminded of before you make it again.
 """
@@ -77,7 +77,7 @@ class DecisionRepository(BaseRepository):
 
     def recall(self, company_id: str, query: str, limit: int = 5) -> list:
         """Decisions most relevant to `query`, by meaning. Falls back to the most
-        recent decisions if embeddings are unavailable — better to surface something
+        recent decisions if embeddings are unavailable - better to surface something
         than to silently forget a past call."""
         vec = embed_text(query) if query else None
         if vec is not None:
@@ -98,7 +98,7 @@ class DecisionRepository(BaseRepository):
         return self.recent(company_id, limit=limit)
 
     def recent(self, company_id: str, *, status: str | None = "active", limit: int = 6) -> list:
-        """Most recent decisions — injected into Alex's context so she's always aware
+        """Most recent decisions - injected into Alex's context so she's always aware
         of the standing calls without having to search for them."""
         try:
             q = (

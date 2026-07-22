@@ -1,4 +1,4 @@
--- Dynamic Team Formation — ephemeral agents and departments.
+-- Dynamic Team Formation - ephemeral agents and departments.
 -- Rows created for a task carry is_temporary=true + a session_id so they can be
 -- bulk-promoted (kept permanently) or bulk-discarded after the task completes.
 

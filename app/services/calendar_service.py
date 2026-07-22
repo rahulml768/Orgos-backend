@@ -1,5 +1,5 @@
 """
-Marketing calendar — content slots (posts, emails, campaigns) with draft / scheduled / published.
+Marketing calendar - content slots (posts, emails, campaigns) with draft / scheduled / published.
 """
 
 from __future__ import annotations

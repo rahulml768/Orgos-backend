@@ -151,7 +151,7 @@ class WorkflowRepository(BaseRepository):
             return []
 
     def list_stuck_runs(self, older_than_minutes: int = 30, limit: int = 20) -> list:
-        """Runs stuck in 'running' with no update for a while — candidates for
+        """Runs stuck in 'running' with no update for a while - candidates for
         auto-recovery after a crash or network drop mid-step. A live execution
         stamps updated_at after every step, so a long-stale 'running' run means
         the executor that owned it is gone."""

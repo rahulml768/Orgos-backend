@@ -7,7 +7,7 @@ VALID_KINDS = ("profile", "preference", "learning")
 
 
 class PreferenceRepository(BaseRepository):
-    """How Alex adapts to the user — personalization facts + learned corrections."""
+    """How Alex adapts to the user - personalization facts + learned corrections."""
 
     def __init__(self):
         # Separate append-many log; the structured one-row-per-user

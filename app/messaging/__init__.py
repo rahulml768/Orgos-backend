@@ -1,5 +1,5 @@
 """
-Platform-agnostic messaging — inbound commands from a chat platform into OrgOS.
+Platform-agnostic messaging - inbound commands from a chat platform into OrgOS.
 
 The whole point of this package is that the business logic (turn a message into work
 Alex does) never knows or cares which chat app it came from. A platform is just an

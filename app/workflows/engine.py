@@ -1,4 +1,4 @@
-"""Dynamic workflow executor — reads step definitions from DB at runtime."""
+"""Dynamic workflow executor - reads step definitions from DB at runtime."""
 
 from __future__ import annotations
 
@@ -40,11 +40,11 @@ _PARALLEL_WORKERS = 8
 
 # Step kinds that pause the entire run until an external actor (human reviewer,
 # or an assigned teammate) resolves them. split_task *may* pause (only if any
-# share of the work resolves to a real human) — treated the same as human_task
+# share of the work resolves to a real human) - treated the same as human_task
 # when it does; if every share resolves to an AI agent, it completes inline.
 _PAUSING_KINDS = (STEP_APPROVAL, STEP_HUMAN_TASK, STEP_SPLIT_TASK)
 
-# Reused pool — parallel branches + background run kicks avoid per-step pool spin-up.
+# Reused pool - parallel branches + background run kicks avoid per-step pool spin-up.
 _WORKFLOW_POOL = ThreadPoolExecutor(max_workers=_PARALLEL_WORKERS, thread_name_prefix="orgos-wf-")
 
 
@@ -98,7 +98,7 @@ def _audit(
 
 
 class WorkflowEngine:
-    """Executes workflow templates dynamically — no hardcoded graphs."""
+    """Executes workflow templates dynamically - no hardcoded graphs."""
 
     def __init__(self):
         self._repo = WorkflowRepository()
@@ -143,7 +143,7 @@ class WorkflowEngine:
         started_by: str | None = None,
         chat_session_id: str | None = None,
     ) -> dict:
-        """Create run and execute in a background thread — returns immediately."""
+        """Create run and execute in a background thread - returns immediately."""
         run = self._repo.create_run(
             company_id=company_id,
             department_id=department_id,
@@ -267,7 +267,7 @@ class WorkflowEngine:
             _audit(
                 company_id,
                 "workflow_approval_rejected",
-                "Approval rejected — workflow stopped",
+                "Approval rejected - workflow stopped",
                 run_id=run_id,
                 department_id=run.get("department_id"),
                 entity_type="workflow_run",
@@ -317,7 +317,7 @@ class WorkflowEngine:
         _audit(
             company_id,
             "workflow_approval_resumed" if approved else "workflow_approval_rejected",
-            "Approval accepted — continuing workflow" if approved else "Approval rejected — workflow stopped",
+            "Approval accepted - continuing workflow" if approved else "Approval rejected - workflow stopped",
             run_id=run_id,
             department_id=run.get("department_id"),
             entity_type="workflow_run",
@@ -356,7 +356,7 @@ class WorkflowEngine:
     ) -> dict | None:
         """One real teammate's task completed. A step can have MORE THAN ONE
         person working it at once (a split_task shared across several real
-        humans) — the run only resumes once every pending task for that step
+        humans) - the run only resumes once every pending task for that step
         is done; until then we just record this person's output and wait."""
         run = self._repo.get_run(run_id, company_id)
         if not run:
@@ -395,7 +395,7 @@ class WorkflowEngine:
         if isinstance(output, dict):
             # Name any attached files in the step's text output. A later step reads
             # this as its context, so a doc the person uploaded is invisible unless it
-            # is mentioned — the work would look empty to everyone downstream.
+            # is mentioned - the work would look empty to everyone downstream.
             note = (output.get("note") or "").strip()
             files = [a.get("name") for a in (output.get("attachments") or [])
                      if isinstance(a, dict) and a.get("name")]
@@ -411,7 +411,7 @@ class WorkflowEngine:
         output_text = output_text.strip() or (task.get("description") or "Completed")
 
         # Credit the person by name. The raw column holds a user id, so using it
-        # directly stamped a UUID — or the word "None" — onto the front of the step's
+        # directly stamped a UUID - or the word "None" - onto the front of the step's
         # output, which then travels into every later step and the final deliverable.
         who = self._assignee_name(company_id, task.get("assigned_to"))
         partials = state.setdefault("split_task_partial_outputs", {}).setdefault(step_id, {})
@@ -419,7 +419,7 @@ class WorkflowEngine:
 
         remaining = [t for t in pending_ids if t != task_id]
         if remaining:
-            # Other teammates are still working this same step — persist this
+            # Other teammates are still working this same step - persist this
             # person's output but don't resume the DAG yet.
             state["pending_task_ids"] = remaining
             run = self._repo.update_run(run_id, company_id, {"state": state}) or run
@@ -434,7 +434,7 @@ class WorkflowEngine:
             )
             return self._enrich_run(run, template)
 
-        # Everyone assigned to this step is done — combine any AI shares (run
+        # Everyone assigned to this step is done - combine any AI shares (run
         # inline before the pause) with every human's output into one result.
         ai_output = (state.get("split_task_ai_output") or {}).pop(step_id, None)
         human_output = "\n\n".join(partials.values())
@@ -478,7 +478,7 @@ class WorkflowEngine:
         _audit(
             company_id,
             "workflow_task_resumed",
-            "Human task(s) completed — continuing workflow",
+            "Human task(s) completed - continuing workflow",
             run_id=run_id,
             department_id=run.get("department_id"),
             entity_type="workflow_run",
@@ -536,7 +536,7 @@ class WorkflowEngine:
         )
 
     def _execute_until_pause(self, run: dict, company_id: str, template: dict) -> dict:
-        """DAG executor — runs all dependency-free steps in parallel each tick.
+        """DAG executor - runs all dependency-free steps in parallel each tick.
 
         Steps with no `depends_on` (or whose deps are all done) are the 'frontier'.
         Each tick we launch the entire frontier concurrently; when all complete we
@@ -573,7 +573,7 @@ class WorkflowEngine:
             if not frontier:
                 break  # all done or stuck (unresolvable deps / failed step)
 
-            # Approval/human-task gates pause EVERYTHING — run the gate first, then stop.
+            # Approval/human-task gates pause EVERYTHING - run the gate first, then stop.
             pausing_steps = [(i, s, sid) for i, s, sid in frontier
                              if (s.get("kind") or STEP_AGENT) in _PAUSING_KINDS]
             if pausing_steps:
@@ -622,7 +622,7 @@ class WorkflowEngine:
                         "current_step_index": done, "state": state,
                     })
                 # A split_task whose shares all resolved to AI agents doesn't
-                # pause — finalize it like a normal completed step, persist, and
+                # pause - finalize it like a normal completed step, persist, and
                 # re-loop so downstream steps it unlocked get picked up (rather
                 # than falling through and possibly breaking on an empty frontier).
                 steps_state[step_id] = {
@@ -649,7 +649,7 @@ class WorkflowEngine:
                 ticks += 1
                 continue
 
-            # Non-pausing frontier — run ALL in parallel via the shared pool.
+            # Non-pausing frontier - run ALL in parallel via the shared pool.
             runnable = [(i, s, sid) for i, s, sid in frontier
                         if (s.get("kind") or STEP_AGENT) not in _PAUSING_KINDS]
             if not runnable:
@@ -704,7 +704,7 @@ class WorkflowEngine:
                     state["failure_count"] = int(state.get("failure_count") or 0) + 1
                     _audit(
                         company_id, "workflow_step_failed",
-                        f"Step failed: {step_id} — {str(e)[:120]}",
+                        f"Step failed: {step_id} - {str(e)[:120]}",
                         run_id=run_id, department_id=department_id,
                         entity_type="workflow_step", entity_id=step_id,
                         payload={"error": str(e)[:300]},
@@ -771,7 +771,7 @@ class WorkflowEngine:
             except Exception as e:
                 log.warning(f"workflow learning capture failed: {e}")
             # Requirement-driven cross-department handoff (e.g. finished campaign
-            # → sales builds pipeline, or the reverse — any installed department).
+            # → sales builds pipeline, or the reverse - any installed department).
             # Runs on the pool AFTER this result returns, so completion stays fast;
             # when no other department needs to act, nothing happens.
             try:
@@ -782,7 +782,7 @@ class WorkflowEngine:
                 )
             except Exception as e:
                 log.warning(f"handoff router submit failed: {e}")
-            # Surface the actual deliverables into the chat the workflow was started from —
+            # Surface the actual deliverables into the chat the workflow was started from -
             # the whole point of running it is the work it produced, and "Complete" with
             # nothing to show reads as if nothing happened.
             try:
@@ -798,7 +798,7 @@ class WorkflowEngine:
 
     def _surface_deliverables(self, company_id: str, state: dict, template: dict) -> None:
         """Post the workflow's real deliverables into the chat it was started from, and
-        register them in Documents — so a finished run shows the work, not just 'Complete'."""
+        register them in Documents - so a finished run shows the work, not just 'Complete'."""
         ctx = state.get("context") or {}
         session_id = ctx.get("chat_session_id")
         steps_state = state.get("steps") or {}
@@ -821,8 +821,8 @@ class WorkflowEngine:
         if not blocks:
             return
         name = template.get("name") or template.get("slug") or "Workflow"
-        message = (f":white_check_mark: *{name} — here's what the team delivered:*\n\n"
-                   + "\n\n———\n\n".join(blocks))
+        message = (f":white_check_mark: *{name} - here's what the team delivered:*\n\n"
+                   + "\n\n---\n\n".join(blocks))
 
         # 1. Save the deliverables to memory so they're searchable/recallable later, not
         # lost in the chat scroll.
@@ -866,7 +866,7 @@ class WorkflowEngine:
     ) -> tuple[str, object]:
         """Run a single step; return (step_id, outcome_dict | Exception).
 
-        Wrapped in the shared retry policy (app.core.retry) — the whole step
+        Wrapped in the shared retry policy (app.core.retry) - the whole step
         (agent / parallel / discussion / review) is retried up to 2 times on
         any failure before being reported as failed. This is the single,
         common retry point for step execution; individual agent calls
@@ -900,7 +900,7 @@ class WorkflowEngine:
     _REVIEW_MAX_ITEMS = 6
 
     def _pending_review_items(self, steps: list, steps_state: dict) -> list[dict]:
-        """The actual work produced so far — surfaced at an approval gate so the
+        """The actual work produced so far - surfaced at an approval gate so the
         founder reviews the deliverable (the post, the report) BEFORE approving,
         instead of okaying a title blind. Ordered by the template's step order;
         approval markers and empty/no-op stubs are skipped."""
@@ -916,7 +916,7 @@ class WorkflowEngine:
             if not out or out.lower() in ("approved", "rejected", "done"):
                 continue
             body = out if len(out) <= self._REVIEW_ITEM_CAP else (
-                out[: self._REVIEW_ITEM_CAP].rstrip() + "\n\n… _(truncated — full version in Documents)_"
+                out[: self._REVIEW_ITEM_CAP].rstrip() + "\n\n… _(truncated - full version in Documents)_"
             )
             items.append({
                 "step_id": sid,
@@ -941,12 +941,12 @@ class WorkflowEngine:
             if not text:
                 continue
             label = info.get("role") or info.get("kind") or sid
-            parts.append(f"[{sid} — {label}]\n{text[:self._CONTEXT_STEP_CAP]}")
+            parts.append(f"[{sid} - {label}]\n{text[:self._CONTEXT_STEP_CAP]}")
         if not parts:
             return ""
         parts = parts[-self._CONTEXT_MAX_STEPS:]
         return (
-            "WORK ALREADY COMPLETED IN THIS WORKFLOW (use it directly — do NOT "
+            "WORK ALREADY COMPLETED IN THIS WORKFLOW (use it directly - do NOT "
             "re-research, re-delegate, or fetch files to retrieve it):\n\n"
             + "\n\n".join(parts)
         )
@@ -962,7 +962,7 @@ class WorkflowEngine:
         self, company_id: str, department_id: str, step: dict,
     ) -> str:
         """Cross-department steps: a step may name another installed department
-        (e.g. a Marketing workflow hands off to Sales once its part is done — no
+        (e.g. a Marketing workflow hands off to Sales once its part is done - no
         CEO round-trip needed). Resolves the name to that department's id;
         falls back to the run's own department if not found."""
         target = (step.get("department") or "").strip()
@@ -974,7 +974,7 @@ class WorkflowEngine:
                 if (d.get("name") or "").strip().lower() == target.lower():
                     return d["id"]
             log.warning(
-                f"Step department '{target}' not installed for company — "
+                f"Step department '{target}' not installed for company - "
                 "running in the workflow's own department instead"
             )
         except Exception as e:
@@ -1021,9 +1021,9 @@ class WorkflowEngine:
             raise RuntimeError(f"No active agent for role '{role}' in department")
 
         context = self._prior_outputs_context(state)
-        log.info(f"Workflow agent step: {role} — {task[:80]}")
+        log.info(f"Workflow agent step: {role} - {task[:80]}")
         agent = agent_for(company_id, node, depth=0)
-        # Single attempt — retries are handled once, uniformly, by the caller
+        # Single attempt - retries are handled once, uniformly, by the caller
         # (_run_one_dag_step wraps the whole step in the shared retry policy).
         result = agent.run(task, context)
         output = (result.get("output") or "").strip()
@@ -1073,7 +1073,7 @@ class WorkflowEngine:
         director_reply_fn=None,
     ) -> tuple[dict, str]:
         """Resolve the department agent for `role` and run one task. Returns
-        (node, output_text). Single attempt — retries are handled once,
+        (node, output_text). Single attempt - retries are handled once,
         uniformly, by the caller's step-level wrapper (_run_one_dag_step).
 
         director_reply_fn: optional callable(question) -> answer, enables the agent
@@ -1136,7 +1136,7 @@ class WorkflowEngine:
 
         def propose(role: str) -> tuple[str, str, str]:
             prompt = (
-                f"TEAM DISCUSSION — as the {role.replace('_', ' ')}, propose YOUR approach. "
+                f"TEAM DISCUSSION - as the {role.replace('_', ' ')}, propose YOUR approach. "
                 "Be specific and concise (3-6 bullets). This is a proposal the team will "
                 f"debate, not the final plan.\n\nQuestion: {question}"
             )
@@ -1155,13 +1155,13 @@ class WorkflowEngine:
             names[role] = name
 
         transcript = "\n\n".join(
-            f"[{names.get(r, r)} — {r.replace('_', ' ')}]\n{proposals.get(r, '')[:1200]}"
+            f"[{names.get(r, r)} - {r.replace('_', ' ')}]\n{proposals.get(r, '')[:1200]}"
             for r in participants
         )
         synth_task = (
             "You are leading this discussion. Below are your teammates' proposals. Weigh them, "
             "resolve disagreements, and produce ONE clear agreed approach the team will execute "
-            "— combine the best ideas, drop the weak ones, state the decision plainly with brief "
+            "- combine the best ideas, drop the weak ones, state the decision plainly with brief "
             f"reasoning.\n\nQuestion: {question}\n\nProposals:\n{transcript}"
         )
         lead_node, decision = self._invoke_agent(
@@ -1221,7 +1221,7 @@ class WorkflowEngine:
             if val.passed:
                 log.info(
                     f"Workflow review: {role} passed all {len(val.results)} checks"
-                    " — reviewer skipped"
+                    " - reviewer skipped"
                 )
                 state.setdefault("reviews", {})[step_id] = {
                     "worker": worker_node.get("name") or role,
@@ -1237,10 +1237,10 @@ class WorkflowEngine:
                     "summary": work[:800],
                 }
 
-            # Validation failed — give reviewer the exact failure list
+            # Validation failed - give reviewer the exact failure list
             log.info(
                 f"Workflow review: {len(val.failures)} check(s) failed"
-                f" ({', '.join(f.check for f in val.failures)}) — routing to {reviewer}"
+                f" ({', '.join(f.check for f in val.failures)}) - routing to {reviewer}"
             )
             failure_block = (
                 "Automated quality checks found these issues:\n"
@@ -1333,7 +1333,7 @@ class WorkflowEngine:
         inputs: dict,
         state: dict,
     ) -> dict:
-        """Hand this step to a real teammate — no AI agent call. A dynamic
+        """Hand this step to a real teammate - no AI agent call. A dynamic
         planner reads the department's ACTUAL people plus the task/context and
         picks the best-suited person (and a realistic time estimate). If it
         can't decide, `assigned_to` is left unset and the director/CEO assigns
@@ -1486,7 +1486,7 @@ class WorkflowEngine:
         }
         # When paused on a human approval, hand back the work produced so far so the
         # review UI can show the founder WHAT they're approving (the post, the report)
-        # — not just the gate's title.
+        # - not just the gate's title.
         if state.get("pending_approval_id"):
             review = self._pending_review_items(steps, steps_state)
             if review:

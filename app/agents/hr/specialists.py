@@ -1,16 +1,16 @@
 """
-HR specialist agents — each owns one stage of the hiring pipeline and drives it
+HR specialist agents - each owns one stage of the hiring pipeline and drives it
 through HiringService. They are thin: the judgement lives in the LLM + persona,
 the state transitions live in the service.
 
-  TalentSourcer        (talent_acquisition_specialist) — post, capture, add candidates
-  ScreeningSpecialist  (screening_specialist)          — score & advance/reject
-  InterviewSpecialist  (interview_specialist)          — interview / agent test-eval
-  PeopleOpsSpecialist  (people_ops_specialist)         — offer (gate) + deploy
-  OnboardingSpecialist (onboarding_specialist)         — ramp plan + first task
+  TalentSourcer        (talent_acquisition_specialist) - post, capture, add candidates
+  ScreeningSpecialist  (screening_specialist) - score & advance/reject
+  InterviewSpecialist  (interview_specialist) - interview / agent test-eval
+  PeopleOpsSpecialist  (people_ops_specialist) - offer (gate) + deploy
+  OnboardingSpecialist (onboarding_specialist) - ramp plan + first task
 
 All also inherit the base tools every agent has (memory/recall, web_search,
-request_approval) and — because hr_graph grants the 'integrations' capability —
+request_approval) and - because hr_graph grants the 'integrations' capability -
 use_external_tool for the company's connected apps (LinkedIn, Gmail, Calendar…).
 """
 
@@ -33,18 +33,18 @@ class HRSpecialist(EmployeeAgent):
 
     def _role_brief(self) -> str:
         # HR specialists inherit the base "produce the full deliverable directly" pressure,
-        # which — with no real candidates or comp — makes them fabricate names, scores,
+        # which - with no real candidates or comp - makes them fabricate names, scores,
         # salaries and offers. This hard rule overrides that: ground in real records only.
         return (
             "YOU WORK ONLY FROM REAL RECORDS. Every candidate, screen/interview score, salary, "
             "offer, and every job parameter (location, time zone, start date, headcount, seniority) "
             "must come from ACTUAL pipeline data (the requisition and candidate rows your tools "
-            "return) or from what the owner explicitly stated — NEVER invent a candidate, a name, an "
+            "return) or from what the owner explicitly stated - NEVER invent a candidate, a name, an "
             "evaluation, a comp figure, a location/time zone, a start date, or an offer just to "
             "produce a 'complete' deliverable. If a required input is missing (no real candidates in "
             "the pipeline yet, or the owner hasn't set the budget / location / timeline), do NOT "
             "fabricate it: state plainly what is missing and what you need. A grounded 'here is what "
-            "I need to proceed' is the correct deliverable — a fabricated hire is never acceptable."
+            "I need to proceed' is the correct deliverable - a fabricated hire is never acceptable."
         )
 
     def _synth(self, instruction: str, system: str = "You are a sharp HR professional. Be concise and concrete.") -> str:
@@ -63,7 +63,7 @@ class HRSpecialist(EmployeeAgent):
                  {"status": {"type": "string", "description": "optional filter, e.g. 'open','screening','offer'"}},
                  []),
             tool("view_pipeline",
-                 "See a requisition's candidates grouped by stage — who is sourced/screened/interviewed/offer/hired.",
+                 "See a requisition's candidates grouped by stage - who is sourced/screened/interviewed/offer/hired.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
         ]
 
@@ -87,16 +87,16 @@ class TalentSourcer(HRSpecialist):
     ROLE = "talent_acquisition_specialist"
 
     def _role_brief(self) -> str:
-        # Sourcing is fundamentally different per hire_type — check the requisition first.
+        # Sourcing is fundamentally different per hire_type - check the requisition first.
         # (Keeps the shared anti-fabrication rule from HRSpecialist.)
         return super()._role_brief() + (
-            "\n\nHOW YOU SOURCE DEPENDS ON THE REQUISITION'S hire_type — check it FIRST:\n"
+            "\n\nHOW YOU SOURCE DEPENDS ON THE REQUISITION'S hire_type - check it FIRST:\n"
             "  • HUMAN → draft_job_post and publish it to LinkedIn / boards (use_external_tool if "
             "connected, else hand the draft to the owner to post). Real people reply; you "
             "capture_listing / add_candidate from those replies. If the channel isn't connected, "
-            "say so and hand over the draft — never claim it was posted.\n"
+            "say so and hand over the draft - never claim it was posted.\n"
             "  • PAID EXTERNAL AGENT → do NOT post a job (you can't recruit a third-party AI product "
-            "on LinkedIn). FIRST call search_marketplace — these are agents vendors have PUBLISHED to "
+            "on LinkedIn). FIRST call search_marketplace - these are agents vendors have PUBLISHED to "
             "us and whose endpoint we already VERIFIED, so their vendor + price are real and they're "
             "ready to run. For a good match, add_marketplace_candidate (it imports the agent, endpoint "
             "and all, straight into the requisition). ONLY if the marketplace has nothing suitable, "
@@ -105,7 +105,7 @@ class TalentSourcer(HRSpecialist):
             "ACTUAL price from the source (never invent a vendor or a price), and add_candidate them. "
             "The interview specialist then tests the top options on a real task; the winner is "
             "subscribed / integrated via an entitlement + endpoint, NOT an email offer. If you can't "
-            "find real options or prices, say so — don't fabricate a vendor.\n"
+            "find real options or prices, say so - don't fabricate a vendor.\n"
             "  • NATIVE AGENT → there is nothing to source; it's generated directly, so skip sourcing "
             "and go straight to evaluation/deploy.\n"
         )
@@ -113,7 +113,7 @@ class TalentSourcer(HRSpecialist):
     def _extra_tools(self) -> list:
         return super()._extra_tools() + [
             tool("draft_job_post",
-                 "Write a job/role post to publish (LinkedIn, boards). Returns the post text — you "
+                 "Write a job/role post to publish (LinkedIn, boards). Returns the post text - you "
                  "then publish it with use_external_tool if LinkedIn is connected. Grounded in the "
                  "requisition's role spec; do NOT invent salary numbers.",
                  {"requisition_id": {"type": "string"},
@@ -121,7 +121,7 @@ class TalentSourcer(HRSpecialist):
                  ["requisition_id"]),
             tool("capture_listing",
                  "Record an inbound reply / found profile as a marketplace listing (the candidate pool). "
-                 "For a paid external agent, include vendor + price EXACTLY as stated — never guess a price.",
+                 "For a paid external agent, include vendor + price EXACTLY as stated - never guess a price.",
                  {"title": {"type": "string"},
                   "kind": {"type": "string", "description": "human | native_agent | external_agent"},
                   "source": {"type": "string"},
@@ -142,7 +142,7 @@ class TalentSourcer(HRSpecialist):
                   "profile": {"type": "object"}},
                  ["requisition_id"]),
             tool("import_candidates",
-                 "You own the ATS. Bulk-import candidates into a requisition — e.g. an export you pulled "
+                 "You own the ATS. Bulk-import candidates into a requisition - e.g. an export you pulled "
                  "from an external ATS (Greenhouse/Lever/Workable) via use_external_tool. Give a list of "
                  "{name, kind, source, profile}.",
                  {"requisition_id": {"type": "string"},
@@ -151,10 +151,10 @@ class TalentSourcer(HRSpecialist):
                  ["requisition_id", "candidates"]),
             tool("pipeline_report",
                  "You own ATS reporting/hygiene. Get every open requisition with candidate counts by "
-                 "stage across the whole company — to spot stalls, thin pipelines and reqs that need a push.",
+                 "stage across the whole company - to spot stalls, thin pipelines and reqs that need a push.",
                  {}, []),
             tool("search_marketplace",
-                 "Browse the VERIFIED marketplace of published third-party (external) agents — real "
+                 "Browse the VERIFIED marketplace of published third-party (external) agents - real "
                  "vendors whose endpoints we already tested. Use this FIRST when sourcing a paid "
                  "external agent, before web_search. Returns each agent's name, vendor, capabilities "
                  "and real price.",
@@ -180,7 +180,7 @@ class TalentSourcer(HRSpecialist):
                 f"Title: {req.get('title')}\nHire type: {req.get('hire_type')}\n"
                 f"Role spec: {spec}\n"
                 "Short, specific, human. State what they'll own and what makes a great fit. "
-                "Do NOT invent salary/comp — omit it or say 'competitive, DOE'.")
+                "Do NOT invent salary/comp - omit it or say 'competitive, DOE'.")
             return ({"requisition_id": rid, "post": post,
                      "instruction": "Publish with use_external_tool (channel connected?) or hand to the human."},
                     {"type": "job_post_drafted", "requisition": rid, "agent": self.ROLE})
@@ -247,7 +247,7 @@ class ScreeningSpecialist(HRSpecialist):
                  {"candidate_id": {"type": "string"},
                   "score": {"type": "number", "description": "0-10"},
                   "passed": {"type": "boolean"},
-                  "notes": {"type": "string", "description": "why — the reason they're in or out"}},
+                  "notes": {"type": "string", "description": "why - the reason they're in or out"}},
                  ["candidate_id", "score", "passed"]),
         ]
 
@@ -278,7 +278,7 @@ class InterviewSpecialist(HRSpecialist):
                  ["candidate_id", "test_task"]),
             tool("interview_candidate",
                  "Record the interview outcome and advance (passed) or reject. Score 0-10. Base it on "
-                 "evidence — for an agent, on the test-task output, not the pitch.",
+                 "evidence - for an agent, on the test-task output, not the pitch.",
                  {"candidate_id": {"type": "string"},
                   "score": {"type": "number", "description": "0-10"},
                   "passed": {"type": "boolean"},
@@ -295,16 +295,16 @@ class InterviewSpecialist(HRSpecialist):
                         {"type": "error", "tool": "evaluate_agent_candidate"})
             cand = self._hiring._cands.get_by_id(cid) or {}
             # For an EXTERNAL agent we can test the REAL thing: send the task to its live
-            # endpoint and judge the ACTUAL output — not just its profile/claims.
+            # endpoint and judge the ACTUAL output - not just its profile/claims.
             live = self._hiring.live_test_external_candidate(cid, task)
             if live.get("ran"):
                 if live.get("ok"):
                     evaluation = self._synth(
                         f"You are evaluating an external AI agent by the work it ACTUALLY produced on a "
-                        f"live test — not its claims.\nTest task: {task}\n\n"
+                        f"live test - not its claims.\nTest task: {task}\n\n"
                         f"The agent's ACTUAL response:\n{live.get('output')}\n\n"
                         "Judge how well this real output solves the task: concrete strengths, concrete "
-                        "gaps/risks, and a recommended 0-10 score with one line of reasoning. Be strict — "
+                        "gaps/risks, and a recommended 0-10 score with one line of reasoning. Be strict - "
                         "a generic, off-topic or evasive answer scores low.",
                         system="You are a rigorous technical interviewer who trusts evidence over pitches.")
                     return ({"candidate_id": cid, "mode": "live_test", "live_output": live.get("output"),
@@ -312,12 +312,12 @@ class InterviewSpecialist(HRSpecialist):
                              "instruction": "Score from the ACTUAL output via interview_candidate."},
                             {"type": "agent_candidate_evaluated", "candidate": cid,
                              "mode": "live", "agent": self.ROLE})
-                # The live test itself failed — that IS the evidence: a paid agent that
+                # The live test itself failed - that IS the evidence: a paid agent that
                 # can't run a basic task now won't run once hired.
                 return ({"candidate_id": cid, "mode": "live_test", "error": live.get("error"),
-                         "evaluation": ("LIVE TEST FAILED — the agent's endpoint could not perform the "
+                         "evaluation": ("LIVE TEST FAILED - the agent's endpoint could not perform the "
                                         f"task ({live.get('error')}). Recommend a low score / reject."),
-                         "instruction": "Score low via interview_candidate — the live test failed."},
+                         "instruction": "Score low via interview_candidate - the live test failed."},
                         {"type": "agent_candidate_evaluated", "candidate": cid,
                          "mode": "live_failed", "agent": self.ROLE})
             # Native agent (or external without an endpoint) → judge the profile/claims.
@@ -348,16 +348,16 @@ class PeopleOpsSpecialist(HRSpecialist):
     ROLE = "people_ops_specialist"
 
     def _role_brief(self) -> str:
-        # People ops OWNS offer + deploy — the deliverable is the ACTION (tool call + its
+        # People ops OWNS offer + deploy - the deliverable is the ACTION (tool call + its
         # real result), never a checklist/plan document narrating what would be done.
         return super()._role_brief() + (
-            "\n\nYOUR DELIVERABLE IS THE ACTION, NOT A DOCUMENT. You own offer + deploy — carry them "
+            "\n\nYOUR DELIVERABLE IS THE ACTION, NOT A DOCUMENT. You own offer + deploy - carry them "
             "out by CALLING your tools (make_offer, deploy_hire). Do NOT write a 'deployment "
             "checklist', 'spin-up plan', or rubric instead of acting, and do NOT restate a candidate/"
-            "role/team from memory — use the real requisition + candidate the tools return (if it "
+            "role/team from memory - use the real requisition + candidate the tools return (if it "
             "says Content Creator / Marketing, it is NOT the old Data Analyst / Engineering).\n"
             "For a NATIVE AGENT (free, generated by us) the goal is to INSTALL it: make_offer to raise "
-            "the single confirm gate, then — once the owner has approved — deploy_hire to actually "
+            "the single confirm gate, then - once the owner has approved - deploy_hire to actually "
             "create it LIVE in the target team. Report the real result (agent live, or gate awaiting "
             "approval). Never a plan of what you 'would' do."
         )
@@ -366,10 +366,10 @@ class PeopleOpsSpecialist(HRSpecialist):
         return super()._extra_tools() + [
             tool("make_offer",
                  "Extend an offer and raise the human hire-approval gate (the owner signs off before "
-                 "anyone is actually hired). Put ONLY real, provided terms in 'terms' — never invent "
+                 "anyone is actually hired). Put ONLY real, provided terms in 'terms' - never invent "
                  "comp/price; leave blank if unknown and it will be flagged for the human.",
                  {"candidate_id": {"type": "string"},
-                  "terms": {"type": "object", "description": "e.g. {comp, start_date, notes} — provided values only"}},
+                  "terms": {"type": "object", "description": "e.g. {comp, start_date, notes} - provided values only"}},
                  ["candidate_id"]),
             tool("deploy_hire",
                  "Deploy an approved hire. native_agent → the agent goes live in its target team with "
@@ -390,7 +390,7 @@ class PeopleOpsSpecialist(HRSpecialist):
             cid = (args.get("candidate_id") or "").strip()
             if not cid:
                 return ({"error": "candidate_id required"}, {"type": "error", "tool": "deploy_hire"})
-            # deploy_hire marks hired itself, but only after the approval gate clears —
+            # deploy_hire marks hired itself, but only after the approval gate clears -
             # so a not-yet-approved deploy can't strand the candidate in 'hired'.
             result = self._hiring.deploy_hire(cid)
             return (result, {"type": "hire_deployed", "candidate": cid, "agent": self.ROLE})

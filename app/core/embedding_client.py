@@ -1,5 +1,5 @@
 """
-Gemini embedding client — turns text into 1536-dim vectors for semantic memory.
+Gemini embedding client - turns text into 1536-dim vectors for semantic memory.
 Uses Google's OpenAI-compatible /embeddings endpoint via httpx (no new packages).
 
 Why 1536: the memories.embedding column is vector(1536) (migrations 006/013).
@@ -33,7 +33,7 @@ def embed_text(text: str) -> list[float] | None:
     Returns None on failure so callers can fall back to keyword search.
     """
     if not GEMINI_API_KEY:
-        log.warning("GEMINI_API_KEY not set — embeddings disabled")
+        log.warning("GEMINI_API_KEY not set - embeddings disabled")
         return None
     text = (text or "").strip()
     if not text:

@@ -1,8 +1,8 @@
 """
-News Service — reliable daily news from trusted RSS feeds.
+News Service - reliable daily news from trusted RSS feeds.
 
 For each company: pull articles from its configured RSS feeds, score relevance
-against its profile (reuses the same rule-based alignment as contextual search —
+against its profile (reuses the same rule-based alignment as contextual search -
 no LLM-per-article), and store the relevant, dated ones in news_feed. Agents then
 read curated, trusted news from the DB instead of doing flaky live searches.
 

@@ -1,4 +1,4 @@
-"""split_task — divisible bulk work distributed across a department's AI agents
+"""split_task - divisible bulk work distributed across a department's AI agents
 and real people by a dynamic planner (no magic markers)."""
 
 from app.workflows.engine import WorkflowEngine
@@ -52,7 +52,7 @@ def test_split_task_all_ai_completes_without_pausing(monkeypatch):
 
     assert "wait" not in outcome
     assert "Blake" in outcome["output"]
-    assert "split_task_ai_output" not in state  # nothing stashed — no human share
+    assert "split_task_ai_output" not in state  # nothing stashed - no human share
 
 
 def test_split_task_mixed_ai_and_human_pauses_on_human_share(monkeypatch):
@@ -94,7 +94,7 @@ def test_split_task_mixed_ai_and_human_pauses_on_human_share(monkeypatch):
 
 
 def test_split_task_two_real_humans_each_get_their_own_task(monkeypatch):
-    """Split among TWO different real people (no AI at all) — both must get
+    """Split among TWO different real people (no AI at all) - both must get
     their own separate task, and the run should wait for both."""
     import app.services.task_service as task_service_module
 

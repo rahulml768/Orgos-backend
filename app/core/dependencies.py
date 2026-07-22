@@ -110,7 +110,7 @@ def _get_session(user_id: str) -> dict | None:
     return session_data
 
 
-# ── Sync dependencies — FastAPI runs `def` deps in a thread pool, which is
+# ── Sync dependencies - FastAPI runs `def` deps in a thread pool, which is
 # correct for blocking I/O. `async def` with blocking calls would stall the
 # event loop and prevent all other requests from being served concurrently.
 

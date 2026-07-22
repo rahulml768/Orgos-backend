@@ -87,7 +87,7 @@ create index idx_briefings_user_id    on daily_briefings(user_id);
 create index idx_briefings_sent_at    on daily_briefings(sent_at);
 
 -- =====================================
--- TASKS — missing fields
+-- TASKS - missing fields
 -- =====================================
 
 alter table tasks
@@ -98,7 +98,7 @@ alter table tasks
     add column if not exists completed_at  timestamptz;
 
 -- =====================================
--- APPROVALS — missing fields
+-- APPROVALS - missing fields
 -- =====================================
 
 alter table approvals

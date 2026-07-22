@@ -1,4 +1,4 @@
-"""PageSpeed service — parsing of the Google PSI response into Core Web Vitals.
+"""PageSpeed service - parsing of the Google PSI response into Core Web Vitals.
 Mocked HTTP: no network, no key, no cost."""
 
 import app.services.pagespeed_service as psm

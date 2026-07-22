@@ -1,4 +1,4 @@
-"""Company documents API — browse generated deliverables + uploaded files."""
+"""Company documents API - browse generated deliverables + uploaded files."""
 
 from fastapi import APIRouter, Depends, Query
 from typing import Optional

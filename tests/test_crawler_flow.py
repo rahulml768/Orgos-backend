@@ -1,4 +1,4 @@
-"""Website crawler crawl() flow — mocks HTTP and text extraction, so the
+"""Website crawler crawl() flow - mocks HTTP and text extraction, so the
 multi-page discovery + assembly + thin-detection logic is tested without network."""
 import httpx
 import app.services.website_crawler as wcm

@@ -1,5 +1,5 @@
 """
-Workflow phases — group steps into user-visible execution stages.
+Workflow phases - group steps into user-visible execution stages.
 
 Phases power:
   • Plan card (grouped steps before approval)

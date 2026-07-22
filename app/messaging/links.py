@@ -9,7 +9,7 @@ Storage is deliberately simple and migration-free: the link lives in the company
 `integrations` row metadata for the platform. Resolution order:
   1. An explicit stored link for (platform, workspace_id).
   2. If exactly one company has that platform connected, use it (single-workspace case).
-  3. Otherwise None — never guess between several companies.
+  3. Otherwise None - never guess between several companies.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def resolve_company_id(platform: str, workspace_id: str) -> str | None:
             if rows:
                 return rows[0]["company_id"]
         except Exception as e:
-            # Column may not exist yet — fall through to the single-connected case.
+            # Column may not exist yet - fall through to the single-connected case.
             log.debug(f"resolve_company_id link lookup skipped: {e}")
 
     # 2. Exactly one company with this platform connected → unambiguous.

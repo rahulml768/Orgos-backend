@@ -1,5 +1,5 @@
 """
-Ads platform bridge — live Meta / Google metrics + platform pause via Pipedream.
+Ads platform bridge - live Meta / Google metrics + platform pause via Pipedream.
 
 Action keys are resolved dynamically from the provider catalog (keyword match),
 with a small preferred-order fallback list per platform.
@@ -107,7 +107,7 @@ class AdsPlatformService:
         if not self.is_connected(company_id, platform):
             return None
 
-        # Google Ads has no working prebuilt component — go straight to its API through
+        # Google Ads has no working prebuilt component - go straight to its API through
         # the Connect Proxy instead of burning three retries on a 404.
         if platform == "google_ads":
             api = self._google_ads()
@@ -116,7 +116,7 @@ class AdsPlatformService:
 
         # A failed pull returns None, never the stored `last_metrics`. Handing back stale
         # figures dressed as a fresh read is indistinguishable from a live pull to every
-        # caller — it let a broken platform report "live" numbers that were days old.
+        # caller - it let a broken platform report "live" numbers that were days old.
         # Callers that can still use stale data fall back to `last_metrics` themselves,
         # and label it as such.
         action = await self._resolve_action(platform, "metrics")

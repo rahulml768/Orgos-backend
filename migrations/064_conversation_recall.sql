@@ -1,11 +1,11 @@
 -- =====================================================================
--- MIGRATION 064 — TYPE-SCOPED SEMANTIC RECALL
+-- MIGRATION 064 - TYPE-SCOPED SEMANTIC RECALL
 -- Run in Supabase SQL Editor after migration 063.
 -- =====================================================================
 --
 -- Why: match_memories (014) ranks across EVERY memory a company has. That is
 -- right for "what do we know about X", but wrong when the question is "which
--- past CONVERSATION was about X" — conversation summaries are a handful of rows
+-- past CONVERSATION was about X" - conversation summaries are a handful of rows
 -- competing with thousands of facts, so the ones you want never reach the top N.
 --
 -- Same cosine recall, scoped to a memory_type. Nothing else changes.

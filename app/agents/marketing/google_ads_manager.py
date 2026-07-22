@@ -1,4 +1,4 @@
-"""Google Ads Manager (Logan) — Search, Display & PMax execution specialist."""
+"""Google Ads Manager (Logan) - Search, Display & PMax execution specialist."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class GoogleAdsManager(AdsChannelAgent):
             ),
             tool(
                 "build_google_campaign_structure",
-                "Blueprint Google Ads: Search/PMax/Display — campaigns, ad groups, match types. "
+                "Blueprint Google Ads: Search/PMax/Display - campaigns, ad groups, match types. "
                 "No spend. Exports structure table.",
                 {
                     "objective": {"type": "string"},
@@ -88,7 +88,7 @@ class GoogleAdsManager(AdsChannelAgent):
             tool(
                 "propose_google_bid_adjust",
                 "Recommend keyword/ad-group bid or budget adjustments on Google. "
-                "Recommendation only — Parker approves live spend changes.",
+                "Recommendation only - Parker approves live spend changes.",
                 {
                     "campaign": {"type": "string"},
                     "performance": {"type": "string"},
@@ -156,7 +156,7 @@ class GoogleAdsManager(AdsChannelAgent):
                 ", ".join(ag.get("match_types") or []),
             ])
         self._publish_table(
-            f"Google structure — {objective[:50]}",
+            f"Google structure - {objective[:50]}",
             ["campaign", "ad_group", "theme", "match_types"],
             rows,
         )
@@ -164,7 +164,7 @@ class GoogleAdsManager(AdsChannelAgent):
                         f"{len(rows)} ad groups")
         return (
             {"success": True, "structure": spec,
-             "instruction": "Hand to Parker for launch approval — do not claim live."},
+             "instruction": "Hand to Parker for launch approval - do not claim live."},
             {"type": "google_structure_built", "agent": self.ROLE},
         )
 
@@ -191,7 +191,7 @@ class GoogleAdsManager(AdsChannelAgent):
                 kw.get("notes", ""),
             ])
         self._publish_table(
-            f"Keyword plan — {offer[:40]}",
+            f"Keyword plan - {offer[:40]}",
             ["keyword", "match_type", "tier", "notes"],
             rows,
         )
@@ -217,7 +217,7 @@ class GoogleAdsManager(AdsChannelAgent):
         kws = ", ".join(args.get("keywords") or [])
         spec = self._llm_json_ctx(
             'Return JSON {"headlines":[""],"descriptions":[""],"path1":"","path2":"",'
-            '"pinning_notes":""} — up to 15 headlines, 4 descriptions.',
+            '"pinning_notes":""} - up to 15 headlines, 4 descriptions.',
             f"Campaign: {campaign}\nAngle: {angle}\nKeywords: {kws}",
             max_tokens=2200,
             recall_query=f"RSA ads {campaign} headlines brand voice",
@@ -226,8 +226,8 @@ class GoogleAdsManager(AdsChannelAgent):
             return self._empty_llm("draft_rsa_ads")
         h_rows = [[i + 1, h] for i, h in enumerate(spec.get("headlines") or []) if h]
         d_rows = [[i + 1, d] for i, d in enumerate(spec.get("descriptions") or []) if d]
-        self._publish_table(f"RSA headlines — {campaign[:30]}", ["#", "headline"], h_rows)
-        self._publish_table(f"RSA descriptions — {campaign[:30]}", ["#", "description"], d_rows)
+        self._publish_table(f"RSA headlines - {campaign[:30]}", ["#", "headline"], h_rows)
+        self._publish_table(f"RSA descriptions - {campaign[:30]}", ["#", "description"], d_rows)
         self._auto_save(f"RSA for '{campaign[:30]}': {len(h_rows)} headlines, "
                         f"{len(d_rows)} descriptions, angle='{angle[:40]}'")
         return (
@@ -242,12 +242,12 @@ class GoogleAdsManager(AdsChannelAgent):
             return self._err("search_terms_audit", "campaign required")
         terms = args.get("search_terms") or []
         # Auditing terms nobody has seen means inventing both the queries AND their
-        # clicks and cost — a fabricated spend report. With no real terms, this becomes
+        # clicks and cost - a fabricated spend report. With no real terms, this becomes
         # an honest pre-launch negatives plan instead, with no numeric columns at all.
         if terms:
             spec = self._llm_json_ctx(
                 'Return JSON {"terms":[{"term":"","clicks":"","cost":"","intent":"high|medium|low|waste",'
-                '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""} — audit '
+                '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""} - audit '
                 'ONLY the terms given. Leave clicks and cost empty unless those figures appear in the '
                 'pasted data; never estimate them.',
                 f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
@@ -260,10 +260,10 @@ class GoogleAdsManager(AdsChannelAgent):
                 'Return JSON {"terms":[{"term":"","intent":"high|medium|low|waste",'
                 '"verdict":"keep|watch|negative","reason":""}],"negatives":[""],"summary":""}. '
                 'No search-term report was provided, so these are ANTICIPATED query patterns for '
-                'this product, not observed ones — say so in the summary and give no click, cost '
+                'this product, not observed ones - say so in the summary and give no click, cost '
                 'or spend figures.',
                 f"Campaign: {campaign}\nProduct: {args.get('product','')}\n"
-                f"No search-term report available — plan negatives ahead of spend.",
+                f"No search-term report available - plan negatives ahead of spend.",
                 max_tokens=2200,
                 recall_query=f"search terms {campaign} negative keywords wasted spend",
             )
@@ -284,7 +284,7 @@ class GoogleAdsManager(AdsChannelAgent):
                 [t.get("term", ""), t.get("intent", ""), t.get("verdict", ""), t.get("reason", "")]
             )
         self._publish_table(
-            f"Search terms {'audit' if observed else 'plan (pre-launch)'} — {campaign[:40]}",
+            f"Search terms {'audit' if observed else 'plan (pre-launch)'} - {campaign[:40]}",
             headers,
             rows,
         )
@@ -301,7 +301,7 @@ class GoogleAdsManager(AdsChannelAgent):
         return (
             {"success": True, "audit": spec, "observed_data": observed,
              "instruction": ("Export negatives for upload." if observed else
-                             "These are ANTICIPATED query patterns, not a real search-terms report — "
+                             "These are ANTICIPATED query patterns, not a real search-terms report - "
                              "say that explicitly, and ask for the Google Ads search-terms export (or "
                              "connect Google Ads) to audit actual wasted spend.")},
             {"type": "search_terms_audited", "campaign": campaign, "agent": self.ROLE},
@@ -347,7 +347,7 @@ class GoogleAdsManager(AdsChannelAgent):
                         f"Summary: {(spec.get('summary') or '')[:120]}")
         return (
             {"success": True, "audit": spec,
-             "instruction": "Account health checklist — recommendations only, no live bid changes."},
+             "instruction": "Account health checklist - recommendations only, no live bid changes."},
             {"type": "google_account_audited", "agent": self.ROLE},
         )
 
@@ -355,7 +355,7 @@ class GoogleAdsManager(AdsChannelAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("propose_google_bid_adjust", "campaign required")
-        # A bid proposal is nothing but numbers — current bid, proposed bid, change %.
+        # A bid proposal is nothing but numbers - current bid, proposed bid, change %.
         # Without real account data every one of them would be fiction.
         perf, measured = self._performance_evidence(campaign, args.get("performance") or "")
         if not measured:
@@ -363,7 +363,7 @@ class GoogleAdsManager(AdsChannelAgent):
         spec = self._llm_json_ctx(
             'Return JSON {"adjustments":[{"level":"campaign|ad_group|keyword","name":"",'
             '"current_bid":"","proposed_bid":"","change_pct":0,"rationale":"","risk":""}],'
-            '"summary":""} — every adjustment must cite the metric that justifies it, and only at '
+            '"summary":""} - every adjustment must cite the metric that justifies it, and only at '
             'the level the data covers: if you were given campaign totals, do not quote ad-group or '
             'keyword figures you were not given. Label any industry benchmark you use as a general '
             'benchmark, never as this account\'s data.',
@@ -387,7 +387,7 @@ class GoogleAdsManager(AdsChannelAgent):
                 a.get("risk", ""),
             ])
         self._publish_table(
-            f"Google bid proposal — {campaign[:40]}",
+            f"Google bid proposal - {campaign[:40]}",
             ["level", "name", "current", "proposed", "change_pct", "rationale", "risk"],
             rows,
         )
@@ -395,7 +395,7 @@ class GoogleAdsManager(AdsChannelAgent):
                         f"{len(rows)} adjustments proposed")
         return (
             {"success": True, "proposal": spec,
-             "instruction": "Bid recommendations only — Parker must approve live spend/bid changes."},
+             "instruction": "Bid recommendations only - Parker must approve live spend/bid changes."},
             {"type": "google_bid_proposed", "campaign": campaign, "agent": self.ROLE},
         )
 
@@ -412,7 +412,7 @@ class GoogleAdsManager(AdsChannelAgent):
             '"overall":0,"gaps":[""],"fixes":[""]}],"page_summary":"","top_issues":[""]} '
             "Scores 0-10.",
             f"URL: {url}\nOffer: {args.get('offer','')}\nKeywords: {', '.join(keywords)}\n"
-            f"Web context:\n{web or '(limited — score from URL + keywords only)'}",
+            f"Web context:\n{web or '(limited - score from URL + keywords only)'}",
             max_tokens=2200,
             recall_query=f"landing page {url} keyword intent match",
         )
@@ -432,7 +432,7 @@ class GoogleAdsManager(AdsChannelAgent):
                 "; ".join(s.get("fixes") or []),
             ])
         self._publish_table(
-            f"LP fit — {url[:50]}",
+            f"LP fit - {url[:50]}",
             ["keyword", "message", "cta", "trust", "overall", "gaps", "fixes"],
             rows,
         )
@@ -441,6 +441,6 @@ class GoogleAdsManager(AdsChannelAgent):
                         f"issues={', '.join(spec.get('top_issues',[])[:3])}")
         return (
             {"success": True, "fit": spec,
-             "instruction": "Intent vs landing page alignment — hand LP fixes to content/Blake if needed."},
+             "instruction": "Intent vs landing page alignment - hand LP fixes to content/Blake if needed."},
             {"type": "landing_page_fit_scored", "url": url, "agent": self.ROLE},
         )

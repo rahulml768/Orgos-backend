@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS marketplace_listings (
     title text NOT NULL,
     source text,                                     -- 'linkedin' | 'inbound' | 'referral' | 'catalog' | 'manual'
     profile jsonb NOT NULL DEFAULT '{}'::jsonb,      -- skills, links, resume text, capabilities
-    -- Pricing for paid external agents. Amount is ALWAYS user-set — never invented.
+    -- Pricing for paid external agents. Amount is ALWAYS user-set - never invented.
     vendor text,
     price_amount numeric,
     price_currency text DEFAULT 'USD',
@@ -89,12 +89,12 @@ CREATE INDEX IF NOT EXISTS idx_candidates_company ON candidates(company_id, stag
 -- Paid external agents (Phase 3): entitlements + external flag semantics.
 --
 -- An entitlement is the paid subscription behind a hired third-party agent:
--- what we pay (ALWAYS user-set — copied from the marketplace listing, never
+-- what we pay (ALWAYS user-set - copied from the marketplace listing, never
 -- invented), its lifecycle (active/paused/cancelled), and the adapter endpoint
 -- used to reach the vendor's agent. The agent itself lives as a normal
--- department_employees row whose capabilities include "external" — the registry
+-- department_employees row whose capabilities include "external" - the registry
 -- routes such rows to ExternalAgentAdapter, which:
---   * gives it SCOPED memory only (its department + its own rows — never
+--   * gives it SCOPED memory only (its department + its own rows - never
 --     company-wide recall),
 --   * refuses to run when the entitlement isn't active,
 --   * and on removal its memory rows are deleted (nothing retained).

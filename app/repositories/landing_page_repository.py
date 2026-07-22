@@ -8,7 +8,7 @@ log = get_logger(__name__)
 
 
 class LandingPageRepository(BaseRepository):
-    """Landing pages — written by demand gen, live only after a human approves."""
+    """Landing pages - written by demand gen, live only after a human approves."""
 
     def __init__(self):
         super().__init__("landing_pages")

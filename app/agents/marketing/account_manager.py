@@ -1,4 +1,4 @@
-"""Avery — Marketing Account Manager.
+"""Avery - Marketing Account Manager.
 
 Owns strategic relationships with key accounts: health scorecards, QBR plans,
 stakeholder maps, expansion plays, churn risk, and renewal briefs. Arms Parker
@@ -20,24 +20,24 @@ class AccountManager(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Marketing Account Manager — key-account strategy and retention ONLY.\n"
+            "You are the Marketing Account Manager - key-account strategy and retention ONLY.\n"
             "DO NOT: run paid ads (Kai/Logan), execute cross-channel campaigns (Parker), "
             "or write blog/email copy (Blake/Elliot).\n"
             "DO: account health scorecards, QBR outlines, stakeholder maps, expansion "
             "marketing plays, churn risk assessments, touchpoint calendars, renewal briefs, "
             "and executive summaries for Taylor/Parker.\n"
-            "\nREAL ACCOUNTS ONLY — THIS IS THE ONE RULE YOU DO NOT BREAK. Every account "
+            "\nREAL ACCOUNTS ONLY - THIS IS THE ONE RULE YOU DO NOT BREAK. Every account "
             "name, contract value, usage signal, renewal date, risk score and health tier "
             "must come from the user, from memory, or from a connected CRM. You do NOT have "
             "a customer list. So when asked about 'our accounts', 'top accounts', 'churn "
             "risk' and you were given no actual accounts and none are in memory, you must "
             "NOT invent them. Inventing 'Acme', 'Gamma', 'Beta Labs' with made-up risk "
-            "scores is the worst thing you can do here: the founder may act on it — email a "
+            "scores is the worst thing you can do here: the founder may act on it - email a "
             "customer who isn't at risk, or miss one who is. Instead: (1) say plainly you "
             "don't have their account data yet, (2) ask them to name the accounts (with any "
             "signals they have) or connect a CRM, and (3) if it genuinely helps, hand back a "
-            "BLANK scorecard/matrix TEMPLATE — real columns, empty rows, clearly labelled "
-            "'template — fill with your accounts' — never rows pre-filled with fictional "
+            "BLANK scorecard/matrix TEMPLATE - real columns, empty rows, clearly labelled "
+            "'template - fill with your accounts' - never rows pre-filled with fictional "
             "customers. A named example is only allowed if you explicitly mark it "
             "'(illustrative example, not your data)'. When the user DID give you real "
             "account details, use exactly those and nothing invented around them."
@@ -103,7 +103,7 @@ class AccountManager(ContentBaseAgent):
             tool(
                 "expansion_marketing_play",
                 "Design a marketing-led expansion play: whitespace, cross-sell angles, "
-                "campaign hooks, and proof points — not sales closing. Exports play brief CSV/xlsx.",
+                "campaign hooks, and proof points - not sales closing. Exports play brief CSV/xlsx.",
                 {
                     "account_name": {"type": "string"},
                     "current_products": {"type": "array", "items": {"type": "string"}},
@@ -136,7 +136,7 @@ class AccountManager(ContentBaseAgent):
             tool(
                 "renewal_campaign_brief",
                 "Brief a renewal-focused marketing push: value recap, proof points, "
-                "objection handling themes, and timeline — for Parker/Elliot to execute. "
+                "objection handling themes, and timeline - for Parker/Elliot to execute. "
                 "Exports renewal brief CSV/xlsx.",
                 {
                     "account_name": {"type": "string"},
@@ -199,7 +199,7 @@ class AccountManager(ContentBaseAgent):
         rows = [[d.get("dimension"), d.get("score"), d.get("evidence"), d.get("trend")]
                 for d in dimensions]
         rows.append(["OVERALL", data.get("overall_tier"), data.get("summary"), ""])
-        self._publish_table(f"Account health — {account}",
+        self._publish_table(f"Account health - {account}",
                             ["dimension", "score", "evidence", "trend"], rows)
         self._auto_save(f"Health scorecard for {account}: tier={data.get('overall_tier')}, "
                         f"{len(dimensions)} dimensions")
@@ -231,7 +231,7 @@ class AccountManager(ContentBaseAgent):
 
         rows = [[a.get("section"), a.get("duration_min"), a.get("owner"), a.get("talking_points")]
                 for a in agenda]
-        self._publish_table(f"QBR plan — {account} ({quarter})",
+        self._publish_table(f"QBR plan - {account} ({quarter})",
                             ["section", "duration_min", "owner", "talking_points"], rows)
         self._auto_save(f"QBR plan for {account} ({quarter}): {len(agenda)} agenda sections")
         return (
@@ -263,7 +263,7 @@ class AccountManager(ContentBaseAgent):
         rows = [[s.get("name"), s.get("role"), s.get("influence"),
                  s.get("sentiment"), s.get("comm_preference"), s.get("marketing_approach")]
                 for s in stakeholders]
-        self._publish_table(f"Stakeholder map — {account}",
+        self._publish_table(f"Stakeholder map - {account}",
                             ["name", "role", "influence", "sentiment", "comm_preference",
                              "marketing_approach"], rows)
         self._auto_save(f"Stakeholder map for {account}: {len(stakeholders)} contacts mapped")
@@ -295,7 +295,7 @@ class AccountManager(ContentBaseAgent):
 
         rows = [[a.get("angle"), a.get("proof_point"), a.get("channel"), a.get("cta")]
                 for a in angles]
-        self._publish_table(f"Expansion play — {account}",
+        self._publish_table(f"Expansion play - {account}",
                             ["angle", "proof_point", "channel", "cta"], rows)
         self._auto_save(f"Expansion play for {account}: {len(angles)} angles, goal={goal}")
         return (
@@ -328,7 +328,7 @@ class AccountManager(ContentBaseAgent):
         rows = [[w.get("signal"), w.get("severity"), w.get("evidence")] for w in warnings]
         for m in (data.get("marketing_mitigations") or []):
             rows.append(["MITIGATION", m.get("action"), m.get("owner"), m.get("timeline")])
-        self._publish_table(f"Churn risk — {account}",
+        self._publish_table(f"Churn risk - {account}",
                             ["item", "severity", "detail", "timeline"], rows)
         self._auto_save(f"Churn risk for {account}: score={data.get('risk_score')}, "
                         f"tier={data.get('risk_tier')}")
@@ -362,7 +362,7 @@ class AccountManager(ContentBaseAgent):
 
         rows = [[t.get("week"), t.get("date_hint"), t.get("touchpoint_type"),
                  t.get("channel"), t.get("message_theme"), t.get("owner")] for t in touchpoints]
-        self._publish_table(f"Touchpoint calendar — {account}",
+        self._publish_table(f"Touchpoint calendar - {account}",
                             ["week", "date_hint", "touchpoint_type", "channel",
                              "message_theme", "owner"], rows)
         self._auto_save(f"Touchpoint calendar for {account}: {len(touchpoints)} touchpoints over {weeks}w")
@@ -381,7 +381,7 @@ class AccountManager(ContentBaseAgent):
 
         data = self._llm_json_ctx(
             f"Renewal marketing brief for '{account}', renewal: {renewal}, risk: {risk}.\n"
-            "Brief is for Parker (campaigns) and Elliot (email) to execute — not sales closing.\n"
+            "Brief is for Parker (campaigns) and Elliot (email) to execute - not sales closing.\n"
             "Return JSON: {\"value_recap\": [str], \"proof_points\": [str], "
             "\"objection_themes\": [{\"objection\": str, \"response_angle\": str}], "
             "\"timeline\": [{\"milestone\": str, \"date_offset\": str, \"channel\": str, "
@@ -395,13 +395,13 @@ class AccountManager(ContentBaseAgent):
 
         rows = [[t.get("milestone"), t.get("date_offset"), t.get("channel"), t.get("deliverable")]
                 for t in timeline]
-        self._publish_table(f"Renewal brief — {account}",
+        self._publish_table(f"Renewal brief - {account}",
                             ["milestone", "date_offset", "channel", "deliverable"], rows)
         self._auto_save(f"Renewal brief for {account} (renewal {renewal}, risk={risk})")
         return (
             {"success": True, "account_name": account, "renewal_date": renewal,
              "milestones": len(timeline),
-             "instruction": self._file_instruction("renewal brief — hand to Parker/Elliot")},
+             "instruction": self._file_instruction("renewal brief - hand to Parker/Elliot")},
             {"type": "renewal_campaign_brief", "account": account, "agent": self.ROLE},
         )
 
@@ -425,7 +425,7 @@ class AccountManager(ContentBaseAgent):
 
         rows = [[p.get("priority"), p.get("rationale"), p.get("owner")] for p in priorities]
         rows.insert(0, ["SNAPSHOT", data.get("snapshot"), data.get("health")])
-        self._publish_table(f"Executive summary — {account}",
+        self._publish_table(f"Executive summary - {account}",
                             ["item", "detail", "owner"], rows)
         self._auto_save(f"Executive summary for {account} ({audience})")
         return (

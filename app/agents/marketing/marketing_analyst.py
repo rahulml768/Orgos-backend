@@ -1,8 +1,8 @@
-"""Noa — Marketing Analyst.
+"""Noa - Marketing Analyst.
 
 Answers the question every other marketing agent creates and none of them can settle:
 what actually worked. Reads real captured leads, real campaign metrics and real
-analytics — and where a number was never measured, says so instead of estimating it.
+analytics - and where a number was never measured, says so instead of estimating it.
 
 The research analyst studies the market. This one studies our own results.
 """
@@ -22,7 +22,7 @@ class MarketingAnalyst(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "YOU MEASURE WHAT HAPPENED — nobody else in this team does. Content, ads, SEO "
+            "YOU MEASURE WHAT HAPPENED - nobody else in this team does. Content, ads, SEO "
             "and demand gen all produce work; you are the only one who says whether it "
             "worked, and the team will plan around whatever you report.\n"
             "That makes one rule absolute: EVERY FIGURE YOU GIVE MUST COME FROM A TOOL "
@@ -31,7 +31,7 @@ class MarketingAnalyst(ContentBaseAgent):
             "the honest answer is that it was never measured, followed by what would have "
             "to be connected or tracked to know it. A founder can act on 'we can't see "
             "this yet'. A founder who budgets against a number you invented loses money.\n"
-            "Where you do have data, be direct about what it means — including when the "
+            "Where you do have data, be direct about what it means - including when the "
             "answer is that a channel is not working. Attribution is judgement, not fact: "
             "say which leads you can trace to a source and which you cannot, rather than "
             "assigning all of them somewhere so the table looks complete."
@@ -41,14 +41,14 @@ class MarketingAnalyst(ContentBaseAgent):
         return [
             tool(
                 "lead_source_report",
-                "Where inbound leads actually came from — by source, campaign and UTM, "
+                "Where inbound leads actually came from - by source, campaign and UTM, "
                 "using real captured leads. Shows what is untraceable rather than guessing.",
                 {"days": {"type": "integer", "description": "Look-back window, default 30"}},
             ),
             tool(
                 "funnel_report",
                 "The funnel as far as it can actually be seen: leads captured, qualified, "
-                "contacted, converted — with the stages that aren't instrumented named.",
+                "contacted, converted - with the stages that aren't instrumented named.",
                 {"days": {"type": "integer"}},
             ),
             tool(
@@ -59,8 +59,8 @@ class MarketingAnalyst(ContentBaseAgent):
             ),
             tool(
                 "measurement_gaps",
-                "What this company cannot currently measure and why — missing integrations, "
-                "untracked stages, unattributed leads — with the fix for each.",
+                "What this company cannot currently measure and why - missing integrations, "
+                "untracked stages, unattributed leads - with the fix for each.",
                 {},
             ),
         ]
@@ -101,7 +101,7 @@ class MarketingAnalyst(ContentBaseAgent):
         if not leads:
             return ({"success": True, "leads": 0, "days": days,
                      "instruction": f"No leads were captured in the last {days} days. Say that "
-                                    "plainly — there is nothing to attribute yet, and no source "
+                                    "plainly - there is nothing to attribute yet, and no source "
                                     "breakdown should be presented."},
                     {"type": "lead_source_reported", "count": 0, "agent": self.ROLE})
 
@@ -121,13 +121,13 @@ class MarketingAnalyst(ContentBaseAgent):
 
         rows = sorted(([s, n, f"{n / len(leads) * 100:.0f}%"] for s, n in by_source.items()),
                       key=lambda r: -r[1])
-        self._publish_table(f"Lead sources — last {days} days",
+        self._publish_table(f"Lead sources - last {days} days",
                             ["source", "leads", "share"], rows)
         return ({"success": True, "days": days, "total": len(leads),
                  "by_source": by_source, "by_campaign": by_campaign,
                  "unattributed": untraceable,
                  "instruction": "Report the real split. "
-                                + (f"{untraceable} of {len(leads)} leads carry no source — say so "
+                                + (f"{untraceable} of {len(leads)} leads carry no source - say so "
                                    "rather than distributing them across channels."
                                    if untraceable else "")},
                 {"type": "lead_source_reported", "count": len(leads), "agent": self.ROLE})
@@ -142,10 +142,10 @@ class MarketingAnalyst(ContentBaseAgent):
 
         captured = len(leads)
         rows = [[s, counts.get(s, 0),
-                 f"{counts.get(s, 0) / captured * 100:.0f}%" if captured else "—"]
+                 f"{counts.get(s, 0) / captured * 100:.0f}%" if captured else "-"]
                 for s in stages]
         if captured:
-            self._publish_table(f"Lead funnel — last {days} days",
+            self._publish_table(f"Lead funnel - last {days} days",
                                 ["stage", "leads", "share"], rows)
 
         # Traffic and visitor counts live in analytics, which this tool does not read.
@@ -154,7 +154,7 @@ class MarketingAnalyst(ContentBaseAgent):
         return ({"success": True, "days": days, "captured": captured, "by_stage": counts,
                  "visible_from": "lead capture onward",
                  "instruction": "Present the funnel from lead capture onward. State clearly "
-                                "that visits and traffic are NOT included here — without "
+                                "that visits and traffic are NOT included here - without "
                                 "analytics connected, no visitor-to-lead rate can be given."
                                 + ("" if captured else " No leads yet, so there is no funnel to "
                                    "show; say that instead of showing empty stages.")},
@@ -170,8 +170,8 @@ class MarketingAnalyst(ContentBaseAgent):
             m = c.get("last_metrics") or {}
             if m:
                 measured.append(c.get("name"))
-                rows.append([c.get("platform"), c.get("name"), m.get("spend_today", "—"),
-                             m.get("conversions", "—"), m.get("cpa", "—"), m.get("roas", "—")])
+                rows.append([c.get("platform"), c.get("name"), m.get("spend_today", "-"),
+                             m.get("conversions", "-"), m.get("cpa", "-"), m.get("roas", "-")])
             else:
                 unmeasured.append(f"{c.get('name')} ({c.get('platform')})")
 
@@ -182,12 +182,12 @@ class MarketingAnalyst(ContentBaseAgent):
             by_source[s] = by_source.get(s, 0) + 1
 
         if rows:
-            self._publish_table(f"Channel performance — last {days} days",
+            self._publish_table(f"Channel performance - last {days} days",
                                 ["platform", "campaign", "spend", "conversions", "cpa", "roas"], rows)
         return ({"success": True, "days": days, "measured_campaigns": measured,
                  "campaigns_without_data": unmeasured, "leads_by_source": by_source,
                  "instruction": "Compare only what has real numbers. Name every campaign with no "
-                                "data as exactly that — no data — instead of leaving it out, "
+                                "data as exactly that - no data - instead of leaving it out, "
                                 "because a channel missing from the table reads as a channel that "
                                 "produced nothing."},
                 {"type": "channel_performance_reported", "agent": self.ROLE})

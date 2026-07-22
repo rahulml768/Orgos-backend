@@ -5,7 +5,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# Words ignored during keyword search — they add no recall, only noise.
+# Words ignored during keyword search - they add no recall, only noise.
 _STOPWORDS = {
     "the", "a", "an", "is", "are", "was", "were", "be", "been", "of", "to",
     "in", "on", "at", "for", "and", "or", "our", "we", "us", "my", "me",
@@ -13,7 +13,7 @@ _STOPWORDS = {
     "do", "does", "did", "how", "show", "tell", "give", "list", "about",
 }
 
-# Common synonym groups — query term expands to all members so e.g.
+# Common synonym groups - query term expands to all members so e.g.
 # "monthly recurring revenue" can match a stored "MRR" entry.
 _SYNONYMS = [
     {"mrr", "monthly recurring revenue"},
@@ -71,7 +71,7 @@ class MemoryRepository(BaseRepository):
                 if rows:
                     log.info(f"Memory semantic search: '{query[:40]}' -> {len(rows)} hits")
                     return rows
-                # No semantic hits — drop through to keyword search as backup
+                # No semantic hits - drop through to keyword search as backup
             except Exception as e:
                 log.warning(f"Semantic search failed, using keyword fallback: {e}")
 
@@ -87,7 +87,7 @@ class MemoryRepository(BaseRepository):
         after the fact.
 
         Prefers the scoped RPC (migration 064). Without it, over-fetches from the
-        unscoped one and filters here — weaker, but never broken by a migration
+        unscoped one and filters here - weaker, but never broken by a migration
         that hasn't been applied yet.
         """
         vec = embed_text(query)
@@ -220,7 +220,7 @@ class MemoryRepository(BaseRepository):
     def get_durable_learnings(
         self, company_id: str, department_id: str | None = None, limit: int = 12,
     ) -> list:
-        """Workflow lessons and outcomes — never pruned; compound over time."""
+        """Workflow lessons and outcomes - never pruned; compound over time."""
         durable_types = ("workflow_learning", "workflow_outcome")
         try:
             result = (
@@ -317,7 +317,7 @@ class MemoryRepository(BaseRepository):
             return 0
 
     def purge_agent(self, company_id: str, agent_id: str) -> int:
-        """Delete EVERY memory row belonging to one agent — used when an external
+        """Delete EVERY memory row belonging to one agent - used when an external
         (paid third-party) agent is removed: nothing it learned is retained."""
         if not agent_id:
             return 0

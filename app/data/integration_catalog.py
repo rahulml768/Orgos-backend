@@ -23,7 +23,7 @@ CONNECTOR_CATALOG: list[dict] = [
     {
         "id": "google_slides",
         "name": "Google Slides",
-        "description": "Create and edit presentations — decks get a shareable link and ID.",
+        "description": "Create and edit presentations - decks get a shareable link and ID.",
         "pipedream_app": "google_slides",
         "icon_slug": "googleslides",
         "brand_color": "#F4B400",
@@ -372,7 +372,7 @@ CONNECTOR_CATALOG: list[dict] = [
     {
         "id": "spyfu",
         "name": "SpyFu",
-        "description": "Competitor SEO & PPC intelligence — keywords, ad history, backlinks.",
+        "description": "Competitor SEO & PPC intelligence - keywords, ad history, backlinks.",
         "pipedream_app": "spyfu",
         "icon_slug": "spyfu",
         "brand_color": "#2E8DEF",
@@ -381,7 +381,7 @@ CONNECTOR_CATALOG: list[dict] = [
     {
         "id": "greenhouse",
         "name": "Greenhouse",
-        "description": "ATS — jobs, candidates, applications, and hiring stages.",
+        "description": "ATS - jobs, candidates, applications, and hiring stages.",
         "pipedream_app": "greenhouse",
         "icon_slug": "greenhouse",
         "brand_color": "#24A47F",
@@ -389,7 +389,7 @@ CONNECTOR_CATALOG: list[dict] = [
     {
         "id": "lever",
         "name": "Lever",
-        "description": "ATS — candidate pipeline, postings, and interview stages.",
+        "description": "ATS - candidate pipeline, postings, and interview stages.",
         "pipedream_app": "lever",
         "icon_slug": "lever",
         "brand_color": "#5528FF",
@@ -397,7 +397,7 @@ CONNECTOR_CATALOG: list[dict] = [
     {
         "id": "workable",
         "name": "Workable",
-        "description": "ATS — job postings, candidates, and recruiting workflow.",
+        "description": "ATS - job postings, candidates, and recruiting workflow.",
         "pipedream_app": "workable",
         "icon_slug": "workable",
         "brand_color": "#3D5AF1",
@@ -443,7 +443,7 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
         {"id": "slack-list-channels", "name": "List Channels", "description": "List workspace channels", "default_permission": "allow"},
         {"id": "slack-find-user", "name": "Find User", "description": "Look up a Slack user", "default_permission": "allow"},
     ],
-    # Cold-outreach platforms. OrgOS never sends the sequence itself — it pushes the
+    # Cold-outreach platforms. OrgOS never sends the sequence itself - it pushes the
     # person into a campaign and the platform handles delivery: inbox rotation, warmup,
     # throttling, bounce handling and stopping the sequence when someone replies. That
     # is a specialist job, and doing it badly burns the company's sending domain.
@@ -478,7 +478,7 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
     ],
 
     # CRM lead-creation actions, each verified against Pipedream's live registry rather
-    # than inferred from the app name — the live list is paginated, so these are what a
+    # than inferred from the app name - the live list is paginated, so these are what a
     # lookup falls back to when the action sits past the returned page.
     "salesforce_rest_api": [
         {"id": "salesforce_rest_api-create-lead", "name": "Create Lead", "description": "Create a lead in Salesforce", "default_permission": "ask"},

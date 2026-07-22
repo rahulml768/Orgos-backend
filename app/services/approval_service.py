@@ -1,8 +1,8 @@
 """
-Approval Service — human-in-the-loop for risky agent actions.
+Approval Service - human-in-the-loop for risky agent actions.
 
 Workflow gates pause the engine until a human approves on the Approvals page.
-There is no timeout — a user can return hours later and the run resumes from
+There is no timeout - a user can return hours later and the run resumes from
 the same gate. On rejection the workflow service builds a revised plan.
 """
 
@@ -113,7 +113,7 @@ class ApprovalService:
 
     @staticmethod
     def _approval_detail(type_: str, payload: dict) -> str:
-        """A short human preview of what's being approved, for the Slack card — so the
+        """A short human preview of what's being approved, for the Slack card - so the
         decision can be made from the message instead of opening the app. Draws from
         whichever field carries the substance for this approval type."""
         payload = payload or {}
@@ -226,7 +226,7 @@ class ApprovalService:
         """Approve/reject. On approve, execute the stored action and resume workflows.
 
         via_slack means the decision came from a Slack approval card, which rewrites itself
-        to the outcome — so the redundant Slack outcome nudge is suppressed to avoid a
+        to the outcome - so the redundant Slack outcome nudge is suppressed to avoid a
         double post in the same channel."""
         approval = self._approvals.get_by_id(approval_id, company_id)
         if not approval:
@@ -242,7 +242,7 @@ class ApprovalService:
                 raise ForbiddenException("You cannot review this approval")
 
         if (approval.get("status") or "").lower() != "pending":
-            log.info(f"Approval {approval_id} already {approval.get('status')} — no-op")
+            log.info(f"Approval {approval_id} already {approval.get('status')} - no-op")
             return approval
 
         updated = self._approvals.review(
@@ -281,14 +281,14 @@ class ApprovalService:
                     "status": "pending",
                     "payload": payload,
                 })
-                log.info(f"Approval {approval_id} escalated to CEO — {reason}")
+                log.info(f"Approval {approval_id} escalated to CEO - {reason}")
                 return self._approvals.get_by_id(approval_id, company_id)
 
             # Final at the department: record the decision and fall through to execute.
             payload["decided_at_department"] = True
             self._approvals.update_routing(approval_id, company_id, {"payload": payload})
             approval = {**approval, "payload": payload}
-            log.info(f"Approval {approval_id} finalised by department authority — {reason}")
+            log.info(f"Approval {approval_id} finalised by department authority - {reason}")
 
         payload = dict(approval.get("payload") or {})
         workflow_run_id = payload.get("workflow_run_id")
@@ -298,7 +298,7 @@ class ApprovalService:
                 return updated
             result = self._execute_approved(approval)
             payload["execution_result"] = result
-            # Tell Slack the outcome — an approval nudge without a resolution leaves the
+            # Tell Slack the outcome - an approval nudge without a resolution leaves the
             # team wondering. Skip it when the decision came from a Slack card, which already
             # rewrites itself to the outcome. Fire-and-forget.
             if not via_slack:
@@ -308,7 +308,7 @@ class ApprovalService:
                     st = result.get("status", "done")
                     notify(company_id,
                            f":white_check_mark: *Approved:* {approval.get('title', 'request')}"
-                           f" — {st.replace('_', ' ')}.",
+                           f" - {st.replace('_', ' ')}.",
                            channel=SLACK_APPROVALS_CHANNEL)
                 except Exception:
                     pass
@@ -420,7 +420,7 @@ class ApprovalService:
                     from app.core.config import SLACK_APPROVALS_CHANNEL
                     notify(company_id,
                            f":x: *Rejected:* {approval.get('title', 'request')}"
-                           + (f" — {feedback[:120]}" if feedback else ""),
+                           + (f" - {feedback[:120]}" if feedback else ""),
                            channel=SLACK_APPROVALS_CHANNEL)
                 except Exception:
                     pass
@@ -501,13 +501,13 @@ class ApprovalService:
             status = wf_run.get("status") or ""
             if approved:
                 if status == "waiting_approval":
-                    content = "Approved — still one more gate before we continue."
+                    content = "Approved - still one more gate before we continue."
                 elif status in ("completed", "failed", "cancelled"):
                     content = f"Workflow finished with status: {status.replace('_', ' ')}."
                 else:
-                    content = "Approved — the team is continuing the workflow."
+                    content = "Approved - the team is continuing the workflow."
             else:
-                content = "Rejected — the workflow was stopped."
+                content = "Rejected - the workflow was stopped."
             ChatMessageRepository().add(
                 session_id,
                 "assistant",
@@ -567,7 +567,7 @@ class ApprovalService:
         check, then attempts the real launch through the connected ad platform via the same
         dynamic discovery path the social/email publishers use. Honest by construction: if
         the platform isn't connected, or doesn't expose a create-campaign action, or the API
-        rejects it, it says so and hands back the plan to launch manually — it never claims a
+        rejects it, it says so and hands back the plan to launch manually - it never claims a
         campaign is live that isn't, because that would be spending (or pretending to spend)
         real money on a lie."""
         platform = payload.get("platform") or "google_ads"
@@ -576,7 +576,7 @@ class ApprovalService:
         objective = (payload.get("objective") or payload.get("goal") or "").strip()
         audience = (payload.get("audience") or "").strip()
 
-        # 1. Spend guardrail — the hard cap on how much can go out unattended.
+        # 1. Spend guardrail - the hard cap on how much can go out unattended.
         if company_id and budget is not None:
             from app.services.guardrail_service import GuardrailService
             gsvc = GuardrailService()
@@ -595,7 +595,7 @@ class ApprovalService:
             return {
                 "status": "not_connected", "platform": platform, "budget": budget,
                 "message": (f"{platform.replace('_',' ').title()} isn't connected, so I can't "
-                            "launch this automatically. The plan is ready — connect it in "
+                            "launch this automatically. The plan is ready - connect it in "
                             "Integrations and I'll launch + monitor it, or set it up on the "
                             "platform yourself and I'll watch the spend."),
             }
@@ -618,7 +618,7 @@ class ApprovalService:
                 "status": "launch_unavailable", "platform": platform, "budget": budget,
                 "message": (f"{platform.replace('_',' ').title()} is connected, but it doesn't "
                             "expose a create-campaign action through the integration, so it "
-                            "can't be launched from here. The full plan is ready — create the "
+                            "can't be launched from here. The full plan is ready - create the "
                             "campaign on the platform directly and I'll monitor it and "
                             "auto-pause it if it starts to bleed."),
             }
@@ -637,7 +637,7 @@ class ApprovalService:
 
     # A personal-profile post action per platform. The generic discovery LLM sometimes
     # picks the ORGANISATION variant (which needs a company page id and posts nowhere the
-    # user sees) — so for a personal post we call the personal action directly.
+    # user sees) - so for a personal post we call the personal action directly.
     _PERSONAL_POST_ACTIONS = {
         "linkedin": ("linkedin-create-text-post-user",
                      lambda copy: {"text": copy, "visibility": "PUBLIC"}),
@@ -645,7 +645,7 @@ class ApprovalService:
 
     def _execute_social_post(self, payload: dict) -> dict:
         """Publish an approved social post via the existing Pipedream integration (free,
-        already connected) — never a paid aggregator. Honest by construction: a bare
+        already connected) - never a paid aggregator. Honest by construction: a bare
         {"success": true} with no post URN is NOT treated as published, because LinkedIn
         connected without posting permission returns exactly that while nothing appears.
         """
@@ -680,7 +680,7 @@ class ApprovalService:
 
         # Proof it actually posted: either a post URL/URN, or Pipedream's own confirmation
         # ($summary, e.g. "Successfully created a new Post as User"). Many post components
-        # return the summary but no URN — that summary IS the confirmation. Only when there
+        # return the summary but no URN - that summary IS the confirmation. Only when there
         # is neither do we stay cautious rather than claim a publish that may not have run.
         link = res.get("link") or self._extract_post_url(res.get("data"))
         summary = res.get("summary")
@@ -690,7 +690,7 @@ class ApprovalService:
             log.warning(f"[social] {platform} action returned success but no proof")
             return {
                 "status": "submitted_unverified", "platform": platform,
-                "message": (f"Submitted to {platform}, but it returned no confirmation — I "
+                "message": (f"Submitted to {platform}, but it returned no confirmation - I "
                             "can't confirm it went live. Check your profile; if it's not "
                             f"there, reconnect {platform.title()} granting POST permission."),
             }
@@ -760,7 +760,7 @@ class ApprovalService:
     def _execute_outreach_sequence(self, payload: dict) -> dict:
         """Hand an approved person to the cold-email platform's campaign.
 
-        The platform sends, paces and follows up from here — which is the point: warmup
+        The platform sends, paces and follows up from here - which is the point: warmup
         and inbox rotation are what keep mail out of spam, and neither is something to
         reimplement.
         """
@@ -804,8 +804,8 @@ class ApprovalService:
         """Send one approved outreach email to one person.
 
         Deliberately one recipient per approval, unlike a campaign blast. Cold outreach
-        is the one send where a mistake is unrecoverable — you cannot unsend to a
-        prospect — so each message is read by a human before it leaves, and a failure to
+        is the one send where a mistake is unrecoverable - you cannot unsend to a
+        prospect - so each message is read by a human before it leaves, and a failure to
         send is reported rather than swallowed.
         """
         company_id = payload.get("company_id")
@@ -846,14 +846,14 @@ class ApprovalService:
 
     def _execute_email_campaign(self, payload: dict) -> dict:
         """Send an approved email via the connected provider (Gmail today, an ESP later),
-        through the same Pipedream integration path — not a paid send service."""
+        through the same Pipedream integration path - not a paid send service."""
         company_id = payload.get("company_id")
         esp = (payload.get("esp") or "gmail").strip().lower()
         subject = (payload.get("subject_line") or "").strip()
         segment = (payload.get("segment") or "").strip()
         if not company_id or not subject:
             return {"status": "error", "message": "missing subject"}
-        # Gmail sends to a recipient, not a segment — so a true list blast needs a real
+        # Gmail sends to a recipient, not a segment - so a true list blast needs a real
         # ESP (Mailchimp/SendGrid). Be honest about that rather than pretend a blast went.
         if esp in ("gmail", "google", "googlemail"):
             return {"status": "needs_esp", "esp": esp,

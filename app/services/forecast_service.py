@@ -1,6 +1,6 @@
 """
 Hallucination-free forecasting using numpy/pandas math.
-Python calculates numbers — LLM only formats and explains.
+Python calculates numbers - LLM only formats and explains.
 """
 import re
 from typing import Optional
@@ -85,12 +85,12 @@ def calculate_forecast(values: list[float], periods_ahead: int = 3) -> dict:
     """
     Given historical values (ordered oldest→newest), project N periods ahead.
     Returns conservative / expected / optimistic numbers with metadata.
-    No LLM involved — pure math.
+    No LLM involved - pure math.
     """
     try:
         import numpy as np
     except ImportError:
-        return {"error": "numpy not installed — run: pip install numpy pandas"}
+        return {"error": "numpy not installed - run: pip install numpy pandas"}
 
     n = len(values)
     last = values[-1] if values else 0
@@ -99,7 +99,7 @@ def calculate_forecast(values: list[float], periods_ahead: int = 3) -> dict:
         return {"error": "No numeric data points found. Ask user to share historical numbers first."}
 
     if n == 1:
-        # Can't compute a trend from one point. Don't fabricate growth rates —
+        # Can't compute a trend from one point. Don't fabricate growth rates -
         # signal insufficient data so the caller uses live industry benchmarks
         # (web) for an explicitly-labelled estimate, or asks for more history.
         return {
@@ -108,7 +108,7 @@ def calculate_forecast(values: list[float], periods_ahead: int = 3) -> dict:
             "last_known_value": last,
             "avg_growth_pct":   None,
             "note": (
-                "Only 1 data point — a real trend needs at least 2. "
+                "Only 1 data point - a real trend needs at least 2. "
                 "Estimate from the industry benchmarks provided, label it an "
                 "estimate, and ask the user for more historical figures."
             ),
@@ -179,12 +179,12 @@ def format_forecast(result: dict, metric: str, unit: str, horizon: str) -> str:
     method   = result.get("method", "calculated")
     note     = result.get("note", "")
 
-    # Not enough history to compute projected numbers — be honest, don't fabricate.
+    # Not enough history to compute projected numbers - be honest, don't fabricate.
     if method == "insufficient_history":
         last = result.get("last_known_value")
         last_str = f"{last:,.0f}{unit_str}" if last is not None else "unknown"
         return (
-            f"FORECAST — {metric.upper()} for {horizon}\n"
+            f"FORECAST - {metric.upper()} for {horizon}\n"
             f"Method: insufficient_history | Data points: 1\n\n"
             f"  Last known value : {last_str}\n\n"
             f"  Note: {note}\n\n"
@@ -194,7 +194,7 @@ def format_forecast(result: dict, metric: str, unit: str, horizon: str) -> str:
         )
 
     lines = [
-        f"CALCULATED FORECAST — {metric.upper()} for {horizon}",
+        f"CALCULATED FORECAST - {metric.upper()} for {horizon}",
         f"Method: {method} | Data points: {result['data_points_used']}",
         f"",
         f"  Conservative : {result['conservative']:,.0f}{unit_str}",
@@ -219,7 +219,7 @@ def format_forecast(result: dict, metric: str, unit: str, horizon: str) -> str:
     lines.append("")
     lines.append(
         "IMPORTANT: Present these exact numbers. Do NOT change or round them differently. "
-        "Add brief context on what drives the range and 2–3 actions to hit 'Expected'."
+        "Add brief context on what drives the range and 2-3 actions to hit 'Expected'."
     )
 
     return "\n".join(lines)
@@ -230,7 +230,7 @@ def format_forecast(result: dict, metric: str, unit: str, horizon: str) -> str:
 def analyze_task_velocity(tasks: list[dict]) -> dict:
     """
     Calculate task completion velocity from task list.
-    Returns real numbers — not LLM guesses.
+    Returns real numbers - not LLM guesses.
     """
     total    = len(tasks)
     done     = sum(1 for t in tasks if t.get("status") == "done")
@@ -341,7 +341,7 @@ def analyze_kpi_trends(kpi_entries: list[str]) -> list[dict]:
 
 def format_growth_analytics(velocity: dict, trends: list[dict]) -> str:
     """Format computed analytics into a structured block for the LLM."""
-    lines = ["COMPUTED ANALYTICS (Python-calculated — do not change these numbers)"]
+    lines = ["COMPUTED ANALYTICS (Python-calculated - do not change these numbers)"]
     lines.append("")
     lines.append("TASK VELOCITY:")
     lines.append(f"  Total tasks    : {velocity['total_tasks']}")

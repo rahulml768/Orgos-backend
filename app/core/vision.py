@@ -1,5 +1,5 @@
 """
-Vision helper — describe/answer questions about an image using Gemini (which is
+Vision helper - describe/answer questions about an image using Gemini (which is
 multimodal via its OpenAI-compatible endpoint). Used both to pre-process image
 attachments into text (so the text-only agent loop and any delegated specialist
 can act on them) and as an on-demand base tool for agents.
@@ -43,10 +43,10 @@ def _to_data_url(image: str) -> str | None:
 
 def describe_image(image: str, question: str | None = None) -> str:
     """Return a text description/answer for an image (data URL, URL, or base64).
-    Never raises — returns a short error note the caller can surface instead."""
+    Never raises - returns a short error note the caller can surface instead."""
     url = _to_data_url(image)
     if not url:
-        return "[Could not read the image — unsupported or empty data.]"
+        return "[Could not read the image - unsupported or empty data.]"
     prompt = (question or "").strip() or DEFAULT_PROMPT
     try:
         resp = get_gemini().chat.completions.create(

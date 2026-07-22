@@ -1,7 +1,7 @@
 """
 Dynamic integration gating for DIRECT employee chat (Agent Chat / Discussions).
 
-Alex delegation already checks integrations in ceo_agent — this module is only for
+Alex delegation already checks integrations in ceo_agent - this module is only for
 when a founder talks to a specialist 1:1 without going through Alex.
 """
 
@@ -114,7 +114,7 @@ def detect_platforms_keyword(text: str) -> set[str]:
 
 
 def implies_live_launch(text: str) -> bool:
-    """True only when the user wants spend/publish to go live — not planning."""
+    """True only when the user wants spend/publish to go live - not planning."""
     return bool(_EXECUTION_INTENT_RE.search(text or ""))
 
 
@@ -147,7 +147,7 @@ def platform_label(slug: str) -> str:
 def format_integration_block(repo, company_id: str, text: str, role: str | None = None) -> str:
     platforms = infer_required_platforms(text, role)
     lines = [
-        "DIRECT CHAT RULE: You are NOT going through Alex — check integrations yourself.",
+        "DIRECT CHAT RULE: You are NOT going through Alex - check integrations yourself.",
         "Never claim something was published, sent, launched, synced, or uploaded unless "
         "INTEGRATION STATUS below shows CONNECTED and you have proof from STATUS DATA.",
         "Drafts, plans, and recommendations are fine without a connection.",
@@ -157,7 +157,7 @@ def format_integration_block(repo, company_id: str, text: str, role: str | None 
         lines.append("INTEGRATION STATUS for this request (ground truth):")
         for p in platforms:
             state = "CONNECTED" if is_provider_connected(repo, company_id, p) else "NOT CONNECTED"
-            suffix = "" if state == "CONNECTED" else " — cannot execute on this platform yet"
+            suffix = "" if state == "CONNECTED" else " - cannot execute on this platform yet"
             lines.append(f"- {platform_label(p)}: {state}{suffix}")
     return "\n".join(lines)
 
@@ -166,7 +166,7 @@ def block_message(missing: list[str], agent_name: str | None = None) -> str:
     who = agent_name or "I"
     labels = ", ".join(platform_label(p) for p in missing)
     return (
-        f"{who} can't run that on the platform yet — {labels} "
+        f"{who} can't run that on the platform yet - {labels} "
         f"{'is' if len(missing) == 1 else 'are'} not connected in Integrations. "
         f"Connect {'it' if len(missing) == 1 else 'them'} first, or ask Alex to delegate "
         f"with a workflow (Alex checks integrations automatically). "
@@ -185,12 +185,12 @@ def confirmation_block_message(
     if not has_proof:
         name = agent_name or "I"
         return (
-            f"Got your yes — but nothing is live from {name}'s side yet. "
+            f"Got your yes - but nothing is live from {name}'s side yet. "
             f"External actions go through approval before they hit a platform. "
-            f"I can prep everything for review — want me to do that?"
+            f"I can prep everything for review - want me to do that?"
         )
     return (
-        "Confirmed. Check status or Approvals for what's actually live — "
+        "Confirmed. Check status or Approvals for what's actually live - "
         "I'm tracking what's in flight."
     )
 
@@ -212,11 +212,11 @@ def sanitize_execution_claim(
     if missing:
         return block_message(missing).replace(
             "can't run that on the platform yet",
-            "need to correct myself — that isn't live",
+            "need to correct myself - that isn't live",
             1,
         )
     return (
-        "I need to be clear — nothing has gone live from my side yet. "
+        "I need to be clear - nothing has gone live from my side yet. "
         "External actions require the right integration connected plus approval. "
         "I can draft and prep for review."
     )
@@ -230,5 +230,5 @@ def is_launch_confirmation(user_message: str, conversation_text: str) -> bool:
 
 
 def is_confirmation(user_message: str, conversation_text: str) -> bool:
-    """Alias — only blocks live launch confirms, not 'yes build my campaign'."""
+    """Alias - only blocks live launch confirms, not 'yes build my campaign'."""
     return is_launch_confirmation(user_message, conversation_text)

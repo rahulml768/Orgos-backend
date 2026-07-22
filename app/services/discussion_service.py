@@ -1,5 +1,5 @@
 """
-Department discussion channels — team threads with optional @mention agent replies.
+Department discussion channels - team threads with optional @mention agent replies.
 """
 
 from __future__ import annotations
@@ -220,7 +220,7 @@ class DiscussionService:
             if missing and ig.implies_external_execution(user_text):
                 return ig.block_message(missing, emp_full.get("name"))
 
-            # Discussions default to DB-backed status — no open-ended LLM chat.
+            # Discussions default to DB-backed status - no open-ended LLM chat.
             if self._wants_factual_reply(user_text, mode):
                 return self._factual_agent_reply(company_id, svc, emp_full, user_text)
 
@@ -228,7 +228,7 @@ class DiscussionService:
             base = svc._format_status_reply(emp_full, status)[:700]
             name = emp_full.get("name") or "I"
             return (
-                f"{name}: I can't start new work from Discussions — use Agent Chat for that.\n\n"
+                f"{name}: I can't start new work from Discussions - use Agent Chat for that.\n\n"
                 f"Here's my live status:\n{base}"
             )
         except Exception as e:
@@ -253,7 +253,7 @@ class DiscussionService:
             return reply
 
     def _alex_reply(self, company_id: str, user_text: str, channel: dict) -> str:
-        """Factual team snapshot from DB — no free-form LLM in discussions."""
+        """Factual team snapshot from DB - no free-form LLM in discussions."""
         try:
             from app.repositories.task_repository import TaskRepository
             from app.services.workflow_service import WorkflowService
@@ -264,7 +264,7 @@ class DiscussionService:
                 r for r in runs
                 if (r.get("status") or "") in ("running", "pending", "waiting")
             ]
-            parts: list[str] = [f"Alex here — #{channel.get('name') or 'channel'}."]
+            parts: list[str] = [f"Alex here - #{channel.get('name') or 'channel'}."]
             if active:
                 names = ", ".join(
                     (r.get("template_slug") or r.get("template_name") or "workflow")

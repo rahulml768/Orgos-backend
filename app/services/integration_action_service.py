@@ -1,8 +1,8 @@
 """
-Integration Action Service — Dynamic Pipedream Executor
+Integration Action Service - Dynamic Pipedream Executor
 
 Executes ANY Pipedream action for ANY connected tool.
-Works for Gmail, Slack, Zoho CRM, HubSpot, Salesforce, Stripe — any provider.
+Works for Gmail, Slack, Zoho CRM, HubSpot, Salesforce, Stripe - any provider.
 
 Called after user confirms a pending_action in chat.
 """
@@ -164,7 +164,7 @@ class IntegrationActionService:
 
             async def _attempt():
                 r = await self._run_pipedream_action(pd_token, payload, provider, props)
-                # needs_reconnect / permission-blocked are permanent — don't retry them.
+                # needs_reconnect / permission-blocked are permanent - don't retry them.
                 if not r.get("success") and not r.get("needs_reconnect") and not r.get("permission"):
                     raise _TransientActionError(r)
                 return r
@@ -203,7 +203,7 @@ class IntegrationActionService:
             if res.status_code >= 400:
                 detail = self._parse_error(res)
                 log.error(
-                    f"Pipedream action error [{action_name}]: {res.status_code} — {detail} "
+                    f"Pipedream action error [{action_name}]: {res.status_code} - {detail} "
                     f"| payload_keys={list(payload.keys())} "
                     f"| external_user={payload.get('external_user_id','?')} "
                     f"| full_body={res.text[:600]}"
@@ -225,7 +225,7 @@ class IntegrationActionService:
             except Exception:
                 body = {}
             # Pipedream's own confirmation of what the action did, e.g. "Successfully
-            # created a new Post as User". This is the authoritative success signal —
+            # created a new Post as User". This is the authoritative success signal -
             # many components return no resource id/URN, so callers that need proof the
             # action really ran should look here, not for a URL.
             summary = ((body.get("exports") or {}).get("$summary")
@@ -647,7 +647,7 @@ class IntegrationActionService:
             status == 403 and "organization" in detail_lower
         ):
             return (
-                "Live posting is disabled — the Pipedream Connect API isn't enabled on this project. "
+                "Live posting is disabled - the Pipedream Connect API isn't enabled on this project. "
                 "Go to pipedream.com → your project → Settings → Enable Connect API.",
                 False,
             )

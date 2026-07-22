@@ -1,7 +1,7 @@
 -- =====================================
--- SEARCH CONFIG — per-company profile that makes agent web search contextual.
+-- SEARCH CONFIG - per-company profile that makes agent web search contextual.
 -- Agents enrich queries + score result relevance against THIS profile so they
--- never act on generic/off-topic/stale internet noise. All values are data —
+-- never act on generic/off-topic/stale internet noise. All values are data -
 -- nothing about a company is hardcoded in code.
 -- =====================================
 

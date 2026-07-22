@@ -1,10 +1,10 @@
 """
-SERP rank lookup — where a domain ranks for a keyword.
+SERP rank lookup - where a domain ranks for a keyword.
 
 Real positions via SerpApi when SERPAPI_KEY is set (free tier ~100/mo). Without a
 key it degrades to a BEST-EFFORT check using our own web search: if the domain
 shows up in the top results we approximate a position, otherwise None. Honest:
-best-effort is an approximation, not Google's true ranking — flagged in `source`.
+best-effort is an approximation, not Google's true ranking - flagged in `source`.
 """
 
 import os
@@ -60,7 +60,7 @@ class SerpRankService:
         try:
             res = get_client().get(_SERPAPI_URL, params=params, timeout=30)
             if res.status_code >= 400:
-                log.warning(f"SerpApi HTTP {res.status_code} — falling back to best-effort")
+                log.warning(f"SerpApi HTTP {res.status_code} - falling back to best-effort")
                 return None
             organic = res.json().get("organic_results") or []
         except Exception as e:

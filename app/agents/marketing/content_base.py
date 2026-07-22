@@ -1,7 +1,7 @@
 """Shared base for content-side marketing agents (SEO, Content Writer, Brand Voice).
 
 Memory-aware LLM calls, auto-save, file publishing, and dynamic role briefs
-(company + team memory status — not static-only prompts).
+(company + team memory status - not static-only prompts).
 """
 
 from __future__ import annotations
@@ -15,18 +15,18 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# Web evidence handed to the writer. This was 720 characters — about two sentences —
+# Web evidence handed to the writer. This was 720 characters - about two sentences -
 # and the blog path passed none at all, so a 1,500-word article was generated from its
 # own title. With nothing real to say, the model fills the space with structure: an
 # opener, an objection, a summary, repeated per section. That scaffolding is what reads
-# like a bot, and no prompt fixes it, because the prompt isn't the problem — the empty
+# like a bot, and no prompt fixes it, because the prompt isn't the problem - the empty
 # context is. Give it material and it has something to write instead of a template.
 _WEB_CAP = 9000         # max chars of web evidence per tool call
 _SNIPPET_CAP = 900      # max chars kept from a single search result
 _MEM_CTX_CAP = 8        # max memory lines injected into LLM
 _RESULT_SAMPLE = 3        # max items returned in tool JSON (full data is in files)
 
-# Word-count enforcement. The brief's word_count was only ever a prompt hint — nothing
+# Word-count enforcement. The brief's word_count was only ever a prompt hint - nothing
 # measured the result, so a "1000-word" article shipped at 629 words and was still
 # reported as ~1000. Count for real, expand what's short, and report the true number.
 _WORDISH = re.compile(r"[A-Za-z0-9]")
@@ -54,17 +54,17 @@ def parse_target_words(value) -> int | None:
 
 # ── Fabrication gate ─────────────────────────────────────────────────────────────
 # Specifics a reader takes as fact. If they are not in the research we actually did,
-# the model invented them — and about a real company that is false advertising (their
+# the model invented them - and about a real company that is false advertising (their
 # own claims) or defamation (a third party's). Prompt rules do not stop this: with
 # "NEVER INVENT FACTS" in the brief, a 1,200-word draft still shipped 15 invented
-# figures ($12,000, 68%, …), an invented employee, and "NSDAP-certified" — a garbling
-# of NESHAP into the acronym of the Nazi party — on a real contractor's blog.
+# figures ($12,000, 68%, …), an invented employee, and "NSDAP-certified" - a garbling
+# of NESHAP into the acronym of the Nazi party - on a real contractor's blog.
 _CLAIM_PATTERNS = (
     ("money", re.compile(r"[$₹€£]\s?\d[\d,]*(?:\.\d+)?\s?[kKmM]?\b")),
     # No trailing \b after '%': it sits between two non-word chars ("20 % of"), so the
     # boundary never matches and every percentage slipped through the gate untouched.
     ("percent", re.compile(r"\b\d+(?:\.\d+)?\s?%|\b\d+(?:\.\d+)?\s?percent\b", re.IGNORECASE)),
-    # "NSDAP-certified", "SOC2 compliant" — an unsourced credential claim is the most
+    # "NSDAP-certified", "SOC2 compliant" - an unsourced credential claim is the most
     # dangerous kind: it is checkable, and wrong is catastrophic.
     ("credential", re.compile(r"\b([A-Z][A-Z0-9]{2,9})[-\s](?:certified|compliant|accredited)\b")),
 )
@@ -113,7 +113,7 @@ _TASK_WORDS_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d{2,5})\s*[-–—]?\s*word",
 def words_from_task(task: str | None) -> int | None:
     """Pull the requested length out of the delegated task text.
 
-    `word_count` is an OPTIONAL tool arg and the model routinely omits it — the user's
+    `word_count` is an OPTIONAL tool arg and the model routinely omits it - the user's
     "1000 words" arrives in the task string instead, the arg comes through as None, and
     the length silently degrades back into a suggestion (a 1000-word brief shipped at
     476). If the brief says a number, that number is the target whether or not the model
@@ -136,7 +136,7 @@ class ContentBaseAgent(EmployeeAgent):
         self._quality = ContentQuality()
         self._artifacts: list[dict] = []
         self._mem_cache: dict[str, list] = {}
-        # Everything we actually knew when writing — the fabrication gate's source of truth.
+        # Everything we actually knew when writing - the fabrication gate's source of truth.
         self._last_sources: str = ""
         # Full prose deliverable to show the user IN CHAT (not just a summary).
         self._primary_deliverable: str = ""
@@ -150,29 +150,29 @@ class ContentBaseAgent(EmployeeAgent):
         The human-touch gate, the word-count enforcement and the file publishing all
         live INSIDE those tools (see `_humanize_publish`). The base class tells a
         delegated leaf specialist to "write the content directly; only call tools if
-        you need a live fact" — for a content specialist that instruction skips every
+        you need a live fact" - for a content specialist that instruction skips every
         one of those, which is how un-humanised copy and a 762-word "1000-word" draft
         shipped while the gate sat there working perfectly and never being called.
         """
         return True
 
     def _delegated_task_suffix(self) -> str:
-        # Directors still delegate rather than write — keep the base behaviour.
+        # Directors still delegate rather than write - keep the base behaviour.
         if self._children:
             return super()._delegated_task_suffix()
         return (
-            "\n\nThis is a delegated subtask — produce the full deliverable NOW by CALLING the "
+            "\n\nThis is a delegated subtask - produce the full deliverable NOW by CALLING the "
             "right writing tool (write_blog_post, write_landing_page, write_social_posts, …). "
             "Do NOT write the content directly in your reply. Those tools run the human-touch "
             "gate, enforce the requested word count and publish the file; content typed straight "
             "into a reply skips all of it and is not a deliverable. If a length was requested, "
-            "pass word_count — it is measured and enforced, not a hint."
+            "pass word_count - it is measured and enforced, not a hint."
         )
 
     # ── Dynamic role brief (not static) ───────────────────────────────────────
 
     def _specialty_brief(self) -> str:
-        """Subclass hook — role-specific DO/DON'T rules."""
+        """Subclass hook - role-specific DO/DON'T rules."""
         return ""
 
     def _role_brief(self) -> str:
@@ -184,18 +184,18 @@ class ContentBaseAgent(EmployeeAgent):
         return (
             f"{specialty}\n"
             f"STATUS: {status}\n"
-            "MEMORY: recall before starting — build on past work, don't repeat. "
+            "MEMORY: recall before starting - build on past work, don't repeat. "
             "save_learning after every deliverable.\n"
             "NEVER INVENT FACTS ABOUT THE CLIENT OR THEIR CUSTOMERS. The test is whether you "
             "are ASSERTING SOMETHING HAPPENED that you cannot point to in the research, context "
-            "or memory you were given — not whether you named it precisely. Stripping the "
+            "or memory you were given - not whether you named it precisely. Stripping the "
             "specifics does not make an invented claim safe: an unnamed customer, an unquantified "
             "improvement and a vague timeframe are still a story about work that may never have "
             "been done, and it reads to the public as the client's own testimony. A page you "
             "cannot source is false advertising the CLIENT gets sued for, not you. So a client "
             "engagement, an outcome, a credential, a partnership or a track record either came "
-            "from your material or does not go in — write the real benefit without the fake "
-            "proof, or leave a clearly marked [PLACEHOLDER — needs a real example] for them to "
+            "from your material or does not go in - write the real benefit without the fake "
+            "proof, or leave a clearly marked [PLACEHOLDER - needs a real example] for them to "
             "fill in. Sounding concrete is never worth manufacturing evidence.\n"
             "GET PROPER NOUNS EXACTLY RIGHT. A company, product or person's name is copied "
             "character-for-character from what you were given, never re-spelled from memory or "
@@ -207,9 +207,9 @@ class ContentBaseAgent(EmployeeAgent):
             "NEVER PROMISE VISUALS YOU DID NOT PRODUCE. You write words; you cannot create "
             "images. Do not add an 'Image assets (to attach)' list, a 'suggested visuals' "
             "section, or describe a hero shot / screenshot / illustration as though it is "
-            "part of the delivery — the user reads that as a file they are about to receive, "
+            "part of the delivery - the user reads that as a file they are about to receive, "
             "and nothing was ever generated. If the piece needs a visual, say so in ONE plain "
-            "line ('needs a hero image — the designer has not made one yet') and stop there. "
+            "line ('needs a hero image - the designer has not made one yet') and stop there. "
             "A described image is not an image."
         )
 
@@ -235,7 +235,7 @@ class ContentBaseAgent(EmployeeAgent):
         if self._artifacts:
             parts.append(f"files this run: {len(self._artifacts)}")
 
-        return ", ".join(parts) if parts else "no prior memory — save learnings after first deliverable"
+        return ", ".join(parts) if parts else "no prior memory - save learnings after first deliverable"
 
     def _role_status_extra(self) -> str:
         """Override for role-specific dynamic hints (brand voice on file, etc.)."""
@@ -256,7 +256,7 @@ class ContentBaseAgent(EmployeeAgent):
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
 
-        # Who we are, always first — so the model builds for THIS company, not a
+        # Who we are, always first - so the model builds for THIS company, not a
         # generic one, even when memory is thin. See _company_profile_line.
         profile = self._company_profile_line()
         if profile:
@@ -294,7 +294,7 @@ class ContentBaseAgent(EmployeeAgent):
 
         trimmed_evidence = evidence[:_WEB_CAP] if evidence else ""
         enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
-        # Remember what we actually knew going in — the fabrication gate checks the
+        # Remember what we actually knew going in - the fabrication gate checks the
         # finished copy's hard numbers against exactly this and nothing else.
         self._last_sources = "\n".join(
             p for p in (enriched.strip(), instruction, self._task or "") if p
@@ -302,7 +302,7 @@ class ContentBaseAgent(EmployeeAgent):
         return self.llm_json(instruction, enriched.strip(), max_tokens=max_tokens)
 
     def _extra_llm_context(self, recall_query: str) -> str:
-        """Subclass hook — e.g. Blake injects brand voice snippets."""
+        """Subclass hook - e.g. Blake injects brand voice snippets."""
         return ""
 
     def _brand_voice_snippet(self, *, limit: int = 1) -> str:
@@ -389,7 +389,7 @@ class ContentBaseAgent(EmployeeAgent):
     def _expand_to_word_count(self, text: str, target: int) -> tuple[str, int]:
         """Grow a short draft until it genuinely reaches `target` words.
 
-        Returns (text, rounds_used). Stops early if a round makes no progress —
+        Returns (text, rounds_used). Stops early if a round makes no progress -
         better to report an honest short count than loop burning tokens.
         """
         floor = int(target * WORD_COUNT_TOLERANCE)
@@ -404,18 +404,18 @@ class ContentBaseAgent(EmployeeAgent):
                         "length. Add REAL substance drawn from what the draft already knows. "
                         "NEVER pad with filler, restatement, or throat-clearing.\n"
                         "DO NOT APPLY A FORMULA TO EVERY SECTION. Listing techniques to a model "
-                        "produces a checklist run identically on each one — thirteen sections all "
+                        "produces a checklist run identically on each one - thirteen sections all "
                         "reading 'A common objection is…', 'The reason for X is that…', 'X is not "
                         "good for Y'. That uniformity is a louder bot tell than the thinness you "
                         "were sent to fix, and it forces sentences that aren't English. Deepen "
                         "each section in whatever way that section actually needs, and leave the "
                         "ones that are already saying enough alone.\n"
                         "CRITICAL: do NOT invent facts to fill space. No new numbers, prices, "
-                        "percentages, client names, case studies, dates or credentials — inventing "
+                        "percentages, client names, case studies, dates or credentials - inventing "
                         "'22% fewer tickets' to reach a word count is a fabricated claim the client "
                         "publishes as their own. Add THINKING, never fake evidence.\n"
                         "WEAVE, DON'T BOLT ON. Deepen the paragraphs that are already there. Do NOT "
-                        "append labelled add-on blocks — no 'Deeper look:', 'Further insight:', "
+                        "append labelled add-on blocks - no 'Deeper look:', 'Further insight:', "
                         "'Additional nuance:', 'Deeper perspective:', 'Why it matters:'. Those "
                         "captions are the seam where padding got stapled to the draft, and they are "
                         "the loudest bot tell in the piece. The expanded version must read as though "
@@ -423,10 +423,10 @@ class ContentBaseAgent(EmployeeAgent):
                         "Keep the existing structure, headings, facts and voice intact. Keep it "
                         "sounding human: contractions, varied sentence length (short punchy ones "
                         "next to long winding ones), and no phrasing that is there for register "
-                        "rather than meaning — if a word can be cut and the sentence loses nothing "
+                        "rather than meaning - if a word can be cut and the sentence loses nothing "
                         "but polish, cut it. Vary punctuation as well as sentence length: leaning "
                         "on one device throughout is as recognisable as any single word.\n"
-                        "Output ONLY the full expanded piece — no preamble, no word count, no notes."},
+                        "Output ONLY the full expanded piece - no preamble, no word count, no notes."},
                      {"role": "user", "content":
                         f"This draft is {n} words. It must be at least {target} words "
                         f"(~{max(target - n, 0)} more). Deepen the thin sections rather than "
@@ -439,7 +439,7 @@ class ContentBaseAgent(EmployeeAgent):
                 break
             grown = count_words(out)
             if not out or grown <= n:
-                log.warning(f"word-count expansion made no progress ({n} -> {grown}) — stopping")
+                log.warning(f"word-count expansion made no progress ({n} -> {grown}) - stopping")
                 break
             current, n = out, grown
             rounds += 1
@@ -450,7 +450,7 @@ class ContentBaseAgent(EmployeeAgent):
     def _strip_unsourced_claims(self, text: str, sources: str) -> tuple[str, list[str]]:
         """Remove invented specifics, then re-check. Returns (text, claims_still_present).
 
-        A bounded single rewrite — this deletes fabrications, it does not go looking for
+        A bounded single rewrite - this deletes fabrications, it does not go looking for
         replacements, because there is nothing true to replace them with.
         """
         claims = unsourced_claims(text, sources)
@@ -466,14 +466,14 @@ class ContentBaseAgent(EmployeeAgent):
                     "For each: delete the invented figure/credential and keep the underlying point "
                     "as a qualitative claim ('cut support tickets 22%' -> 'cut support tickets'), or "
                     "cut the sentence if nothing true survives. Where the client clearly needs a real "
-                    "figure, write [PLACEHOLDER — needs a real figure] so they can fill it in.\n"
+                    "figure, write [PLACEHOLDER - needs a real figure] so they can fill it in.\n"
                     "Do NOT substitute a different number. Do NOT add new facts. Change NOTHING else: "
                     "keep the structure, headings, voice and length as close as possible.\n"
                     "Output ONLY the corrected text."},
                  {"role": "user", "content":
                     "These specifics appear nowhere in the source material and must go:\n"
                     + "\n".join(f"- {c}" for c in claims[:40])
-                    + "\n\nReturn the piece IN FULL — every section through to the final "
+                    + "\n\nReturn the piece IN FULL - every section through to the final "
                       f"sentence.\n\nDRAFT:\n{text[:40000]}"}],
                 None, 0.2, 8000, reasoning_effort="low",
             )
@@ -484,12 +484,12 @@ class ContentBaseAgent(EmployeeAgent):
         if not out:
             return text, claims
         # A rewrite that dropped the tail isn't a de-fabricated draft, it's an amputated
-        # one. Keep the fabrications and report them — losing 500 words to hide a number
+        # one. Keep the fabrications and report them - losing 500 words to hide a number
         # is a worse trade than flagging the number.
         from app.services.content_quality import ContentQuality
         if ContentQuality.looks_truncated(text, out):
             log.error(
-                f"fabrication gate: rewrite truncated ({len(out)} vs {len(text)} chars) — "
+                f"fabrication gate: rewrite truncated ({len(out)} vs {len(text)} chars) - "
                 "keeping the original and reporting the claims instead",
             )
             return text, claims
@@ -501,7 +501,7 @@ class ContentBaseAgent(EmployeeAgent):
     # and its first instruction is to make the rhythm dramatic, which pushes it straight
     # back to the same devices. Measured across runs, prompt-only guidance left dash
     # density unchanged. What works in this codebase is the shape the fabrication gate
-    # already uses — measure the finished text, and if it is out, spend one bounded
+    # already uses - measure the finished text, and if it is out, spend one bounded
     # rewrite fixing exactly that.
 
     # A couple of dashes in a page reads as voice. A dozen reads as a signature, and it
@@ -541,7 +541,7 @@ class ContentBaseAgent(EmployeeAgent):
         # A capital alone does not make one: sentence-initial capitals are grammar. The
         # test is whether the word is capitalised MID-SENTENCE somewhere, which ordinary
         # vocabulary never is and a name almost always is.
-        # Keyed lowercase for matching, but the VALUE keeps the source's own casing —
+        # Keyed lowercase for matching, but the VALUE keeps the source's own casing -
         # the correction that goes to the editor has to be the exact string to write, and
         # a lowercased one turns a fixed name into a differently broken one.
         ref: dict[str, str] = {}
@@ -570,7 +570,7 @@ class ContentBaseAgent(EmployeeAgent):
 
     def _style_pass(self, text: str, sources: str = "") -> str:
         """One corrective rewrite for the tells a measurement can catch. Any failure
-        returns the text untouched — a flagged draft beats a damaged one."""
+        returns the text untouched - a flagged draft beats a damaged one."""
         try:
             if count_words(text) < self._MIN_WORDS_TO_JUDGE:
                 return text
@@ -584,7 +584,7 @@ class ContentBaseAgent(EmployeeAgent):
                 problems.append(
                     f"This piece uses {dashes} dashes ({rate:.0f} per 1000 words). Bring that "
                     "down to a handful across the whole piece. Re-punctuate those sentences with "
-                    "commas, full stops, colons or brackets — recast the sentence where the dash "
+                    "commas, full stops, colons or brackets - recast the sentence where the dash "
                     "was doing real work. Do not simply delete them and run clauses together."
                 )
             for written, correct in clashes[:5]:
@@ -601,7 +601,7 @@ class ContentBaseAgent(EmployeeAgent):
             resp = llm(
                 [{"role": "system", "content":
                     "You are a copy editor doing a final pass. Fix ONLY what is listed. Keep the "
-                    "meaning, facts, structure, headings, voice and length exactly as they are — "
+                    "meaning, facts, structure, headings, voice and length exactly as they are - "
                     "this is punctuation and spelling, not a rewrite. Output ONLY the corrected "
                     "text, in full, through to the final sentence."},
                  {"role": "user", "content":
@@ -617,14 +617,14 @@ class ContentBaseAgent(EmployeeAgent):
             log.error(f"style gate failed, keeping original: {e}")
             return text
         if not out or ContentQuality.looks_truncated(text, out):
-            log.error("style gate: rewrite empty or truncated — keeping the original")
+            log.error("style gate: rewrite empty or truncated - keeping the original")
             return text
         _, new_rate = self._dash_rate(out)
         log.info(f"style gate: dash rate {rate:.1f} -> {new_rate:.1f} per 1000 words")
         return out
 
     # Copy that ships as a CSV/xlsx table (email sequences, outreach steps, repurposed
-    # posts) still has to READ human — an AI-sounding cold email is deleted, not replied
+    # posts) still has to READ human - an AI-sounding cold email is deleted, not replied
     # to. But it must NOT drag a stray .md into the workspace alongside its table. So the
     # gate and the publish are separate: `_humanize_text` for anything, `_humanize_publish`
     # for prose that also deserves a document.
@@ -648,7 +648,7 @@ class ContentBaseAgent(EmployeeAgent):
         report = self._quality.polish(full_text, content_type)
         final = report.get("final") or full_text
 
-        # Fabrication gate — AFTER humanising, because the humaniser is itself prompted
+        # Fabrication gate - AFTER humanising, because the humaniser is itself prompted
         # to sound concrete and will happily add a number of its own.
         src = sources if sources is not None else self._last_sources
         final, leftover = self._strip_unsourced_claims(final, src)
@@ -658,7 +658,7 @@ class ContentBaseAgent(EmployeeAgent):
         if leftover:
             log.error(f"fabrication gate: {len(leftover)} claim(s) SURVIVED the rewrite -> {leftover[:6]}")
         # Where the gate pulled an invented figure it leaves a marker for the client to
-        # fill. That is the right call — but a marker that ships unannounced is just a
+        # fill. That is the right call - but a marker that ships unannounced is just a
         # different way to publish something broken. Count them so the agent must say so.
         placeholders = len(re.findall(r"\[PLACEHOLDER[^\]]*\]", final))
         report["placeholders"] = placeholders
@@ -674,7 +674,7 @@ class ContentBaseAgent(EmployeeAgent):
 
         # Style gate AFTER the expansion, not before. Measured: a pass placed earlier
         # took dash density from 27 to 5, and the expander then wrote the piece back up
-        # to 25 — every stage that generates prose reintroduces the tell, so the check
+        # to 25 - every stage that generates prose reintroduces the tell, so the check
         # only means anything once nothing else is going to rewrite the text.
         final = self._style_pass(final, src or "")
         report["final"] = final
@@ -692,7 +692,7 @@ class ContentBaseAgent(EmployeeAgent):
     def _humanize_items(self, items: list[str], *, destination: str = "blog") -> list[str]:
         """Humanise several SHORT pieces (a cold-email sequence, LinkedIn steps) in one pass.
 
-        Why a batch: each piece is a few hundred characters — below the length where the
+        Why a batch: each piece is a few hundred characters - below the length where the
         prose gate even engages, and running the full gate per item would cost N times the
         calls for copy that is mostly subject lines. But this is exactly the copy where
         sounding like AI is fatal: a cold email that reads generated gets deleted, not
@@ -709,7 +709,7 @@ class ContentBaseAgent(EmployeeAgent):
         sep = "\n\n@@@ITEM@@@\n\n"
         joined = sep.join(clean)
         tone = {
-            "cold_email": "a real person typing a short, direct note — not a marketing sequence",
+            "cold_email": "a real person typing a short, direct note - not a marketing sequence",
             "linkedin": "a peer sending a short message, not a pitch",
         }.get(destination, "natural and human")
         try:
@@ -720,7 +720,7 @@ class ContentBaseAgent(EmployeeAgent):
                     "any real facts EXACTLY. Contractions, short sentences, no corporate voice, "
                     "no 'I hope this email finds you well', no 'I wanted to reach out'. Do NOT "
                     "invent names, numbers, companies or results.\n"
-                    "Vary the pieces — if every one opens the same way it reads generated, which "
+                    "Vary the pieces - if every one opens the same way it reads generated, which "
                     "is the whole problem you are solving.\n"
                     f"The pieces are separated by {sep.strip()}. Return EXACTLY the same number "
                     "of pieces, in the same order, separated by that same marker. No preamble, "
@@ -735,7 +735,7 @@ class ContentBaseAgent(EmployeeAgent):
         parts = [p.strip() for p in out.split(sep.strip())]
         if len(parts) != len(clean) or not all(parts):
             log.warning(
-                f"batch humanise returned {len(parts)} pieces for {len(clean)} inputs — "
+                f"batch humanise returned {len(parts)} pieces for {len(clean)} inputs - "
                 "keeping originals rather than shipping a scrambled sequence",
             )
             return items
@@ -784,7 +784,7 @@ class ContentBaseAgent(EmployeeAgent):
             lines = []
             for r in results[:max_results]:
                 title = r.get("title") or ""
-                # 240 chars is a headline, not evidence — you cannot write a paragraph
+                # 240 chars is a headline, not evidence - you cannot write a paragraph
                 # from it, let alone an article. Keep enough of each source to actually
                 # learn something from it.
                 snippet = (r.get("content") or r.get("snippet") or "")[:_SNIPPET_CAP]
@@ -837,14 +837,14 @@ class ContentBaseAgent(EmployeeAgent):
 
     def _empty_llm(self, tool_name: str) -> tuple[dict, dict]:
         return (
-            {"error": "LLM returned empty — retry or provide more context."},
+            {"error": "LLM returned empty - retry or provide more context."},
             {"type": "error", "tool": tool_name, "agent": self.ROLE},
         )
 
     def _result(self, output: str, actions: list, delegations: list) -> dict:
         base = super()._result(output, actions, delegations)
         # Show the FULL produced content in chat. Without this the tool returns only
-        # metadata and the agent falls back to a "saved to memory" summary — the user
+        # metadata and the agent falls back to a "saved to memory" summary - the user
         # never sees the actual blog/copy. Meaning unchanged; just surfacing it.
         if self._primary_deliverable and len(self._primary_deliverable) > 200:
             deliverable = self._primary_deliverable.strip()

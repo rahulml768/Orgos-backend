@@ -1,5 +1,5 @@
 """
-Spreadsheet Service — make an uploaded CSV/Excel actually analysable.
+Spreadsheet Service - make an uploaded CSV/Excel actually analysable.
 
 An LLM eyeballing raw cells miscounts and mis-sums; the point of this service is that
 pandas does the arithmetic, deterministically, and the agent reasons over real results.
@@ -8,7 +8,7 @@ Two halves:
   - profile_bytes(): parse an uploaded file into a compact, real profile (shape, columns +
     dtypes, numeric summary stats, top categorical values, a few sample rows) and stash the
     raw bytes so deeper queries can run later. The profile is what gets injected into the
-    agent's context — never the raw cells, never a huge base64 blob.
+    agent's context - never the raw cells, never a huge base64 blob.
   - analyze(): run one deterministic pandas operation (aggregate / filter-count / top-n /
     value-counts / correlation) on the stashed file, for questions the profile can't answer.
 """
@@ -39,7 +39,7 @@ def _read_any(name: str, data: bytes):
         # sheet_name=None → all sheets; we profile the first and note the rest.
         sheets = pd.read_excel(bio, sheet_name=None)
         return sheets
-    # csv / tsv / txt — sniff the separator.
+    # csv / tsv / txt - sniff the separator.
     sep = "\t" if low.endswith(".tsv") else None
     return pd.read_csv(bio, sep=sep, engine="python", on_bad_lines="skip")
 
@@ -81,7 +81,7 @@ def profile_bytes(name: str, data: bytes) -> dict:
         _STORE.mkdir(parents=True, exist_ok=True)
         (_STORE / f"{file_id}__{_safe(name)}").write_bytes(data)
     except Exception as e:
-        # Storage failed — the profile is still useful, just no deeper queries.
+        # Storage failed - the profile is still useful, just no deeper queries.
         log.warning(f"spreadsheet stash failed: {e}")
         file_id = ""
 
@@ -131,13 +131,13 @@ def _build_profile(df, name: str, file_id: str, sheet_note: str) -> str:
         pass
 
     guide = (
-        "\nThese figures were computed by pandas — they are exact, use them directly. "
+        "\nThese figures were computed by pandas - they are exact, use them directly. "
         "For anything not shown (a group-by total, a filtered count, a ranking, a "
         "correlation), call analyze_spreadsheet with the file_id above rather than "
         "estimating from the sample rows."
         if file_id else
-        "\nThese figures were computed by pandas — they are exact. (Deeper queries "
-        "aren't available for this file — analyse from the profile.)"
+        "\nThese figures were computed by pandas - they are exact. (Deeper queries "
+        "aren't available for this file - analyse from the profile.)"
     )
     return "\n".join(lines) + "\n" + guide
 
@@ -183,7 +183,7 @@ def analyze(file_id: str, operation: str, params: dict) -> dict:
     """
     df = load(file_id)
     if df is None:
-        return {"success": False, "error": "that spreadsheet is no longer available — "
+        return {"success": False, "error": "that spreadsheet is no longer available - "
                 "ask the user to re-attach it."}
     try:
         import pandas as pd

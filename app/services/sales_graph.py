@@ -47,7 +47,7 @@ def wire_sales_hierarchy(department_id: str) -> None:
 
     # Every sales agent gets the 'integrations' capability so it can actually USE
     # the user's connected external apps (Apollo, HubSpot, Gmail, LinkedIn, Zoom,
-    # Sheets…) via use_external_tool — without this the roster above is just a
+    # Sheets…) via use_external_tool - without this the roster above is just a
     # wish-list the agents can't touch.
     def _grant_integrations(agent_id: str) -> None:
         try:
@@ -58,7 +58,7 @@ def wire_sales_hierarchy(department_id: str) -> None:
             log.info(f"sales caps not persisted for {agent_id}: {e}")
 
     by_role = {(n.get("role") or "").lower(): n for n in nodes}
-    # Legacy slug — 049 normalises it, but wire correctly even pre-migration.
+    # Legacy slug - 049 normalises it, but wire correctly even pre-migration.
     if "sdr" in by_role and "sales_development_rep" not in by_role:
         by_role["sales_development_rep"] = by_role["sdr"]
 

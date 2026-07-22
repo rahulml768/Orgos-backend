@@ -1,5 +1,5 @@
 """
-Agent Metrics Repository — daily token/cost rollups + budget config.
+Agent Metrics Repository - daily token/cost rollups + budget config.
 
 All DB writes use INSERT…ON CONFLICT DO UPDATE so every call is idempotent
 and concurrent updates safely accumulate without races.
@@ -54,7 +54,7 @@ class MetricsRepository(BaseRepository):
         department_id: str | None = None,
         today: date | None = None,
     ) -> None:
-        """Upsert one LLM call into the daily rollup. Best-effort — never raises."""
+        """Upsert one LLM call into the daily rollup. Best-effort - never raises."""
         if not company_id:
             return
         total = prompt_tokens + completion_tokens
@@ -76,7 +76,7 @@ class MetricsRepository(BaseRepository):
                 },
             ).execute()
         except Exception:
-            # RPC not yet available — fall back to plain upsert.
+            # RPC not yet available - fall back to plain upsert.
             self._upsert_fallback(
                 company_id, agent_id, department_id, day, model,
                 prompt_tokens, completion_tokens, total, cost,

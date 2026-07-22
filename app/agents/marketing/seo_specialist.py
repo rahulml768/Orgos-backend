@@ -1,4 +1,4 @@
-"""Reese — SEO Specialist.
+"""Reese - SEO Specialist.
 
 Owns organic search: keyword research, on-page optimization, site audits,
 content gap analysis, SERP analysis, and technical SEO. Produces structured
@@ -21,7 +21,7 @@ class SeoSpecialist(ContentBaseAgent):
     def _specialty_brief(self) -> str:
         # `provider_connected` means a TOKEN EXISTS. It does not mean we have data.
         #
-        # Nothing in this agent fetches from Search Console or Semrush — no SEO tool here
+        # Nothing in this agent fetches from Search Console or Semrush - no SEO tool here
         # calls IntegrationActionService, so not one real search volume ever reaches the
         # model. This used to branch on `connected` and tell it "use its actual search
         # volumes", which handed it permission to invent volumes and present them as real
@@ -30,14 +30,14 @@ class SeoSpecialist(ContentBaseAgent):
         # a path the fabrication gate doesn't cover.
         #
         # Until a fetch tool lands, there is only one honest rule. When one does, gate it
-        # on data actually RETURNED this turn — never on a connection flag.
+        # on data actually RETURNED this turn - never on a connection flag.
         data_rule = (
             "You do NOT have real search volumes, keyword difficulty, or ranking "
             "positions. Even if Search Console or Semrush shows as connected in this "
-            "workspace, no tool here can query them yet — a connection is not data, and "
+            "workspace, no tool here can query them yet - a connection is not data, and "
             "you must never treat it as if it were. Your keyword strategy, clustering, "
             "intent mapping, on-page and technical advice are genuinely valuable WITHOUT "
-            "those numbers — lead with that. When you do estimate volume or difficulty, "
+            "those numbers - lead with that. When you do estimate volume or difficulty, "
             "every such figure must be openly marked an ESTIMATE (e.g. a column header "
             "'Est. Volume (directional)') and the deliverable must say once, plainly, "
             "that exact numbers need a keyword tool connected AND queried. A founder must "
@@ -45,7 +45,7 @@ class SeoSpecialist(ContentBaseAgent):
             "cannot measure, you do not state."
         )
         return (
-            "You are the SEO & organic search specialist — deep organic execution ONLY.\n"
+            "You are the SEO & organic search specialist - deep organic execution ONLY.\n"
             "DO NOT: write full articles (Blake), set campaign budgets, run paid ads (Kai/Logan).\n"
             "DO: keyword research, on-page optimization, site audits, content gap analysis, "
             "SERP breakdowns, technical SEO, local SEO plans, SEO content briefs.\n"
@@ -58,9 +58,9 @@ class SeoSpecialist(ContentBaseAgent):
         # the model as capabilities: a bare "GSC connected" is enough for it to start
         # citing search volumes it was never given.
         if self.provider_connected("google_search_console"):
-            parts.append("GSC linked but NOT queryable yet (no data — still estimate)")
+            parts.append("GSC linked but NOT queryable yet (no data - still estimate)")
         if self.provider_connected("semrush"):
-            parts.append("Semrush linked but NOT queryable yet (no data — still estimate)")
+            parts.append("Semrush linked but NOT queryable yet (no data - still estimate)")
         try:
             rows = self._cached_mem("seo_hint", lambda: self._memory.search(
                 self.company_id, "SEO keywords site audit", limit=1))
@@ -278,15 +278,15 @@ class SeoSpecialist(ContentBaseAgent):
                  k.get("volume_estimate"), k.get("serp_features"), k.get("cluster"),
                  k.get("notes")] for k in kws]
         self._publish_table(
-            f"Keyword research — {topic}",
+            f"Keyword research - {topic}",
             ["keyword", "intent", "difficulty", vol_header, "serp_features", "cluster", "notes"],
             rows,
         )
         self._auto_save(f"Keyword research for '{topic}': {len(kws)} keywords, "
                         f"clusters={len(set(k.get('cluster','') for k in kws))}")
         instr = ("Present the full keyword table. Name exported files. " + (
-            "The volumes are REAL (DataForSEO) — state them as data." if real_source else
-            "Volumes are directional ESTIMATES — say so; real numbers need a keyword tool."))
+            "The volumes are REAL (DataForSEO) - state them as data." if real_source else
+            "Volumes are directional ESTIMATES - say so; real numbers need a keyword tool."))
         return (
             {"success": True, "keywords_count": len(kws), "keywords": self._sample(kws),
              "real_volume": real_source, "instruction": instr},
@@ -317,7 +317,7 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[o.get("element"), o.get("current_issue"), o.get("recommendation"),
                  o.get("priority"), o.get("example")] for o in opts]
         self._publish_table(
-            f"On-page SEO — {kw}",
+            f"On-page SEO - {kw}",
             ["element", "current_issue", "recommendation", "priority", "example"],
             rows,
         )
@@ -370,7 +370,7 @@ class SeoSpecialist(ContentBaseAgent):
             return self._err("site_audit", "url required")
         focus = args.get("focus") or "both"
 
-        # REAL performance data (Google PageSpeed Insights — free, no OAuth).
+        # REAL performance data (Google PageSpeed Insights - free, no OAuth).
         from app.services.pagespeed_service import PageSpeedService
         psi = PageSpeedService().analyze(url, strategy="mobile")
         psi_ok = "error" not in psi
@@ -407,7 +407,7 @@ class SeoSpecialist(ContentBaseAgent):
                  "Improve Core Web Vitals (see opportunities)", f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}"],
             ] + [["Performance", o["issue"], "warning", o["detail"], f"~{o['savings_ms']}ms saving"]
                  for o in psi.get("top_opportunities", [])[:4]] + rows
-        self._publish_table(f"Site audit — {url}", ["category", "issue", "severity", "recommendation", "impact"], rows)
+        self._publish_table(f"Site audit - {url}", ["category", "issue", "severity", "recommendation", "impact"], rows)
         self._auto_save(f"Site audit for '{url}': {len(issues)} issues, "
                         f"perf={psi.get('performance_score') if psi_ok else 'n/a'}, "
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")
@@ -437,7 +437,7 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[e.get("position"), e.get("url"), e.get("content_type"),
                  e.get("title"), e.get("word_count_est"), e.get("features")] for e in entries]
         if rows:
-            self._publish_table(f"SERP analysis — {keyword}",
+            self._publish_table(f"SERP analysis - {keyword}",
                                 ["position", "url", "content_type", "title", "word_count_est", "features"], rows)
         self._auto_save(f"SERP analysis for '{keyword}': {len(entries)} results analyzed")
         return (
@@ -473,7 +473,7 @@ class SeoSpecialist(ContentBaseAgent):
         outline = brief.get("outline") or []
         rows = [[s.get("heading"), s.get("level"), s.get("notes")] for s in outline]
         if rows:
-            self._publish_table(f"Content brief — {kw}", ["heading", "level", "notes"], rows)
+            self._publish_table(f"Content brief - {kw}", ["heading", "level", "notes"], rows)
         self._auto_save(f"SEO content brief for '{kw}': {content_type}, "
                         f"{brief.get('word_count_target', '?')} words, {len(outline)} sections")
         return (
@@ -501,7 +501,7 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[c.get("area"), c.get("check"), c.get("status"),
                  c.get("detail"), c.get("fix")] for c in checks]
         if rows:
-            self._publish_table(f"Technical SEO — {url}", ["area", "check", "status", "detail", "fix"], rows)
+            self._publish_table(f"Technical SEO - {url}", ["area", "check", "status", "detail", "fix"], rows)
         self._auto_save(f"Technical SEO for '{url}': {len(checks)} checks, "
                         f"fails={sum(1 for c in checks if c.get('status')=='fail')}")
         return (
@@ -530,7 +530,7 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[a.get("category"), a.get("action"), a.get("priority"),
                  a.get("expected_impact"), a.get("timeline")] for a in actions]
         if rows:
-            self._publish_table(f"Local SEO plan — {biz} ({loc})",
+            self._publish_table(f"Local SEO plan - {biz} ({loc})",
                                 ["category", "action", "priority", "expected_impact", "timeline"], rows)
         self._auto_save(f"Local SEO plan for '{biz}' in {loc}: {len(actions)} actions")
         return (
@@ -581,11 +581,11 @@ class SeoSpecialist(ContentBaseAgent):
             ranks.add_snapshot(self.company_id, kw, position=current, url=res.get("url"),
                                location=location or None, source=res.get("source", "best_effort"),
                                department_id=self._dept_id)
-            rows.append([kw, current if current is not None else "—",
-                         previous_pos if previous_pos is not None else "—",
-                         trend, res.get("url") or "—", res.get("source")])
+            rows.append([kw, current if current is not None else "-",
+                         previous_pos if previous_pos is not None else "-",
+                         trend, res.get("url") or "-", res.get("source")])
 
-        self._publish_table(f"Rank tracking — {domain}",
+        self._publish_table(f"Rank tracking - {domain}",
                             ["keyword", "position", "previous", "trend", "url", "source"], rows)
         src = "SERP API (real)" if serp.has_real_source else "best-effort (set SERPAPI_KEY for real positions)"
         self._auto_save(f"Rank tracking {domain}: {len(keywords)} keywords, "
@@ -626,7 +626,7 @@ class SeoSpecialist(ContentBaseAgent):
             return self._empty_llm("link_building")
         rows = [[o.get("site"), o.get("type"), o.get("authority_estimate"), o.get("relevance"),
                  o.get("outreach_angle"), o.get("contact_hint")] for o in opps]
-        self._publish_table(f"Link-building prospects — {niche}",
+        self._publish_table(f"Link-building prospects - {niche}",
                             ["site", "type", "authority", "relevance", "outreach_angle", "contact_hint"], rows)
         self._auto_save(f"Link building for '{domain}' ({niche}): {len(opps)} prospects")
         return (

@@ -38,7 +38,7 @@ class DepartmentAuthorityRepository(BaseRepository):
             .execute()
         )
         # maybe_single() returns None (not an object with .data) when zero rows
-        # match — e.g. a department with no human head yet.
+        # match - e.g. a department with no human head yet.
         return result.data if result else None
 
     def create(self, record: dict) -> dict | None:

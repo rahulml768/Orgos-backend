@@ -1,26 +1,26 @@
 """
-Conversation recall — what was said in a chat that ended weeks ago.
+Conversation recall - what was said in a chat that ended weeks ago.
 
 Every turn already feeds the fact-level stores (graph, decisions, temporal). Those
 answer "what is true": who a client is, what was decided, when something happens.
-None of them answer "what were we DOING in that thread" — the framing, the options
+None of them answer "what were we DOING in that thread" - the framing, the options
 weighed, what got produced, what was left hanging. That context lives only in the
 messages, and the messages of an old session are never loaded again, so in practice
 it is gone the moment the chat scrolls out of the sidebar.
 
 This closes that gap in two halves:
 
-  WRITE — once a session goes quiet, one pass over its messages writes a short
+  WRITE - once a session goes quiet, one pass over its messages writes a short
   summary of what the thread was actually about, embedded so it is findable by
   meaning. Idle rather than per-turn: a summary of a conversation still in progress
   is wrong by the next message, and rewriting it every turn burns a model call to
   replace something that was never read.
 
-  READ — a scoped semantic lookup, so "have we talked about pricing before" reaches
+  READ - a scoped semantic lookup, so "have we talked about pricing before" reaches
   the two threads that were about pricing instead of the thousand facts that mention
   it in passing.
 
-Summaries are strictly descriptive. Nothing here judges whether a thread mattered —
+Summaries are strictly descriptive. Nothing here judges whether a thread mattered -
 that is the reading agent's job, with the rest of its context.
 """
 
@@ -34,7 +34,7 @@ log = get_logger(__name__)
 
 MEMORY_TYPE = "conversation_summary"
 
-# A session is summarised once it has been quiet this long — long enough that the
+# A session is summarised once it has been quiet this long - long enough that the
 # user has moved on, short enough that it is still summarised the same day.
 IDLE_MINUTES = 45
 # Don't reach back indefinitely on the first run of a busy workspace.
@@ -51,7 +51,7 @@ _SYS = (
     "produced, and anything left open or promised.\n\n"
     "Describe only what the conversation actually contains. Do not evaluate it, do not "
     "add advice, and do not carry over anything that was corrected or abandoned later "
-    "in the same thread — the last word on a point is the one that counts. If the "
+    "in the same thread - the last word on a point is the one that counts. If the "
     "conversation never got anywhere (a greeting, an aborted request, pure "
     "small talk), reply with exactly: NOT_SUBSTANTIVE"
 )
@@ -114,7 +114,7 @@ class ConversationRecallService:
         for s in sessions:
             updated = self._parse(s.get("updated_at"))
             # Ordered newest-first, so the first still-active session means every
-            # session after it is older — but not necessarily unsummarised, so keep
+            # session after it is older - but not necessarily unsummarised, so keep
             # walking rather than breaking out.
             if not updated or updated > idle_before or updated < oldest:
                 continue
@@ -137,7 +137,7 @@ class ConversationRecallService:
             return False
         # The marker rides on the newest message: if the conversation continues after
         # a summary was written, the marker is left behind on an older message and the
-        # thread is summarised again — which is what should happen, since the summary
+        # thread is summarised again - which is what should happen, since the summary
         # no longer describes the whole thread.
         last = turns[-1]
         if (last.get("metadata") or {}).get(MEMORY_TYPE):
@@ -157,7 +157,7 @@ class ConversationRecallService:
         title = (session.get("title") or "").strip()
         self._memory.save(
             company_id, MEMORY_TYPE,
-            title=f"Conversation — {title}" if title and title.lower() != "new chat" else "Conversation",
+            title=f"Conversation - {title}" if title and title.lower() != "new chat" else "Conversation",
             content=summary,
             source="conversation_recall",
         )

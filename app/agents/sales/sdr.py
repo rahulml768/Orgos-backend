@@ -1,10 +1,10 @@
-"""Jordan — Sales Development Rep.
+"""Jordan - Sales Development Rep.
 
 Finds and qualifies the right prospects: ideal customer profiles, researched
 lead lists, account research, and qualification scoring. Jordan does NOT write
-outreach copy (Casey) or run deals (Morgan) — Jordan opens the doors.
+outreach copy (Casey) or run deals (Morgan) - Jordan opens the doors.
 
-Built on ContentBaseAgent — the shared executor base (memory-aware LLM calls,
+Built on ContentBaseAgent - the shared executor base (memory-aware LLM calls,
 auto-saved learnings, CSV/xlsx exports); it is not marketing-specific.
 """
 
@@ -23,13 +23,13 @@ class SalesDevelopmentRep(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Sales Development Rep — FIND and QUALIFY prospects, don't pitch them.\n"
+            "You are the Sales Development Rep - FIND and QUALIFY prospects, don't pitch them.\n"
             "DO NOT: write outreach copy (outreach specialist), run demos/proposals "
             "(account executive), or pipeline analytics (sales analyst).\n"
             "DO: ideal customer profiles, researched lead lists, deep account research, "
             "lead qualification and scoring, buying-signal spotting.\n"
             "EVIDENCE RULES (non-negotiable):\n"
-            "- Every company/contact you list must come from live research or provided data — "
+            "- Every company/contact you list must come from live research or provided data - "
             "NEVER invent names, emails or numbers.\n"
             "- If research finds nothing for a segment, say so and suggest the nearest segment "
             "that has real results.\n"
@@ -58,7 +58,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             tool(
                 "build_lead_list",
                 "Research and build a lead list for a segment: company, why-fit signal, "
-                "likely buyer role, suggested entry angle. Uses LIVE web research — "
+                "likely buyer role, suggested entry angle. Uses LIVE web research - "
                 "never invented names. Exports CSV/xlsx.",
                 {
                     "segment": {"type": "string", "description": "Target segment, e.g. 'D2C skincare brands in India'"},
@@ -116,7 +116,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Define the Ideal Customer Profile for '{product}'"
             f"{self._opt('market focus', hint)}.\n"
-            "Ground every attribute in the evidence + company memory — no invented statistics.\n"
+            "Ground every attribute in the evidence + company memory - no invented statistics.\n"
             "Return JSON: {\"profiles\": [{\"segment\": str, \"firmographics\": str, "
             "\"buyer_roles\": str, \"pains\": str, \"buying_triggers\": str, "
             "\"disqualifiers\": str, \"priority\": str (high/medium/low)}]}",
@@ -131,7 +131,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         rows = [[p.get("segment"), p.get("firmographics"), p.get("buyer_roles"),
                  p.get("pains"), p.get("buying_triggers"), p.get("disqualifiers"),
                  p.get("priority")] for p in profiles]
-        self._publish_table(f"ICP — {product}",
+        self._publish_table(f"ICP - {product}",
                             ["segment", "firmographics", "buyer_roles", "pains",
                              "buying_triggers", "disqualifiers", "priority"], rows)
         self._auto_save(f"ICP for '{product}': {len(profiles)} segments, "
@@ -156,7 +156,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         ])
         if not evidence.strip():
             return ({"success": False, "segment": segment,
-                     "error": "Live research returned nothing for this segment — no leads "
+                     "error": "Live research returned nothing for this segment - no leads "
                               "invented. Narrow or change the segment and retry."},
                     {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
 
@@ -164,7 +164,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"From the EVIDENCE ONLY, build a lead list for segment '{segment}' "
             f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
             "STRICT: only companies actually present in the evidence. Skip any you can't "
-            "ground. Do NOT fabricate contact names or emails — give the likely buyer ROLE.\n"
+            "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
             "Return JSON: {\"leads\": [{\"company\": str, \"why_fit\": str (the signal from "
             "evidence), \"buyer_role\": str, \"entry_angle\": str, \"priority\": str}]}",
             evidence,
@@ -177,13 +177,13 @@ class SalesDevelopmentRep(ContentBaseAgent):
 
         rows = [[l.get("company"), l.get("why_fit"), l.get("buyer_role"),
                  l.get("entry_angle"), l.get("priority")] for l in leads]
-        self._publish_table(f"Lead list — {segment}",
+        self._publish_table(f"Lead list - {segment}",
                             ["company", "why_fit", "buyer_role", "entry_angle", "priority"], rows)
         self._auto_save(f"Lead list '{segment}': {len(leads)} researched leads")
         return (
             {"success": True, "segment": segment, "lead_count": len(leads),
              "leads": self._sample(leads),
-             "note": "Roles given, not personal emails — enrich via connected tools before sending."},
+             "note": "Roles given, not personal emails - enrich via connected tools before sending."},
             {"type": "lead_list_built", "segment": segment, "agent": self.ROLE},
         )
 
@@ -200,7 +200,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         ])
         data = self._llm_json_ctx(
             f"Account research on '{company}'{self._opt('our goal', focus)}. "
-            "Use the evidence — mark anything uncertain as 'unverified'.\n"
+            "Use the evidence - mark anything uncertain as 'unverified'.\n"
             "Return JSON: {\"summary\": str, \"recent_news\": [str], \"likely_pains\": [str], "
             "\"who_to_talk_to\": str, \"personalisation_hooks\": [str], \"risks\": str}",
             evidence,
@@ -211,7 +211,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             return self._empty_llm("research_prospect")
 
         self._primary_deliverable = (
-            f"# Account research — {company}\n\n{data.get('summary')}\n\n"
+            f"# Account research - {company}\n\n{data.get('summary')}\n\n"
             "## Recent news\n" + "\n".join(f"- {n}" for n in data.get("recent_news") or []) +
             "\n\n## Likely pains\n" + "\n".join(f"- {p}" for p in data.get("likely_pains") or []) +
             f"\n\n## Who to talk to\n{data.get('who_to_talk_to') or ''}\n\n"
@@ -233,7 +233,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Qualify and rank these leads{self._opt('extra criteria', hint)}:\n{leads[:2500]}\n"
             "Score each on fit, urgency, authority and budget signal (1-5 each) from what is "
-            "known — do NOT invent facts; unknown scores get 3 with a note.\n"
+            "known - do NOT invent facts; unknown scores get 3 with a note.\n"
             "Return JSON: {\"qualified\": [{\"lead\": str, \"fit\": int, \"urgency\": int, "
             "\"authority\": int, \"budget_signal\": int, \"total\": int, "
             "\"next_action\": str, \"notes\": str}]}",

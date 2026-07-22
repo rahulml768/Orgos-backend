@@ -1,9 +1,9 @@
 """
-DeepSeek client (OpenAI-compatible) using httpx — no new packages needed.
+DeepSeek client (OpenAI-compatible) using httpx - no new packages needed.
 Interface matches the Groq/Gemini clients so the agent runtime can swap to it
 transparently via LLM_PROVIDER=deepseek.
 
-NOTE: deepseek-chat (V3) supports function/tool calling — keep the tool-driven
+NOTE: deepseek-chat (V3) supports function/tool calling - keep the tool-driven
 agents on it. deepseek-reasoner (R1) does NOT support tools, so don't point the
 orchestration at it.
 """

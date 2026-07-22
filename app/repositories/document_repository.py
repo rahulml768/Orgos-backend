@@ -35,7 +35,7 @@ class DocumentRepository(BaseRepository):
         summary: str | None = None,
         department_id: str | None = None,
     ) -> dict | None:
-        """Register one generated deliverable file. Best-effort — never raises."""
+        """Register one generated deliverable file. Best-effort - never raises."""
         try:
             row = {
                 "company_id": company_id,

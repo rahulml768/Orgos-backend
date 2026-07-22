@@ -2,15 +2,15 @@
 Wire HR & People department agent hierarchy after install / migration.
 
 Harper (hr_director)
-├── Quinn  (talent_acquisition_specialist)  — sourcing
+├── Quinn  (talent_acquisition_specialist) - sourcing
 ├── Noa    (screening_specialist)
-├── Reese  (interview_specialist)           — also evaluates AI candidates in the sandbox
-├── Devin  (people_ops_specialist)          — offer / deploy
-└── Skylar (onboarding_specialist)          — first-week onboarding & ramp
+├── Reese  (interview_specialist) - also evaluates AI candidates in the sandbox
+├── Devin  (people_ops_specialist) - offer / deploy
+└── Skylar (onboarding_specialist) - first-week onboarding & ramp
 
 Every specialist gets the 'integrations' capability so it can actually USE the
 company's connected external apps (LinkedIn, Gmail, Calendar, ATS…) via
-use_external_tool — without it the tool wish-list below is just a wish-list.
+use_external_tool - without it the tool wish-list below is just a wish-list.
 Reese additionally gets 'shell' so it can put an AI candidate on a real test
 task and score the actual output, not the claims.
 """
@@ -38,7 +38,7 @@ _FIELDS = {
     "onboarding_specialist": "First-week onboarding, ramp plan & access setup",
 }
 
-# Provider slugs the role should reach for via use_external_tool. Advisory — the
+# Provider slugs the role should reach for via use_external_tool. Advisory - the
 # agent still only touches apps the company has actually connected.
 _TOOLS = {
     "hr_director": ["linkedin", "gmail"],
@@ -85,7 +85,7 @@ def wire_hr_hierarchy(department_id: str) -> None:
     )
     # Director orchestrates and never gets raw execution/integration tools
     # (base _has_capability returns False when an agent has children), so no
-    # capability grant here — by design.
+    # capability grant here - by design.
 
     for role in _DIRECT_REPORTS:
         node = by_role.get(role)

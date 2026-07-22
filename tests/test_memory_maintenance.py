@@ -1,4 +1,4 @@
-"""Memory maintenance — dedupe logic mocked (pure), plus an integration test
+"""Memory maintenance - dedupe logic mocked (pure), plus an integration test
 for real prune/delete against the DB (marked, self-cleaning)."""
 import uuid
 import pytest

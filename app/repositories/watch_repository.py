@@ -33,7 +33,7 @@ class WatchRepository(BaseRepository):
     ) -> dict | None:
         """Start watching, or refresh the reason if this team already watches it.
 
-        Re-adding is not an error — an agent re-stating why it cares is new information,
+        Re-adding is not an error - an agent re-stating why it cares is new information,
         and refusing would push it to create a near-duplicate row instead.
         """
         name = (entity_name or "").strip()
@@ -74,7 +74,7 @@ class WatchRepository(BaseRepository):
             return []
 
     def due_for_check(self, company_id: str, *, older_than_hours: int = 20, limit: int = 25) -> list[dict]:
-        """Watches not looked at recently. Never-checked rows come first — a watch that
+        """Watches not looked at recently. Never-checked rows come first - a watch that
         has never run is more urgent than one that ran yesterday."""
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).isoformat()
         rows = self.list_for(company_id)
@@ -91,7 +91,7 @@ class WatchRepository(BaseRepository):
             log.debug(f"mark_checked failed: {str(e)[:80]}")
 
     def stop(self, company_id: str, entity_name: str, *, department_id: str | None = None) -> bool:
-        """Deactivate rather than delete — the signals found are still history."""
+        """Deactivate rather than delete - the signals found are still history."""
         try:
             q = (self._db.table(self._table).update({"active": False})
                  .eq("company_id", company_id).eq("entity_name", entity_name))
@@ -134,7 +134,7 @@ class SignalRepository(BaseRepository):
         return saved
 
     def unsurfaced(self, company_id: str, *, department_id: str | None = None, limit: int = 20) -> list[dict]:
-        """Signals nobody has been told about yet — what a daily pass should report.
+        """Signals nobody has been told about yet - what a daily pass should report.
 
         Joins the watch so the caller knows WHICH entity moved and why it was being
         watched; a headline with no subject is not actionable.

@@ -86,7 +86,7 @@ def message_feedback(
     """Thumbs up/down on a reply → a durable lesson in Alex's memory.
 
     A rating that only increments a counter teaches nobody anything. A thumbs-down means
-    the answer missed, and the useful thing to keep is WHY — so we let the model name the
+    the answer missed, and the useful thing to keep is WHY - so we let the model name the
     specific failure and store that as a 'learning', the same shape remember_preference
     writes, which is loaded into Alex's prompt every turn.
     """
@@ -97,7 +97,7 @@ def message_feedback(
         content=body.content,
         session_id=body.session_id,
     )
-    return success(data=saved, message="Thanks — noted")
+    return success(data=saved, message="Thanks - noted")
 
 
 @router.post("/message/stream")
@@ -106,7 +106,7 @@ async def send_message_stream(
     auth: dict = Depends(get_current_user_with_session),
     _rbac: dict = Depends(require_alex_chat),
 ):
-    """SSE endpoint — streams tokens one by one via text/event-stream."""
+    """SSE endpoint - streams tokens one by one via text/event-stream."""
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
 
@@ -162,7 +162,7 @@ async def resume_after_connect(
     body: ResumeAfterConnectRequest,
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """SSE — auto-continue a blocked chat task after the user connects a tool."""
+    """SSE - auto-continue a blocked chat task after the user connects a tool."""
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
 

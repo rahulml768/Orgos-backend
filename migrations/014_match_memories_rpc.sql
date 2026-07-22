@@ -1,6 +1,6 @@
 
 -- =====================================================================
--- MIGRATION 014 — SIMPLE SEMANTIC SEARCH RPC
+-- MIGRATION 014 - SIMPLE SEMANTIC SEARCH RPC
 -- Run in Supabase SQL Editor after migration 013.
 -- =====================================================================
 --
@@ -9,7 +9,7 @@
 --   freshly-saved agent memories don't satisfy, so it returns nothing.
 --
 -- This RPC does pure cosine-similarity recall over any memory that has
--- an embedding — that's the "dynamic" semantic search the CEO agent uses.
+-- an embedding - that's the "dynamic" semantic search the CEO agent uses.
 -- =====================================================================
 
 create or replace function match_memories(

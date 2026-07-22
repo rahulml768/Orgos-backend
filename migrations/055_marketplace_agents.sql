@@ -1,10 +1,10 @@
--- Marketplace registry (Model A — "Bring Your Own Endpoint"): the GLOBAL catalog
+-- Marketplace registry (Model A - "Bring Your Own Endpoint"): the GLOBAL catalog
 -- of third-party agents that outside vendors publish so ANY company can hire them.
 --
 -- This is deliberately different from marketplace_listings:
---   marketplace_listings  → per-company pool (company_id set) — a candidate inside
+--   marketplace_listings  → per-company pool (company_id set) - a candidate inside
 --                           one company's hiring pipeline.
---   marketplace_agents    → global registry (no company_id) — a published product a
+--   marketplace_agents    → global registry (no company_id) - a published product a
 --                           vendor offers to everyone. Hiring "imports" a verified
 --                           registry agent into a company's pool as an external_agent
 --                           listing, and the existing deploy→entitlement→adapter flow
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS marketplace_agents (
     description text,
     capabilities jsonb NOT NULL DEFAULT '[]'::jsonb,   -- tags / skills the agent claims
     endpoint jsonb NOT NULL DEFAULT '{}'::jsonb,       -- {url, auth_header?, timeout_s?}
-    -- Pricing is ALWAYS publisher-set — never invented by us.
+    -- Pricing is ALWAYS publisher-set - never invented by us.
     price_amount numeric,
     price_currency text DEFAULT 'USD',
     price_period text DEFAULT 'month'

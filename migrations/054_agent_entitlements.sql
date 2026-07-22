@@ -1,12 +1,12 @@
 -- Paid external agents (Phase 3): entitlements + external flag semantics.
 --
 -- An entitlement is the paid subscription behind a hired third-party agent:
--- what we pay (ALWAYS user-set — copied from the marketplace listing, never
+-- what we pay (ALWAYS user-set - copied from the marketplace listing, never
 -- invented), its lifecycle (active/paused/cancelled), and the adapter endpoint
 -- used to reach the vendor's agent. The agent itself lives as a normal
--- department_employees row whose capabilities include "external" — the registry
+-- department_employees row whose capabilities include "external" - the registry
 -- routes such rows to ExternalAgentAdapter, which:
---   * gives it SCOPED memory only (its department + its own rows — never
+--   * gives it SCOPED memory only (its department + its own rows - never
 --     company-wide recall),
 --   * refuses to run when the entitlement isn't active,
 --   * and on removal its memory rows are deleted (nothing retained).

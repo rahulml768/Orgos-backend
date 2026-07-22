@@ -54,7 +54,7 @@ def update_post(
     body: dict = Body(...),
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """Edit a draft. Publishing is deliberately NOT here — it goes through approval."""
+    """Edit a draft. Publishing is deliberately NOT here - it goes through approval."""
     company_id = auth["session"]["active_company_id"]
     allowed = {k: v for k, v in body.items() if k in {
         "title", "excerpt", "body_markdown", "meta_description", "keywords",
@@ -128,10 +128,10 @@ def update_page(
 
 # ── Public images ───────────────────────────────────────────────────────────
 # An asset is normally private to the workspace. These routes make exactly one
-# image public — the one a PUBLISHED post or page points at — so the picture on a
+# image public - the one a PUBLISHED post or page points at - so the picture on a
 # live page can load without opening the whole asset library to the internet.
 
-from pathlib import Path as FsPath  # noqa: E402 — aliased: FastAPI's Path is a route param
+from pathlib import Path as FsPath  # noqa: E402 - aliased: FastAPI's Path is a route param
 from fastapi import HTTPException  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 
@@ -146,7 +146,7 @@ def _serve_referenced_image(company_id: str, rel_path: str | None):
         raise HTTPException(404, "No image")
     path = (_STORAGE_ROOT.parent / rel_path).resolve()
     company_root = (_STORAGE_ROOT / "assets" / company_id).resolve()
-    # The path came from our own DB, but it is still a path — a traversal here would
+    # The path came from our own DB, but it is still a path - a traversal here would
     # read files the workspace never owned.
     if not str(path).startswith(str(company_root)):
         raise HTTPException(403, "Access denied")

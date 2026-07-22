@@ -1,5 +1,5 @@
 -- =====================================
--- RANK SNAPSHOTS — keyword position tracking over time for the SEO Specialist.
+-- RANK SNAPSHOTS - keyword position tracking over time for the SEO Specialist.
 -- Each row is one keyword's position at a point in time. Trend (up/down) is
 -- computed by comparing the latest snapshot to the previous one per keyword.
 -- Positions come from a SERP API when a key is configured; otherwise best-effort.

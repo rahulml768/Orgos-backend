@@ -1,5 +1,5 @@
 """
-SEO Data Service — real keyword and SERP data via DataForSEO.
+SEO Data Service - real keyword and SERP data via DataForSEO.
 
 This is what turns the SEO specialist from "educated guess" into "actual numbers":
 real monthly search volume, competition and CPC per keyword, and live Google SERP
@@ -92,7 +92,7 @@ def keyword_data(keywords: list[str], location: str = "United States",
 
 def keyword_ideas(seed: str, location: str = "United States",
                   language: str = "English", limit: int = 40) -> dict:
-    """Related keyword ideas with real volume — for discovery from one seed term."""
+    """Related keyword ideas with real volume - for discovery from one seed term."""
     if not (seed or "").strip():
         return {"success": False, "error": "no seed keyword given"}
     payload = [{
@@ -128,7 +128,7 @@ def keyword_ideas(seed: str, location: str = "United States",
 
 def serp(query: str, location: str = "United States", language: str = "English",
          depth: int = 10) -> dict:
-    """Live Google organic SERP — the real top results for a query (with domains/ranks)."""
+    """Live Google organic SERP - the real top results for a query (with domains/ranks)."""
     if not (query or "").strip():
         return {"success": False, "error": "no query given"}
     payload = [{

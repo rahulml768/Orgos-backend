@@ -1,11 +1,11 @@
 """
-Reflection — the step back that turns memory into understanding.
+Reflection - the step back that turns memory into understanding.
 
 Recall answers "what did we say about X". Reflection answers the thing the founder, living
 in the day-to-day, can't see for themselves: the PATTERN across it all. Periodically it
-reads over the accumulated memory — recent conversations, the decisions made, the facts
-tracked over time, the most-connected things in the graph — and synthesises a few genuine
-insights ("this is the third ICP ask in two weeks — the real problem is positioning, not
+reads over the accumulated memory - recent conversations, the decisions made, the facts
+tracked over time, the most-connected things in the graph - and synthesises a few genuine
+insights ("this is the third ICP ask in two weeks - the real problem is positioning, not
 the doc"), stores them, and makes them part of what Alex knows on every turn.
 
 Grounded and rare, like every proactive thing here: an insight must be supported by the
@@ -90,7 +90,7 @@ class ReflectionService:
         except Exception:
             pass
         try:
-            # The most-connected / most-mentioned entities — where attention has gone.
+            # The most-connected / most-mentioned entities - where attention has gone.
             hot = (self._graph._db.table("graph_entities")
                    .select("name, type, mention_count")
                    .eq("company_id", company_id)
@@ -108,16 +108,16 @@ class ReflectionService:
                        + "\n".join(f"- {k[:180]}" for k in known)) if known else ""
         sys_p = (
             "You are Alex, a company's chief of staff, stepping back to reflect. Below is a "
-            "cross-section of the company's memory. Find the PATTERNS the founder — buried in "
-            "the day-to-day — probably can't see: a request that keeps coming back in different "
+            "cross-section of the company's memory. Find the PATTERNS the founder - buried in "
+            "the day-to-day - probably can't see: a request that keeps coming back in different "
             "words (and what the real underlying problem is), a theme quietly recurring, work "
             "that keeps stalling, a goal drifting while the daily asks point elsewhere, a "
             "meaningful connection across it all.\n"
-            "STRICT: every insight must be genuinely supported by the material — quote or point "
+            "STRICT: every insight must be genuinely supported by the material - quote or point "
             "to the evidence. Never manufacture a pattern from thin evidence; a single instance "
             "is a coincidence, not a signal. Return AT MOST 3, only the ones that genuinely "
             "matter, each one sentence stating the pattern AND the 'so what'. If nothing new "
-            "genuinely stands out, return an empty list — that is the right answer most of the "
+            "genuinely stands out, return an empty list - that is the right answer most of the "
             "time.\n"
             'Return ONLY JSON: {"insights": ["...", "..."]}'
         )

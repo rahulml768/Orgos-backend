@@ -1,4 +1,4 @@
-"""Skylar — Brand Voice Specialist.
+"""Skylar - Brand Voice Specialist.
 
 Owns how the company sounds: tone, vocabulary, personality, messaging
 guardrails. Reviews copy for consistency, crafts positioning statements,
@@ -21,7 +21,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Brand Voice Specialist — you own how the company SOUNDS.\n"
+            "You are the Brand Voice Specialist - you own how the company SOUNDS.\n"
             "DO NOT: write full articles (Blake), keyword research (Reese), "
             "campaigns (Parker), or paid ads (Kai/Logan).\n"
             "DO: voice guidelines, copy review, positioning, messaging frameworks, "
@@ -32,8 +32,8 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         try:
             rows = self._memory.search(self.company_id, "brand voice guidelines", limit=1)
             if rows:
-                return "voice guide ON FILE — update, don't reinvent"
-            return "no voice guide saved yet — define_voice_guide first"
+                return "voice guide ON FILE - update, don't reinvent"
+            return "no voice guide saved yet - define_voice_guide first"
         except Exception:
             return ""
 
@@ -193,7 +193,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
         rows = [[g.get("dimension"), g.get("guideline"), g.get("do_example"),
                  g.get("dont_example"), g.get("notes")] for g in guides]
-        self._publish_table(f"Brand voice guide — {company}",
+        self._publish_table(f"Brand voice guide - {company}",
                             ["dimension", "guideline", "do_example", "dont_example", "notes"], rows)
         self._auto_save(f"Brand voice for '{company}': {len(guides)} guidelines, "
                         f"values={', '.join(values) if values else 'inferred'}")
@@ -222,7 +222,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         rows = [[i.get("issue"), i.get("original"), i.get("suggested_fix"),
                  i.get("severity")] for i in issues]
         if rows:
-            self._publish_table(f"Copy review — {channel}",
+            self._publish_table(f"Copy review - {channel}",
                                 ["issue", "original", "suggested_fix", "severity"], rows)
         self._auto_save(f"Copy review ({channel}): score={data.get('overall_score')}/10, "
                         f"{len(issues)} issues")
@@ -243,7 +243,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
         web = self._search_web(f"{company} {product} positioning competitors 2026")
         data = self._llm_json_ctx(
-            f"Craft positioning statements for {company} — {product}"
+            f"Craft positioning statements for {company} - {product}"
             f"{self._opt('audience', audience)}"
             f"{self._opt('category', category)}"
             f"{self._opt('differentiator', diff)}.\n"
@@ -259,7 +259,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
         rows = [[s.get("variant"), s.get("positioning"), s.get("elevator_pitch"),
                  s.get("tagline"), s.get("best_for")] for s in stmts]
-        self._publish_table(f"Positioning — {product}",
+        self._publish_table(f"Positioning - {product}",
                             ["variant", "positioning", "elevator_pitch", "tagline", "best_for"], rows)
         self._auto_save(f"Positioning for '{product}': {len(stmts)} variants crafted")
         return (
@@ -293,7 +293,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
         rows = [[i.get("element"), i.get("content"), i.get("audience_segment"),
                  i.get("channel_fit")] for i in items]
-        self._publish_table(f"Messaging framework — {product}",
+        self._publish_table(f"Messaging framework - {product}",
                             ["element", "content", "audience_segment", "channel_fit"], rows)
         self._auto_save(f"Messaging framework for '{product}': {len(items)} elements")
         return (
@@ -356,7 +356,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                  a.get("differentiation_opportunity")] for a in analysis]
         self._publish_table(f"Competitor voice analysis",
                             ["competitor", "voice_traits", "tone", "strength", "weakness", "differentiation"], rows)
-        self._auto_save(f"Competitor voice: {', '.join(competitors)} — differentiation mapped")
+        self._auto_save(f"Competitor voice: {', '.join(competitors)} - differentiation mapped")
         return (
             {"success": True, "competitors_analyzed": len(analysis), "analysis": self._sample(analysis)},
             {"type": "competitor_voice_analysis", "competitors": competitors, "agent": self.ROLE},
@@ -383,7 +383,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
         rows = [[o.get("option"), o.get("type"), o.get("rationale"),
                  o.get("tone_fit"), o.get("length")] for o in options]
-        self._publish_table(f"Name/tagline options — {subject}",
+        self._publish_table(f"Name/tagline options - {subject}",
                             ["option", "type", "rationale", "tone_fit", "length"], rows)
         self._auto_save(f"Naming for '{subject}': {len(options)} options, style={style}")
         return (

@@ -1,5 +1,5 @@
 """
-Qwen client (Alibaba DashScope, OpenAI-compatible) using httpx — no new packages.
+Qwen client (Alibaba DashScope, OpenAI-compatible) using httpx - no new packages.
 Interface matches the Groq/DeepSeek clients so the runtime can swap to it via
 LLM_PROVIDER=qwen.
 

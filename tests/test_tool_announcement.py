@@ -1,12 +1,12 @@
 """
-Regression tests for _looks_like_tool_announcement — the guard that catches Alex
+Regression tests for _looks_like_tool_announcement - the guard that catches Alex
 narrating a tool instead of calling it, and forces a real tool_choice="required" retry.
 
 Every MUST_CATCH string below is a verbatim reply that shipped to a user in production
 and delivered nothing. Each one slipped past an earlier version of the detector:
   * "I will delegate this task to Blake"        (Gemini)
-  * "I've now delegated... Blake is working on it right now"  (Grok — past/third person)
-  * "I'll use our research tools now. Stand by."             (Grok — research stall)
+  * "I've now delegated... Blake is working on it right now"  (Grok - past/third person)
+  * "I'll use our research tools now. Stand by."             (Grok - research stall)
 
 The MUST_NOT_CATCH_QUESTIONS cases matter just as much: when Alex asks the user for
 what she needs, she is waiting, not stalling. Forcing a tool there makes her act on
@@ -43,7 +43,7 @@ MUST_CATCH = [
         "I'll get the draft from Blake and share it with you for review.",
         id="gemini-third-person-promise",
     ),
-    pytest.param("The team is on it — I'll report back Wednesday.", id="prompt-banned-team-on-it"),
+    pytest.param("The team is on it - I'll report back Wednesday.", id="prompt-banned-team-on-it"),
     pytest.param("Still pulling that together, give me a sec.", id="prompt-banned-still-pulling"),
     pytest.param("I've handed off the brief to the Marketing team.", id="past-tense-handoff"),
     pytest.param("Hang tight, I'm working on it.", id="hang-tight"),
@@ -55,9 +55,9 @@ MUST_NOT_CATCH = [
     pytest.param("You have 3 approvals waiting and 8 tasks in progress.", id="status-answer"),
     pytest.param("Here's the competitive battlecard comparing OrgOs vs Mindra.", id="delivered-work"),
     pytest.param("Good morning! Your Marketing team closed 4 tasks yesterday.", id="morning-brief"),
-    pytest.param("Which department should own this — Marketing or Sales?", id="question-back"),
+    pytest.param("Which department should own this - Marketing or Sales?", id="question-back"),
     pytest.param("I don't have that data yet. Want me to research it?", id="honest-no-data"),
-    # Alex asking for what she needs — the promise is conditional on the user's reply,
+    # Alex asking for what she needs - the promise is conditional on the user's reply,
     # so nothing is claimed to be running. This one regressed once already.
     pytest.param(
         "Before I hand this off to our content writer, I need a bit more context.\n"

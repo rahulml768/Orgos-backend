@@ -1,12 +1,12 @@
 """
-Visualization specs — the contract between Alex's `present_visually` tool and the
+Visualization specs - the contract between Alex's `present_visually` tool and the
 chat UI's VisualizationCard renderer.
 
 Alex emits raw tool args (viz_type + data in whatever shape the model produced);
 this module validates and NORMALIZES them into one canonical spec per kind, so the
 frontend renders from a single trustworthy shape and never has to guess what the
 model meant. Anything that can't be normalized comes back as an instructive error
-string the model can act on (fix the data or fall back to text) — the user must
+string the model can act on (fix the data or fall back to text) - the user must
 never receive a broken chart.
 
 Canonical specs (what the frontend gets):
@@ -16,7 +16,7 @@ Canonical specs (what the frontend gets):
   bar/pie:   {kind, title, subtitle?, unit?, data: [{label, value}, …]}
   line:      {kind, title, subtitle?, unit?, series: [{name, points: [{x, y}]}]}
 
-All functions are pure — no I/O — so they're trivially testable.
+All functions are pure - no I/O - so they're trivially testable.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ VIZ_KINDS = ("kpi_cards", "table", "bar", "pie", "line")
 
 # Graph visualizations (Phase 2) render node/edge specs via react-flow, laid out by
 # dagre on the client. Their data is STRUCTURAL (built from the DB or the model),
-# not tabular — kept separate from the chart builders above.
+# not tabular - kept separate from the chart builders above.
 GRAPH_KINDS = ("org_chart",)
 
 _MAX_GRAPH_NODES = 60
@@ -230,7 +230,7 @@ def build_org_chart_spec(
     `departments` = [{name, agents: [{id, name, role, node_type, parent_id}]}].
     The data is the ground truth (no LLM invention): company → departments →
     agents, wired by each agent's parent_id, with parent-less agents hung directly
-    off their department. Layout is computed client-side by dagre — the spec only
+    off their department. Layout is computed client-side by dagre - the spec only
     declares nodes and edges, never coordinates.
     """
     nodes: list[dict] = []
@@ -279,7 +279,7 @@ def build_org_chart_spec(
 
     return {
         "kind": "org_chart",
-        "title": f"{company_name or 'Company'} — AI organization",
+        "title": f"{company_name or 'Company'} - AI organization",
         "subtitle": f"{len([n for n in nodes if n['kind'] not in ('company', 'department')])} agents "
                     f"across {len([n for n in nodes if n['kind'] == 'department'])} team(s)",
         "nodes": nodes,

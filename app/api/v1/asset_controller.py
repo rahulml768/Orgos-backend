@@ -1,5 +1,5 @@
 """
-Assets API — list, search, and serve generated creative assets.
+Assets API - list, search, and serve generated creative assets.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query

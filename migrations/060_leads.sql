@@ -23,7 +23,7 @@ create table if not exists leads (
     notes text,
 
     -- The CRM is the system of record for SALES once one is connected; this row stays
-    -- as the capture point and keeps what a CRM has no idea about — which campaign,
+    -- as the capture point and keeps what a CRM has no idea about - which campaign,
     -- keyword or post produced this person, and what our agents concluded about them.
     -- Nothing is stored twice for its own sake: these three fields exist so a push can
     -- be confirmed, found again, and retried after a failure instead of silently lost.

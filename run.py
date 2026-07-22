@@ -1,4 +1,4 @@
-"""Dev server entrypoint — use this on Windows instead of bare uvicorn --reload."""
+"""Dev server entrypoint - use this on Windows instead of bare uvicorn --reload."""
 import uvicorn
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 """
-Sales workflow template definitions — seeded into workflow_templates (DB).
+Sales workflow template definitions - seeded into workflow_templates (DB).
 
 The executor never imports this at runtime except during sync/seed.
 Add or edit workflows here; call sync_sales_templates() to upsert.
 
 Cross-department steps: a step (or the helpers below) may carry
-`department="Marketing"` — the engine resolves it at run time and runs that
+`department="Marketing"` - the engine resolves it at run time and runs that
 step with the named department's agents, so marketing→sales handoffs happen
 inside ONE workflow with no CEO round-trip.
 """
@@ -237,12 +237,12 @@ SALES_WORKFLOW_SEEDS: list[dict] = [
         "campaign_to_pipeline",
         "Campaign → Pipeline (with Marketing)",
         "Marketing builds the campaign angle + content, then sales AUTOMATICALLY picks "
-        "it up — leads, outreach and launch plan — in the same run.",
+        "it up - leads, outreach and launch plan - in the same run.",
         [_inp("offer", "Product / offer"),
          _inp("segment", "Target segment"),
          _inp("goal", "Campaign goal")],
         [
-            # Marketing's part — runs with the Marketing department's agents.
+            # Marketing's part - runs with the Marketing department's agents.
             _agent("angle", "marketing_director",
                    "Campaign angle + core message for {{offer}} targeting {{segment}}. "
                    "Goal: {{goal}}.", department="Marketing"),
@@ -271,7 +271,7 @@ SALES_WORKFLOW_SEEDS: list[dict] = [
         "deal_support_content",
         "Deal Support Content (with Marketing)",
         "For a strategic deal: sales frames the need, marketing produces the case "
-        "study + one-pager, sales packages it for the buyer — one run, no CEO relay.",
+        "study + one-pager, sales packages it for the buyer - one run, no CEO relay.",
         [_inp("prospect", "Prospect + deal context"),
          _inp("proof_hint", "Best customer story to use", required=False)],
         [

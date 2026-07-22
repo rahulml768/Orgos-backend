@@ -17,7 +17,7 @@ async def upload_task_attachment(
     file: UploadFile = File(...),
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """Attach the actual work — a doc, image or spreadsheet — to a task."""
+    """Attach the actual work - a doc, image or spreadsheet - to a task."""
     company_id = auth["session"]["active_company_id"]
     try:
         record = _attachments.add(company_id, task_id, file.filename or "file",

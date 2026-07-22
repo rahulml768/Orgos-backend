@@ -16,7 +16,7 @@ QWEN_BASE_URL = os.getenv(
     "QWEN_BASE_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
 ).strip()
 HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY")
-# Recraft V3 — the quality tier. Purpose-built for DESIGN (slides, social graphics,
+# Recraft V3 - the quality tier. Purpose-built for DESIGN (slides, social graphics,
 # branded visuals) rather than photos, and it renders legible text, which is the thing
 # every general image model mangles on a slide headline. Get a key at recraft.ai.
 RECRAFT_API_KEY = os.getenv("RECRAFT_API_KEY")
@@ -33,7 +33,7 @@ TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 # server requests now, so the analyst's Reddit tools need these; YouTube does not.
 REDDIT_CLIENT_ID = os.getenv("REDDIT_CLIENT_ID")
 REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET")
-# DataForSEO (dataforseo.com) — real keyword search volume + live SERP for the SEO
+# DataForSEO (dataforseo.com) - real keyword search volume + live SERP for the SEO
 # specialist. HTTP Basic auth. Without it, SEO work uses labelled estimates.
 DATAFORSEO_LOGIN = os.getenv("DATAFORSEO_LOGIN")
 DATAFORSEO_PASSWORD = os.getenv("DATAFORSEO_PASSWORD")
@@ -45,24 +45,24 @@ SLACK_APPROVALS_CHANNEL = os.getenv("SLACK_APPROVALS_CHANNEL") or SLACK_NOTIFY_C
 SLACK_WORK_CHANNEL = os.getenv("SLACK_WORK_CHANNEL") or SLACK_NOTIFY_CHANNEL
 SLACK_BRIEFING_CHANNEL = os.getenv("SLACK_BRIEFING_CHANNEL") or SLACK_NOTIFY_CHANNEL
 SLACK_ALERTS_CHANNEL = os.getenv("SLACK_ALERTS_CHANNEL") or SLACK_NOTIFY_CHANNEL
-# Slack app Signing Secret — verifies inbound requests are really from Slack (the
+# Slack app Signing Secret - verifies inbound requests are really from Slack (the
 # messaging endpoints are public). From api.slack.com/apps → Basic Info.
 SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 # Bot token (xoxb-…), from api.slack.com/apps → OAuth & Permissions → Install to Workspace.
-# Slash commands don't need it (they reply via response_url), but Events API messages —
-# DMs and @mentions — carry no reply address, so posting back requires the token.
+# Slash commands don't need it (they reply via response_url), but Events API messages -
+# DMs and @mentions - carry no reply address, so posting back requires the token.
 # Scopes: app_mentions:read, im:history, chat:write, reactions:write, users:read.
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
 # "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
 # grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls
-# reliably — Gemini leaks them as plain-text `fn(...)` that never executes, so
+# reliably - Gemini leaks them as plain-text `fn(...)` that never executes, so
 # it is no longer the default. NOTE: grok needs XAI_API_KEY set in the env.
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "grok").strip().lower()
 
 # Real AI-content detector (replaces the heuristic AI-likeness score when set).
 # provider: "gptzero" | "sapling" | "originality" | "zerogpt". Falls back to the internal
-# heuristic if unset — and that heuristic CANNOT certify a pass: it grades the same three
+# heuristic if unset - and that heuristic CANNOT certify a pass: it grades the same three
 # surface traits the humanise prompt is told to optimise, so it under-reports badly
 # (measured: 8/100 on text ZeroGPT scored 70.5% AI). Set this if the score must mean
 # anything.
@@ -71,7 +71,7 @@ AI_DETECTOR_API_KEY = os.getenv("AI_DETECTOR_API_KEY")
 
 # Purpose-built AI humanizer (replaces the prompt-based rewrite when set).
 # provider: "stealthgpt". Falls back to the LLM rewrite if unset.
-# The service NEVER scores its own output — AI_DETECTOR_PROVIDER above does that.
+# The service NEVER scores its own output - AI_DETECTOR_PROVIDER above does that.
 HUMANIZER_PROVIDER = os.getenv("HUMANIZER_PROVIDER", "").strip().lower()
 HUMANIZER_API_KEY = os.getenv("HUMANIZER_API_KEY")
 
@@ -88,7 +88,7 @@ PIPEDREAM_PROJECT_ID = os.getenv("PIPEDREAM_PROJECT_ID")
 PIPEDREAM_ENVIRONMENT = os.getenv("PIPEDREAM_ENVIRONMENT", "development")
 
 # Google Ads API needs a developer token identifying THIS software, on top of each
-# customer's OAuth. One token serves every customer — it belongs to OrgOS, not to them.
+# customer's OAuth. One token serves every customer - it belongs to OrgOS, not to them.
 # Obtained from a Google Ads manager account → API Center. A "test access" token only
 # works against Google's test accounts; real ad accounts need Basic access.
 GOOGLE_ADS_DEVELOPER_TOKEN = (os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN") or "").strip()
@@ -96,7 +96,7 @@ GOOGLE_ADS_API_VERSION = os.getenv("GOOGLE_ADS_API_VERSION", "v22").strip()
 # Our own OAuth client, from the same Cloud project as the developer token above.
 # Pipedream's client cannot be used: Google rejects a developer token paired with an
 # OAuth client from a different project.
-# Accepts the generic GOOGLE_CLIENT_* names too — one Cloud OAuth client can serve
+# Accepts the generic GOOGLE_CLIENT_* names too - one Cloud OAuth client can serve
 # several Google APIs, so it is not necessarily Ads-specific.
 GOOGLE_ADS_CLIENT_ID = (
     os.getenv("GOOGLE_ADS_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID") or ""

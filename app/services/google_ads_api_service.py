@@ -11,7 +11,7 @@ OAuth token. Two things the proxy does NOT do for us:
     DEVELOPER_TOKEN_PARAMETER_MISSING.
   - the customer id, which we resolve per company and cache.
 
-Failures return None / an error dict — never a fabricated or stale figure — because
+Failures return None / an error dict - never a fabricated or stale figure - because
 callers use this to decide whether real money is being spent.
 """
 
@@ -83,7 +83,7 @@ class GoogleAdsApiService:
             return 0, {"error": "GOOGLE_ADS_DEVELOPER_TOKEN not set"}
 
         # Preferred path: our own OAuth client, whose Cloud project matches the developer
-        # token. Falls back to the Connect Proxy only when direct OAuth isn't set up —
+        # token. Falls back to the Connect Proxy only when direct OAuth isn't set up -
         # that path reaches Google but is refused with DEVELOPER_TOKEN_PROHIBITED.
         direct = await self._direct_token(company_id)
         if direct:
@@ -150,7 +150,7 @@ class GoogleAdsApiService:
 
     @staticmethod
     def _error_of(body: dict) -> str:
-        """Google Ads buries the useful part several levels down — and searchStream
+        """Google Ads buries the useful part several levels down - and searchStream
         wraps the whole response in an array, so the error hides one level deeper
         again. Digging it out is what separates a real diagnosis (CUSTOMER_NOT_ENABLED)
         from a useless 'unknown error'."""
@@ -172,7 +172,7 @@ class GoogleAdsApiService:
         return "unknown error"
 
     async def customer_id(self, company_id: str) -> str | None:
-        """The ad account we act on. Cached — it does not change between calls."""
+        """The ad account we act on. Cached - it does not change between calls."""
         if company_id in self._customer_cache:
             return self._customer_cache[company_id]
         st, body = await self._call(company_id, "GET", "customers:listAccessibleCustomers")

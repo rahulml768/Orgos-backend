@@ -17,7 +17,7 @@ async def get_integration_catalog():
 
 @router.get("/{provider}/actions")
 async def get_provider_actions(provider: str):
-    """List actions for a connector — fetched from Pipedream with static fallback."""
+    """List actions for a connector - fetched from Pipedream with static fallback."""
     actions = await container.integration.list_provider_actions(provider)
     return success(data=actions)
 

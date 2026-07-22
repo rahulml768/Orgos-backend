@@ -1,4 +1,4 @@
-"""Feature B (extended) — both the manager and the CEO can edit workflow inputs;
+"""Feature B (extended) - both the manager and the CEO can edit workflow inputs;
 a manager's edits carry forward as the baseline the CEO reviews, and the CEO's
 own edits win on top when both touch the same field."""
 

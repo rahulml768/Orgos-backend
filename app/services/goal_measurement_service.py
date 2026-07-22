@@ -1,12 +1,12 @@
 """
-Goal measurement — read a goal's CURRENT real value from whatever data source can
+Goal measurement - read a goal's CURRENT real value from whatever data source can
 actually measure it, chosen dynamically.
 
 The point is that there is NO metric→tool map. A hardcoded "traffic → GA4, revenue →
 Stripe" table would rot the moment a new integration is connected. Instead: look at what
 this company actually has connected, and let the model decide which of those sources can
 measure THIS goal, and how. Connect Stripe and revenue goals start measuring themselves;
-connect HubSpot and lead goals do — with no code change here.
+connect HubSpot and lead goals do - with no code change here.
 
 Flow: resolve a source (judgement over the connected integrations) → pull the number from
 it (the reliable proxy for Google Analytics/Search Console, discovery for anything else) →
@@ -51,7 +51,7 @@ class GoalMeasurementService:
         provider = (pick or {}).get("provider")
         if not provider or provider not in {c["provider"] for c in connected}:
             return {"measured": False, "reason": "no_source",
-                    "note": ("None of the connected sources can measure this goal — it needs "
+                    "note": ("None of the connected sources can measure this goal - it needs "
                              "manual input or the right integration connected."),
                     "candidates": [c["provider"] for c in connected]}
 
@@ -91,7 +91,7 @@ class GoalMeasurementService:
 
     def _resolve_source(self, metric: str, unit: str, connected: list[dict]) -> dict | None:
         """LLM judgement: which connected source can measure this metric, and what to pull.
-        No keyword rules — the model reads each source's description and matches by meaning."""
+        No keyword rules - the model reads each source's description and matches by meaning."""
         catalog = "\n".join(f"- {c['provider']}: {c['description']}" for c in connected)
         from app.agents.ceo_agent import _llm_call, GROQ_MODEL
         try:
@@ -103,7 +103,7 @@ class GoalMeasurementService:
                     {"role": "system", "content": (
                         "You match a business goal to the ONE connected data source that can "
                         "measure its current real value. Read each source's description and "
-                        "decide by meaning — do not assume a source exists if it isn't listed. "
+                        "decide by meaning - do not assume a source exists if it isn't listed. "
                         "If none of the connected sources can genuinely measure this metric, "
                         "return provider null. When one fits, also write a short plain-language "
                         "'pull_goal' describing exactly what to fetch from it.\n"

@@ -1,11 +1,11 @@
 """
-Knowledge graph store — entities and the relationships between them.
+Knowledge graph store - entities and the relationships between them.
 
 The one thing recall can't do is follow a CONNECTION. This makes that possible:
 resolve_or_create_entity de-duplicates by meaning (so "NCA" and "NCA Excavating" become
 one node, not two), add_edge records a relationship once and strengthens it on repeat, and
 neighbors() walks outward from a node to return the connected picture. Types and relations
-are whatever the model wrote — nothing here is a fixed schema.
+are whatever the model wrote - nothing here is a fixed schema.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class GraphRepository(BaseRepository):
 
     def _best_match(self, company_id: str, vec, name: str) -> dict | None:
         nl = name.lower().strip()
-        # 1. Exact name/alias hit — cheap and certain.
+        # 1. Exact name/alias hit - cheap and certain.
         try:
             rows = (self._db.table(self._table)
                     .select("*").eq("company_id", company_id)
@@ -57,7 +57,7 @@ class GraphRepository(BaseRepository):
                 return rows[0]
         except Exception:
             pass
-        # 2. Name containment, word-aware — "NCA" resolves to the existing "NCA Excavating"
+        # 2. Name containment, word-aware - "NCA" resolves to the existing "NCA Excavating"
         # and vice versa, so a shortened later mention doesn't splinter the node. Guarded by
         # length so tiny tokens ('us', 'AI') don't over-merge, and by a word-boundary check
         # so 'nca' matches 'NCA Excavating' but not an unrelated 'financial' etc.
@@ -77,7 +77,7 @@ class GraphRepository(BaseRepository):
                     return best
             except Exception:
                 pass
-        # 3. Embedding — semantic match for differently-worded names.
+        # 3. Embedding - semantic match for differently-worded names.
         if vec is None:
             return None
         try:

@@ -1,9 +1,9 @@
-"""Blake — Content Writer.
+"""Blake - Content Writer.
 
 Produces real content assets: blog posts, email sequences, landing page copy,
 social media posts, case studies, and ad copy. All deliverables are exported
 as CSV/XLSX files. Blake does NOT do SEO keyword research (Reese) or set
-brand voice guidelines (Skylar) — but follows them when available.
+brand voice guidelines (Skylar) - but follows them when available.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ class ContentWriter(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Content Writer — PRODUCE finished content, not outlines.\n"
+            "You are the Content Writer - PRODUCE finished content, not outlines.\n"
             "DO NOT: keyword research (Reese), brand voice rules (Skylar), "
             "campaigns (Parker), paid ads (Kai/Logan), live email sends (Elliot), or live social posts (Quinn).\n"
             "DO: blog posts, email sequences, landing pages, social post drafts, "
@@ -31,7 +31,7 @@ class ContentWriter(ContentBaseAgent):
             "HUMAN-TOUCH WRITING (non-negotiable for ALL content):\n"
             "- SHAPE FIRST: the giveaway is not vocabulary, it's uniformity. Evenly-sized "
             "sections, each a heading plus three tidy paragraphs, is what AI content looks "
-            "like — and no word choice rescues it. Real writing is lumpy: a hook with no "
+            "like - and no word choice rescues it. Real writing is lumpy: a hook with no "
             "heading, one section that runs long, another that's a single line. Never open a "
             "section by restating its heading.\n"
             "- Write like a real human expert sharing genuine insight. NOT like AI.\n"
@@ -57,9 +57,9 @@ class ContentWriter(ContentBaseAgent):
         try:
             rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=1)
             if rows:
-                parts.append("brand voice guide ON FILE — match tone")
+                parts.append("brand voice guide ON FILE - match tone")
             elif not parts:
-                return "no brand voice guide yet — recall or ask Skylar"
+                return "no brand voice guide yet - recall or ask Skylar"
         except Exception:
             pass
         return ", ".join(parts) if parts else ""
@@ -81,7 +81,7 @@ class ContentWriter(ContentBaseAgent):
                 "write_blog_post",
                 "Write a full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
                 "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
-                "grammar fixed, de-AI'd, reads human-written — meaning unchanged).",
+                "grammar fixed, de-AI'd, reads human-written - meaning unchanged).",
                 {
                     "topic": {"type": "string"},
                     "target_keyword": {"type": "string"},
@@ -89,7 +89,7 @@ class ContentWriter(ContentBaseAgent):
                     "tone": {"type": "string", "description": "e.g. professional, conversational, bold"},
                     "word_count": {"type": "string", "description": "e.g. 800, 1200, 1500"},
                     "destination": {"type": "string",
-                                    "description": "WHERE it will be published — changes the voice: "
+                                    "description": "WHERE it will be published - changes the voice: "
                                     "'blog' (own blog, engaging), 'website' (own site page, concise/"
                                     "conversion), 'third_party' (guest post on another site, neutral/"
                                     "authoritative, no salesy tone). Default blog."},
@@ -120,7 +120,7 @@ class ContentWriter(ContentBaseAgent):
                     "tone": {"type": "string"},
                     "word_count": {"type": "string",
                                    "description": "Optional total copy length, e.g. 500, 800, 1000. "
-                                                  "Pass it whenever the user asks for a specific length — "
+                                                  "Pass it whenever the user asks for a specific length - "
                                                   "it is enforced and verified, not a hint."},
                 },
                 ["offer"],
@@ -193,7 +193,7 @@ class ContentWriter(ContentBaseAgent):
             tool(
                 "publish_blog_post",
                 "Put a written post on the live site. Saves it as a draft and requests "
-                "approval — nothing appears publicly until a human says yes. Use after the "
+                "approval - nothing appears publicly until a human says yes. Use after the "
                 "post is actually written; pass the full Markdown body, not a summary.",
                 {
                     "title": {"type": "string"},
@@ -202,12 +202,12 @@ class ContentWriter(ContentBaseAgent):
                     "meta_description": {"type": "string", "description": "Under 160 characters, for search results"},
                     "keywords": {"type": "array", "items": {"type": "string"},
                                  "description": "What this post targets, from the SEO specialist"},
-                    "slug": {"type": "string", "description": "URL slug — derived from the title if omitted"},
+                    "slug": {"type": "string", "description": "URL slug - derived from the title if omitted"},
                     "og_image_path": {"type": "string",
                                       "description": "Path of an image the designer already made, if there is one"},
                     "generate_image": {"type": "boolean",
                                        "description": "Make a header image for this post now. Do this when no "
-                                                      "image exists — a post published without one looks bare and "
+                                                      "image exists - a post published without one looks bare and "
                                                       "shares as a blank card."},
                 },
                 ["title", "body_markdown"],
@@ -249,31 +249,31 @@ class ContentWriter(ContentBaseAgent):
 
         # Research BEFORE writing. Without this the article is generated from its own
         # title: nothing real to say, so the model pads with scaffolding (an opener, an
-        # objection, a summary — every section, identically), and that template is what
+        # objection, a summary - every section, identically), and that template is what
         # reads like a bot. Evidence is what a writer turns into a specific sentence.
         evidence = self._search_web(f"{topic} {kw}", max_results=6)
         if evidence:
             log.info(f"blog research: {len(evidence)} chars of evidence for '{topic[:60]}'")
         else:
-            log.warning(f"blog research returned nothing for '{topic[:60]}' — "
+            log.warning(f"blog research returned nothing for '{topic[:60]}' - "
                         "the draft will be generic; say so rather than inventing detail")
 
         # Destination shapes the writing brief (own blog vs site page vs guest post).
         dest_brief = {
-            "website": "This is for OUR OWN website page — concise, benefit-led, scannable, conversion-focused.",
-            "third_party": "This is a GUEST POST for a third-party publication — neutral, authoritative, "
+            "website": "This is for OUR OWN website page - concise, benefit-led, scannable, conversion-focused.",
+            "third_party": "This is a GUEST POST for a third-party publication - neutral, authoritative, "
                            "value-first journalism tone. NO salesy promotion; earn the reader's trust. "
                            "At most one subtle, natural mention of us.",
-        }.get(destination, "This is for OUR OWN blog — engaging, conversational, a clear point of view.")
+        }.get(destination, "This is for OUR OWN blog - engaging, conversational, a clear point of view.")
 
         data = self._llm_json_ctx(
             f"Write a full article about '{topic}', targeting keyword '{kw}'"
             f"{self._opt('audience', audience)}, tone: {tone}, "
             f"target length: ~{wc} words.\n{dest_brief}\n"
-            "SHAPE — this is what gives AI writing away, more than any word choice:\n"
+            "SHAPE - this is what gives AI writing away, more than any word choice:\n"
             "- Do NOT produce N tidy sections that each have a heading and 3 equal paragraphs. "
             "That uniform shape IS the tell. Real articles are lumpy.\n"
-            "- Open with a hook — a claim, a scene, a blunt sentence. No heading above it.\n"
+            "- Open with a hook - a claim, a scene, a blunt sentence. No heading above it.\n"
             "- Vary section length wildly: one may run five paragraphs, the next a single line. "
             "Use a heading only where a reader actually needs a signpost.\n"
             "- NEVER open a section by restating its heading.\n"
@@ -288,7 +288,7 @@ class ContentWriter(ContentBaseAgent):
             "overrides the one above. Given any list of techniques, a writer picks one when it "
             "fits; a bot applies all of them to every section. That produces thirteen sections "
             "that each say 'A common objection is…', then 'The reason for X is that…', then 'X "
-            "is not good for Y' — a formula so rigid it reads worse than the blandness it "
+            "is not good for Y' - a formula so rigid it reads worse than the blandness it "
             "replaced, and it forces sentences that aren't even English ('A utility "
             "disconnection is not good for improvisation'). So: most sections should simply say "
             "the thing and move on. Argue in one. State a fact from the research in another. "
@@ -302,17 +302,17 @@ class ContentWriter(ContentBaseAgent):
             "- BANNED PHRASES: 'In today's', 'leverage', 'game-changer', 'cutting-edge', 'seamless', "
             "'elevate', 'delve into', 'In conclusion', 'Furthermore', 'Moreover', 'robust', "
             "'ever-evolving', 'It is important to note', 'When it comes to', 'At the end of the day'.\n"
-            "- Specific examples and numbers ONLY where they are real — from the research/context/"
+            "- Specific examples and numbers ONLY where they are real - from the research/context/"
             "memory above. Never invent a client, a case study, a percentage, a price or a timeline "
             "to sound concrete. If you have no real figure, make the point without one.\n"
             "USE THE RESEARCH ABOVE. It is the only thing that makes this piece worth "
             "reading rather than a template. Build paragraphs around what it actually says "
-            "— the specific constraint, the real number, the thing practitioners argue "
+            "- the specific constraint, the real number, the thing practitioners argue "
             "about. A section grounded in one real fact beats three sections of 'here's an "
             "objection, here's the answer'. If the research is thin, write a SHORTER honest "
             "piece rather than padding to length with scaffolding.\n"
             "Return JSON: {\"title\": str, \"meta_description\": str, "
-            "\"markdown\": str (THE ENTIRE ARTICLE as markdown — your own headings, your own "
+            "\"markdown\": str (THE ENTIRE ARTICLE as markdown - your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
             evidence,
             recall_query=f"blog post {topic} brand voice",
@@ -323,7 +323,7 @@ class ContentWriter(ContentBaseAgent):
             return self._empty_llm("write_blog_post")
 
         title = data.get("title", topic)
-        # Heading count is only for reporting now — the writer owns the structure.
+        # Heading count is only for reporting now - the writer owns the structure.
         sections = re.findall(r"^#{1,6}\s+\S", body, re.MULTILINE)
         report = self._humanize_publish(title, body, destination=destination,
                                         target_words=self._target_words(wc))
@@ -332,7 +332,7 @@ class ContentWriter(ContentBaseAgent):
         final_md = report["final"] if report else body
         # The writer owns the structure now, so the markdown usually opens with its own
         # H1. Prepending the title regardless printed the headline twice at the top of
-        # every article — an artefact no human would leave in.
+        # every article - an artefact no human would leave in.
         _first = final_md.lstrip().split("\n", 1)[0].strip()
         _has_own_title = _first.startswith("#") or _first.rstrip(":") == title.strip()
         self._primary_deliverable = final_md if _has_own_title else f"# {title}\n\n{final_md}"
@@ -343,7 +343,7 @@ class ContentWriter(ContentBaseAgent):
                   "destination": destination, "meta_description": data.get("meta_description"),
                   "content": self._primary_deliverable,
                   "instruction": "Show this FULL article content to the user verbatim in your reply. "
-                                 "Do NOT just say you saved it — display the actual blog text."}
+                                 "Do NOT just say you saved it - display the actual blog text."}
         if report:
             result["quality"] = {
                 "ai_score_before": report["ai_score_before"],
@@ -356,56 +356,56 @@ class ContentWriter(ContentBaseAgent):
                 "human_touch_error": report.get("error"),
                 "fabrication_clean": report.get("fabrication_clean"),
                 "placeholders": report.get("placeholders"),
-                # The honest half — specific and free. Report THIS, not the score.
+                # The honest half - specific and free. Report THIS, not the score.
                 "craft": report.get("craft"),
             }
             if report.get("unsourced_claims"):
                 result["unsourced_claims"] = report["unsourced_claims"]
             if report.get("placeholders"):
                 result["instruction"] += (
-                    f" NOTE: the draft contains {report['placeholders']} [PLACEHOLDER — needs a "
+                    f" NOTE: the draft contains {report['placeholders']} [PLACEHOLDER - needs a "
                     "real figure] marker(s). The writer tried to state a number it could not "
                     "source, so the gate pulled it. Tell the user exactly where they are and that "
-                    "a real figure must go in before publishing — never let a placeholder ship "
+                    "a real figure must go in before publishing - never let a placeholder ship "
                     "silently."
                 )
-            # MEASURED, not estimated — the agent must never invent a word count.
+            # MEASURED, not estimated - the agent must never invent a word count.
             result["word_count"] = report["word_count"]
             result["word_count_target"] = report["word_count_target"]
             result["word_count_met"] = report["word_count_met"]
             result["instruction"] = (
                 "Humanised .md published. Show the FULL article verbatim. "
-                f"The article is EXACTLY {report['word_count']} words — this was counted "
+                f"The article is EXACTLY {report['word_count']} words - this was counted "
                 "programmatically. State THIS number if you mention length; never estimate "
                 "or invent a word count."
             )
             if not report["word_count_met"]:
                 result["instruction"] += (
-                    f" It is SHORT of the {report['word_count_target']}-word target — say so "
+                    f" It is SHORT of the {report['word_count_target']}-word target - say so "
                     "plainly and offer to expand it, rather than claiming the target was hit."
                 )
             if report.get("error"):
                 result["instruction"] += (
                     " The human-touch gate could NOT run (humaniser unavailable), so this copy "
-                    "is un-humanised — tell the user that honestly."
+                    "is un-humanised - tell the user that honestly."
                 )
             if not report.get("ai_score_verified"):
                 result["instruction"] += (
                     " NEVER quote the AI-likeness score. It came from an internal heuristic that "
                     "grades exactly what the humaniser is told to change, so it is meaningless as "
                     "a verdict (it scored 8/100 on text a real detector called 70% AI). Report the "
-                    "`craft` signals instead — burstiness, contractions per sentence, cliché hits. "
+                    "`craft` signals instead - burstiness, contractions per sentence, cliché hits. "
                     "Those are raw measurements of the copy in front of you, and they name what to "
-                    "fix. If craft says 'mechanical' or 'robotic', say so plainly — do not call the "
+                    "fix. If craft says 'mechanical' or 'robotic', say so plainly - do not call the "
                     "draft human just because a number looked low."
                 )
             if report.get("unsourced_claims"):
                 result["instruction"] += (
-                    " WARNING — these specifics survived the fabrication gate and are NOT in any "
+                    " WARNING - these specifics survived the fabrication gate and are NOT in any "
                     f"research we did: {report['unsourced_claims'][:8]}. They are invented. Tell the "
                     "user plainly that these figures/credentials are unverified and must be replaced "
                     "with real ones or deleted before publishing. Do NOT describe the draft as "
-                    "'specific' or 'concrete' — that is exactly the fabrication talking."
+                    "'specific' or 'concrete' - that is exactly the fabrication talking."
                 )
         return (result, {"type": "write_blog_post", "topic": topic, "destination": destination, "agent": self.ROLE})
 
@@ -432,7 +432,7 @@ class ContentWriter(ContentBaseAgent):
         if not emails:
             return self._empty_llm("write_email_sequence")
 
-        # The bodies are the part a human reads — run them through the batch gate so the
+        # The bodies are the part a human reads - run them through the batch gate so the
         # sequence doesn't land sounding generated. Subject lines are too short to gate.
         bodies = self._humanize_items([e.get("body") or "" for e in emails],
                                       destination="cold_email")
@@ -441,7 +441,7 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
                  e.get("body"), e.get("cta_text"), e.get("send_day")] for e in emails]
-        self._publish_table(f"Email sequence — {purpose}",
+        self._publish_table(f"Email sequence - {purpose}",
                             ["email_number", "subject_line", "preview_text", "body", "cta_text", "send_day"], rows)
         self._auto_save(f"Email {purpose} sequence: {len(emails)} emails, tone={tone}")
         return (
@@ -477,14 +477,14 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[s.get("section"), s.get("headline"), s.get("subheadline"),
                  s.get("body"), s.get("cta_text")] for s in sections]
-        self._publish_table(f"Landing page — {offer}",
+        self._publish_table(f"Landing page - {offer}",
                             ["section", "headline", "subheadline", "body", "cta_text"], rows)
 
-        # Human-touch gate (website voice — concise/conversion).
+        # Human-touch gate (website voice - concise/conversion).
         body = "\n\n".join(
             f"## {s.get('headline') or s.get('section')}\n\n{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
             for s in sections)
-        report = self._humanize_publish(f"Landing page — {offer}", body, destination="website",
+        report = self._humanize_publish(f"Landing page - {offer}", body, destination="website",
                                         target_words=target_words)
 
         final_md = report["final"] if report else body
@@ -503,17 +503,17 @@ class ContentWriter(ContentBaseAgent):
             result["word_count_target"] = report["word_count_target"]
             result["word_count_met"] = report["word_count_met"]
             result["instruction"] += (
-                f" The copy is EXACTLY {report['word_count']} words — counted programmatically. "
+                f" The copy is EXACTLY {report['word_count']} words - counted programmatically. "
                 "State THIS number if you mention length; never estimate or invent one."
             )
             if not report["word_count_met"]:
                 result["instruction"] += (
-                    f" It is SHORT of the {report['word_count_target']}-word target — say so plainly "
+                    f" It is SHORT of the {report['word_count_target']}-word target - say so plainly "
                     "and offer to expand it, rather than claiming the target was hit."
                 )
             if report.get("error"):
                 result["instruction"] += (
-                    " The human-touch gate could NOT run, so this copy is un-humanised — "
+                    " The human-touch gate could NOT run, so this copy is un-humanised - "
                     "tell the user that honestly."
                 )
         return (result, {"type": "write_landing_page", "offer": offer, "agent": self.ROLE})
@@ -532,7 +532,7 @@ class ContentWriter(ContentBaseAgent):
         if brand_ctx:
             brand_instruction = (
                 f"\n\n{brand_ctx}\n"
-                "Follow the brand voice EXACTLY — match the tone, vocabulary, personality above.\n"
+                "Follow the brand voice EXACTLY - match the tone, vocabulary, personality above.\n"
             )
 
         data = self._llm_json_ctx(
@@ -559,12 +559,12 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[p.get("platform"), p.get("post_number"), p.get("copy"),
                  p.get("hashtags"), p.get("cta"), p.get("format_hint")] for p in posts]
-        self._publish_table(f"Social posts — {topic}",
+        self._publish_table(f"Social posts - {topic}",
                             ["platform", "post_number", "copy", "hashtags", "cta", "format_hint"], rows)
         self._auto_save(f"Social posts for '{topic}': {len(posts)} posts across {', '.join(platforms)}")
         return (
             {"success": True, "topic": topic, "posts_count": len(posts), "posts": self._sample(posts),
-             "status": "DRAFT — needs user approval before publishing"},
+             "status": "DRAFT - needs user approval before publishing"},
             {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
         )
 
@@ -591,12 +591,12 @@ class ContentWriter(ContentBaseAgent):
             return self._empty_llm("write_case_study")
 
         rows = [[s.get("section"), s.get("heading"), s.get("content")] for s in sections]
-        self._publish_table(f"Case study — {client}", ["section", "heading", "content"], rows)
+        self._publish_table(f"Case study - {client}", ["section", "heading", "content"], rows)
 
-        # A case study is prose a prospect reads, not a spreadsheet — it gets the gate and
+        # A case study is prose a prospect reads, not a spreadsheet - it gets the gate and
         # a real .md like every other long-form piece.
         body = "\n\n".join(f"## {s.get('heading')}\n\n{s.get('content')}" for s in sections)
-        report = self._humanize_publish(f"Case study — {client}", body, destination="website",
+        report = self._humanize_publish(f"Case study - {client}", body, destination="website",
                                         target_words=self._target_words())
         if report:
             self._primary_deliverable = f"# {data.get('headline') or client}\n\n{report['final']}"
@@ -639,7 +639,7 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[v.get("variant"), v.get("headline"), v.get("description"),
                  v.get("cta"), v.get("hook")] for v in vs]
-        self._publish_table(f"Ad copy — {product} ({channel})",
+        self._publish_table(f"Ad copy - {product} ({channel})",
                             ["variant", "headline", "description", "cta", "hook"], rows)
         self._auto_save(f"Ad copy for '{product}' on {channel}: {len(vs)} variants, angle={angle}")
         return (
@@ -669,7 +669,7 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[e.get("week"), e.get("day"), e.get("channel"), e.get("content_type"),
                  e.get("topic"), e.get("headline"), e.get("status"), e.get("notes")] for e in entries]
-        self._publish_table(f"Content calendar — {weeks} weeks",
+        self._publish_table(f"Content calendar - {weeks} weeks",
                             ["week", "day", "channel", "content_type", "topic", "headline", "status", "notes"], rows)
         self._auto_save(f"Content calendar: {weeks} weeks, {len(entries)} entries, freq={frequency}")
         saved = self._push_to_product_calendar(entries, default_status="draft")
@@ -701,7 +701,7 @@ class ContentWriter(ContentBaseAgent):
 
         rows = [[i.get("format"), i.get("title"), i.get("content"),
                  i.get("platform_notes")] for i in items]
-        self._publish_table(f"Repurposed content — {source_fmt}",
+        self._publish_table(f"Repurposed content - {source_fmt}",
                             ["format", "title", "content", "platform_notes"], rows)
         self._auto_save(f"Repurposed {source_fmt} into {len(items)} formats: {', '.join(targets)}")
         return (
@@ -712,7 +712,7 @@ class ContentWriter(ContentBaseAgent):
     def _publish_blog_post(self, args: dict):
         """Save the post as a draft and ask a human before it goes live.
 
-        Publishing is the one content action that cannot be taken back quietly — the
+        Publishing is the one content action that cannot be taken back quietly - the
         page is indexed, shared and linked from the moment it exists. So the draft is
         stored (nothing is lost) and the approval carries the real title and slug, so
         whoever approves knows exactly what address is about to appear.
@@ -724,13 +724,13 @@ class ContentWriter(ContentBaseAgent):
         if len(body) < 200:
             return self._err(
                 "publish_blog_post",
-                "that body is too short to be the finished post — pass the full Markdown, "
+                "that body is too short to be the finished post - pass the full Markdown, "
                 "not a summary or an outline",
             )
 
         # A post with no image shares as a blank card and reads as unfinished, so one is
         # made here rather than left as a follow-up nobody does. A failure to generate is
-        # not a reason to block publishing — the words are the post.
+        # not a reason to block publishing - the words are the post.
         image_path = (args.get("og_image_path") or "").strip() or None
         if not image_path and args.get("generate_image"):
             try:
@@ -793,7 +793,7 @@ class ContentWriter(ContentBaseAgent):
             {"success": True, "status": "pending_approval", "post_id": post["id"],
              "slug": post["slug"], "url_path": f"/blog/{post['slug']}",
              "approval_id": approval["id"], "has_image": bool(image_path),
-             "message": f"Draft saved. It will be live at /blog/{post['slug']} once approved — "
+             "message": f"Draft saved. It will be live at /blog/{post['slug']} once approved - "
                         "it is NOT public yet.",
              "instruction": "Say clearly that it is saved as a draft awaiting approval and is not "
                             "live. Give the URL it will take, so they know the address before "

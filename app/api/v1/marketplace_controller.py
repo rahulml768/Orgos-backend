@@ -1,8 +1,8 @@
 """
-Marketplace API — the developer-facing publish surface for third-party agents
+Marketplace API - the developer-facing publish surface for third-party agents
 (Model A) plus the owner-facing hire action.
 
-  PUBLIC (no session — third-party vendors, not necessarily OrgOS users):
+  PUBLIC (no session - third-party vendors, not necessarily OrgOS users):
     POST /marketplace/agents             register + auto-verify an agent
     POST /marketplace/agents/{id}/verify re-run the contract handshake
     GET  /marketplace/agents             browse the verified catalog
@@ -59,9 +59,9 @@ def register_agent(body: RegisterAgentRequest):
     )
     if result.get("error"):
         return error(result["error"], status_code=400)
-    msg = ("Registered and verified — your agent is live in the catalog."
+    msg = ("Registered and verified - your agent is live in the catalog."
            if result.get("verified")
-           else "Registered, but verification failed — fix the endpoint and re-verify. "
+           else "Registered, but verification failed - fix the endpoint and re-verify. "
                 f"({result.get('detail')})")
     return success(data=result, message=msg)
 

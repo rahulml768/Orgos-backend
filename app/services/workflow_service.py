@@ -1,4 +1,4 @@
-"""Workflow orchestration — templates (DB) + runs (dynamic executor)."""
+"""Workflow orchestration - templates (DB) + runs (dynamic executor)."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ class WorkflowService:
         self._engine = WorkflowEngine()
         self._agents = AgentRepository()
 
-    # ── Template sync (dynamic catalog — not hardcoded in executor) ───────────
+    # ── Template sync (dynamic catalog - not hardcoded in executor) ───────────
 
     def _sync_department_templates(self, dept_name: str, seeds: list[dict]) -> int:
         tpl_id = self._repo.department_template_id_for_name(dept_name)
         if not tpl_id:
-            log.warning(f"{dept_name} department template not found — skip workflow seed")
+            log.warning(f"{dept_name} department template not found - skip workflow seed")
             return 0
         count = 0
         for seed in seeds:
@@ -134,12 +134,12 @@ class WorkflowService:
             company_id, department_id, template, inputs, started_by=started_by,
             chat_session_id=chat_session_id,
         )
-        # Let Slack know a workflow kicked off — a campaign going live is worth surfacing.
+        # Let Slack know a workflow kicked off - a campaign going live is worth surfacing.
         try:
             from app.services.slack_service import notify
             from app.core.config import SLACK_WORK_CHANNEL
             name = template.get("name") or slug.replace("_", " ")
-            notify(company_id, f":rocket: *Workflow started:* {name} — the team is on it.",
+            notify(company_id, f":rocket: *Workflow started:* {name} - the team is on it.",
                    channel=SLACK_WORK_CHANNEL)
         except Exception:
             pass
@@ -241,7 +241,7 @@ class WorkflowService:
         status = run.get("status") or ""
         if status == "waiting_approval":
             raise ValueError(
-                "This run is waiting for approval — approve or reject in Approvals first."
+                "This run is waiting for approval - approve or reject in Approvals first."
             )
         if status in ("completed", "cancelled", "failed"):
             raise ValueError(f"Run already finished with status: {status}")
@@ -296,7 +296,7 @@ class WorkflowService:
         note: str | None = None,
         taken_over_by: str | None = None,
     ) -> dict:
-        """Human claims the workflow — stops AI execution and returns full context
+        """Human claims the workflow - stops AI execution and returns full context
         so the human can continue the work manually.  A task is created to track it."""
         from app.workflows.types import RUN_TERMINAL, RUN_TAKEN_OVER, STEP_DONE
         run = self._repo.get_run(run_id, company_id)
@@ -413,7 +413,7 @@ class WorkflowService:
                 continue
             template = self._engine._load_template_for_run(fresh)
             if not template:
-                log.warning(f"watchdog: no template for stuck run {run_id} — skipping")
+                log.warning(f"watchdog: no template for stuck run {run_id} - skipping")
                 continue
             try:
                 log.info(f"watchdog: recovering stuck run {run_id} at step "
@@ -466,7 +466,7 @@ class WorkflowService:
         return self.get_run(company_id, run_id)
 
     def resume_from_human_task(self, task: dict) -> dict | None:
-        """A workflow-linked task was marked done — resume the paused run with
+        """A workflow-linked task was marked done - resume the paused run with
         the teammate's submitted output as that step's result."""
         run_id = task.get("workflow_run_id")
         company_id = task.get("company_id")
@@ -481,7 +481,7 @@ class WorkflowService:
         run_id: str,
         feedback: str | None,
     ) -> dict | None:
-        """After a workflow approval is rejected — build a revised plan for the user."""
+        """After a workflow approval is rejected - build a revised plan for the user."""
         run = self._repo.get_run(run_id, company_id)
         if not run:
             return None
@@ -504,7 +504,7 @@ class WorkflowService:
         reject_at = (state.get("rejection") or {}).get("at_step_id") or state.get("pending_step_id")
 
         goal = (
-            "Revise the marketing deliverable — the user REJECTED the approval gate.\n"
+            "Revise the marketing deliverable - the user REJECTED the approval gate.\n"
             f"Rejection feedback: {feedback or 'No reason given'}\n"
             f"Original goal: {original or 'see inputs'}\n"
             + (f"Rejected at step: {reject_at}\n" if reject_at else "")
@@ -584,7 +584,7 @@ class WorkflowService:
 
     # ── Chat / agent helpers ──────────────────────────────────────────────────
 
-    _SLUG_HINTS: dict[str, list[str]] = {}  # deprecated — planner uses LLM pick; kept for compat
+    _SLUG_HINTS: dict[str, list[str]] = {}  # deprecated - planner uses LLM pick; kept for compat
 
     def resolve_slug(self, company_id: str, department_id: str, hint: str) -> str | None:
         """Match workflow slug from explicit slug or template name only (no phrase hacks)."""
@@ -762,7 +762,7 @@ class WorkflowService:
     def start_from_plan(
         self, company_id: str, department_id: str, plan: dict, *, background: bool = True,
     ) -> dict:
-        """After user approves a workflow_plan card — save if generated, then run."""
+        """After user approves a workflow_plan card - save if generated, then run."""
         slug = (plan.get("slug") or "").strip()
         inputs = plan.get("inputs") if isinstance(plan.get("inputs"), dict) else {}
         definition = plan.get("definition") or {}

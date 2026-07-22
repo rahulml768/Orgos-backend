@@ -4,13 +4,13 @@ Short-lived conversation state for chat platforms.
 Two things live here, both keyed by the platform's own ids and both deliberately
 in-process:
 
-  ThreadMemory — the turns of a conversation, so a thread is a real dialogue ("make it
+  ThreadMemory - the turns of a conversation, so a thread is a real dialogue ("make it
   shorter" means something) instead of a series of strangers. A thread is a working
   session, not a record: the durable output of any turn (tasks, drafts, memory) is already
   persisted by the agent, so losing this on a restart costs continuity in an open thread,
   never work. That's what makes it safe to keep in memory and skip a migration.
 
-  seen_event() — chat platforms redeliver a webhook if the ack was slow, and the same
+  seen_event() - chat platforms redeliver a webhook if the ack was slow, and the same
   message arriving twice would run the work twice (two tasks, two posts). Dropping repeats
   by the platform's event id is the only thing standing between a retry and a double-post.
 """

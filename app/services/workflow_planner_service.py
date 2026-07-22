@@ -1,5 +1,5 @@
 """
-Workflow Planner — AI picks the right playbook from DB templates (or designs a custom one).
+Workflow Planner - AI picks the right playbook from DB templates (or designs a custom one).
 
 No static keyword → slug maps. One LLM call understands the goal + conversation and
 selects the best existing template OR requests a custom pipeline.
@@ -73,7 +73,7 @@ class WorkflowPlannerService:
         if not pick:
             return {
                 "status": "error",
-                "message": "Could not plan this right now — try again in a moment.",
+                "message": "Could not plan this right now - try again in a moment.",
             }
 
         merged_inputs = {**(inputs or {}), **(pick.get("inputs") or {})}
@@ -139,7 +139,7 @@ class WorkflowPlannerService:
             "meta_ads_setup, social post with image → social_post_with_media, full paid launch → "
             "campaign_launch_full).\n"
             "- use_template=true + slug when a catalog entry fits.\n"
-            "- use_template=false when nothing fits well — we'll generate a custom pipeline.\n"
+            "- use_template=false when nothing fits well - we'll generate a custom pipeline.\n"
             "- Infer inputs (goal, audience, budget, topic, platforms, media_type) from the "
             "message and chat history. Use company context from the goal.\n"
             "- If the user said 'you decide', 'do whatever', 'up to you', 'figure it out' → "
@@ -175,7 +175,7 @@ class WorkflowPlannerService:
                 # Groq's free tier has a daily token cap that testing alone can exhaust.
                 # This call used to be Groq-ONLY, so the whole "go" → plan → approve flow
                 # died with "Could not plan this right now" whenever Groq was out.
-                # Planning is the heart of the product — fall back to the fast primary.
+                # Planning is the heart of the product - fall back to the fast primary.
                 log.warning(f"planner Groq call failed, falling back to primary: {groq_err}")
                 from app.agents.ceo_agent import _llm_call, _default_use_gemini
                 resp = _llm_call(
@@ -198,7 +198,7 @@ class WorkflowPlannerService:
             slug = (data.get("slug") or "").strip() or None
             use_template = bool(data.get("use_template")) and slug
             if use_template and not any(c["slug"] == slug for c in catalog):
-                log.warning(f"LLM picked unknown slug {slug} — treating as custom")
+                log.warning(f"LLM picked unknown slug {slug} - treating as custom")
                 use_template = False
                 slug = None
 
@@ -280,11 +280,11 @@ class WorkflowPlannerService:
             "Step kinds:\n"
             "- agent: {role, task}\n"
             "- parallel: {branches:[{id,role,task}]}\n"
-            "- discussion: {question, participants:[role,role,...] (>=2), lead:role} — use for "
+            "- discussion: {question, participants:[role,role,...] (>=2), lead:role} - use for "
             "open strategy/approach decisions where the team should debate before committing.\n"
-            "- review: {role (worker), reviewer (role), task, rounds:1-2} — use to raise quality "
+            "- review: {role (worker), reviewer (role), task, rounds:1-2} - use to raise quality "
             "on important deliverables (e.g. ad copy reviewed by brand_voice_specialist).\n"
-            "- approval: {title} — human sign-off.\n"
+            "- approval: {title} - human sign-off.\n"
             "Each step MUST include phase: plan|research|strategy|create|distribute|advertise|review|wrap_up\n"
             "Add a discussion at the strategy phase and a review on key creative when the goal is "
             "complex/high-stakes; keep simple goals lean (plain agent steps).\n"
@@ -361,7 +361,7 @@ class WorkflowPlannerService:
             "integrations": integrations,
             "definition": seed,
             "instruction": (
-                "Explain in plain language what the team will do. Point to the plan card — "
+                "Explain in plain language what the team will do. Point to the plan card - "
                 "user confirms before anything starts. Never say 'workflow'."
             ),
         }
@@ -435,7 +435,7 @@ class WorkflowPlannerService:
         else:
             slug = f"gen-{uuid.uuid4().hex[:10]}"
 
-        # discussion/review steps aren't editable in the flat UI — preserve them from
+        # discussion/review steps aren't editable in the flat UI - preserve them from
         # the original definition (matched by id) so saving an edit never loses them.
         base_by_id = {
             (st.get("id") or "").strip(): st

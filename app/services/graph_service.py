@@ -1,12 +1,12 @@
 """
-Knowledge graph — extraction and lookup.
+Knowledge graph - extraction and lookup.
 
 extract() reads real text (a conversation, a deliverable, a decision) and writes the named
 entities and the relationships between them into the graph, resolving each entity to the
 node it's really about. lookup() goes the other way: resolve a name and return its
 connected picture for Alex to read.
 
-The extraction is pure LLM judgement over what the text actually says — no fixed list of
+The extraction is pure LLM judgement over what the text actually says - no fixed list of
 entity types or relations, and nothing inferred that isn't stated. The classify runs on
 Groq's llama (a reasoning model spends its whole budget thinking and returns empty JSON).
 """
@@ -63,11 +63,11 @@ class GraphService:
 
     _SYS = (
         "Extract the real ENTITIES and the RELATIONSHIPS between them from the text. "
-        "Entities are concrete named things — a company, a client, a person, a competitor, "
+        "Entities are concrete named things - a company, a client, a person, a competitor, "
         "a product, a deliverable, a goal, a decision. Give each a short lowercase type. "
         "Relationships connect two of those entities as (source, relation, target), relation "
         "a short verb phrase (e.g. is_client_of, wrote, competes_with, owns, works_on, "
-        "depends_on). ONLY what the text actually states — never infer a fact that isn't "
+        "depends_on). ONLY what the text actually states - never infer a fact that isn't "
         "there, and skip generic/abstract nouns. If nothing concrete, return empty lists.\n"
         'Return ONLY JSON: {"entities": [{"name": "", "type": ""}], '
         '"relationships": [{"source": "", "relation": "", "target": ""}]}'
@@ -77,7 +77,7 @@ class GraphService:
         from app.agents.ceo_agent import _llm_call, GROQ_MODEL
         msgs = [{"role": "system", "content": self._SYS},
                 {"role": "user", "content": text[:4000]}]
-        # Groq's llama is fast and returns clean JSON — try it first. It has a daily token
+        # Groq's llama is fast and returns clean JSON - try it first. It has a daily token
         # cap on the free tier though, so fall back to the primary (a reasoning model) with
         # a bigger budget (it needs room for its reasoning AND the JSON) when Groq is
         # unavailable, so extraction keeps working instead of silently stopping.
@@ -110,7 +110,7 @@ class GraphService:
         for e in graph["edges"]:
             s = ents.get(e["src_id"], {}).get("name") or "?"
             d = ents.get(e["dst_id"], {}).get("name") or "?"
-            rels.append(f"{s} —{e['relation']}→ {d}")
+            rels.append(f"{s} -{e['relation']}→ {d}")
         return {
             "found": True,
             "entity": {"name": node.get("name"), "type": node.get("type"),

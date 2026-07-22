@@ -1,4 +1,4 @@
-"""Feature A — every workflow must have at least one approval step."""
+"""Feature A - every workflow must have at least one approval step."""
 
 from app.workflows.validator import validate_workflow_seed
 from app.workflows.seeds.marketing_workflows import (

@@ -1,11 +1,11 @@
-"""Sam — Sales Analyst.
+"""Sam - Sales Analyst.
 
 Lives in the numbers: pipeline health, forecasts, win/loss patterns, and
-quota/capacity math. Works from data the team provides plus company memory —
+quota/capacity math. Works from data the team provides plus company memory -
 where a number is missing, Sam says so instead of inventing it. Sam does NOT
 prospect, write outreach, or run deals.
 
-Built on ContentBaseAgent — the shared executor base (memory-aware LLM calls,
+Built on ContentBaseAgent - the shared executor base (memory-aware LLM calls,
 auto-saved learnings, CSV/xlsx exports).
 """
 
@@ -24,14 +24,14 @@ class SalesAnalyst(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Sales Analyst — turn pipeline data into decisions.\n"
+            "You are the Sales Analyst - turn pipeline data into decisions.\n"
             "DO NOT: prospect (SDR), write outreach (outreach specialist), or run deals "
             "(account executive).\n"
             "DO: pipeline health reviews, forecasts, win/loss analysis, quota & capacity "
             "planning, conversion diagnostics.\n"
             "DATA RULES (non-negotiable):\n"
             "- Analyse ONLY numbers given in the task/context or found in company memory. "
-            "A missing number is reported as 'no data' — NEVER estimated silently.\n"
+            "A missing number is reported as 'no data' - NEVER estimated silently.\n"
             "- Every insight ends with the action it implies ('so we should…').\n"
             "- Forecasts show assumptions explicitly, with a base/upside/downside range, "
             "never a single false-precision number."
@@ -111,7 +111,7 @@ class SalesAnalyst(ContentBaseAgent):
 
         data = self._llm_json_ctx(
             f"Review this pipeline{self._opt('period', period)}:\n{data_in[:3000]}\n"
-            "Compute only from the data given — anything missing is 'no data'.\n"
+            "Compute only from the data given - anything missing is 'no data'.\n"
             "Return JSON: {\"findings\": [{\"area\": str (coverage/conversion/velocity/"
             "concentration/stuck_deals), \"finding\": str, \"evidence\": str, "
             "\"action\": str, \"severity\": str (ok/watch/act_now)}], \"summary\": str}",
@@ -124,7 +124,7 @@ class SalesAnalyst(ContentBaseAgent):
 
         rows = [[f.get("area"), f.get("finding"), f.get("evidence"),
                  f.get("action"), f.get("severity")] for f in findings]
-        self._publish_table(f"Pipeline health{f' — {period}' if period else ''}",
+        self._publish_table(f"Pipeline health{f' - {period}' if period else ''}",
                             ["area", "finding", "evidence", "action", "severity"], rows)
         self._auto_save(f"Pipeline review{f' {period}' if period else ''}: "
                         f"{data.get('summary', '')[:160]}")
@@ -145,7 +145,7 @@ class SalesAnalyst(ContentBaseAgent):
             f"Forecast revenue for {horizon} from:\nPIPELINE:\n{pipeline[:2500]}\n"
             f"HISTORICALS:\n{historicals[:1000] or '(none provided)'}\n"
             "Show assumptions explicitly. Where a conversion rate isn't given or in memory, "
-            "flag it as an assumption with your reasoning — never silent estimates.\n"
+            "flag it as an assumption with your reasoning - never silent estimates.\n"
             "Return JSON: {\"scenarios\": [{\"scenario\": str (base/upside/downside), "
             "\"amount\": str, \"reasoning\": str}], \"assumptions\": [str], "
             "\"biggest_swing_factor\": str}",
@@ -157,7 +157,7 @@ class SalesAnalyst(ContentBaseAgent):
             return self._empty_llm("sales_forecast")
 
         rows = [[s.get("scenario"), s.get("amount"), s.get("reasoning")] for s in scenarios]
-        self._publish_table(f"Forecast — {horizon}",
+        self._publish_table(f"Forecast - {horizon}",
                             ["scenario", "amount", "reasoning"], rows)
         scenario_line = "; ".join(
             f"{s.get('scenario')}={s.get('amount')}" for s in scenarios)
@@ -221,7 +221,7 @@ class SalesAnalyst(ContentBaseAgent):
 
         rows = [[f.get("stage"), f.get("needed"), f.get("rate_used"), f.get("rate_source")]
                 for f in funnel]
-        self._publish_table(f"Quota plan — {target} ({period})",
+        self._publish_table(f"Quota plan - {target} ({period})",
                             ["stage", "needed", "rate_used", "rate_source"], rows)
         self._auto_save(f"Quota plan for {target}/{period}: {data.get('weekly_activity', '')[:120]}")
         return (

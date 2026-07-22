@@ -1,14 +1,14 @@
 """
-Unified memory ingest — one extraction per turn, three memories fed.
+Unified memory ingest - one extraction per turn, three memories fed.
 
 Capture used to depend on Alex choosing to call record_decision / record_observation, so a
 real decision could slip by unrecorded. This runs in the background on every substantive
 turn and captures reliably, without a keyword trigger: a single LLM pass reads the turn and
 returns the named entities+relationships (knowledge graph), any consequential decisions, and
-any trackable facts/events (temporal) — each written to its own store. One call, not three,
+any trackable facts/events (temporal) - each written to its own store. One call, not three,
 which matters when the fast model's daily budget is finite.
 
-Strict by design: most turns yield nothing for decisions/observations, and that's correct —
+Strict by design: most turns yield nothing for decisions/observations, and that's correct -
 only a genuine consequential choice becomes a decision, only a fact worth watching over time
 becomes an observation. Nothing is inferred that the turn doesn't actually say, and a
 near-duplicate decision is skipped rather than piled up.
@@ -26,29 +26,29 @@ log = get_logger(__name__)
 
 _SYS = (
     "Read the text and extract structured memory. Capture ONLY what the text actually "
-    "states — never infer facts that aren't there. Return four lists (any may be empty):\n"
+    "states - never infer facts that aren't there. Return four lists (any may be empty):\n"
     '- "entities": concrete named things (company, client, person, competitor, product, '
     "deliverable, goal, decision) with a short lowercase \"type\". EVERY named person gets "
-    "an entity, including ones mentioned only in passing — a person dropped here is a person "
+    "an entity, including ones mentioned only in passing - a person dropped here is a person "
     "the company no longer knows about.\n"
     '- "relationships": links between two of those entities as {source, relation, target}, '
     "relation a short verb phrase (is_client_of, wrote, competes_with, owns, works_on).\n"
     "  When the text describes who works under whom, keep the chain intact: record the "
     "person-to-person link (reports_to / manages) AND each person's own link to what they "
-    "handle. Never shortcut a senior person straight to a junior person's area — "
+    "handle. Never shortcut a senior person straight to a junior person's area - "
     "'Parker leads, Kai runs Meta ads' is parker→manages→kai plus kai→runs→meta ads, "
     "NOT parker→manages→meta ads, which erases Kai.\n"
-    '- "decisions": ONLY a genuine consequential choice that was made — a direction chosen, '
+    '- "decisions": ONLY a genuine consequential choice that was made - a direction chosen, '
     "a strategy locked, something explicitly ruled out. Each {summary, decision, rationale}. "
     "Routine tasks, drafts and questions are NOT decisions. Usually empty.\n"
-    '- "observations": ONLY a fact or event worth tracking over time — a competitor price, a '
+    '- "observations": ONLY a fact or event worth tracking over time - a competitor price, a '
     "metric as-of-now, a recurring ask. Each {subject, detail, kind:'fact'|'event', date}. "
     "Usually empty.\n"
     '  "date" is optional and ONLY for something that happens on a specific day the text '
-    "actually pins down — a launch, a deadline, a meeting, a review, a renewal, a trip. "
+    "actually pins down - a launch, a deadline, a meeting, a review, a renewal, a trip. "
     "Resolve it against TODAY (given below) into YYYY-MM-DD, including relative wording "
     "('next Tuesday', 'end of the month', 'in three weeks'). If the text does not pin a day, "
-    "omit the field — never guess one, and never date a fact that simply is the case.\n"
+    "omit the field - never guess one, and never date a fact that simply is the case.\n"
     'Return ONLY JSON: {"entities":[],"relationships":[],"decisions":[],"observations":[]}'
 )
 
@@ -93,7 +93,7 @@ class MemoryIngestService:
                 self._graph.add_edge(company_id, s["id"], rel, d["id"], source=source)
                 counts["edges"] += 1
 
-        # 2. Decisions — skip a near-duplicate of one already recorded.
+        # 2. Decisions - skip a near-duplicate of one already recorded.
         for dec in (parsed.get("decisions") or []):
             summary = (dec.get("summary") or "").strip()
             decision = (dec.get("decision") or "").strip()
@@ -111,7 +111,7 @@ class MemoryIngestService:
             if not subject or not detail:
                 continue
             # A dated event is stamped with the day it HAPPENS, not the day it was
-            # mentioned — that's what makes it findable later as "landing soon" rather
+            # mentioned - that's what makes it findable later as "landing soon" rather
             # than something only a keyword search would ever surface again.
             when = (obs.get("date") or "").strip()
             observed_at = f"{when}T00:00:00+00:00" if _DATE_RE.match(when) else None
@@ -135,7 +135,7 @@ class MemoryIngestService:
 
     def _extract(self, text: str) -> dict:
         from app.agents.ceo_agent import _llm_call, GROQ_MODEL
-        # Today is part of the instruction, not the content — without it a relative date
+        # Today is part of the instruction, not the content - without it a relative date
         # ("next Tuesday", "in three weeks") can't be resolved and the event is lost.
         today = datetime.now(timezone.utc).date().isoformat()
         msgs = [{"role": "system", "content": f"{_SYS}\n\nTODAY is {today}."},

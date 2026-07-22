@@ -11,7 +11,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# The only departments OrgOS ships as ready-made teams — each has a curated roster,
+# The only departments OrgOS ships as ready-made teams - each has a curated roster,
 # a wired hierarchy and real workflows behind it. Anything else a company needs
 # (Product, Engineering, Legal, Ops…) it creates itself: those teams are built on
 # demand, scoped to that company_id, and are NOT platform defaults. Keeping the
@@ -85,13 +85,13 @@ class OnboardingService:
         """Right after signup, go and LEARN the company: crawl the founder's own site,
         then research each competitor they named.
 
-        Without this the teams only ever know the few lines typed into the form — they
+        Without this the teams only ever know the few lines typed into the form - they
         have the string 'Mindra' and nothing behind it, so any comparison or positioning
         work gets invented. Here the real facts land in company memory before the
         founder's first message.
 
         Runs in ONE background thread (onboarding must never wait on slow sites). It
-        writes findings to MEMORY only — it never fills the founder's profile fields,
+        writes findings to MEMORY only - it never fills the founder's profile fields,
         because a homepage doesn't reliably state things like target markets and the
         extractor would end up asserting a "fact" the founder never gave us. Every step
         is independently guarded: a dead site must not stop the rest.
@@ -134,7 +134,7 @@ class OnboardingService:
         threading.Thread(target=run, daemon=True).start()
 
     def get_department_templates(self) -> list:
-        """The platform catalog — core teams only (see CORE_DEPARTMENTS)."""
+        """The platform catalog - core teams only (see CORE_DEPARTMENTS)."""
         from app.data.agent_avatars import avatar_slug
 
         templates = [
@@ -154,13 +154,13 @@ class OnboardingService:
         for template_id in template_ids:
             template = self._template_repo.get_template_with_employees(template_id)
             if not template:
-                log.warning(f"Template {template_id} not found — skipping")
+                log.warning(f"Template {template_id} not found - skipping")
                 continue
             # Only the core catalog is installable from onboarding. A stale template id
             # (from a cached client or an old link) must not resurrect a retired team.
             if template.get("name") not in CORE_DEPARTMENTS:
                 log.warning(
-                    f"Template '{template.get('name')}' is not a core department — "
+                    f"Template '{template.get('name')}' is not a core department - "
                     f"skipping (create it as a custom team instead)"
                 )
                 continue
@@ -228,7 +228,7 @@ Industry/Focus: {industries}
 Team Size: {company_size or "unknown"}
 Available Departments: {", ".join(available_departments)}
 
-Reason about what this specific company needs first — an early-stage company usually
+Reason about what this specific company needs first - an early-stage company usually
 needs revenue and demand before back-office functions, but judge from the profile,
 not a rule of thumb.
 
@@ -246,7 +246,7 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             content = response.choices[0].message.content or ""
             data = json.loads(content)
             ranked = data.get("recommended", [])
-            # Validate — keep only names that exist in available list
+            # Validate - keep only names that exist in available list
             valid = [n for n in ranked if n in available_departments]
             # Append any missing ones at end
             missing = [n for n in available_departments if n not in valid]

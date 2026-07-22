@@ -1,17 +1,17 @@
 -- =====================================================================
--- MIGRATION 057 — KNOWLEDGE GRAPH
+-- MIGRATION 057 - KNOWLEDGE GRAPH
 -- Run in the Supabase SQL Editor after migration 056.
 -- =====================================================================
 --
 -- Semantic and structured memory can recall a fact, but not the CONNECTIONS
--- between facts — "which clients did we do SEO for and how did it go", "show
+-- between facts - "which clients did we do SEO for and how did it go", "show
 -- everything tied to NCA". That needs a graph: entities (a client, a person, a
 -- competitor, a deliverable, a decision, a goal…) and the relationships between
 -- them.
 --
 -- Deliberately graph-in-Postgres, not a new datastore: two tables + recursion is
 -- enough at this scale, and it reuses the pgvector setup already here. Nothing
--- about the entity/relationship TYPES is hardcoded — `type` and `relation` are
+-- about the entity/relationship TYPES is hardcoded - `type` and `relation` are
 -- free text the model assigns, so the graph grows to fit whatever the company is,
 -- with no schema change. Entity resolution (is this "NCA" the same as the
 -- "NCA Excavating" we already know?) is by embedding + name, so the graph

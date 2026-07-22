@@ -20,7 +20,7 @@ from app.repositories.task_repository import TaskRepository
 log = get_logger(__name__)
 
 _STORAGE_ROOT = Path(__file__).resolve().parents[2] / "storage" / "tasks"
-_MAX_BYTES = 25 * 1024 * 1024          # 25 MB — a doc or an image, not a video reel
+_MAX_BYTES = 25 * 1024 * 1024          # 25 MB - a doc or an image, not a video reel
 _MAX_PER_TASK = 10
 # Anything executable is refused: these files are handed to teammates and rendered in
 # a browser, so the risk isn't worth the convenience of allowing them.
@@ -64,7 +64,7 @@ class TaskAttachmentService:
         folder = _STORAGE_ROOT / company_id / task_id
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / name
-        # Never silently overwrite someone's earlier upload — a second v2.docx is a
+        # Never silently overwrite someone's earlier upload - a second v2.docx is a
         # different file, not a correction, unless they say so by deleting the first.
         stem, i = path.stem, 2
         while path.exists():

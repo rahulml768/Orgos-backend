@@ -147,7 +147,7 @@ class ResearchDeliverableService:
                 "",
                 f"**Pricing signals:** {report.pricing_signals}",
                 "",
-                "**Channels:** " + (", ".join(report.channels) or "—"),
+                "**Channels:** " + (", ".join(report.channels) or "-"),
                 "",
                 "### Recent moves",
                 "",
@@ -183,7 +183,7 @@ class ResearchDeliverableService:
                     lines.append(f"- {s.excerpt}")
 
         elif isinstance(report, ComparisonMatrixReport):
-            lines += [f"## Criteria", "", ", ".join(report.criteria) or "—", "", "## Comparison", ""]
+            lines += [f"## Criteria", "", ", ".join(report.criteria) or "-", "", "## Comparison", ""]
             lines += [
                 "| Option | Best for | Evidence | Notes |",
                 "|--------|----------|----------|-------|",
@@ -341,7 +341,7 @@ class ResearchDeliverableService:
         return manifest
 
     def list_recent(self, company_id: str, limit: int = 25) -> list[dict]:
-        """Deliverables already produced, newest first — title, id and date only.
+        """Deliverables already produced, newest first - title, id and date only.
 
         Deliberately no content and no search: an agent deciding whether the work
         already exists needs to see the shelf, and it can judge titles better than a
@@ -379,7 +379,7 @@ class ResearchDeliverableService:
     def read(self, company_id: str, report_id: str) -> dict | None:
         """Full text of a deliverable's primary readable file, if it has one."""
         # report_id reaches here from a model, so it is untrusted input on a filesystem
-        # path — anchor it and confirm the resolved directory is still inside this
+        # path - anchor it and confirm the resolved directory is still inside this
         # company's own storage before reading anything.
         base = (_STORAGE_ROOT / company_id).resolve()
         try:

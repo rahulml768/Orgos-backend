@@ -1,4 +1,4 @@
-"""Workflow step kinds — executor reads these from DB definition JSON."""
+"""Workflow step kinds - executor reads these from DB definition JSON."""
 
 from __future__ import annotations
 
@@ -28,5 +28,5 @@ STEP_TAKEN_OVER = "taken_over"
 
 RUN_TAKEN_OVER = "taken_over"
 
-# Terminal run statuses — nothing should advance a run in one of these states.
+# Terminal run statuses - nothing should advance a run in one of these states.
 RUN_TERMINAL = frozenset({RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED, RUN_TAKEN_OVER})

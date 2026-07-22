@@ -1,5 +1,5 @@
 """
-Action audit trail — every workflow step, approval, and key agent action is logged.
+Action audit trail - every workflow step, approval, and key agent action is logged.
 
 Workflows are durable: state lives in workflow_runs.state JSON. This service adds
 an append-only human-readable trail and supports reversing a small set of actions.

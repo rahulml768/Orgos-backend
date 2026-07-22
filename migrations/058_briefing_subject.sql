@@ -1,5 +1,5 @@
 -- =====================================
--- BRIEFING SUBJECT — lets a briefing say what it is ABOUT, so an incident alert
+-- BRIEFING SUBJECT - lets a briefing say what it is ABOUT, so an incident alert
 -- can stop being shown once its subject is gone.
 --
 -- Campaign guardrail alerts are written into daily_briefings, and get_latest()

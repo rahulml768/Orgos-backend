@@ -1,5 +1,5 @@
 """
-Pre-flight integration gate for workflow runs — the same check a delegated
+Pre-flight integration gate for workflow runs - the same check a delegated
 task gets before Alex hands work to a team.
 
 Before a run starts we ask the LLM which external platforms the workflow's
@@ -28,7 +28,7 @@ log = get_logger(__name__)
 
 
 class WorkflowIntegrationsMissing(ValueError):
-    """A workflow needs platforms that aren't connected yet — don't start it."""
+    """A workflow needs platforms that aren't connected yet - don't start it."""
 
     def __init__(self, missing: list[str]):
         self.missing = missing
@@ -37,7 +37,7 @@ class WorkflowIntegrationsMissing(ValueError):
         super().__init__(
             f"{labels} {'is' if one else 'are'} not connected yet. "
             f"Connect {'it' if one else 'them'} in Integrations, then start this "
-            f"workflow again — the team can't publish without "
+            f"workflow again - the team can't publish without "
             f"{'it' if one else 'them'}."
         )
 
@@ -68,14 +68,14 @@ def _llm_publish_platforms(text: str) -> list[str] | None:
     Deliberately judged on the workflow's PURPOSE, not on whether some step
     literally posts. Templates often end at a human approval gate with the launch
     implied after it ('Google Ads Setup' → brief → creatives → 'Approve Google
-    ads') — no step publishes, yet the user approving fully expects ads to go
+    ads') - no step publishes, yet the user approving fully expects ads to go
     live. Running 3 minutes of agent work and presenting an 'Approve Google ads'
     button when Google Ads isn't even connected is exactly the dead-end this
     gate exists to prevent."""
     catalog = "\n".join(f"- {slug}: {desc}" for slug, desc in PUBLISH_PLATFORMS.items())
     system = (
         "You review a workflow an AI team is about to run. Identify the external "
-        "platforms the workflow's OUTCOME is built for — where its deliverables are "
+        "platforms the workflow's OUTCOME is built for - where its deliverables are "
         "meant to go live or be executed (ads launched, posts published, emails "
         "sent, data synced), whether a step does it directly OR the user's approval "
         "at the end is what triggers it. A workflow named after a platform, or whose "
@@ -83,7 +83,7 @@ def _llm_publish_platforms(text: str) -> list[str] | None:
         "that platform. Understand intent even with typos or other languages.\n\n"
         f"Platforms (use these EXACT slugs):\n{catalog}\n\n"
         "Workflows that only research, audit, write internal documents or general "
-        "strategy — with no specific platform their output must land on — need NONE.\n"
+        "strategy - with no specific platform their output must land on - need NONE.\n"
         'Return ONLY JSON: {"publish": ["slug", ...]}'
     )
     try:

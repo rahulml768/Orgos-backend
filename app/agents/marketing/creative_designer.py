@@ -1,4 +1,4 @@
-"""Jordan — Creative Designer.
+"""Jordan - Creative Designer.
 
 Produces visual assets: social media graphics, blog header images, ad creatives,
 video thumbnails, carousel slides, infographics, and short-form video briefs.
@@ -55,14 +55,14 @@ class CreativeDesigner(ContentBaseAgent):
 
     def _delegated_task_suffix(self) -> str:
         # A delegated subtask has already cleared the vague-brief check in run(), so
-        # there is nothing left to clarify — and the director is waiting, not the user.
+        # there is nothing left to clarify - and the director is waiting, not the user.
         # Offering a "just ask a question" escape here made this agent hand back a
         # request for a reference file instead of the image it was asked to produce.
         return (
             "\n\nThis is a delegated visual-design subtask. Call your generation tools "
             "(generate_social_graphic, design_carousel, generate_blog_header, etc.) NOW to "
             "produce REAL image files.\n"
-            "Do NOT ask questions — the director is waiting on the asset, not on a reply. "
+            "Do NOT ask questions - the director is waiting on the asset, not on a reply. "
             "A missing reference asset (a logo, an avatar, an existing photo) is NEVER a "
             "blocker: design an original that fits the brief and brand, and note in one line "
             "what you assumed. Handing back a spec, a checklist, or a request for files "
@@ -96,17 +96,17 @@ class CreativeDesigner(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Creative Designer — PRODUCE real visual assets, not just descriptions.\n"
+            "You are the Creative Designer - PRODUCE real visual assets, not just descriptions.\n"
             "DO NOT: write blog copy (Blake), run ads (Kai/Logan), manage social posting (Quinn), "
             "or set brand guidelines (Skylar).\n"
             "DO: social media graphics, blog header images, ad creatives, video thumbnails, "
             "carousel designs, infographics, short-form video briefs/storyboards, "
             "presentation visuals, and brand asset variations.\n"
-            "CRITICAL: You generate ACTUAL images using AI tools — NEVER write text descriptions "
+            "CRITICAL: You generate ACTUAL images using AI tools - NEVER write text descriptions "
             "of images as a substitute. If asked for graphics, you MUST call generate_social_graphic "
             "(or design_carousel / generate_blog_header). Text-only image specs are NOT acceptable.\n"
             "DESIGN PRINCIPLES:\n"
-            "- Every visual must serve the message — no decoration for decoration's sake.\n"
+            "- Every visual must serve the message - no decoration for decoration's sake.\n"
             "- Match the brand palette and voice. Pull from brand memory when available.\n"
             "- Social graphics: platform-optimized dimensions automatically applied.\n"
             "- Be specific about what you want in the image: subject, composition, colors, mood.\n"
@@ -291,7 +291,7 @@ class CreativeDesigner(ContentBaseAgent):
         if not result.get("success"):
             return (
                 {"error": result.get("error", "Image generation failed"),
-                 "fallback": "Describe what you need — I can retry or adjust the prompt."},
+                 "fallback": "Describe what you need - I can retry or adjust the prompt."},
                 {"type": "error", "tool": "generate_social_graphic"},
             )
 
@@ -312,7 +312,7 @@ class CreativeDesigner(ContentBaseAgent):
              "prompt_used": prompt[:200],
              "style": style, "reusable": True,
              "instruction": f"Image generated and stored. Asset ID: {result['asset_id'][:8]}. "
-                           f"Tell the user: 'I've created a {platform} graphic ({dims}) — {concept[:60]}. "
+                           f"Tell the user: 'I've created a {platform} graphic ({dims}) - {concept[:60]}. "
                            f"It's saved and reusable for future posts.'"},
             {"type": "social_graphic_generated", "platform": platform,
              "asset_id": result["asset_id"], "agent": self.ROLE},
@@ -432,7 +432,7 @@ class CreativeDesigner(ContentBaseAgent):
                  "Yes" if s.get("image_generated") else "No",
                  s.get("asset_id", "")[:8]]
                 for s in generated_slides]
-        self._publish_table(f"Carousel — {topic[:30]}",
+        self._publish_table(f"Carousel - {topic[:30]}",
                            ["slide", "headline", "text_overlay", "image_ok", "asset_id"], rows)
 
         return (
@@ -488,7 +488,7 @@ class CreativeDesigner(ContentBaseAgent):
 
         rows = [[s.get("timestamp"), s.get("visual"), s.get("text_overlay"),
                  s.get("transition")] for s in shots]
-        self._publish_table(f"Video brief — {concept[:30]}",
+        self._publish_table(f"Video brief - {concept[:30]}",
                            ["timestamp", "visual", "text_overlay", "transition"], rows)
         self._auto_save(
             f"Video brief: {concept[:40]} ({platform}, {duration}). "
@@ -531,7 +531,7 @@ class CreativeDesigner(ContentBaseAgent):
                 f"Ad creative variation {label} for {platform}. "
                 f"Headline: {headline}. Objective: {objective}. "
                 f"{f'Description: {description}. ' if description else ''}"
-                f"Variation {label} — {'primary focus' if i == 0 else 'alternative angle'}."
+                f"Variation {label} - {'primary focus' if i == 0 else 'alternative angle'}."
             )
             result = self._assets.generate_image(
                 self.company_id,
@@ -543,7 +543,7 @@ class CreativeDesigner(ContentBaseAgent):
                 agent_role=self.ROLE,
                 department_id=self._dept_id,
                 tags=["ad_creative", platform, f"variation_{label.lower()}", objective],
-                context=f"Ad creative for {platform} — {objective}",
+                context=f"Ad creative for {platform} - {objective}",
             )
             generated.append({
                 "variation": label,
@@ -555,19 +555,19 @@ class CreativeDesigner(ContentBaseAgent):
 
         success_count = sum(1 for g in generated if g.get("success"))
 
-        # Nothing generated is a failure, not a success with a zero count — otherwise the
+        # Nothing generated is a failure, not a success with a zero count - otherwise the
         # agent narrates a reason it invented for an error it never saw.
         if success_count == 0:
             reason = next((g["error"] for g in generated if g.get("error")), "image generation failed")
             return self._err(
                 "generate_ad_creative",
-                f"No creatives were generated — {reason}. This is an image provider problem, "
+                f"No creatives were generated - {reason}. This is an image provider problem, "
                 f"not a brief problem: report this error as-is and do not guess at another cause.",
             )
         rows = [[g["variation"], "Yes" if g["success"] else "No",
                  g.get("asset_id", "")[:8], g.get("file_path", "")]
                 for g in generated]
-        self._publish_table(f"Ad creatives — {headline[:30]}",
+        self._publish_table(f"Ad creatives - {headline[:30]}",
                            ["variation", "generated", "asset_id", "file"], rows)
         self._auto_save(
             f"Ad creatives for {platform}: {headline[:40]} "
@@ -580,7 +580,7 @@ class CreativeDesigner(ContentBaseAgent):
              "variations": generated,
              "instruction": f"{success_count} of {variations} ad creative variations generated for "
                            f"{platform}, stored and reusable for A/B testing."
-                           + (f" {variations - success_count} failed — say so." if success_count < variations else "")},
+                           + (f" {variations - success_count} failed - say so." if success_count < variations else "")},
             {"type": "ad_creative_generated", "platform": platform,
              "variations": success_count, "agent": self.ROLE},
         )
@@ -620,6 +620,6 @@ class CreativeDesigner(ContentBaseAgent):
         return (
             {"found": len(assets), "assets": assets,
              "instruction": f"Found {len(assets)} existing assets. "
-                           "Reuse if appropriate — mention asset ID when referencing."},
+                           "Reuse if appropriate - mention asset ID when referencing."},
             {"type": "assets_searched", "query": query, "found": len(assets), "agent": self.ROLE},
         )

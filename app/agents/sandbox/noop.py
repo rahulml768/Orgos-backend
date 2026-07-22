@@ -1,13 +1,13 @@
 """
-NoopBackend — the default when no execution sandbox is configured.
+NoopBackend - the default when no execution sandbox is configured.
 
 It exists so that run_command / write_file / read_file are always present on
 the agent (the architecture is dynamic from day one), but nothing is ever
 executed on the host. The agent is told, via the command result, that
-execution is unavailable — so it writes and explains the code instead of
+execution is unavailable - so it writes and explains the code instead of
 pretending it ran.
 
-Swap to a real backend (e2b, docker) by setting SANDBOX_BACKEND — no agent
+Swap to a real backend (e2b, docker) by setting SANDBOX_BACKEND - no agent
 code changes.
 """
 
@@ -18,7 +18,7 @@ from app.agents.sandbox.base import CmdResult
 
 _UNAVAILABLE = (
     "Code execution is not available in this environment. "
-    "Write the complete, correct code and explain exactly how to run it — "
+    "Write the complete, correct code and explain exactly how to run it - "
     "do NOT claim you executed it or invent its output."
 )
 

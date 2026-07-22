@@ -3,13 +3,13 @@ Where an outreach email actually leaves from.
 
 Two very different routes, and picking the wrong one is expensive:
 
-  SEQUENCE PLATFORM (Instantly, Lemlist, Reply.io, Apollo) — the right route for cold
+  SEQUENCE PLATFORM (Instantly, Lemlist, Reply.io, Apollo) - the right route for cold
   outreach. They own the parts that decide whether mail lands at all: inbox rotation,
   domain warmup, throttling, bounce handling, and stopping a sequence the moment
   someone replies. OrgOS decides WHO to contact and WHAT to say; delivery is a
   specialist problem and doing it ourselves burns the company's sending domain.
 
-  GMAIL — correct only for genuinely one-off, personally written mail from an already
+  GMAIL - correct only for genuinely one-off, personally written mail from an already
   warm mailbox. It has no warmup, no rotation, and bulk unsolicited sending through it
   risks the account the founder actually runs their business on.
 
@@ -53,13 +53,13 @@ class OutreachSendService:
         platform = self.connected_platform(company_id)
         if platform:
             return {"route": "sequence", "provider": platform,
-                    "why": f"{platform} is connected — it handles warmup, rotation and "
+                    "why": f"{platform} is connected - it handles warmup, rotation and "
                            "reply detection"}
         if is_provider_connected(self._integrations, company_id, "gmail"):
             return {"route": "gmail", "provider": "gmail",
                     "why": "no outreach platform connected. Gmail is fine for a handful of "
                            "personally written emails from a warm mailbox, but it has no "
-                           "warmup or inbox rotation — sending cold email in volume through "
+                           "warmup or inbox rotation - sending cold email in volume through "
                            "it risks the mailbox the business runs on"}
         return {"route": "none", "provider": None,
                 "why": "nothing is connected that can send email"}
@@ -73,7 +73,7 @@ class OutreachSendService:
         action, campaign_field = entry
         if not campaign_id:
             return {"success": False,
-                    "error": f"a {provider} campaign id is required — the platform sends on its "
+                    "error": f"a {provider} campaign id is required - the platform sends on its "
                              "own schedule, so the campaign decides timing and follow-ups"}
 
         name = (lead.get("name") or "").strip()
@@ -96,5 +96,5 @@ class OutreachSendService:
             return {"success": False, "error": result.get("error"), "provider": provider}
         log.info(f"[outreach] {lead.get('email')} added to {provider} campaign {campaign_id}")
         return {"success": True, "provider": provider, "campaign_id": campaign_id,
-                "message": f"Added to the {provider} campaign — it will send and follow up "
+                "message": f"Added to the {provider} campaign - it will send and follow up "
                            "on its own schedule."}

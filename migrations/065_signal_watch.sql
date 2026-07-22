@@ -1,13 +1,13 @@
 -- =====================================
--- SIGNAL WATCH — the difference between answering when asked and speaking up on time.
+-- SIGNAL WATCH - the difference between answering when asked and speaking up on time.
 --
 -- Agents could already research anything on demand, but only on demand: an account
 -- raised a round on Tuesday and nobody knew until someone happened to ask on Friday.
 -- A watch is a standing instruction to keep looking at one outside thing.
 --
 -- Deliberately ONE shared table rather than a watchlist per department. The same
--- company is often watched by two teams for completely different reasons — Sales
--- wants the funding round, Marketing wants the repositioning — and fetching the
+-- company is often watched by two teams for completely different reasons - Sales
+-- wants the funding round, Marketing wants the repositioning - and fetching the
 -- same entity twice would cost twice and drift apart. What differs per department
 -- is not the looking, it is `watch_for` (why we care) and who reads the result,
 -- so that is what department_id and watch_for carry.
@@ -36,7 +36,7 @@ create table if not exists watched_entities (
     created_at timestamptz default now(),
 
     -- One watch per entity per department. A second team watching the same company
-    -- gets its own row with its own watch_for — that is the point.
+    -- gets its own row with its own watch_for - that is the point.
     unique (company_id, department_id, entity_name)
 );
 
@@ -55,7 +55,7 @@ create table if not exists entity_signals (
     signal_type text,                   -- whatever the sweep judged it to be
     source_url text,
 
-    -- When we noticed, not when it happened — we usually cannot know the latter,
+    -- When we noticed, not when it happened - we usually cannot know the latter,
     -- and a guessed date would be a fabricated fact.
     observed_at timestamptz default now(),
 

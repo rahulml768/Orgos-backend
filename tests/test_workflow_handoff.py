@@ -1,4 +1,4 @@
-"""WorkflowHandoffRouter — requirement-driven cross-department follow-up.
+"""WorkflowHandoffRouter - requirement-driven cross-department follow-up.
 
 The routing is a dynamic LLM decision over the company's REAL installed
 departments (no hardcoded marketing→sales pair); these tests stub the LLM

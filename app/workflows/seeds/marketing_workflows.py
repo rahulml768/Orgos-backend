@@ -1,5 +1,5 @@
 """
-Marketing workflow template definitions — seeded into workflow_templates (DB).
+Marketing workflow template definitions - seeded into workflow_templates (DB).
 
 The executor never imports this at runtime except during sync/seed.
 Add or edit workflows here; call sync_marketing_workflows() to upsert.
@@ -79,7 +79,7 @@ def _human_task(
     depends: list[str] | None = None,
     phase: str = PHASE_REVIEW,
 ) -> dict:
-    """A real teammate does this manually — no AI agent call. `assigned_to` is
+    """A real teammate does this manually - no AI agent call. `assigned_to` is
     deliberately not set here: whoever runs/approves the workflow assigns it at
     run time to a real member of the department (not baked into the template)."""
     s = {
@@ -100,7 +100,7 @@ def _split_task(
 ) -> dict:
     """Divisible bulk work (e.g. "10 blogs") shared across AI + real teammates.
     Who does how much is decided at run time by a dynamic planner that reasons
-    over the department's actual AI agents and real people — not authored here."""
+    over the department's actual AI agents and real people - not authored here."""
     s = {
         "id": step_id,
         "kind": STEP_SPLIT_TASK,
@@ -227,7 +227,7 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
     _wf(
         "campaign_launch_organic_only",
         "Organic Campaign Launch",
-        "No paid spend — SEO, content, social, email cadence.",
+        "No paid spend - SEO, content, social, email cadence.",
         _GOAL_AUD,
         [
             _agent("brief", "marketing_director", "Organic campaign brief: {{goal}} for {{audience}}."),
@@ -276,7 +276,7 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
     _wf(
         "flash_sale_weekend",
         "Flash Sale (Weekend)",
-        "Short urgent promo — fast copy, ads, social.",
+        "Short urgent promo - fast copy, ads, social.",
         _GOAL + [_inp("budget", "Ad budget (INR)")],
         [
             _agent("plan", "campaign_manager", "Weekend flash sale plan: {{goal}}, budget {{budget}}."),
@@ -297,7 +297,7 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
     _wf(
         "campaign_post_mortem",
         "Campaign Post-Mortem",
-        "After campaign ends — learnings and next steps.",
+        "After campaign ends - learnings and next steps.",
         [_inp("campaign_name", "Campaign name")],
         [
             _agent("performance", "campaign_manager", "Performance recap for {{campaign_name}}."),
@@ -512,7 +512,7 @@ MARKETING_WORKFLOW_SEEDS: list[dict] = [
     _wf(
         "social_post_with_media",
         "Social Post with Image/Video",
-        "Create a social post with visual media (image or video) — full pipeline.",
+        "Create a social post with visual media (image or video) - full pipeline.",
         [_inp("topic", "Post topic/message"),
          _inp("platforms", "Platforms (LinkedIn, Instagram, etc.)", required=False),
          _inp("media_type", "Media type: image, video, or carousel", required=False)],

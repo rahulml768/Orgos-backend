@@ -1,8 +1,8 @@
 """
-MessagingGateway — the platform-neutral brain.
+MessagingGateway - the platform-neutral brain.
 
 Takes a canonical InboundMessage, finds which OrgOS company it belongs to, and runs the
-text through Alex exactly as the web chat does — so delegation, department routing, the
+text through Alex exactly as the web chat does - so delegation, department routing, the
 no-fabrication guards, everything, are reused, not reimplemented. Because Alex can take
 longer than a chat platform's synchronous window (Slack wants a reply in 3s), it ACKs
 immediately and delivers the real result via the message's `reply` callback.
@@ -24,34 +24,34 @@ class MessagingGateway:
     def handle(self, msg: InboundMessage) -> OutboundReply:
         text = (msg.text or "").strip()
         if not text:
-            return OutboundReply("Send me something to do — e.g. "
+            return OutboundReply("Send me something to do - e.g. "
                                  "`marketing: write a launch post`.")
 
         # The same message twice means the platform retried a slow ack, not that the user
-        # asked twice — running it again would double the work it does in the real world.
+        # asked twice - running it again would double the work it does in the real world.
         if threads.seen_event(msg.platform.value, msg.event_id):
             log.info(f"messaging: dropped duplicate delivery {msg.event_id}")
             return OutboundReply("")
 
-        # Slack enforces a 3-second reply window, so EVERYTHING that touches I/O — the
-        # company lookup, Alex — happens in the background. handle() does no I/O and
+        # Slack enforces a 3-second reply window, so EVERYTHING that touches I/O - the
+        # company lookup, Alex - happens in the background. handle() does no I/O and
         # returns the ack in milliseconds; the real answer is delivered via msg.reply.
         threading.Thread(target=self._process, args=(msg, text), daemon=True).start()
 
         # A slash command is a form submission: the platform is holding a spinner and
-        # needs words back. A mention or DM is conversation — the receipt is msg.ack()
+        # needs words back. A mention or DM is conversation - the receipt is msg.ack()
         # (an emoji on their message), so a chat bubble saying "on it" is just noise
         # before the answer lands.
         if msg.kind is MessageKind.COMMAND:
-            return OutboundReply(f":robot_face: On it — _{text[:80]}_. "
+            return OutboundReply(f":robot_face: On it - _{text[:80]}_. "
                                  "I'll post the result here.")
         return OutboundReply("")
 
     def handle_interactivity(self, data: dict) -> None:
         """A button decision on an approval card. Slack needs a 200 within 3s but the
         action itself (publishing a post, launching a campaign) can take longer, so this
-        acks by returning immediately and does the work — decision + real execution + card
-        rewrite — in the background."""
+        acks by returning immediately and does the work - decision + real execution + card
+        rewrite - in the background."""
         threading.Thread(target=self._process_decision, args=(data,), daemon=True).start()
 
     def _process_decision(self, data: dict) -> None:
@@ -81,7 +81,7 @@ class MessagingGateway:
         except Exception as e:
             log.error(f"approval decision handling failed: {e}")
             replace_via_response_url(response_url,
-                ":warning: Couldn't complete that just now — open OrgOS → Approvals to finish.")
+                ":warning: Couldn't complete that just now - open OrgOS → Approvals to finish.")
 
     @staticmethod
     def _decision_outcome(status: str, who: str, title: str, result: dict | None) -> str:
@@ -92,7 +92,7 @@ class MessagingGateway:
         link = exec_result.get("link")
         tail = f"\n:point_right: {st}" if st else ""
         if link:
-            tail += f" — {link}"
+            tail += f" - {link}"
         return f":white_check_mark: *Approved* by {who}\n_{title}_{tail}"
 
     def _company_id_for_workspace(self, workspace_id: str) -> str | None:
@@ -109,21 +109,21 @@ class MessagingGateway:
         try:
             company = self._resolve_company(msg)
             if not company:
-                msg.reply("This workspace isn't linked to an OrgOS company yet — connect "
+                msg.reply("This workspace isn't linked to an OrgOS company yet - connect "
                           "Slack from OrgOS → Integrations first.")
                 return
             reply_text = self._ask_alex(company, text, msg)
             threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
-            reply_text = "Something went wrong handling that — try again in a moment."
+            reply_text = "Something went wrong handling that - try again in a moment."
         try:
             msg.reply(reply_text)
         except Exception as e:
             log.warning(f"messaging reply delivery failed: {e}")
 
     def _ask_alex(self, company: dict, text: str, msg: InboundMessage) -> str:
-        """Run the text through Alex — the same agent the web chat uses. Returns the
+        """Run the text through Alex - the same agent the web chat uses. Returns the
         final text reply (deliverables/actions are already persisted by the agent)."""
         from app.agents.ceo_agent import CeoAgent
 
@@ -138,7 +138,7 @@ class MessagingGateway:
     @staticmethod
     def _progress_bridge(msg: InboundMessage):
         """Turn Alex's orchestration events into the live status line in chat. Shows only
-        milestones a human cares about — who picked the work up — and drops the rest, so
+        milestones a human cares about - who picked the work up - and drops the rest, so
         the message updates a few meaningful times rather than flickering. Deduped so the
         same line isn't re-sent."""
         last = {"line": ""}
@@ -167,7 +167,7 @@ class MessagingGateway:
     @staticmethod
     def _frame(text: str, msg: InboundMessage) -> str:
         """Tell Alex where he is. Slack is a public room with a scroll-back, not the
-        dashboard — the same answer that reads as thorough on a web page reads as a wall
+        dashboard - the same answer that reads as thorough on a web page reads as a wall
         of text in a channel, so the medium has to reach the prompt."""
         who = msg.user_name or "a teammate"
         where = msg.platform.value.title()
@@ -177,7 +177,7 @@ class MessagingGateway:
             f"[{where} message from {who}. You are replying inside a chat conversation, "
             f"so write like a colleague in chat: lead with the answer, keep it tight, and "
             f"skip headers unless the answer genuinely has sections. Slack supports *bold*, "
-            f"_italics_, `code` and bullets — but not tables or markdown headings, so don't "
+            f"_italics_, `code` and bullets - but not tables or markdown headings, so don't "
             f"reach for them.]\n{text}"
         )
 
@@ -185,8 +185,8 @@ class MessagingGateway:
         """Map a platform workspace to an OrgOS company.
 
         First an explicit stored link (platform + workspace_id → company). If none, and
-        exactly one company has this platform connected, use that — the common single-
-        workspace case — so it works before any linking UI exists. Ambiguity (several
+        exactly one company has this platform connected, use that - the common single-
+        workspace case - so it works before any linking UI exists. Ambiguity (several
         companies, no link) returns None rather than guessing wrong.
         """
         from app.messaging.links import resolve_company_id

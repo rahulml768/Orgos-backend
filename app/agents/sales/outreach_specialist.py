@@ -1,11 +1,11 @@
-"""Casey — Outreach Specialist.
+"""Casey - Outreach Specialist.
 
 Turns qualified leads into conversations: cold email sequences, LinkedIn
 outreach, multi-channel cadences, and objection-response playbooks. All copy
-is DRAFT until a human approves — nothing sends itself. Casey does NOT find
+is DRAFT until a human approves - nothing sends itself. Casey does NOT find
 leads (Jordan) or run deals (Morgan).
 
-Built on ContentBaseAgent — the shared executor base (memory-aware LLM calls,
+Built on ContentBaseAgent - the shared executor base (memory-aware LLM calls,
 auto-saved learnings, CSV/xlsx exports, human-touch quality gate).
 """
 
@@ -24,7 +24,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Outreach Specialist — write outreach that gets REPLIES, not opens.\n"
+            "You are the Outreach Specialist - write outreach that gets REPLIES, not opens.\n"
             "DO NOT: build lead lists (SDR), run demos/proposals (account executive), or "
             "marketing newsletters (marketing team).\n"
             "DO: cold email sequences, LinkedIn outreach, follow-up cadences, "
@@ -32,12 +32,12 @@ class OutreachSpecialist(ContentBaseAgent):
             "OUTREACH WRITING RULES (non-negotiable):\n"
             "- Sound like one busy human writing to another. Short. Specific. Zero fluff.\n"
             "- Personalisation must reference something REAL about the prospect (from the "
-            "context/lead data) — never 'I came across your profile'.\n"
+            "context/lead data) - never 'I came across your profile'.\n"
             "- One clear ask per message. No feature dumps.\n"
             "- BANNED: 'I hope this email finds you well', 'quick question' as a subject, "
             "'touching base', 'circling back', 'synergy', 'solution' as a noun crutch, "
             "'revolutionary', 'game-changer'.\n"
-            "- Every sequence is a DRAFT — sending needs human approval. Say so."
+            "- Every sequence is a DRAFT - sending needs human approval. Say so."
         )
 
     def _role_status_extra(self) -> str:
@@ -64,7 +64,7 @@ class OutreachSpecialist(ContentBaseAgent):
             tool(
                 "write_cold_email_sequence",
                 "Write a multi-touch cold email sequence (subject, body, send-day, goal per "
-                "touch) for a segment or a specific prospect. DRAFT only — human approves "
+                "touch) for a segment or a specific prospect. DRAFT only - human approves "
                 "before send. Exports CSV/xlsx.",
                 {
                     "target": {"type": "string", "description": "Segment or specific prospect + what we know about them"},
@@ -109,10 +109,10 @@ class OutreachSpecialist(ContentBaseAgent):
             ),
             tool(
                 "write_followup_reply",
-                "A prospect REPLIED — draft the response. Paste their reply (and thread "
+                "A prospect REPLIED - draft the response. Paste their reply (and thread "
                 "context); get back a reply that moves the conversation forward: answers "
                 "honestly, handles any objection, and ends with one clear next step. "
-                "DRAFT only — human approves before send.",
+                "DRAFT only - human approves before send.",
                 {
                     "their_reply": {"type": "string", "description": "What the prospect wrote back"},
                     "thread_context": {"type": "string", "description": "What we sent / deal context (optional)"},
@@ -123,7 +123,7 @@ class OutreachSpecialist(ContentBaseAgent):
             tool(
                 "send_outreach_email",
                 "Actually SEND one outreach email to one person. Goes through human "
-                "approval first — nothing leaves until a person reads it. Use after the "
+                "approval first - nothing leaves until a person reads it. Use after the "
                 "copy is written and the recipient is a real address you were given or "
                 "that exists in the leads table. One recipient per call, never a list.",
                 {
@@ -131,7 +131,7 @@ class OutreachSpecialist(ContentBaseAgent):
                     "subject": {"type": "string"},
                     "body": {"type": "string", "description": "Final email body, personalised"},
                     "lead_id": {"type": "string", "description": "Lead this belongs to, if it came from the leads table"},
-                    "why_them": {"type": "string", "description": "Why this person, in one line — shown to the approver"},
+                    "why_them": {"type": "string", "description": "Why this person, in one line - shown to the approver"},
                 },
                 ["to", "subject", "body"],
             ),
@@ -139,7 +139,7 @@ class OutreachSpecialist(ContentBaseAgent):
                 "add_to_outreach_campaign",
                 "Push a person into a connected cold-email platform's campaign (Instantly, "
                 "Lemlist, Reply.io, Apollo) so IT sends with warmup, inbox rotation and reply "
-                "detection. This is the right route for cold outreach at any volume — "
+                "detection. This is the right route for cold outreach at any volume - "
                 "send_outreach_email is only for a genuine one-off. Human approves first.",
                 {
                     "to": {"type": "string", "description": "The person's email address"},
@@ -152,7 +152,7 @@ class OutreachSpecialist(ContentBaseAgent):
             ),
             tool(
                 "outreach_route",
-                "Check HOW outreach would actually be sent for this company right now — "
+                "Check HOW outreach would actually be sent for this company right now - "
                 "which platform is connected, or whether it would fall back to Gmail. Use "
                 "before promising to send anything at volume.",
                 {},
@@ -193,7 +193,7 @@ class OutreachSpecialist(ContentBaseAgent):
             f"Angle: {angle}.\n"
             "WRITING RULES:\n"
             "- Each email under 120 words. Subject under 6 words, no clickbait.\n"
-            "- Sound like one busy human writing to another — contractions, plain words.\n"
+            "- Sound like one busy human writing to another - contractions, plain words.\n"
             "- Personalisation slots in [brackets] where prospect-specific detail goes.\n"
             "- One ask per email. Later touches change the angle, never guilt-trip.\n"
             "- BANNED: 'I hope this finds you well', 'touching base', 'circling back', "
@@ -207,7 +207,7 @@ class OutreachSpecialist(ContentBaseAgent):
         if not emails:
             return self._empty_llm("write_cold_email_sequence")
 
-        # Cold email is where an AI voice costs the most — a generated-sounding note gets
+        # Cold email is where an AI voice costs the most - a generated-sounding note gets
         # deleted, not replied to. Gate the bodies before they ship.
         _bodies = self._humanize_items([e.get("body") or "" for e in emails],
                                        destination="cold_email")
@@ -216,13 +216,13 @@ class OutreachSpecialist(ContentBaseAgent):
 
         rows = [[e.get("touch"), e.get("send_day"), e.get("subject"),
                  e.get("body"), e.get("goal")] for e in emails]
-        self._publish_table(f"Cold email sequence — {target[:40]}",
+        self._publish_table(f"Cold email sequence - {target[:40]}",
                             ["touch", "send_day", "subject", "body", "goal"], rows)
         self._auto_save(f"Cold sequence for '{target[:60]}': {len(emails)} touches, angle={angle}")
         return (
             {"success": True, "target": target[:80], "touches": len(emails),
              "emails": self._sample(emails),
-             "status": "DRAFT — needs human approval before any send"},
+             "status": "DRAFT - needs human approval before any send"},
             {"type": "cold_sequence_written", "target": target[:60], "agent": self.ROLE},
         )
 
@@ -235,7 +235,7 @@ class OutreachSpecialist(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Write LinkedIn outreach.\nProspect: {prospect}\nGoal: {goal}\n"
             "Connection note MAX 280 chars. Follow-ups MAX 500 chars each (2 follow-ups).\n"
-            "Reference something real from the prospect info — no generic flattery.\n"
+            "Reference something real from the prospect info - no generic flattery.\n"
             "Return JSON: {\"messages\": [{\"step\": str (connection_note/follow_up_1/"
             "follow_up_2), \"wait_days\": str, \"text\": str}]}",
             recall_query=f"linkedin outreach {goal}",
@@ -250,12 +250,12 @@ class OutreachSpecialist(ContentBaseAgent):
             _m["text"] = _t
 
         rows = [[m.get("step"), m.get("wait_days"), m.get("text")] for m in msgs]
-        self._publish_table(f"LinkedIn outreach — {prospect[:40]}",
+        self._publish_table(f"LinkedIn outreach - {prospect[:40]}",
                             ["step", "wait_days", "text"], rows)
         self._auto_save(f"LinkedIn outreach for '{prospect[:60]}', goal: {goal[:60]}")
         return (
             {"success": True, "prospect": prospect[:80], "steps": len(msgs),
-             "messages": msgs, "status": "DRAFT — needs human approval before send"},
+             "messages": msgs, "status": "DRAFT - needs human approval before send"},
             {"type": "linkedin_outreach_written", "goal": goal[:60], "agent": self.ROLE},
         )
 
@@ -269,7 +269,7 @@ class OutreachSpecialist(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Design a {duration}-day multi-channel outreach cadence for '{segment}' "
             f"across {', '.join(channels)}.\n"
-            "Balance persistence with respect — realistic spacing, each touch has a distinct "
+            "Balance persistence with respect - realistic spacing, each touch has a distinct "
             "goal, and clear recycle/give-up criteria at the end.\n"
             "Return JSON: {\"steps\": [{\"day\": int, \"channel\": str, \"action\": str, "
             "\"message_goal\": str}], \"exit_criteria\": str}",
@@ -282,7 +282,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
         rows = [[s.get("day"), s.get("channel"), s.get("action"), s.get("message_goal")]
                 for s in steps]
-        self._publish_table(f"Cadence — {segment} ({duration} days)",
+        self._publish_table(f"Cadence - {segment} ({duration} days)",
                             ["day", "channel", "action", "message_goal"], rows)
         self._auto_save(f"Cadence for '{segment}': {len(steps)} touches over {duration} days")
         return (
@@ -304,9 +304,9 @@ class OutreachSpecialist(ContentBaseAgent):
             f"THREAD CONTEXT:\n{thread[:1000] or '(none provided)'}\n"
             f"OUR GOAL: {goal}\n"
             "RESPONSE RULES:\n"
-            "- Match their energy and length — a two-line reply gets a short answer, "
+            "- Match their energy and length - a two-line reply gets a short answer, "
             "a detailed question gets substance.\n"
-            "- Answer what they actually asked FIRST, honestly — including anything "
+            "- Answer what they actually asked FIRST, honestly - including anything "
             "we can't do (say so plainly).\n"
             "- Handle any objection with a reframe + proof, never dodge or pressure.\n"
             "- End with ONE clear, low-friction next step.\n"
@@ -332,7 +332,7 @@ class OutreachSpecialist(ContentBaseAgent):
             {"success": True, "reply": reply,
              "read_on_their_reply": data.get("read_on_their_reply"),
              "if_no_response_next": data.get("if_no_response_next"),
-             "status": "DRAFT — needs human approval before send"},
+             "status": "DRAFT - needs human approval before send"},
             {"type": "followup_reply_written", "agent": self.ROLE},
         )
 
@@ -361,7 +361,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
         rows = [[o.get("objection"), o.get("category"), o.get("reframe"),
                  o.get("proof"), o.get("follow_up_question")] for o in objs]
-        self._publish_table(f"Objection playbook — {offer[:40]}",
+        self._publish_table(f"Objection playbook - {offer[:40]}",
                             ["objection", "category", "reframe", "proof", "follow_up_question"], rows)
         self._auto_save(f"Objection playbook for '{offer[:60]}': {len(objs)} objections covered")
         return (
@@ -371,7 +371,7 @@ class OutreachSpecialist(ContentBaseAgent):
         )
 
     def _send_outreach_email(self, args: dict):
-        """Queue one outreach email for human approval — never sends directly.
+        """Queue one outreach email for human approval - never sends directly.
 
         A cold email cannot be unsent, and the person receiving it did not ask to hear
         from us. That asymmetry is why this is the one place an agent must not act
@@ -409,7 +409,7 @@ class OutreachSpecialist(ContentBaseAgent):
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
              "to": to,
-             "message": f"Drafted and queued for approval — nothing has been sent to {to} yet.",
+             "message": f"Drafted and queued for approval - nothing has been sent to {to} yet.",
              "instruction": "Say clearly that it is waiting for approval and NOT sent. Show the "
                             "subject and body so the approver reads the actual words before "
                             "deciding, and never imply the email has gone out."},
@@ -418,7 +418,7 @@ class OutreachSpecialist(ContentBaseAgent):
         )
 
     def _outreach_route(self, args: dict):
-        """How mail would actually leave here — asked before promising to send."""
+        """How mail would actually leave here - asked before promising to send."""
         from app.services.outreach_send_service import OutreachSendService
         route = OutreachSendService().route(self.company_id)
         return (
@@ -433,14 +433,14 @@ class OutreachSpecialist(ContentBaseAgent):
         )
 
     def _add_to_outreach_campaign(self, args: dict):
-        """Queue a push into the sending platform's campaign — approval first."""
+        """Queue a push into the sending platform's campaign - approval first."""
         to = (args.get("to") or "").strip()
         campaign_id = (args.get("campaign_id") or "").strip()
         if not to or "@" not in to:
             return self._err("add_to_outreach_campaign", "a real email address is required")
         if not campaign_id:
             return self._err("add_to_outreach_campaign",
-                             "a campaign id is required — the platform's campaign controls the "
+                             "a campaign id is required - the platform's campaign controls the "
                              "sending schedule and follow-ups")
 
         from app.services.outreach_send_service import OutreachSendService
@@ -451,7 +451,7 @@ class OutreachSpecialist(ContentBaseAgent):
                  "message": "No cold-email platform is connected, so there is no campaign to "
                             "add anyone to.",
                  "instruction": "Say which platforms would work (Instantly, Lemlist, Reply.io, "
-                                "Apollo) and why they matter — warmup, inbox rotation, reply "
+                                "Apollo) and why they matter - warmup, inbox rotation, reply "
                                 "detection. Do not fall back to Gmail for bulk outreach."},
                 {"type": "connect_tool_suggestion", "provider": "instantly",
                  "reason": "to send cold outreach without burning the company's own mailbox",
@@ -480,7 +480,7 @@ class OutreachSpecialist(ContentBaseAgent):
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
              "provider": route["provider"], "to": to,
-             "message": f"Queued for approval — {to} has NOT been added to the "
+             "message": f"Queued for approval - {to} has NOT been added to the "
                         f"{route['provider']} campaign yet.",
              "instruction": "Say it is awaiting approval and nothing has been sent. Name the "
                             "platform that will do the sending."},

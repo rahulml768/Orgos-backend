@@ -1,9 +1,9 @@
 """
-Analytics reports — real Google Analytics (GA4) and Search Console numbers, pulled by
+Analytics reports - real Google Analytics (GA4) and Search Console numbers, pulled by
 calling Google's own APIs directly through Pipedream's Connect Proxy.
 
 Why not Pipedream's prebuilt GA/GSC action components: they crash headless
-("Cannot read properties of undefined") — a bug on their side that a competitor hit too.
+("Cannot read properties of undefined") - a bug on their side that a competitor hit too.
 The Connect Proxy is different: it forwards a raw request to Google and injects the
 connection's OAuth token, so we talk to the GA4 Data API / Search Console API ourselves
 (reliable, versioned, documented) while Pipedream still manages the auth. No raw token is
@@ -64,7 +64,7 @@ class AnalyticsReportsService:
 
     async def _proxy(self, client, token: str, account_id: str, external_user_id: str,
                      method: str, target_url: str, json_body: dict | None = None) -> tuple[int, dict]:
-        """One request to a Google API through Pipedream's Connect Proxy — Pipedream
+        """One request to a Google API through Pipedream's Connect Proxy - Pipedream
         injects the connection's OAuth token. Returns (status, parsed_json)."""
         url = f"{_PD}/connect/{PIPEDREAM_PROJECT_ID}/proxy/{_u64(target_url)}"
         headers = {"Authorization": f"Bearer {token}", "x-pd-environment": PIPEDREAM_ENVIRONMENT}

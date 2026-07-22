@@ -1,5 +1,5 @@
 """
-RBAC — company role permissions + department authority scoping.
+RBAC - company role permissions + department authority scoping.
 """
 
 from __future__ import annotations

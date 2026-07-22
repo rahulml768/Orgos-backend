@@ -1,5 +1,5 @@
 """
-Campaign Guardian — circuit breaker for paid campaigns (live metrics + platform pause).
+Campaign Guardian - circuit breaker for paid campaigns (live metrics + platform pause).
 """
 
 from app.repositories.campaign_repository import CampaignRepository
@@ -83,14 +83,14 @@ class CampaignGuardian:
 
         reason = "; ".join(verdict["reasons"])
         if source == "last_recorded":
-            reason += " (based on the last recorded figures — live pull unavailable)"
+            reason += " (based on the last recorded figures - live pull unavailable)"
         elif source == "manual":
             reason += " (based on figures entered by the account owner)"
 
         self._campaigns.pause(campaign["id"], company_id, reason)
         platform_result = self._pause_on_platform(company_id, campaign)
         self._alert(company_id, campaign, reason, verdict["severity"], platform_result)
-        log.warning(f"[guardian] AUTO-PAUSED '{campaign.get('name')}' — {reason}")
+        log.warning(f"[guardian] AUTO-PAUSED '{campaign.get('name')}' - {reason}")
         return {
             "breach": True,
             "severity": verdict["severity"],
@@ -164,19 +164,19 @@ class CampaignGuardian:
 
             if stopped:
                 content = (
-                    f"⛔ AUTO-PAUSED campaign '{name}' ({platform}) — {reason}. "
+                    f"⛔ AUTO-PAUSED campaign '{name}' ({platform}) - {reason}. "
                     "Spend is stopped on the platform. Review before relaunching."
                 )
             else:
                 # The dangerous case: our records say paused, the ad account says running.
                 # Money is still going out and only the founder can stop it, so this must
-                # not read like the resolved case above — it is a call to act, now.
+                # not read like the resolved case above - it is a call to act, now.
                 err = (platform_result or {}).get("error", "no ad-platform connection")
                 content = (
-                    f"🚨 MONEY STILL BURNING — '{name}' ({platform}) breached its safety limits "
+                    f"🚨 MONEY STILL BURNING - '{name}' ({platform}) breached its safety limits "
                     f"({reason}), but OrgOS could NOT stop it on the platform: {err}.\n\n"
                     f"👉 Pause it manually now: {_platform_console(platform)}\n\n"
-                    "It is marked paused in OrgOS, so nothing here will spend against it again — "
+                    "It is marked paused in OrgOS, so nothing here will spend against it again - "
                     "but the ad account keeps charging until you pause it there."
                 )
 
@@ -212,6 +212,6 @@ class CampaignGuardian:
             import asyncio
             from app.core.email import send_digest_email
             asyncio.run(send_digest_email(
-                email, f"🚨 Ad spend not stopped — {campaign_name}", content))
+                email, f"🚨 Ad spend not stopped - {campaign_name}", content))
         except Exception as e:
             log.debug(f"guardian owner email skipped: {e}")

@@ -1,5 +1,5 @@
 """
-Background monitoring — runs on the 30-min heartbeat.
+Background monitoring - runs on the 30-min heartbeat.
 
 Complements on-demand chat/workflows with continuous checks:
   • Workflow runtime over company guardrails → auto-stop
@@ -158,7 +158,7 @@ class MonitoringService:
         extra = f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""
         content = (
             f"⏳ {len(stale)} approval(s) waiting over {hours}h: {titles}{extra}. "
-            "Review in Approvals when ready — workflows stay paused until you decide."
+            "Review in Approvals when ready - workflows stay paused until you decide."
         )
         try:
             self._briefings.save(company_id, owner, content, approvals_count=len(stale), tasks_count=0)
@@ -178,7 +178,7 @@ class MonitoringService:
         """Let an AI teammate finish a human's workflow task once it is far enough
         past due, so one person's absence doesn't hold a whole run.
 
-        Deliberately makes no attempt to work out WHY it stalled — leave, illness, a
+        Deliberately makes no attempt to work out WHY it stalled - leave, illness, a
         forgotten task or someone quietly ignoring it all look identical from here,
         and guessing would only produce a wrong accusation. The trigger is simply that
         the work is late and the run is blocked.
@@ -234,7 +234,7 @@ class MonitoringService:
                 covered += 1
                 log.info(
                     f"[monitoring] AI covered stalled task '{t.get('title')}' "
-                    f"({overdue_hours:.0f}h past due) — queued for review"
+                    f"({overdue_hours:.0f}h past due) - queued for review"
                 )
                 self._notify_task_covered(company_id, t, overdue_hours)
             except Exception as e:
@@ -242,7 +242,7 @@ class MonitoringService:
         return covered
 
     def _notify_task_covered(self, company_id: str, task: dict, overdue_hours: float) -> None:
-        """Tell the assignee it was covered — being quietly replaced is worse than
+        """Tell the assignee it was covered - being quietly replaced is worse than
         being late, and they may have been mid-way through it."""
         try:
             roster = self._authorities.list_for_company(company_id)
@@ -257,7 +257,7 @@ class MonitoringService:
                 f"Covered for you: {task.get('title') or 'your task'}",
                 f"'{task.get('title')}' was {overdue_hours:.0f} hours past due and a workflow "
                 "was waiting on it, so an AI teammate drafted it to keep the run moving. "
-                "It is queued for review, not published — if you were already working on "
+                "It is queued for review, not published - if you were already working on "
                 "this, reply on the task and your version replaces the draft.",
             ))
         except Exception as e:
@@ -279,7 +279,7 @@ class MonitoringService:
 
     def _remind_overdue_human_tasks(self, company_id: str) -> int:
         """Email the assignee of any workflow-linked human_task that's overdue
-        (past due_date) or stale (no due_date, sitting untouched for days) —
+        (past due_date) or stale (no due_date, sitting untouched for days) -
         throttled so the same person isn't emailed more than once a day."""
         try:
             tasks = self._tasks.get_open_workflow_tasks(company_id)
@@ -325,7 +325,7 @@ class MonitoringService:
                 try:
                     from app.services.task_service import TaskService
                     # Unattended here too: they are already past due and not replying,
-                    # so a finished draft they can edit beats a list of questions —
+                    # so a finished draft they can edit beats a list of questions -
                     # and the cover pass may later submit this very draft.
                     draft = TaskService().request_assistance(t["id"], company_id, unattended=True)
                     if draft:
@@ -351,7 +351,7 @@ class MonitoringService:
                     log.warning(f"could not stamp last_reminded_at for task {t.get('id')}: {e}")
 
             # Escalate to the owner right away (on the very first reminder) so a
-            # workflow never sits silently stuck on one unresponsive teammate —
+            # workflow never sits silently stuck on one unresponsive teammate -
             # the owner can reassign or take it over themselves from Work.
             if is_first_reminder:
                 self._notify_owner_task_stuck(

@@ -1,8 +1,8 @@
 -- =====================================
--- NEWS FEED — reliable, pre-gathered daily news per company.
+-- NEWS FEED - reliable, pre-gathered daily news per company.
 -- A scheduled job pulls articles from the company's trusted RSS feeds, scores
 -- relevance against its profile, and stores them here. Agents read curated,
--- dated, trusted news from this table instead of doing live web searches —
+-- dated, trusted news from this table instead of doing live web searches -
 -- consistent, fresh, and hallucination-free.
 -- =====================================
 

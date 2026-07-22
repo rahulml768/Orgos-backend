@@ -16,7 +16,7 @@ def slugify(title: str) -> str:
 
 
 class BlogRepository(BaseRepository):
-    """Blog posts — drafted by agents, published only after a human approves."""
+    """Blog posts - drafted by agents, published only after a human approves."""
 
     def __init__(self):
         super().__init__("blog_posts")
@@ -45,7 +45,7 @@ class BlogRepository(BaseRepository):
             return None
 
     def _unique_slug(self, company_id: str, base: str) -> str:
-        """Never silently reuse an address — a second post at a live URL replaces the
+        """Never silently reuse an address - a second post at a live URL replaces the
         first in every link that already points there."""
         slug, n = base, 2
         while self.get_by_slug(company_id, slug, published_only=False):

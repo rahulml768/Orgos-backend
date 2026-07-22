@@ -49,7 +49,7 @@ class InvitationService:
         """Roles a person could be invited into for this department.
 
         Read from the department's actual roster rather than a fixed list, so a
-        department that was customised — or a whole new department — offers the roles
+        department that was customised - or a whole new department - offers the roles
         it really has instead of a menu someone forgot to update. The caller can still
         send any other role as free text; this is a starting point, not a whitelist.
         """
@@ -119,7 +119,7 @@ class InvitationService:
 
         # Who they are in the org is a separate question from what they do in the
         # department: someone can write content without being able to approve spend.
-        # Owner is never grantable by invitation — a company has one.
+        # Owner is never grantable by invitation - a company has one.
         wanted = (role_name or "").strip().lower() or "manager"
         if wanted == "owner":
             raise AppException(403, "ROLE_FORBIDDEN", "Ownership cannot be granted by invitation")
@@ -165,7 +165,7 @@ class InvitationService:
                 if not row:
                     raise AppException(
                         500, "INVITE_FAILED",
-                        "Could not create invitation — run migration 043 on Supabase if you have not yet.",
+                        "Could not create invitation - run migration 043 on Supabase if you have not yet.",
                     )
         except AppException:
             raise
@@ -184,7 +184,7 @@ class InvitationService:
             elif "department_id" in err or "authority_type" in err or "column" in err:
                 raise AppException(
                     500, "MIGRATION_REQUIRED",
-                    "Database needs migration 043_human_rbac.sql — apply it in Supabase SQL editor.",
+                    "Database needs migration 043_human_rbac.sql - apply it in Supabase SQL editor.",
                 ) from e
             log.error(f"create_invitation failed: {e}")
             raise AppException(500, "INVITE_FAILED", f"Could not save invitation: {str(e)[:180]}") from e
@@ -216,13 +216,13 @@ class InvitationService:
                     to=email,
                     invited_by=inviter_name,
                     company_name=company.get("name") or "OrgOS",
-                    role=f"{role_label} — {dept_name}",
+                    role=f"{role_label} - {dept_name}",
                     invite_url=invite_url,
                 ),
                 timeout=_EMAIL_TIMEOUT,
             )
         except asyncio.TimeoutError:
-            log.warning(f"invite email timed out after {_EMAIL_TIMEOUT}s — invite saved, email skipped")
+            log.warning(f"invite email timed out after {_EMAIL_TIMEOUT}s - invite saved, email skipped")
         except Exception as e:
             log.warning(f"invite email failed: {e}")
 
@@ -256,7 +256,7 @@ class InvitationService:
         elif password:
             existing = self._users.find_by_email(invite_email)
             if existing:
-                raise AppException(409, "EMAIL_EXISTS", "Account exists — please log in to accept")
+                raise AppException(409, "EMAIL_EXISTS", "Account exists - please log in to accept")
             profile = self._users.create_user(
                 email=invite_email,
                 password=password,
@@ -338,7 +338,7 @@ class InvitationService:
         if not is_expired:
             raise AppException(
                 400, "INVITE_ALREADY_SENT",
-                "Email already sent — wait until this invitation expires (7 days) before resending, or cancel and re-invite.",
+                "Email already sent - wait until this invitation expires (7 days) before resending, or cancel and re-invite.",
             )
 
         new_expires = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
@@ -359,7 +359,7 @@ class InvitationService:
                 timeout=_EMAIL_TIMEOUT,
             )
         except asyncio.TimeoutError:
-            log.warning(f"resend email timed out after {_EMAIL_TIMEOUT}s — invite refreshed, email skipped")
+            log.warning(f"resend email timed out after {_EMAIL_TIMEOUT}s - invite refreshed, email skipped")
         except Exception as e:
             log.warning(f"resend invite email failed: {e}")
 

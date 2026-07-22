@@ -1,5 +1,5 @@
 """
-Company guardrails — spend caps, workflow runtime limits, failure budgets.
+Company guardrails - spend caps, workflow runtime limits, failure budgets.
 
 Campaign-level metrics guardrails live in CampaignGuardian (per-campaign JSON).
 This module applies org-wide policy before workflows and paid actions run.
@@ -25,7 +25,7 @@ DEFAULT_GUARDRAILS: dict = {
     "monitoring_enabled": True,
     "alert_stale_approval_hours": 48,
     # How long a human's workflow task may sit past its deadline before an AI
-    # teammate covers it so the workflow can move. Set to None to never cover —
+    # teammate covers it so the workflow can move. Set to None to never cover -
     # then the run waits for that person however long it takes.
     "cover_human_task_after_hours": 48,
 }
@@ -99,7 +99,7 @@ class GuardrailService:
                         started_dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
                     else:
                         started_dt = started
-                    # Time parked at human-approval gates must NOT count toward runtime —
+                    # Time parked at human-approval gates must NOT count toward runtime -
                     # approvals have no timeout (a user may return hours later).
                     wait_sec = self._approval_wait_seconds(run.get("state") or {})
                     elapsed = (

@@ -7,7 +7,7 @@ are set. Returns a 0..100 "AI-likeness" score so the humanise gate can fire on a
 real signal instead of a proxy.
 
 All providers normalise to: 0 = definitely human, 100 = definitely AI.
-Network/parse failures raise — ContentQuality catches and falls back to heuristic.
+Network/parse failures raise - ContentQuality catches and falls back to heuristic.
 """
 
 from app.core.config import AI_DETECTOR_PROVIDER, AI_DETECTOR_API_KEY
@@ -21,7 +21,7 @@ _MAX_CHARS = 12000
 
 
 def _gptzero(text: str) -> int:
-    """https://api.gptzero.me — returns completely_generated_prob 0..1."""
+    """https://api.gptzero.me - returns completely_generated_prob 0..1."""
     res = get_client().post(
         "https://api.gptzero.me/v2/predict/text",
         headers={"x-api-key": AI_DETECTOR_API_KEY, "Content-Type": "application/json"},
@@ -38,7 +38,7 @@ def _gptzero(text: str) -> int:
 
 
 def _sapling(text: str) -> int:
-    """https://sapling.ai — returns score 0..1 (probability AI-generated)."""
+    """https://sapling.ai - returns score 0..1 (probability AI-generated)."""
     res = get_client().post(
         "https://api.sapling.ai/api/v1/aidetect",
         json={"key": AI_DETECTOR_API_KEY, "text": text[:_MAX_CHARS]},
@@ -49,7 +49,7 @@ def _sapling(text: str) -> int:
 
 
 def _originality(text: str) -> int:
-    """https://originality.ai — scores.ai is 0..1 probability AI."""
+    """https://originality.ai - scores.ai is 0..1 probability AI."""
     res = get_client().post(
         "https://api.originality.ai/api/v1/scan/ai",
         headers={"X-OAI-API-KEY": AI_DETECTOR_API_KEY, "Content-Type": "application/json"},
@@ -61,7 +61,7 @@ def _originality(text: str) -> int:
 
 
 def _zerogpt(text: str) -> int:
-    """ZeroGPT via RapidAPI — data.is_gpt_generated is already 0..100.
+    """ZeroGPT via RapidAPI - data.is_gpt_generated is already 0..100.
 
     Worth having even though the others exist: it's the detector people actually paste
     their copy into to check us, and a gate is only useful if it optimises against the

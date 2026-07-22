@@ -97,7 +97,7 @@ def _strip_embedded_dsml(text: str) -> str:
 #   {"tool_code": "print(growth_insight(focus_area='overall'))"}
 #   ```
 # instead of a real tool call. Salvage (fn_name, kwargs) from that text without
-# ever executing the embedded "code" — only literal keyword-argument values
+# ever executing the embedded "code" - only literal keyword-argument values
 # (via ast.literal_eval) are accepted, never eval()/exec().
 
 _GEMINI_TOOL_CODE_FENCE = re.compile(
@@ -107,7 +107,7 @@ _GEMINI_TOOL_CODE_FENCE = re.compile(
 
 
 def _parse_python_call(expr: str) -> tuple[str, dict] | None:
-    """Safely read a 'fn_name(kw=value, ...)' expression via the AST — never
+    """Safely read a 'fn_name(kw=value, ...)' expression via the AST - never
     eval()/exec(). Returns None for anything that isn't a simple call with
     literal keyword arguments (positional args, **kwargs, or non-literal
     values are rejected rather than guessed at)."""
@@ -156,13 +156,13 @@ def _parse_gemini_tool_code(text: str) -> list[tuple[str, dict]]:
     return out
 
 
-# Some models narrate the tool call as a bare JSON envelope in the reply text —
+# Some models narrate the tool call as a bare JSON envelope in the reply text -
 #   {"action":"track_commitment","description":"..."}✅ Commitment logged: ...
 # The call itself still runs; what leaks is the envelope, and the user sees machine
 # guts before the sentence. Three guards keep this from eating real content: the
 # object's first key must be action/tool/name with a bare identifier value, it must
 # start a line (a leak is emitted before the prose, whereas JSON the user is being
-# shown sits inside a sentence — "the webhook body is {...}"), and anything inside a
+# shown sits inside a sentence - "the webhook body is {...}"), and anything inside a
 # code fence is left completely alone.
 _ENVELOPE_START = re.compile(
     r'(?:(?<=\A)|(?<=\n))[ \t]*'
@@ -176,7 +176,7 @@ def _match_object(text: str, start: int) -> int | None:
     """Index just past the object opening at `start`, counting nested braces.
 
     Regex cannot do this: a non-greedy match stops at the first `}`, which for
-    {"tool":"web_search","parameters":{...}} is the one closing `parameters` —
+    {"tool":"web_search","parameters":{...}} is the one closing `parameters` -
     leaving a stray brace on screen. Quotes are tracked so a `}` inside a string
     value doesn't end the object early.
     """
@@ -221,7 +221,7 @@ def _strip_action_envelopes(text: str) -> str:
         if not m:
             break
         end = _match_object(guarded, guarded.index("{", m.start()))
-        if end is None:                     # unterminated — leave it rather than
+        if end is None:                     # unterminated - leave it rather than
             break                           # truncate the rest of the reply
         guarded = guarded[:m.start()] + guarded[end:]
 
@@ -232,7 +232,7 @@ def _strip_action_envelopes(text: str) -> str:
 
 # ── "(tool_name){json}" leak ─────────────────────────────────────────────────
 # A third shape, seen in production from Grok: the model narrates its own plan and
-# then prints the call as a paren-wrapped name followed by a JSON argument object —
+# then prints the call as a paren-wrapped name followed by a JSON argument object -
 #
 #   We need to call delegate_to_department now.Now call the tool.(delegate_to_department){
 #     "department": "Marketing", "task": "Create a LinkedIn post ..."
@@ -248,14 +248,14 @@ _PAREN_JSON_CALL = re.compile(
 )
 
 # The thinking-out-loud that surrounds such a leak. This is the model instructing ITSELF
-# ("Now call the tool.") — internal monologue that means nothing to the reader and makes
+# ("Now call the tool.") - internal monologue that means nothing to the reader and makes
 # the product look broken. Each alternative is a whole sentence, so removing one never
 # clips real prose mid-thought.
 # Deliberately narrow. An earlier, looser version matched the verb "use" on its own and
 # deleted ordinary sentences ("I will use these numbers from the research you gave me."
 # vanished entirely). Only two things are stripped now, and neither occurs in real copy:
 #   1. an explicit reference to "the tool"/"the function"
-#   2. calling something snake_cased — a tool identifier, never English prose
+#   2. calling something snake_cased - a tool identifier, never English prose
 _TOOL_NARRATION = re.compile(
     r"(?:"
     r"\s*(?:now,?\s*)?(?:let'?s\s+|let\s+me\s+|we\s+(?:should|will|'ll)\s+|i\s+(?:should|will|'ll)\s+)?"

@@ -1,9 +1,9 @@
 -- =====================================
--- BLOG POSTS — where written content finally becomes a live page.
+-- BLOG POSTS - where written content finally becomes a live page.
 --
 -- Content agents could write and a human could approve, but there was nowhere for
 -- the result to go: the post ended as a document and the loop stopped. Three loops
--- were stuck on this one gap — SEO (nothing to index), leads (no page to convert on),
+-- were stuck on this one gap - SEO (nothing to index), leads (no page to convert on),
 -- and the product story itself (nothing to point at and say "that's live").
 --
 -- Body is Markdown because that is what the content agents already produce; storing
@@ -33,7 +33,7 @@ create table if not exists blog_posts (
     updated_at timestamptz default now()
 );
 
--- A slug is a URL, so it must be unique per company — two posts at one address is a bug
+-- A slug is a URL, so it must be unique per company - two posts at one address is a bug
 -- that only shows up after both are live.
 create unique index if not exists idx_blog_company_slug on blog_posts(company_id, lower(slug));
 create index if not exists idx_blog_company_status on blog_posts(company_id, status, published_at desc);

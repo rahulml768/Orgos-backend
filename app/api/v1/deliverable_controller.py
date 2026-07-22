@@ -1,9 +1,9 @@
 """
-Deliverables API — serve downloadable deliverable files (blog .md, CSV/xlsx tables)
+Deliverables API - serve downloadable deliverable files (blog .md, CSV/xlsx tables)
 produced by content/marketing agents.
 
 Files live on disk at: storage/research/{company_id}/{report_id}/{filename}
-Access is scoped to the caller's active company — the company_id comes from the
+Access is scoped to the caller's active company - the company_id comes from the
 authenticated session, never the URL, so users can only fetch their own files.
 """
 
@@ -40,7 +40,7 @@ def download_deliverable(
     if not company_id:
         raise HTTPException(400, "No active company")
 
-    # Guard against path traversal — only allow plain file/dir names.
+    # Guard against path traversal - only allow plain file/dir names.
     if "/" in filename or "\\" in filename or ".." in filename or ".." in report_id:
         raise HTTPException(400, "Invalid path")
 

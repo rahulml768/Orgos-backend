@@ -192,7 +192,7 @@ class DepartmentService:
         agent_row = (
             supabase.table("department_employees")
             .insert({
-                # no company_id column — scoped to the company via department_id
+                # no company_id column - scoped to the company via department_id
                 "department_id": department_id,
                 "name": name.strip(),
                 "role": role_slug,
@@ -291,7 +291,7 @@ class DepartmentService:
         description: str,
     ) -> tuple[str, bool]:
         """Return (system_prompt, needs_execution). needs_execution decides whether
-        this agent (of ANY domain) gets code/command execution tools — judged by
+        this agent (of ANY domain) gets code/command execution tools - judged by
         the LLM from the role + description, not a fixed keyword list."""
         import json as _json
         import re as _re

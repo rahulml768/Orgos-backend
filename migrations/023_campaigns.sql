@@ -1,7 +1,7 @@
 -- =====================================
--- CAMPAIGNS — live paid campaigns the Campaign Manager owns, with safety
+-- CAMPAIGNS - live paid campaigns the Campaign Manager owns, with safety
 -- guardrails. A background Guardian checks active campaigns against these
--- guardrails and AUTO-PAUSES any that bleed cash (protective action — no
+-- guardrails and AUTO-PAUSES any that bleed cash (protective action - no
 -- approval needed to stop spend; the human is alerted). Spend-increasing
 -- actions (launch/scale) still require approval.
 -- =====================================

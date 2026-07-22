@@ -6,7 +6,7 @@ class StartWorkflowRequest(BaseModel):
     department_id: str
     slug: str
     inputs: dict[str, Any] = Field(default_factory=dict)
-    # The chat the workflow was started from — so its finished deliverables post back there.
+    # The chat the workflow was started from - so its finished deliverables post back there.
     chat_session_id: str | None = None
 
 

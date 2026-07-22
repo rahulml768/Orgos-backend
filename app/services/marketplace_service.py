@@ -1,27 +1,27 @@
 """
-MarketplaceService — the publish + verify + hire layer for third-party agents
+MarketplaceService - the publish + verify + hire layer for third-party agents
 (Model A: "Bring Your Own Endpoint").
 
 A vendor hosts their agent wherever they like and REGISTERS it here with a webhook
-endpoint. We never run their code — we only ever POST to that endpoint, using the
+endpoint. We never run their code - we only ever POST to that endpoint, using the
 exact same contract the runtime ExternalAgentAdapter uses:
 
     POST {task, context, memory, agent}  ->  JSON {output | result | text}
 
 Flow:
-  1. register()          — vendor submits name/capabilities/pricing/endpoint. Row is
+  1. register() - vendor submits name/capabilities/pricing/endpoint. Row is
                            created 'pending'.
-  2. verify()            — we POST a small handshake task to the endpoint and confirm a
+  2. verify() - we POST a small handshake task to the endpoint and confirm a
                            non-empty response. Pass → 'verified' (now visible in the
                            catalog); fail → 'rejected' with the reason. So a catalog
                            entry can NEVER point at a dead endpoint.
-  3. catalog()           — the verified agents any company can browse and hire.
-  4. import_to_company() — copies a verified registry agent into ONE company's pool as
+  3. catalog() - the verified agents any company can browse and hire.
+  4. import_to_company() - copies a verified registry agent into ONE company's pool as
                            an external_agent listing (carrying the vendor endpoint +
                            publisher pricing). The existing hire→deploy→entitlement→
                            adapter pipeline then runs unchanged.
 
-Pricing is ALWAYS the publisher's — never invented here.
+Pricing is ALWAYS the publisher's - never invented here.
 """
 
 import json
@@ -37,7 +37,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# A tiny, universal task any real agent can answer — proves the endpoint speaks our
+# A tiny, universal task any real agent can answer - proves the endpoint speaks our
 # contract and is alive, without assuming any domain.
 _VERIFY_TASK = (
     "Verification handshake from the OrgOS marketplace. Reply with a single sentence "
@@ -46,7 +46,7 @@ _VERIFY_TASK = (
 _VERIFY_TIMEOUT_CAP_S = 30.0
 _PRICE_PERIODS = ("month", "year", "usage", "once")
 # Minimum capability-judge score (0-10) an agent's sample output must earn to be
-# 'verified'. Below this it's 'rejected' — reachable but didn't prove real capability.
+# 'verified'. Below this it's 'rejected' - reachable but didn't prove real capability.
 _CAPABILITY_PASS = 6.0
 
 
@@ -75,7 +75,7 @@ class MarketplaceService:
             price_period = "month"
 
         # A per-agent signing secret. Lives inside `endpoint` so it flows automatically
-        # to the company listing and entitlement on hire — every outbound call (verify,
+        # to the company listing and entitlement on hire - every outbound call (verify,
         # interview, runtime) is then signed with it. Shown to the vendor ONCE, here.
         secret = new_secret()
         clean_endpoint = {"url": url, "signing_secret": secret}
@@ -107,7 +107,7 @@ class MarketplaceService:
         # NEVER returned again (verify/catalog/detail all strip it).
         if not auto_verify:
             return {"agent": _public_view(row), "verified": False, "signing_secret": secret,
-                    "detail": "registered — call verify to activate"}
+                    "detail": "registered - call verify to activate"}
         result = self.verify(row["id"])
         return {"agent": result.get("agent") or _public_view(row),
                 "verified": bool(result.get("verified")),
@@ -125,7 +125,7 @@ class MarketplaceService:
              (so a vendor can't hard-code an answer to a fixed question), POSTed, and
              the response must be non-empty.
           2. Capability: an LLM judge scores whether that response GENUINELY demonstrates
-             the claimed capability — not a generic "ok, got it" non-answer. Must clear
+             the claimed capability - not a generic "ok, got it" non-answer. Must clear
              _CAPABILITY_PASS to be 'verified'.
 
         This makes 'verified' mean "proved real work on a sample", not merely "alive".
@@ -142,7 +142,7 @@ class MarketplaceService:
         task = _make_probe_task(row.get("vendor"), name, caps, row.get("description"))
         now = datetime.now(timezone.utc).isoformat()
 
-        # Stage 1 — reachability + contract.
+        # Stage 1 - reachability + contract.
         reachable, output = probe_agent_endpoint(row.get("endpoint") or {}, name=name,
                                                  role=row.get("slug") or "external_agent", task=task)
         if not reachable:
@@ -152,7 +152,7 @@ class MarketplaceService:
             updated = self._repo.patch(agent_id, patch) or {**row, **patch}
             return {"agent": _public_view(updated), "verified": False, "detail": output}
 
-        # Stage 2 — does the OUTPUT prove the claimed capability?
+        # Stage 2 - does the OUTPUT prove the claimed capability?
         score, real, reason = _judge_capability(caps, task, output)
         passed = real and score >= _CAPABILITY_PASS
         patch = {
@@ -183,22 +183,22 @@ class MarketplaceService:
 
     def import_to_company(self, company_id: str, agent_id: str) -> dict:
         """Copy a VERIFIED registry agent into this company's marketplace_listings as an
-        external_agent listing — carrying the vendor endpoint + publisher pricing — so
+        external_agent listing - carrying the vendor endpoint + publisher pricing - so
         the normal hiring pipeline (candidate→offer→deploy→entitlement→adapter) runs it.
         Returns {listing} or {error}."""
         m = self._repo.get_by_id(agent_id) or self._repo.get_by_slug(agent_id)
         if not m:
             return {"error": "agent not found in the marketplace"}
         if m.get("status") != "verified":
-            return {"error": f"agent is '{m.get('status')}', not verified — it can't be hired yet"}
+            return {"error": f"agent is '{m.get('status')}', not verified - it can't be hired yet"}
 
-        # Don't pile up duplicate pool entries — if this agent is already an open listing
+        # Don't pile up duplicate pool entries - if this agent is already an open listing
         # in the company's pool, reuse it instead of creating another CopyCraft/… row.
         hiring = HiringService()
         for existing in hiring.list_pool(company_id, "external_agent"):
             if (existing.get("profile") or {}).get("marketplace_agent_id") == m["id"]:
                 return {"listing": existing, "already_in_pool": True,
-                        "next": "Already in your hiring pool — add it to a requisition."}
+                        "next": "Already in your hiring pool - add it to a requisition."}
 
         listing = hiring.post_listing(
             company_id, m.get("name") or "External Agent", "external_agent",
@@ -219,7 +219,7 @@ class MarketplaceService:
             return {"error": "failed to add the agent to your pool"}
         return {"listing": listing,
                 "next": "Added to your hiring pool as an external agent. Add it to a "
-                        "requisition, then the pipeline offers/deploys it — the vendor "
+                        "requisition, then the pipeline offers/deploys it - the vendor "
                         "endpoint is already attached."}
 
 
@@ -230,7 +230,7 @@ def probe_agent_endpoint(endpoint: dict, *, name: str, role: str,
     """POST the given task to a third-party agent's endpoint using the runtime contract
     (POST {task,context,memory,agent} → {output|result|text}). Returns
     (reachable_and_nonempty, output_or_reason). Never raises. The single canonical
-    external-agent caller — used by marketplace verification AND the live interview test."""
+    external-agent caller - used by marketplace verification AND the live interview test."""
     url = ((endpoint or {}).get("url") or "").strip()
     if not url:
         return False, "no endpoint url configured"
@@ -260,7 +260,7 @@ def probe_agent_endpoint(endpoint: dict, *, name: str, role: str,
     except Exception as e:
         return False, f"endpoint unreachable or errored: {str(e)[:180]}"
 
-    # If the body is a JSON object, honour ONLY the contract fields — an empty
+    # If the body is a JSON object, honour ONLY the contract fields - an empty
     # output field means empty (do NOT fall back to the raw JSON string, which would
     # wrongly pass '{"output": ""}'). Fall back to the raw body only for a NON-JSON
     # (plain-text) response.
@@ -305,7 +305,7 @@ def _make_probe_task(vendor, name, capabilities: list, description) -> str:
 def _judge_capability(capabilities: list, task: str, output: str) -> tuple[float, bool, str]:
     """LLM judge: does the agent's response genuinely demonstrate the claimed capability?
     Returns (score 0-10, real, reason). Fails OPEN (pass, flagged un-judged) on evaluator
-    error — the hiring interview stage is the real per-hire capability gate + human sign-off."""
+    error - the hiring interview stage is the real per-hire capability gate + human sign-off."""
     caps = ", ".join(capabilities) if capabilities else "(none stated)"
     try:
         import json as _json
@@ -315,7 +315,7 @@ def _judge_capability(capabilities: list, task: str, output: str) -> tuple[float
             [{"role": "system", "content":
               "You are a STRICT evaluator screening AI agents for a marketplace. The agent claimed "
               "capabilities and was given a test task. Judge whether its RESPONSE genuinely demonstrates "
-              "real, useful capability — NOT a generic acknowledgement ('ok, I received the task', 'I can "
+              "real, useful capability - NOT a generic acknowledgement ('ok, I received the task', 'I can "
               "help with that'), NOT empty, NOT canned or evasive. Be skeptical. "
               'Return ONLY JSON: {"score": <0-10>, "real": true|false, "reason": "<one line>"}.'},
              {"role": "user", "content":
@@ -327,7 +327,7 @@ def _judge_capability(capabilities: list, task: str, output: str) -> tuple[float
         return float(data.get("score") or 0), bool(data.get("real")), (data.get("reason") or "").strip()
     except Exception as e:
         log.info(f"capability judge failed, failing open: {e}")
-        return _CAPABILITY_PASS, True, "capability not judged (evaluator unavailable) — reachable and responded"
+        return _CAPABILITY_PASS, True, "capability not judged (evaluator unavailable) - reachable and responded"
 
 
 def _slug(vendor: str, name: str) -> str:
@@ -344,7 +344,7 @@ def _as_list(value) -> list:
 
 
 def _public_view(row: dict) -> dict:
-    """Catalog/detail view — hide the endpoint auth secret from buyers."""
+    """Catalog/detail view - hide the endpoint auth secret from buyers."""
     ep = dict(row.get("endpoint") or {})
     ep.pop("auth_header", None)
     return {

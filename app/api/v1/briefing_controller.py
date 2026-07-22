@@ -15,7 +15,7 @@ def latest_briefing(auth: dict = Depends(get_current_user_with_session)):
 
 @router.post("/generate")
 def generate_briefing(auth: dict = Depends(get_current_user_with_session)):
-    """Manual trigger — generate a fresh briefing now (always, even if empty)."""
+    """Manual trigger - generate a fresh briefing now (always, even if empty)."""
     company_id = auth["session"]["active_company_id"]
     user_id = auth["user_id"]
     briefing = container.briefing.generate(company_id, user_id, force=True)

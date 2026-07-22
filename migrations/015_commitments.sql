@@ -1,7 +1,7 @@
 -- =====================================
 -- COMMITMENTS (Alex's working memory)
 -- Tracks promises / follow-ups Alex makes so they survive across sessions.
--- Distinct from `memories` (long-term semantic knowledge) — commitments have
+-- Distinct from `memories` (long-term semantic knowledge) - commitments have
 -- an open→done lifecycle so Alex can proactively surface what's still pending.
 -- =====================================
 

@@ -1,5 +1,5 @@
 """
-Sandbox factory — picks the execution backend from the SANDBOX_BACKEND env var.
+Sandbox factory - picks the execution backend from the SANDBOX_BACKEND env var.
 
     SANDBOX_BACKEND=noop   (default) → NoopBackend, nothing executes
     SANDBOX_BACKEND=e2b              → E2BBackend (added in step 2)

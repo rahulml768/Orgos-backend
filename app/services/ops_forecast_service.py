@@ -1,13 +1,13 @@
 """
-Operational Forecasting — task, workflow, and department level.
+Operational Forecasting - task, workflow, and department level.
 
 Pure data math: query history + capability scores → deterministic outputs.
-No LLM involved — numbers come from EMA scores and run timestamps only.
+No LLM involved - numbers come from EMA scores and run timestamps only.
 
 Three forecasters:
-  • forecast_task()       — estimate what it takes to complete one task
-  • forecast_workflow()   — per-step risk + duration for a workflow template
-  • forecast_department() — capacity, throughput, health, bottlenecks
+  • forecast_task() - estimate what it takes to complete one task
+  • forecast_workflow() - per-step risk + duration for a workflow template
+  • forecast_department() - capacity, throughput, health, bottlenecks
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ class WorkflowForecast:
     estimated_total_minutes: int = 0
     historical_avg_minutes: Optional[int] = None
     historical_runs: int = 0
-    revision_probability: float = 0.0   # 0–1, fraction of past approvals rejected
+    revision_probability: float = 0.0   # 0-1, fraction of past approvals rejected
     bottleneck_role: Optional[str] = None
     confidence: str = "low"             # "low" | "medium" | "high"
 
@@ -62,7 +62,7 @@ class WorkflowForecast:
 @dataclass
 class DepartmentForecast:
     department_id: str
-    health_score: float                 # 0–10 composite
+    health_score: float                 # 0-10 composite
     weekly_throughput: float            # completed runs per week (30-day avg)
     avg_completion_minutes: Optional[int]
     success_rate: float                 # completed / total (last 30 days)
@@ -130,14 +130,14 @@ class OpsForecastService:
 
         if not agent_node:
             risk = "high"
-            risk_flags.append("No agent found for this capability — task may need manual assignment")
+            risk_flags.append("No agent found for this capability - task may need manual assignment")
         elif agent_score is None:
             risk = "medium"
             risk_flags.append("No performance history yet for this agent/capability")
         elif agent_score < 3.0:
             risk = "high"
             risk_flags.append(
-                f"Agent has very low capability score ({agent_score:.1f}/10) — expect revision"
+                f"Agent has very low capability score ({agent_score:.1f}/10) - expect revision"
             )
         elif agent_score < 5.0:
             risk = "medium"
@@ -151,7 +151,7 @@ class OpsForecastService:
                 tag_row = next((c for c in caps if c.get("capability_tag") == tag), None)
                 if tag_row and float(tag_row.get("score") or 5) < 2.5 and tag_row.get("sample_count", 0) >= 3:
                     risk_flags.append(
-                        "ESCALATION: Repeated failures on this capability type — "
+                        "ESCALATION: Repeated failures on this capability type - "
                         "review agent before assigning"
                     )
                     risk = "high"
@@ -202,7 +202,7 @@ class OpsForecastService:
         # Rejection rate (from approvals tied to this template slug).
         rejection_rate = self._rejection_rate(company_id, template_slug)
 
-        # Tag every agent step (incl. parallel branches) in ONE batched LLM call —
+        # Tag every agent step (incl. parallel branches) in ONE batched LLM call -
         # judgment instead of a keyword map, without N calls in the loop below.
         agent_steps: list[dict] = []
         for step in steps_def:
@@ -232,7 +232,7 @@ class OpsForecastService:
                     task_preview=step.get("title") or "Human approval",
                     estimated_minutes=_APPROVAL_WAIT_MINUTES,
                     risk="medium",
-                    risk_reason="Human-gated — wait time depends on availability",
+                    risk_reason="Human-gated - wait time depends on availability",
                 )
                 step_forecasts.append(sf)
                 total_minutes += _APPROVAL_WAIT_MINUTES
@@ -303,10 +303,10 @@ class OpsForecastService:
             risk, reason = "low", f"Strong ({agent_score:.1f}/10)"
             est = _BASE_MINUTES
         elif agent_score >= 4.0:
-            risk, reason = "medium", f"Average ({agent_score:.1f}/10) — revision possible"
+            risk, reason = "medium", f"Average ({agent_score:.1f}/10) - revision possible"
             est = int(_BASE_MINUTES * _RISK_MULTIPLIER["medium"])
         else:
-            risk, reason = "high", f"Below threshold ({agent_score:.1f}/10) — revision likely"
+            risk, reason = "high", f"Below threshold ({agent_score:.1f}/10) - revision likely"
             est = int(_BASE_MINUTES * _RISK_MULTIPLIER["high"])
 
         return StepForecast(
@@ -327,7 +327,7 @@ class OpsForecastService:
         company_id: str,
         department_id: str,
     ) -> DepartmentForecast:
-        """Capacity, throughput, health score, bottlenecks — from real run history."""
+        """Capacity, throughput, health score, bottlenecks - from real run history."""
         runs = self._completed_runs(company_id, department_id, template_slug=None, limit=60)
         completed = [r for r in runs if r.get("status") == "completed"]
 

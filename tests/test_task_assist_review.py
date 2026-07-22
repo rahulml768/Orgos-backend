@@ -1,4 +1,4 @@
-"""Feature 3 — AI-assisted task completion routes through a CEO review gate;
+"""Feature 3 - AI-assisted task completion routes through a CEO review gate;
 a fully human-done task still resumes the workflow directly."""
 
 import app.services.task_service as task_service_module

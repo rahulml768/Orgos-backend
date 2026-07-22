@@ -30,7 +30,7 @@ _IMG_MARKER_RE = re.compile(r"📷 Attached image: (.+?)\n⟦IMGDATA:(.+?)⟧", 
 
 def _process_image_attachments(user_message: str) -> str:
     """Replace embedded image markers with a text description (via Gemini vision).
-    Blocking — call via asyncio.to_thread. No-op when no image is attached."""
+    Blocking - call via asyncio.to_thread. No-op when no image is attached."""
     if "⟦IMGDATA:" not in (user_message or ""):
         return user_message
     from app.core.vision import describe_image
@@ -39,7 +39,7 @@ def _process_image_attachments(user_message: str) -> str:
         name = (m.group(1) or "image").strip()
         data = (m.group(2) or "").strip()
         desc = describe_image(data)
-        return f'[Attached image "{name}" — what it shows: {desc}]'
+        return f'[Attached image "{name}" - what it shows: {desc}]'
 
     try:
         return _IMG_MARKER_RE.sub(_repl, user_message)
@@ -50,14 +50,14 @@ def _process_image_attachments(user_message: str) -> str:
 
 
 # Frontend embeds a spreadsheet as "📊 Attached spreadsheet: NAME\n⟦SHEETDATA:<base64>⟧".
-# Same idea as images: the raw bytes must never reach the model or the DB — we parse them
+# Same idea as images: the raw bytes must never reach the model or the DB - we parse them
 # server-side into a pandas-computed profile and leave only that in the message.
 _SHEET_MARKER_RE = re.compile(r"📊 Attached spreadsheet: (.+?)\n⟦SHEETDATA:(.+?)⟧", re.S)
 
 
 def _process_spreadsheet_attachments(user_message: str) -> str:
     """Replace an embedded spreadsheet with a real profile (columns, exact stats, sample
-    rows) + a file_id the analyze_spreadsheet tool can query. Blocking — run in a thread."""
+    rows) + a file_id the analyze_spreadsheet tool can query. Blocking - run in a thread."""
     if "⟦SHEETDATA:" not in (user_message or ""):
         return user_message
     import base64
@@ -69,11 +69,11 @@ def _process_spreadsheet_attachments(user_message: str) -> str:
         try:
             raw = base64.b64decode(b64)
         except Exception:
-            return f'[Attached spreadsheet "{name}" — could not be decoded]'
+            return f'[Attached spreadsheet "{name}" - could not be decoded]'
         res = profile_bytes(name, raw)
         if not res.get("success"):
-            return f'[Attached spreadsheet "{name}" — {res.get("error")}]'
-        return f"[Attached spreadsheet — real data profile below]\n{res['profile']}"
+            return f'[Attached spreadsheet "{name}" - {res.get("error")}]'
+        return f"[Attached spreadsheet - real data profile below]\n{res['profile']}"
 
     try:
         return _SHEET_MARKER_RE.sub(_repl, user_message)
@@ -102,7 +102,7 @@ def _connect_command_fast_path(
             [],
         )
     return (
-        f"Tap **Connect {label}** below — once it's linked I'll pick up where we left off.",
+        f"Tap **Connect {label}** below - once it's linked I'll pick up where we left off.",
         [{
             "type": "connect_tool_suggestion",
             "provider": provider,
@@ -112,7 +112,7 @@ def _connect_command_fast_path(
 
 
 # Bare greetings/acks shouldn't become the literal chat title (used to produce
-# sidebar entries literally named "hi", "hy", "ok" — indistinguishable from
+# sidebar entries literally named "hi", "hy", "ok" - indistinguishable from
 # each other). Only used when the LLM title call itself is unavailable.
 _GREETING_TITLES = {
     "hi", "hey", "hii", "hiii", "hy", "hyy", "hello", "yo", "sup",
@@ -156,7 +156,7 @@ def _generate_session_title(user_message: str, reply: str) -> str:
         title = (resp.choices[0].message.content or "").strip().strip('"').strip("'")
         if title:
             # The LLM explicitly flags "just a greeting, no real topic yet" by
-            # returning this literal string — respect that signal instead of
+            # returning this literal string - respect that signal instead of
             # falling through to the raw message text below (which produced
             # sidebar entries literally titled "hi", "hy", etc.).
             if title.lower() == "new chat":
@@ -173,7 +173,7 @@ def _capture_turn(company_id: str, user_message: str, reply: str) -> None:
     Without this the extraction in MemoryIngestService never runs, and everything
     downstream of it goes quiet: the knowledge graph stops learning who's who, no
     decision is recorded unless someone says the word, and a date mentioned in
-    passing ("demo day is the 27th") is never stored as a dated event — so nothing
+    passing ("demo day is the 27th") is never stored as a dated event - so nothing
     can notice it approaching later. Fire-and-forget in a daemon thread: capture is
     a side benefit of the turn and must never slow it down or fail it.
     """
@@ -243,7 +243,7 @@ def _augment_user_message(user_message: str, history: list) -> str:
     need = ", ".join(f.get("label") or f.get("key", "") for f in missing)
     partial = pending.get("inputs_partial") or {}
     return (
-        f"[WORKFLOW INTAKE — '{pending.get('name')}' ({pending.get('slug')}). "
+        f"[WORKFLOW INTAKE - '{pending.get('name')}' ({pending.get('slug')}). "
         f"Still need: {need}. Collected: {json.dumps(partial)}]\n\n"
         f"{user_message}"
     )
@@ -349,7 +349,7 @@ def _build_assistant_metadata(
 
 
 def _find_pending_resume(messages: list) -> tuple[dict | None, str | None]:
-    """Walk backwards — return (pending_resume dict, message_id) from latest assistant turn."""
+    """Walk backwards - return (pending_resume dict, message_id) from latest assistant turn."""
     for m in reversed(messages):
         if m.get("role") != "assistant":
             continue
@@ -373,7 +373,7 @@ def _build_resume_prompt(
     if provider == "zoom":
         return (
             f"[System: {label} is now connected.]\n"
-            "SCOPE — Zoom setup ONLY. The slide deck for this webinar is ALREADY built in this "
+            "SCOPE - Zoom setup ONLY. The slide deck for this webinar is ALREADY built in this "
             "chat (see earlier messages). Do NOT rebuild slides, do NOT delegate to "
             "presentation_specialist, do NOT generate new slide images or a new deck outline.\n"
             "Your only job: confirm Zoom is connected and briefly explain the user can schedule "
@@ -385,7 +385,7 @@ def _build_resume_prompt(
         return (
             f"[System: {label} is now connected.]\n"
             "The slide visuals already exist in this thread. UPDATE the existing deck in Google "
-            "Slides — do NOT create a brand-new outline or regenerate all slide images.\n"
+            "Slides - do NOT create a brand-new outline or regenerate all slide images.\n"
             f"Original request:\n{original}"
         )
 
@@ -409,7 +409,7 @@ def _build_resume_prompt(
     if deliverable_done:
         return (
             f"[System: {label} is now connected. Primary deliverable is already done.]\n"
-            f"Finish any remaining {label} integration step only — do NOT redo completed work.\n"
+            f"Finish any remaining {label} integration step only - do NOT redo completed work.\n"
             f"Original request:\n{original}"
         )
 
@@ -498,7 +498,7 @@ class ChatService:
             )
 
         # Convert any attached images to text descriptions (keeps base64 out of the
-        # DB/agent — same as the streaming path).
+        # DB/agent - same as the streaming path).
         if "⟦IMGDATA:" in (user_message or ""):
             user_message = _process_image_attachments(user_message)
         if "⟦SHEETDATA:" in (user_message or ""):
@@ -513,7 +513,7 @@ class ChatService:
         ]
         agent_message = _augment_user_message(user_message, history)
 
-        # 3. Run agent — builds its own system prompt with live company data
+        # 3. Run agent - builds its own system prompt with live company data
         agent = CeoAgent(company_id)
         agent._thread_id = session_id
         reply, actions = agent.run(company, groq_history, agent_message)
@@ -582,7 +582,7 @@ class ChatService:
         Persists messages to DB after stream completes.
 
         resume_source_message: when auto-resuming after connect, the original user
-        request (stored in pending_resume) — used for metadata only.
+        request (stored in pending_resume) - used for metadata only.
         """
         # Session setup
         if session_id:
@@ -609,7 +609,7 @@ class ChatService:
         yield {"type": "session", "session_id": session_id}
 
         # Turn any attached images into text descriptions BEFORE the agent runs or
-        # we store the turn — keeps base64 out of the DB and lets the text-only
+        # we store the turn - keeps base64 out of the DB and lets the text-only
         # agent (and delegates) act on the image content.
         if "⟦IMGDATA:" in (user_message or ""):
             import asyncio
@@ -700,7 +700,7 @@ class ChatService:
             elif actions:
                 fallback = fallback_reply_from_actions(actions)
                 if not fallback.strip():
-                    fallback = "Done — see the details below."
+                    fallback = "Done - see the details below."
                 meta = _build_assistant_metadata(
                     actions, self._integrations, company_id, metadata_source,
                 )
@@ -742,7 +742,7 @@ class ChatService:
             return
 
         yield {"type": "session", "session_id": session_id}
-        yield {"type": "status", "message": f"Resuming — {provider.replace('_', ' ')} connected"}
+        yield {"type": "status", "message": f"Resuming - {provider.replace('_', ' ')} connected"}
 
         history = self._messages.get_by_session(session_id)
         pending_resume, msg_id = _find_pending_resume(history)
@@ -782,7 +782,7 @@ class ChatService:
         *,
         session_id: str | None = None,
     ) -> dict:
-        """Start workflow from chat intake form — bypasses Alex for the final start."""
+        """Start workflow from chat intake form - bypasses Alex for the final start."""
         prepared = self._workflows.prepare_start(company_id, department_id, slug, inputs)
         if prepared.get("status") == "intake_needed":
             raise ValueError(
@@ -818,7 +818,7 @@ class ChatService:
                 session_id,
                 company_id,
                 started,
-                f"Got it — the team is on it.\n\n{note}",
+                f"Got it - the team is on it.\n\n{note}",
             )
 
         payload = full or run
@@ -844,7 +844,7 @@ class ChatService:
         *,
         session_id: str | None = None,
     ) -> dict:
-        """User approved a workflow_plan card — save generated template if needed, then run."""
+        """User approved a workflow_plan card - save generated template if needed, then run."""
         if not plan.get("plan_id") or not plan.get("slug"):
             raise ValueError("Invalid workflow plan")
 
@@ -872,7 +872,7 @@ class ChatService:
                 session_id,
                 company_id,
                 started,
-                f"Perfect — I've kicked this off.\n\n{note}",
+                f"Perfect - I've kicked this off.\n\n{note}",
             )
 
         payload = full or run
@@ -907,25 +907,25 @@ class ChatService:
         company_id: str,
         verdict: str,
         content: str,
-        session_id: str | None = None,  # noqa: ARG002 — accepted for symmetry with save_to_memory
+        session_id: str | None = None,  # noqa: ARG002 - accepted for symmetry with save_to_memory
     ) -> dict:
         """Turn a thumbs up/down into something Alex can actually use next time.
 
-        Stored as a preference row — the same table remember_preference writes and the
-        agent loads into its prompt every turn — so the signal changes future answers
+        Stored as a preference row - the same table remember_preference writes and the
+        agent loads into its prompt every turn - so the signal changes future answers
         instead of sitting in an analytics table nobody reads.
         """
         from app.repositories.preference_repository import PreferenceRepository
 
         thumbs_down = (verdict or "").strip().lower() == "down"
         # "User disliked a message" is useless to a future turn. What's worth keeping is
-        # WHAT was wrong with it, so ask — one cheap call, and only on a thumbs-down.
+        # WHAT was wrong with it, so ask - one cheap call, and only on a thumbs-down.
         lesson = self._feedback_lesson(content) if thumbs_down else None
         if thumbs_down and not lesson:
             return {"recorded": False}
 
         text = lesson or (
-            "The user liked this answer — its depth, structure and tone landed. "
+            "The user liked this answer - its depth, structure and tone landed. "
             f"Keep answering like this:\n{content[:400]}"
         )
         saved = PreferenceRepository().add(
@@ -948,7 +948,7 @@ class ChatService:
                     {"role": "system", "content": (
                         "A founder just marked the assistant reply below as unhelpful. Say, "
                         "in ONE sentence written as an instruction to the assistant, what to "
-                        "do differently next time — name the concrete defect you can see in "
+                        "do differently next time - name the concrete defect you can see in "
                         "the reply itself (too shallow, too long, hedged, no structure, "
                         "unsupported numbers, ignored the actual question, wrong format). "
                         "Be specific enough to change a future answer; if the reply looks "

@@ -29,7 +29,7 @@ class TaskService:
         updated = self._tasks.update(task_id, company_id, data)
         if updated and was_done and updated.get("workflow_run_id"):
             if updated.get("used_ai_assistance"):
-                # AI touched this — route through a CEO review/edit gate before resuming.
+                # AI touched this - route through a CEO review/edit gate before resuming.
                 try:
                     from app.services.approval_service import ApprovalService
                     ApprovalService().request_approval(
@@ -75,12 +75,12 @@ class TaskService:
     def request_assistance(self, task_id: str, company_id: str,
                            *, unattended: bool = False) -> str:
         """Draft a response from the most relevant AI agent in the task's
-        department — the assignee reviews/edits it before submitting.
+        department - the assignee reviews/edits it before submitting.
 
         `unattended` means nobody is waiting to answer: the assignee is absent and a
         workflow is blocked on this. Asking clarifying questions is the right move
         when a person is sitting there to answer them, and useless when there is no
-        one — it turns "cover the work" into a note that helps nobody. In that mode
+        one - it turns "cover the work" into a note that helps nobody. In that mode
         the agent must produce the actual deliverable and name its assumptions.
         """
         task = self._tasks.get_by_id(task_id, company_id)
@@ -88,7 +88,7 @@ class TaskService:
             raise ValueError("Task not found")
         department_id = task.get("department_id")
         if not department_id:
-            raise ValueError("Task has no department — cannot pick an AI helper")
+            raise ValueError("Task has no department - cannot pick an AI helper")
 
         from app.repositories.agent_repository import AgentRepository
         from app.agents.registry import agent_for
@@ -99,7 +99,7 @@ class TaskService:
 
         # Cover someone with their counterpart, not with their manager. A director's
         # job is to delegate, so asking one to "do" a writing task returns a delegation
-        # instruction rather than the writing — useless as a draft. Match the AI to the
+        # instruction rather than the writing - useless as a draft. Match the AI to the
         # role the assignee actually holds, and fall back to the director only when the
         # department has no such specialist.
         peer_role = self._assignee_role(company_id, task)
@@ -120,7 +120,7 @@ class TaskService:
                 "Produce the finished deliverable itself, using the company context you "
                 "already have to fill the gaps. Where you had to assume something that "
                 "matters, state it in one short line at the end under 'Assumptions', so "
-                "the reviewer can correct it — a stated assumption is useful, an unasked "
+                "the reviewer can correct it - a stated assumption is useful, an unasked "
                 "question is not."
             )
         result = agent.run(task_text, context)

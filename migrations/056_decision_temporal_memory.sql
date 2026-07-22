@@ -1,23 +1,23 @@
 -- =====================================================================
--- MIGRATION 056 — DECISION MEMORY + TEMPORAL MEMORY
+-- MIGRATION 056 - DECISION MEMORY + TEMPORAL MEMORY
 -- Run in the Supabase SQL Editor after migration 055.
 -- =====================================================================
 --
 -- Two capabilities Alex's personality already claims but can't truly do yet,
 -- because both were only ever *prompted* (the model guessed from a short window):
 --
---   DECISIONS  — a durable record of consequential choices: what was chosen, why,
+--   DECISIONS - a durable record of consequential choices: what was chosen, why,
 --                what was passed over, and later whether it worked. So a future
 --                turn can say "we decided X because Y" and never re-propose a
 --                path the founder already rejected.
 --
---   TEMPORAL   — a dated timeline of facts and events, so "how did Mindra's
+--   TEMPORAL - a dated timeline of facts and events, so "how did Mindra's
 --                pricing change", "what did we believe in March", and "this is
 --                the third ICP ask in two weeks" are answered from real history,
 --                not invented.
 --
 -- Both are vector-searchable (embedding + a match RPC that mirrors
--- match_memories), so recall is by MEANING — no keyword lists, no fixed
+-- match_memories), so recall is by MEANING - no keyword lists, no fixed
 -- taxonomy. What counts as a decision or an observation is the model's
 -- judgement at write time, never a hardcoded rule.
 -- =====================================================================
@@ -33,7 +33,7 @@ create table if not exists decisions (
     rationale     text,                             -- why
     alternatives  jsonb not null default '[]',      -- [{option, why_not}] passed over
     -- 'active' = current direction; 'reversed' = later undone; 'superseded' = replaced
-    -- by a newer decision. All three stay searchable — a reversed decision is exactly
+    -- by a newer decision. All three stay searchable - a reversed decision is exactly
     -- the thing you must remember, so it is never deleted or hidden from recall.
     status        text not null default 'active',
     outcome       text,                             -- filled in later, once it plays out

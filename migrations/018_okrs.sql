@@ -1,5 +1,5 @@
 -- =====================================
--- OKRs — Objectives & Key Results
+-- OKRs - Objectives & Key Results
 -- Strategic layer above tasks. Alex creates/updates these dynamically from
 -- conversation (no hardcoded goals). Key results carry target/current values so
 -- progress is computed, and active OKRs are injected into Alex's context.

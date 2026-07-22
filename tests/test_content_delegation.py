@@ -4,7 +4,7 @@ Delegated content work must go through a write_* tool.
 Regression: the human-touch gate, word-count enforcement and file publishing all live
 inside the write_* tools (`_humanize_publish`). But the base class told a delegated leaf
 specialist "write the content directly; only call tools if you need a live fact you
-cannot infer", and `force_tool` was False for a leaf at depth>=1 — so Blake typed prose
+cannot infer", and `force_tool` was False for a leaf at depth>=1 - so Blake typed prose
 straight into his reply and skipped every one of them. Un-humanised copy and a 762-word
 "1000-word" draft shipped while the gate sat there working perfectly, never called.
 """
@@ -14,13 +14,13 @@ from app.agents.marketing.content_base import ContentBaseAgent
 
 class _Leaf(ContentBaseAgent):
     """A content specialist with no team (Blake). Skips the real __init__ so the test
-    stays pure — no DB, no LLM, no network."""
+    stays pure - no DB, no LLM, no network."""
     def __init__(self):  # noqa: D107 - intentionally does not call super()
         self._children = []
 
 
 class _Director(ContentBaseAgent):
-    """A content-side agent that DOES have a team — must keep delegating, not writing."""
+    """A content-side agent that DOES have a team - must keep delegating, not writing."""
     def __init__(self):  # noqa: D107
         self._children = [{"role": "content_writer"}]
 
@@ -35,7 +35,7 @@ def test_delegated_leaf_is_told_to_call_the_tool_not_write_prose():
     suffix = _Leaf()._delegated_task_suffix().lower()
     assert "calling" in suffix or "call" in suffix
     assert "do not write the content directly" in suffix
-    # The old instruction actively caused the bug — it must be gone.
+    # The old instruction actively caused the bug - it must be gone.
     assert "write the content directly; only call tools" not in suffix
 
 

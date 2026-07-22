@@ -1,7 +1,7 @@
 """
 Output validation rules for STEP_REVIEW.
 
-All checks are pure Python — no LLM, no network, no side effects.
+All checks are pure Python - no LLM, no network, no side effects.
 Each rule is a dict with a "check" key; extra keys are check-specific params.
 
 Supported checks:
@@ -45,7 +45,7 @@ class ValidationResult:
         return [r for r in self.results if not r.passed]
 
     def reviewer_context(self) -> str:
-        """Formatted check list for the reviewer prompt — failures first."""
+        """Formatted check list for the reviewer prompt - failures first."""
         lines = []
         for r in sorted(self.results, key=lambda x: x.passed):
             icon = "✅" if r.passed else "❌"
@@ -159,7 +159,7 @@ def validate_output(output: str, rules: list[dict]) -> ValidationResult:
         check_name = (rule.get("check") or "").strip().lower()
         checker = _CHECKERS.get(check_name)
         if checker is None:
-            log.warning(f"Unknown validation check '{check_name}' — skipped")
+            log.warning(f"Unknown validation check '{check_name}' - skipped")
             continue
         result.results.append(checker(output, rule))
     return result

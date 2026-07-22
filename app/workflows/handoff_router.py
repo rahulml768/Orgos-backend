@@ -1,10 +1,10 @@
-"""Dynamic post-workflow handoff — requirement-driven, not hardcoded.
+"""Dynamic post-workflow handoff - requirement-driven, not hardcoded.
 
 When a workflow run completes, ONE small LLM call reasons over the user's goal,
 the finished deliverable, and the company's ACTUAL installed departments to
 decide whether another department must now act to fulfil the goal (any
-department — marketing→sales, sales→marketing, anything installed). If yes, the
-target department's director is briefed and runs automatically — no CEO
+department - marketing→sales, sales→marketing, anything installed). If yes, the
+target department's director is briefed and runs automatically - no CEO
 round-trip. If the deliverable itself fulfils the goal, nothing happens and the
 result simply returns to the user.
 
@@ -47,7 +47,7 @@ class WorkflowHandoffRouter:
         Returns the created task dict, or None when no handoff happened."""
         try:
             # A handed-off follow-up is a plain task, not a workflow run, so
-            # cascades are structurally impossible — but skip runs that were
+            # cascades are structurally impossible - but skip runs that were
             # themselves started as a handoff, for belt-and-braces safety.
             if (run.get("inputs") or {}).get("_handoff_from"):
                 return None
@@ -56,7 +56,7 @@ class WorkflowHandoffRouter:
             others = [d for d in (self._departments.get_by_company(company_id) or [])
                       if str(d.get("id")) != own_dept_id]
             if not others:
-                return None  # nothing to hand off to — zero LLM cost
+                return None  # nothing to hand off to - zero LLM cost
 
             decision = self._decide(run, template, state, others)
             if not decision:
@@ -65,7 +65,7 @@ class WorkflowHandoffRouter:
             target = decision["department"]
             task_text = decision["task"]
             log.info(
-                f"Workflow handoff: '{template.get('slug')}' → {target.get('name')} — "
+                f"Workflow handoff: '{template.get('slug')}' → {target.get('name')} - "
                 f"{decision.get('reason', '')[:120]}"
             )
             return self._execute_handoff(company_id, run, template, state, target, task_text,
@@ -80,7 +80,7 @@ class WorkflowHandoffRouter:
                 departments: list[dict]) -> dict | None:
         """One LLM call: does fulfilling the user's goal now REQUIRE another
         department to act on this deliverable? Returns {department, task, reason}
-        or None. Reasons from goal+output+real departments — no keyword rules."""
+        or None. Reasons from goal+output+real departments - no keyword rules."""
         goal = json.dumps(
             {k: v for k, v in (run.get("inputs") or {}).items() if not k.startswith("_")},
             ensure_ascii=False,
@@ -96,13 +96,13 @@ class WorkflowHandoffRouter:
 
         system = (
             "A department just completed a workflow. You decide whether fulfilling the USER'S "
-            "GOAL now REQUIRES a different department to act on the deliverable — reason from "
+            "GOAL now REQUIRES a different department to act on the deliverable - reason from "
             "the goal and what was actually produced, not from surface keywords.\n\n"
             "Hand off ONLY when the deliverable clearly creates work that another available "
             "department must do next for the goal to be met, and that work is concrete enough "
             "to brief. If the deliverable itself fulfils the goal, if the natural next step "
             "belongs to the same department or to a human decision, or if you are unsure, "
-            "do NOT hand off — the result goes back to the user.\n\n"
+            "do NOT hand off - the result goes back to the user.\n\n"
             f"Available departments (with their specialists):\n{dept_lines}\n\n"
             'Return ONLY JSON: {"handoff": true|false, "department": "<exact name or null>", '
             '"task": "<specific brief for that department, or null>", "reason": "<one line>"}'
@@ -123,7 +123,7 @@ class WorkflowHandoffRouter:
             raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)
         except Exception as e:
-            log.warning(f"handoff decision LLM failed — returning to user: {e}")
+            log.warning(f"handoff decision LLM failed - returning to user: {e}")
             return None
 
         if not isinstance(data, dict) or not data.get("handoff"):
@@ -131,7 +131,7 @@ class WorkflowHandoffRouter:
         target = by_name.get(str(data.get("department") or "").strip().lower())
         task = (data.get("task") or "").strip()
         if not target or not task:
-            return None  # named a department we don't have, or no brief — back to user
+            return None  # named a department we don't have, or no brief - back to user
         return {"department": target, "task": task[:_TASK_CAP],
                 "reason": (data.get("reason") or "").strip()}
 
@@ -162,7 +162,7 @@ class WorkflowHandoffRouter:
         )
         self._notify_chat(
             run, company_id,
-            f"{template.get('name') or 'The workflow'} is done — its output needs "
+            f"{template.get('name') or 'The workflow'} is done - its output needs "
             f"{target.get('name')} next ({reason or 'follow-up work'}), so I've handed "
             "it over. I'll post their result here.",
         )

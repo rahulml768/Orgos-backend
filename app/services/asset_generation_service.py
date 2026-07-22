@@ -52,7 +52,7 @@ def _gemini_aspect(aspect_ratio: str) -> str:
         return "1:1"
     return min(_GEMINI_RATIOS, key=lambda r: abs(_GEMINI_RATIOS[r] - target))
 _RECRAFT_URL = "https://external.api.recraft.ai/v1/images/generations"
-# Recraft only accepts sizes from a fixed list — pick the one closest to each ratio.
+# Recraft only accepts sizes from a fixed list - pick the one closest to each ratio.
 _RECRAFT_SIZES = {
     "1:1": "1024x1024",
     "16:9": "1820x1024",
@@ -90,7 +90,7 @@ class AssetGenerationService:
         Provider order (IMAGE_PROVIDER=auto): Recraft V3 if RECRAFT_API_KEY is set (the
         quality tier), else Hugging Face, else Gemini Imagen.
         """
-        # `dimensions` was only ever stored as metadata — the shape actually generated
+        # `dimensions` was only ever stored as metadata - the shape actually generated
         # came from `aspect_ratio`, which most callers never passed. So a slide asking
         # for 1920x1080 quietly came back as a 1:1 square. Read the ratio the caller
         # clearly meant.
@@ -103,7 +103,7 @@ class AssetGenerationService:
             return {
                 "success": False,
                 "error": (
-                    "No image provider configured. Set RECRAFT_API_KEY (best quality — "
+                    "No image provider configured. Set RECRAFT_API_KEY (best quality - "
                     "recraft.ai), or HF_TOKEN (free tier at "
                     "huggingface.co/settings/tokens), or GEMINI_API_KEY in .env"
                 ),
@@ -113,17 +113,17 @@ class AssetGenerationService:
 
         # Each provider falls back down the chain, never up: dropping from Recraft to the
         # free 4-step model is a visible quality cliff, so it only happens if Recraft
-        # actually failed — never as a silent default.
+        # actually failed - never as a silent default.
         image_bytes = None
         if provider == "recraft":
             image_bytes = self._call_recraft(full_prompt, aspect_ratio, style)
             if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
-                log.warning("Recraft failed — falling back to Hugging Face (lower quality)")
+                log.warning("Recraft failed - falling back to Hugging Face (lower quality)")
                 image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
         elif provider == "huggingface":
             image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
             if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
-                log.info("HF image failed — falling back to Gemini")
+                log.info("HF image failed - falling back to Gemini")
                 image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
         else:
             # generateContent first: the Imagen :predict models are closed to new keys.
@@ -131,7 +131,7 @@ class AssetGenerationService:
             if not image_bytes:
                 image_bytes = self._call_imagen(full_prompt, aspect_ratio)
             if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
-                log.info("Imagen failed — falling back to Hugging Face")
+                log.info("Imagen failed - falling back to Hugging Face")
                 image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
 
         if not image_bytes:
@@ -312,7 +312,7 @@ class AssetGenerationService:
             return "huggingface" if HF_TOKEN else None
         if IMAGE_PROVIDER == "gemini":
             return "gemini" if GEMINI_API_KEY else None
-        # auto — best available first. Gemini outranks HF because HF's free inference
+        # auto - best available first. Gemini outranks HF because HF's free inference
         # provider no longer serves image models at all (410 deprecated), so trying it
         # first only buys two timeouts before the same fallback.
         if RECRAFT_API_KEY:
@@ -335,13 +335,13 @@ class AssetGenerationService:
             return "vector_illustration"
         if "icon" in s:
             return "icon"
-        # Decks, social graphics, brand visuals — what this product actually makes.
+        # Decks, social graphics, brand visuals - what this product actually makes.
         return RECRAFT_STYLE or "digital_illustration"
 
     def _call_recraft(
         self, prompt: str, aspect_ratio: str = "1:1", style: str = "",
     ) -> bytes | None:
-        """Recraft V3 — design-grade images with legible text."""
+        """Recraft V3 - design-grade images with legible text."""
         if not RECRAFT_API_KEY:
             self._last_image_error = "RECRAFT_API_KEY not set in .env"
             return None
@@ -366,7 +366,7 @@ class AssetGenerationService:
                 if not data:
                     self._last_image_error = "Recraft returned no image"
                     return None
-                # Recraft hands back a URL, not bytes — fetch it so the asset is stored
+                # Recraft hands back a URL, not bytes - fetch it so the asset is stored
                 # locally like every other provider's (their URLs expire).
                 img = client.get(data[0]["url"])
                 img.raise_for_status()
@@ -406,7 +406,7 @@ class AssetGenerationService:
         return mapping.get(aspect_ratio, (1024, 1024))
 
     def _call_huggingface(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
-        """Hugging Face Inference API — free monthly credits on HF account."""
+        """Hugging Face Inference API - free monthly credits on HF account."""
         err, image = self._call_huggingface_detailed(prompt, aspect_ratio)
         self._last_image_error = err
         return image
@@ -494,7 +494,7 @@ class AssetGenerationService:
         if context:
             parts.append(context)
         parts.append(
-            "High quality, professional. Render only the ad's own copy as text — never draw "
+            "High quality, professional. Render only the ad's own copy as text - never draw "
             "platform names, technical labels, watermarks, or logos of the ad network."
         )
         return " ".join(parts)

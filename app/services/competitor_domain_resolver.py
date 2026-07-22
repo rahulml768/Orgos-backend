@@ -1,5 +1,5 @@
 """
-Resolve competitor-specific trusted domains dynamically — no hardcoded vendor maps.
+Resolve competitor-specific trusted domains dynamically - no hardcoded vendor maps.
 
 Sources (merged):
   1. Company search profile trusted_sources that fuzzy-match the competitor name

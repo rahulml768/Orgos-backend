@@ -6,7 +6,7 @@ log = get_logger(__name__)
 
 class CommitmentRepository(BaseRepository):
     """
-    Alex's working memory — open follow-ups / promises with a lifecycle.
+    Alex's working memory - open follow-ups / promises with a lifecycle.
 
     Unlike `memories` (flat semantic knowledge), commitments have a status
     (open → done/cancelled) so Alex can proactively surface what's still pending

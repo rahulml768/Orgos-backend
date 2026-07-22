@@ -1,7 +1,7 @@
 from app.db.base_repository import BaseRepository
 
 # Workspace detail renders decided approvals too, so the reviewer and the time they
-# decided travel with every row — not just the pending ones' routing fields.
+# decided travel with every row - not just the pending ones' routing fields.
 _WORKSPACE_FIELDS = (
     "id, title, type, status, payload, created_by, created_at, "
     "approval_stage, assigned_to_user_id, reviewed_by_user_id, reviewed_at, "

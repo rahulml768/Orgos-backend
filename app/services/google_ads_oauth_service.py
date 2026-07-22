@@ -1,5 +1,5 @@
 """
-Direct Google OAuth for Google Ads — the one provider Pipedream cannot serve.
+Direct Google OAuth for Google Ads - the one provider Pipedream cannot serve.
 
 Google binds a developer token to a Google Cloud project and rejects it when the
 OAuth client belongs to a different one (DEVELOPER_TOKEN_PROHIBITED). Pipedream's
@@ -113,7 +113,7 @@ class GoogleAdsOAuthService:
             })
         body = r.json() if r.content else {}
         if r.status_code != 200 or not body.get("access_token"):
-            # A revoked or expired refresh token is a disconnection, not a blip — say so
+            # A revoked or expired refresh token is a disconnection, not a blip - say so
             # rather than letting every later call fail with an opaque 401.
             log.warning(f"google ads token refresh failed ({r.status_code}): "
                         f"{body.get('error_description') or body.get('error')}")

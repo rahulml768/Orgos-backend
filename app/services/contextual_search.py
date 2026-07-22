@@ -1,5 +1,5 @@
 """
-Contextual web search — keeps agents grounded in THEIR company's reality.
+Contextual web search - keeps agents grounded in THEIR company's reality.
 
 Pipeline (all cheap, no per-result LLM calls):
   1. Build the company profile (industry + audience + markets + competitors + goals).
@@ -9,7 +9,7 @@ Pipeline (all cheap, no per-result LLM calls):
   5. Hard-drop anything about must_exclude topics.
   6. Rule-based alignment score (keyword match vs profile) → re-rank.
 
-Nothing about any company is hardcoded — the whole profile is loaded from the DB.
+Nothing about any company is hardcoded - the whole profile is loaded from the DB.
 """
 
 from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
@@ -59,7 +59,7 @@ class ContextualSearch:
             return cached[1]
         company = self._agents.get_company(company_id) or {}
         cfg = self._cfg.get(company_id) or {}
-        # Goals auto-fill from active OKRs if not explicitly configured — so the
+        # Goals auto-fill from active OKRs if not explicitly configured - so the
         # profile stays current with strategy without manual data entry.
         goals = cfg.get("goals") or self._goals_from_okrs(company_id)
         prof = {
@@ -111,8 +111,8 @@ class ContextualSearch:
 
         # Recency applies ONLY when the query itself is time-sensitive.
         #
-        # It used to fall back to the profile's freshness window, so EVERY search —
-        # including a plain lookup like "what does <competitor> do" — became a NEWS
+        # It used to fall back to the profile's freshness window, so EVERY search -
+        # including a plain lookup like "what does <competitor> do" - became a NEWS
         # search restricted to the last month. A company's own site isn't news from
         # the last month, so every result was dropped and the agent was handed an
         # unrelated company's data instead. A lookup must search the whole web.
@@ -162,13 +162,13 @@ class ContextualSearch:
         """factual=True → a precise lookup of a named thing (a competitor, a price, a
         fact). The query is sent AS WRITTEN: no profile terms appended (they only add
         noise around a proper noun), no time window, no trusted-source whitelist, and
-        no company-alignment re-rank — a competitor's own site scores 0 on alignment
+        no company-alignment re-rank - a competitor's own site scores 0 on alignment
         yet is exactly the page we want. Default (False) is the contextual mode used
         for market/trend research.
 
         `recency` (a Tavily time_range like 'week' or 'month') forces a time window on
-        top of either mode. Watching a named company needs both halves at once — the
-        clean proper-noun query of factual mode AND a window — because without the
+        top of either mode. Watching a named company needs both halves at once - the
+        clean proper-noun query of factual mode AND a window - because without the
         window the top result for a company name is its encyclopedia entry, and a
         funding round from three years ago is not news that anything moved."""
         prof = self.profile(company_id)
@@ -206,7 +206,7 @@ class ContextualSearch:
             tav = float(r.get("score") or 0)
             r["alignment"] = align
             # combined: Tavily relevance (semantic) + company alignment (rules).
-            # A factual lookup ranks on relevance alone — see the docstring.
+            # A factual lookup ranks on relevance alone - see the docstring.
             r["_rank"] = tav if factual else tav * 0.6 + (align / 100.0) * 0.4
             scored.append(r)
 

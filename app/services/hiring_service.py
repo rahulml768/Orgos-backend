@@ -1,5 +1,5 @@
 """
-HiringService — the engine behind the HR department's end-to-end pipeline.
+HiringService - the engine behind the HR department's end-to-end pipeline.
 
 Requisition (job) → Listings/Candidates (pool) → screen → interview → offer
 (human approval gate) → deploy → onboard.
@@ -10,7 +10,7 @@ Deploy forks by hire kind:
   - human          → prepared, but the actual invite is a gated owner action
                      (we never auto-email from an agent flow)
   - external_agent → adapter + paid entitlement are Phase 3; pricing is whatever
-                     the user set on the listing — never invented here
+                     the user set on the listing - never invented here
 
 Comp / budget / price are NEVER fabricated. If an offer needs a number and none
 was provided, it is left blank and flagged for the human.
@@ -81,7 +81,7 @@ class HiringService:
             "source": source, "profile": profile or {}, "status": "open",
         }
         if kind == "external_agent":
-            # Pricing is passed straight through from the user — never invented.
+            # Pricing is passed straight through from the user - never invented.
             row.update({"vendor": vendor, "price_amount": price_amount,
                         "price_currency": price_currency, "price_period": price_period,
                         "endpoint": endpoint or {}})
@@ -90,11 +90,11 @@ class HiringService:
     def list_pool(self, company_id: str, kind: str | None = None) -> list:
         return self._listings.list_open(company_id, kind)
 
-    # ── Marketplace (verified third-party agents — Model A) ──────────────────────
+    # ── Marketplace (verified third-party agents - Model A) ──────────────────────
 
     def list_marketplace_agents(self) -> list:
         """The verified global registry of external agents any company can hire.
-        (Lazy import — marketplace_service imports HiringService.)"""
+        (Lazy import - marketplace_service imports HiringService.)"""
         from app.services.marketplace_service import MarketplaceService
         return MarketplaceService().catalog()
 
@@ -118,7 +118,7 @@ class HiringService:
         """Run a test task against an external candidate's LIVE endpoint (the one on its
         marketplace listing) so the interview judges ACTUAL output, not just claims.
         Returns {ran, ok, output|error, vendor}. ran=False when the candidate isn't an
-        external agent with an endpoint — the caller then falls back to a profile review."""
+        external agent with an endpoint - the caller then falls back to a profile review."""
         cand = self._cands.get_by_id(candidate_id)
         if not cand or cand.get("kind") != "external_agent":
             return {"ran": False}
@@ -197,7 +197,7 @@ class HiringService:
     def make_offer(self, candidate_id: str, *, terms: dict | None = None,
                    created_by: str | None = None) -> dict | None:
         """Record an offer and raise the human hire-approval gate. terms may be
-        empty — comp is never fabricated; a blank number is flagged, not guessed."""
+        empty - comp is never fabricated; a blank number is flagged, not guessed."""
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
@@ -241,7 +241,7 @@ class HiringService:
         req = self._reqs.get_by_id(cand["requisition_id"]) or {}
 
         # Hard human gate: nobody is deployed until the owner approves the hire.
-        # "We do the hiring for now" — the agents can recommend, only a human commits.
+        # "We do the hiring for now" - the agents can recommend, only a human commits.
         approval_id = req.get("approval_id")
         if approval_id:
             try:
@@ -254,10 +254,10 @@ class HiringService:
                         "approval_id": approval_id,
                         "next": "Wait for the owner to approve the hire in the Approvals queue, then deploy."}
         else:
-            return {"blocked": True, "reason": "no offer/approval on record — make_offer first",
+            return {"blocked": True, "reason": "no offer/approval on record - make_offer first",
                     "next": "Run make_offer to raise the hire-approval gate before deploying."}
 
-        # Gate cleared — NOW commit the hire. (mark_hired must NOT run before this check,
+        # Gate cleared - NOW commit the hire. (mark_hired must NOT run before this check,
         # or a blocked deploy strands the candidate in 'hired' with no way forward.)
         self.mark_hired(candidate_id)
         kind = cand.get("kind")
@@ -268,7 +268,7 @@ class HiringService:
             self._cands.patch(candidate_id, {"stage": "deployed",
                                              "scorecard": _merge(cand, "deploy", {"status": "invite_pending"})})
             return {"deployed": True, "kind": "human", "deploy_status": "invite_pending",
-                    "next": "Human hire approved — send the invitation from the Team page (email is an owner action, not auto-sent)."}
+                    "next": "Human hire approved - send the invitation from the Team page (email is an owner action, not auto-sent)."}
         return self._deploy_external_agent(cand, req)
 
     def _deploy_native_agent(self, cand: dict, req: dict) -> dict:
@@ -308,7 +308,7 @@ class HiringService:
 
     def _deploy_external_agent(self, cand: dict, req: dict) -> dict:
         """Deploy a PAID third-party agent: employee row flagged 'external' (routed
-        to ExternalAgentAdapter — scoped memory, no side-effect tools) + an
+        to ExternalAgentAdapter - scoped memory, no side-effect tools) + an
         entitlement carrying the user-set pricing and the vendor endpoint."""
         target_dept = req.get("target_department_id")
         if not target_dept:
@@ -333,7 +333,7 @@ class HiringService:
         except Exception as e:
             log.info(f"external caps not persisted: {e}")
 
-        # Entitlement: pricing copied from the listing the user created — never invented.
+        # Entitlement: pricing copied from the listing the user created - never invented.
         ent = EntitlementRepository().create_entitlement({
             "company_id": cand["company_id"], "employee_id": agent["id"],
             "listing_id": cand.get("listing_id"), "candidate_id": cand["id"],
@@ -352,13 +352,13 @@ class HiringService:
                                                             "entitlement_id": (ent or {}).get("id")})})
         price_note = (f"{listing.get('price_amount')} {listing.get('price_currency') or 'USD'}/"
                       f"{listing.get('price_period') or 'month'}" if listing.get("price_amount") is not None
-                      else "no price on the listing — needs your input")
+                      else "no price on the listing - needs your input")
         return {"deployed": True, "kind": "external_agent", "deploy_status": status,
                 "employee_id": agent["id"], "entitlement_id": (ent or {}).get("id"),
                 "pricing": price_note,
                 "next": ("Live with scoped (department-only) memory." if has_endpoint else
                          "Deployed but idle: add the vendor endpoint URL on its entitlement to activate. "
-                         "Nothing is charged by this system — the price is what you agreed with the vendor.")}
+                         "Nothing is charged by this system - the price is what you agreed with the vendor.")}
 
     # ── External-agent lifecycle: pause / resume / remove-and-forget ───────────
 
@@ -399,7 +399,7 @@ class HiringService:
         scorecard = _merge(cand, "onboard", {"ramp_plan": ramp_plan, "first_task": first_task, "at": _now()})
         self._cands.patch(candidate_id, {"stage": "onboarded", "scorecard": scorecard})
 
-        # Seed the hire's onboarding memory — SCOPED to the target department, never
+        # Seed the hire's onboarding memory - SCOPED to the target department, never
         # company-wide (matches the scoped-memory rule for non-native hires too).
         if ramp_plan:
             try:

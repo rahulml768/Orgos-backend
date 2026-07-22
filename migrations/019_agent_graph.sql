@@ -1,8 +1,8 @@
 -- =====================================
--- AGENT GRAPH — turns department_employees into executable agent nodes
+-- AGENT GRAPH - turns department_employees into executable agent nodes
 -- Each employee becomes a node in a hierarchy: a director delegates to
 -- specialists/managers (children), who can have their own children (e.g. an
--- Ads team lead over per-channel ad managers). All structure is data-driven —
+-- Ads team lead over per-channel ad managers). All structure is data-driven -
 -- the executor builds the graph from these rows at runtime, no hardcoding.
 -- =====================================
 

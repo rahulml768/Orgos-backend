@@ -3,7 +3,7 @@ Canonical AI-agent → portrait slug. One source of truth for the face an agent 
 the UI, so the frontend stops guessing from role strings.
 
 Slugs match the image files in the frontend's /public/agents/*.webp. The backend never
-serves the image — it only names WHICH one. Role keys are the values stored in
+serves the image - it only names WHICH one. Role keys are the values stored in
 department_employees.role (see app/agents/registry.py).
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _norm(s: str | None) -> str:
 # Match forgivingly ("Content Writer", "content-writer", "content_writer" all land).
 _BY_NORM: dict[str, str] = {_norm(k): v for k, v in _ROLE_SLUG.items()}
 
-# Faces for an agent whose role isn't in the map — a renamed or newly-invented specialist.
+# Faces for an agent whose role isn't in the map - a renamed or newly-invented specialist.
 # Picked deterministically so the SAME agent always wears the SAME face: a stable portrait
 # reads better than a broken image or a bare monogram, and it never flickers between loads.
 _POOL: list[str] = sorted(set(_ROLE_SLUG.values()))

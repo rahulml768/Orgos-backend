@@ -107,7 +107,7 @@ def _template(steps):
 
 def test_all_ai_split_task_does_not_stall_and_reaches_downstream(harness):
     """Regression for the inline-completion bug: an all-AI split_task must not
-    break the tick loop — the downstream agent + approval must still be reached."""
+    break the tick loop - the downstream agent + approval must still be reached."""
     mk, _tasks = harness
     template = _template([
         {"id": "plan", "kind": "agent", "role": "campaign_manager", "task": "plan it"},

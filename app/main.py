@@ -20,7 +20,7 @@ NEWS_EVERY_HOURS = 6
 
 
 async def _heartbeat_loop():
-    """Proactive heartbeat — wakes every 30 min. Emits daily briefings at
+    """Proactive heartbeat - wakes every 30 min. Emits daily briefings at
     BRIEFING_HOUR and pulls trusted RSS news every NEWS_EVERY_HOURS. Both are
     idempotent (dedupe), so restarts don't double-run."""
     from app.core.container import container
@@ -41,13 +41,13 @@ async def _heartbeat_loop():
             now = datetime.now()
             # At or PAST the briefing hour, not only during it. `== BRIEFING_HOUR` meant
             # the whole day was skipped if the process happened to be down or restarting
-            # for that one hour — a deploy at 9am silently cost the founder their morning
+            # for that one hour - a deploy at 9am silently cost the founder their morning
             # check-in, with nothing in the logs to say so. Both the briefing and the
             # proactive pass carry their own per-day dedupe, so a later tick catches up
             # exactly once instead of re-sending.
             if now.hour >= BRIEFING_HOUR:
                 await asyncio.to_thread(container.briefing.generate_for_all_companies)
-                # Proactive Alex — a self-initiated daily review that acts on safe signals
+                # Proactive Alex - a self-initiated daily review that acts on safe signals
                 # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
                 # the hour idempotent, so this runs once/day even though the clock matches
                 # for two ticks.
@@ -57,7 +57,7 @@ async def _heartbeat_loop():
                     pro = await asyncio.to_thread(pro_svc.run_for_all_companies)
                     if pro.get("posted"):
                         log.info(f"Proactive tick: {pro}")
-                    # Autonomous weekly review — Friday onward (weekday 4-6), for the
+                    # Autonomous weekly review - Friday onward (weekday 4-6), for the
                     # same catch-up reason: a Friday spent down should not cost the week's
                     # review. Sat/Sun are still the same ISO week, so the per-week marker
                     # keeps it to exactly one.
@@ -80,7 +80,7 @@ async def _heartbeat_loop():
                     if pruned:
                         log.info(f"News retention: pruned {pruned} old article(s)")
 
-            # ── Campaign Guardian: circuit breaker — every tick, auto-pause bleeders ──
+            # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──
             await asyncio.to_thread(guardian.guard_all_companies)
 
             # ── Org monitoring: workflow runtime, stale approvals, failure budgets ──
@@ -123,7 +123,7 @@ async def _heartbeat_loop():
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     task = asyncio.create_task(_heartbeat_loop())
-    # Make the active LLM provider unmissable on boot — so a restart visibly confirms
+    # Make the active LLM provider unmissable on boot - so a restart visibly confirms
     # which provider is live (e.g. after switching LLM_PROVIDER for speed).
     try:
         from app.core.config import LLM_PROVIDER

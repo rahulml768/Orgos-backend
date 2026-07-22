@@ -1,5 +1,5 @@
 """
-PageSpeed — real Core Web Vitals via Google PageSpeed Insights API (free).
+PageSpeed - real Core Web Vitals via Google PageSpeed Insights API (free).
 
 No OAuth. Works keyless (rate-limited); set GOOGLE_PAGESPEED_API_KEY for higher
 quota. Gives the SEO specialist REAL performance/CWV signals instead of guesses.

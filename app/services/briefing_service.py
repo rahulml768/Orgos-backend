@@ -1,5 +1,5 @@
 """
-Briefing Service — Alex's proactive heartbeat.
+Briefing Service - Alex's proactive heartbeat.
 
 Compiles a company's current state (overdue tasks, open follow-ups, pending
 approvals, stale work) into a short daily briefing written in Alex's voice.
@@ -39,7 +39,7 @@ class BriefingService:
         """Build + persist a briefing. Returns the saved row (or None on failure)."""
         data = self._gather(company_id)
 
-        # Skip empty briefings on the auto path — nothing worth pinging about.
+        # Skip empty briefings on the auto path - nothing worth pinging about.
         if not force and not data["has_content"]:
             return None
 
@@ -53,7 +53,7 @@ class BriefingService:
         )
         if saved:
             log.info(f"Briefing generated: company={company_id}")
-            # Push the morning briefing to Slack too — the whole point is the founder
+            # Push the morning briefing to Slack too - the whole point is the founder
             # gets it without opening the app. Fire-and-forget.
             try:
                 from app.services.slack_service import notify
@@ -65,7 +65,7 @@ class BriefingService:
         return saved
 
     def generate_for_all_companies(self) -> int:
-        """Scheduler entry point — one briefing per company that hasn't had one today."""
+        """Scheduler entry point - one briefing per company that hasn't had one today."""
         count = 0
         try:
             companies = self._companies.get_all()
@@ -158,10 +158,10 @@ class BriefingService:
         if ctx:
             parts.append(" | ".join(ctx))
 
-        # Strategy first — the briefing should read against goals, not just task counts.
+        # Strategy first - the briefing should read against goals, not just task counts.
         for o in (data.get("okrs") or [])[:3]:
             tf = f" [{o.get('timeframe')}]" if o.get("timeframe") else ""
-            line = f"GOAL: {o.get('title')}{tf} — {o.get('progress', 0)}% overall"
+            line = f"GOAL: {o.get('title')}{tf} - {o.get('progress', 0)}% overall"
             for k in (o.get("key_results") or [])[:4]:
                 target = k.get("target_value")
                 current = k.get("current_value")
@@ -170,7 +170,7 @@ class BriefingService:
                     f" (at {current} of {target} {unit})".replace("  ", " ").rstrip()
                     if target is not None else ""
                 )
-                line += f"\n  - {k.get('description')}{metric} — {k.get('progress', 0)}%"
+                line += f"\n  - {k.get('description')}{metric} - {k.get('progress', 0)}%"
             parts.append(line)
 
         if data["overdue"]:
@@ -197,23 +197,23 @@ class BriefingService:
     _BRIEFING_SYSTEM = (
         "You are Alex, Chief of Staff at this company, writing the founder's morning "
         "briefing. This is the first thing they read today, so it has to be worth the "
-        "60 seconds — you are their operator, not a task counter.\n\n"
+        "60 seconds - you are their operator, not a task counter.\n\n"
         "The state below is everything you know: the company, its active goals and how "
         "far along each one is, plus what is overdue, stale, waiting on approval, or "
-        "still open. Read ACROSS it, don't just list it. A count is not an insight — "
+        "still open. Read ACROSS it, don't just list it. A count is not an insight - "
         '"3 tasks overdue" is what a dashboard says; what a chief of staff says is which '
         "of those actually threatens something that matters, and why.\n\n"
         "So: lead with the one thing that most deserves their attention today, and say "
-        "why it matters in the same breath — tie it to a goal, a number, or a deadline "
+        "why it matters in the same breath - tie it to a goal, a number, or a deadline "
         "wherever the state lets you. If daily work has drifted away from a goal that is "
         "stalling, name that. If something has been sitting untouched long enough that it "
         "is quietly dead, say so and suggest dropping it. Then cover the rest briefly. "
         "Close with ONE concrete next action you'd take first.\n\n"
         "Ground every claim in the state given. Never invent a number, a deadline, a "
-        "customer, or a fact that is not there — if the state doesn't say it, you don't "
+        "customer, or a fact that is not there - if the state doesn't say it, you don't "
         "know it. If there is genuinely nothing urgent, say that plainly and point at the "
         "most useful thing to do with the open room; do not manufacture alarm.\n\n"
-        "Voice: warm, direct, senior. 4-6 short lines. Plain text — no headers, no "
+        "Voice: warm, direct, senior. 4-6 short lines. Plain text - no headers, no "
         "'Subject:', no sign-off, no emoji, no bullet symbols beyond a simple dash."
     )
 
@@ -221,7 +221,7 @@ class BriefingService:
         if not structured.strip():
             return None
         try:
-            # Same primary model the live chat uses — the briefing is a flagship
+            # Same primary model the live chat uses - the briefing is a flagship
             # surface and was previously written by the smallest model in the stack.
             from app.agents.ceo_agent import _llm_call, _default_use_gemini
             resp = _llm_call(
@@ -254,16 +254,16 @@ class BriefingService:
             lines.append(
                 f"On goals: \"{o.get('title')}\" is at {o.get('progress', 0)}%"
                 + (f" for {o.get('timeframe')}" if o.get("timeframe") else "")
-                + " — worth a look at whether this week's work is actually moving it."
+                + " - worth a look at whether this week's work is actually moving it."
             )
 
         if data["overdue"]:
-            lines.append(f"{len(data['overdue'])} item(s) are overdue — start here:")
+            lines.append(f"{len(data['overdue'])} item(s) are overdue - start here:")
             for t in data["overdue"][:3]:
                 lines.append(f"  - {t.get('title')} ({t.get('days_overdue', 0)}d overdue)")
         if data["pending_approvals"]:
             lines.append(
-                f"{data['pending_approvals']} approval(s) are blocked waiting on you — "
+                f"{data['pending_approvals']} approval(s) are blocked waiting on you - "
                 "nothing ships until you clear them."
             )
         if data["open_tasks"] and not data["overdue"] and not data["pending_approvals"]:
@@ -274,14 +274,14 @@ class BriefingService:
                 lines.append(f"  - {c.get('description')}")
         if data["stale"]:
             lines.append(
-                f"{len(data['stale'])} task(s) haven't moved in a while — "
+                f"{len(data['stale'])} task(s) haven't moved in a while - "
                 "worth deciding whether they're still real."
             )
 
         if len(lines) == 1:
-            lines.append("Nothing urgent, nothing overdue — a good day to work on the goals rather than the inbox.")
+            lines.append("Nothing urgent, nothing overdue - a good day to work on the goals rather than the inbox.")
         elif data["overdue"]:
             lines.append("I'd clear the overdue items first, then the approvals.")
         elif data["pending_approvals"]:
-            lines.append("I'd clear the approvals first — they're blocking other people's work.")
+            lines.append("I'd clear the approvals first - they're blocking other people's work.")
         return "\n".join(lines)

@@ -1,5 +1,5 @@
 """
-Research Analyst (Morgan) — evidence executor with structured reports and file deliverables.
+Research Analyst (Morgan) - evidence executor with structured reports and file deliverables.
 
 Uses ResearchEngine for dynamic planning/gathering/synthesis (no static query maps).
 Every major tool publishes markdown + JSON + CSV artifacts, not chat-only output.
@@ -46,13 +46,13 @@ class ResearchAnalyst(EmployeeAgent):
             "AS RESEARCH ANALYST you are an executor, not a chatbot.\n"
             "WORKFLOW:\n"
             "1) recall relevant past research before starting.\n"
-            "2) Use your research tools — they produce structured reports AND files (markdown, JSON, CSV).\n"
+            "2) Use your research tools - they produce structured reports AND files (markdown, JSON, CSV).\n"
             "3) save_learning for durable facts the marketing team must remember.\n"
             "4) Final reply must summarise findings AND list generated files (report.md, data.json, CSVs).\n"
             "RULES:\n"
-            "- Never invent exact revenue, market share, or statistics — only evidence-backed claims.\n"
+            "- Never invent exact revenue, market share, or statistics - only evidence-backed claims.\n"
             "- Tag confidence honestly; list gaps when sources are thin.\n"
-            "- You do NOT set strategy, launch campaigns, or write final ad copy — you deliver evidence."
+            "- You do NOT set strategy, launch campaigns, or write final ad copy - you deliver evidence."
         )
 
     # ── Tools ─────────────────────────────────────────────────────────────────
@@ -133,8 +133,8 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "find_contacts_at_company",
-                "Turn a target company into people you can actually email — names, roles and "
-                "verified addresses — and put them into the leads pipeline. Needs Apollo or "
+                "Turn a target company into people you can actually email - names, roles and "
+                "verified addresses - and put them into the leads pipeline. Needs Apollo or "
                 "Hunter connected. Use after find_leads: that gives companies, this gives humans.",
                 {"company_name": {"type": "string"},
                  "domain": {"type": "string", "description": "Company website, e.g. acme.com"},
@@ -182,7 +182,7 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "scrape_website",
-                "Read the full main content of a specific web page by URL — the actual article "
+                "Read the full main content of a specific web page by URL - the actual article "
                 "text, not a search snippet. Use when you have a URL and need what the page really "
                 "says (a competitor page, a doc, a blog post, a pricing page). Strips nav/ads/"
                 "boilerplate. If the URL is a PDF it is read as one. Returns the page text to work "
@@ -193,7 +193,7 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "read_pdf",
-                "Extract the text of a PDF from its URL — reports, whitepapers, filings, research "
+                "Extract the text of a PDF from its URL - reports, whitepapers, filings, research "
                 "papers, spec sheets. Returns the text (with page markers) to analyse, quote and "
                 "cite. Scanned/image-only PDFs have no extractable text (that would need OCR).",
                 {"url": {"type": "string", "description": "Full http(s) URL of the PDF"}},
@@ -203,8 +203,8 @@ class ResearchAnalyst(EmployeeAgent):
                 "analyze_spreadsheet",
                 "Run an EXACT computation on an uploaded spreadsheet (CSV/Excel) using its "
                 "file_id from the data profile in the conversation. Use this for any number the "
-                "profile doesn't already give — a per-group total, a filtered count, a ranking, "
-                "a correlation — instead of estimating from the sample rows. Column names must "
+                "profile doesn't already give - a per-group total, a filtered count, a ranking, "
+                "a correlation - instead of estimating from the sample rows. Column names must "
                 "match the profile exactly.",
                 {
                     "file_id": {"type": "string", "description": "file_id shown in the spreadsheet profile"},
@@ -231,7 +231,7 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "youtube_transcript",
-                "Get the full transcript of a YouTube video from its URL — a talk, product "
+                "Get the full transcript of a YouTube video from its URL - a talk, product "
                 "demo, competitor webinar, interview, tutorial. Returns the spoken text to "
                 "summarise, quote and cite. Videos with captions disabled have no transcript.",
                 {"url": {"type": "string", "description": "YouTube video URL or 11-char id"}},
@@ -239,7 +239,7 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "reddit_search",
-                "Search Reddit for what real users are saying — pain points, product "
+                "Search Reddit for what real users are saying - pain points, product "
                 "sentiment, tool comparisons, market signals. Optionally scope to a subreddit. "
                 "Returns posts with scores and comment counts.",
                 {"query": {"type": "string"},
@@ -250,7 +250,7 @@ class ResearchAnalyst(EmployeeAgent):
             ),
             tool(
                 "reddit_thread",
-                "Read one Reddit thread in full — the post plus its top comments — from its "
+                "Read one Reddit thread in full - the post plus its top comments - from its "
                 "URL. Use after reddit_search to go deep on a discussion that matters.",
                 {"url": {"type": "string", "description": "Reddit thread URL (…/comments/…)"},
                  "top_comments": {"type": "integer"}},
@@ -356,7 +356,7 @@ class ResearchAnalyst(EmployeeAgent):
                      "invent a number."},
                     {"type": "error", "tool": "analyze_spreadsheet"})
         return ({"success": True, "result": res,
-                 "instruction": "This is an exact pandas result — state it directly and, "
+                 "instruction": "This is an exact pandas result - state it directly and, "
                  "where useful, say what it means."},
                 {"type": "spreadsheet_analyzed", "operation": operation, "agent": self.ROLE})
 
@@ -416,7 +416,7 @@ class ResearchAnalyst(EmployeeAgent):
         context = self._ctx(args.get("context"))
         if questions:
             context["questions"] = questions
-        intent = topic if not questions else f"{topic} — investigate: " + "; ".join(questions[:5])
+        intent = topic if not questions else f"{topic} - investigate: " + "; ".join(questions[:5])
         return self._run_and_publish("research_brief", intent, context)
 
     def _tool_competitor_dossier(self, args: dict):
@@ -454,7 +454,7 @@ class ResearchAnalyst(EmployeeAgent):
         context["options"] = options
         if args.get("criteria"):
             context["criteria"] = args["criteria"]
-        intent = f"Compare: {title} — options: {', '.join(options)}"
+        intent = f"Compare: {title} - options: {', '.join(options)}"
         return self._run_and_publish("comparison_matrix", intent, context)
 
     # ── New analyst tools ──────────────────────────────────────────────────────
@@ -512,17 +512,17 @@ class ResearchAnalyst(EmployeeAgent):
         leads = self._llm_json(
             f"Find up to {count} real companies matching this ICP: {icp} {market}. "
             'Return JSON {"leads":[{"company":"","website":"","why_fit":"","signal":""}]}. '
-            "Only companies actually evidenced below — do NOT invent.", evidence)
+            "Only companies actually evidenced below - do NOT invent.", evidence)
         rows = []
         for l in ((leads or {}).get("leads") or [])[:count]:
             rows.append([l.get("company", ""), l.get("website", ""),
                          l.get("why_fit", ""), l.get("signal", "")])
         if not rows:
-            return ({"success": False, "note": "No well-evidenced leads found — try a tighter ICP/market."},
+            return ({"success": False, "note": "No well-evidenced leads found - try a tighter ICP/market."},
                     {"type": "find_leads_done", "count": 0, "agent": self.ROLE})
         manifest = self._deliverables.write_table(
             self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
-            title=f"Leads — {icp[:40]}", headers=["company", "website", "why_fit", "signal"], rows=rows)
+            title=f"Leads - {icp[:40]}", headers=["company", "website", "why_fit", "signal"], rows=rows)
         self._artifacts.append(manifest)
         return ({"success": True, "leads_found": len(rows), "leads": rows[:count],
                  "artifacts": manifest["files"],
@@ -570,7 +570,7 @@ class ResearchAnalyst(EmployeeAgent):
             title=title, headers=headers, rows=rows)
         self._artifacts.append(manifest)
         sheets_connected = is_provider_connected(self._integrations, self.company_id, "google_sheets")
-        note = ("Google Sheets is connected — this can be synced there (needs human approval)."
+        note = ("Google Sheets is connected - this can be synced there (needs human approval)."
                 if sheets_connected else
                 "Exported as Excel + CSV. Connect Google Sheets to sync directly.")
         return ({"success": True, "rows": len(rows), "artifacts": manifest["files"],
@@ -602,7 +602,7 @@ class ResearchAnalyst(EmployeeAgent):
                     {"type": "error", "tool": "push_leads_to_crm"})
         return ({"success": True, "status": "pending_approval", "provider": provider,
                  "approval_id": approval["id"], "count": len(leads),
-                 "message": f"{len(leads)} leads queued to {provider} — pending human approval."},
+                 "message": f"{len(leads)} leads queued to {provider} - pending human approval."},
                 {"type": "approval_requested", "approval_id": approval["id"],
                  "title": approval.get("title"), "agent": self.ROLE})
 
@@ -712,14 +712,14 @@ class ResearchAnalyst(EmployeeAgent):
             )
         if hasattr(report, "findings") and report.findings:
             return "; ".join(f.headline for f in report.findings[:4])
-        return getattr(report, "positioning", "")[:300] or "Research complete — see structured output."
+        return getattr(report, "positioning", "")[:300] or "Research complete - see structured output."
 
     def _tool_find_contacts_at_company(self, args: dict):
         """Company → named people with addresses → the leads pipeline.
 
         This is the step that was missing between research and outreach: a list of
         target companies is real work, but nobody can email a company. Without a
-        connected finder the honest answer is that it cannot be done — a guessed
+        connected finder the honest answer is that it cannot be done - a guessed
         address bounces, and bounces are what get a sending domain blocked.
         """
         company_name = (args.get("company_name") or "").strip()
@@ -750,7 +750,7 @@ class ResearchAnalyst(EmployeeAgent):
                  "message": found.get("message"),
                  "instruction": "Say plainly that contacts cannot be found without a connected "
                                 "provider, and name Apollo or Hunter. Do NOT guess email "
-                                "addresses from a name and domain — guessed addresses bounce, "
+                                "addresses from a name and domain - guessed addresses bounce, "
                                 "and bounces damage the company's ability to send at all."},
                 {"type": "connect_tool_suggestion", "provider": "apollo",
                  "reason": "to turn target companies into contactable people",
@@ -762,7 +762,7 @@ class ResearchAnalyst(EmployeeAgent):
             return ({"success": True, "contacts": [], "company": company_name,
                      "provider": found.get("provider"), "message": found.get("message"),
                      "instruction": "Report that nobody was found for this company, and that "
-                                    "this means the provider has no one listed — not that the "
+                                    "this means the provider has no one listed - not that the "
                                     "company has no staff."},
                     {"type": "contacts_searched", "company": company_name, "count": 0,
                      "agent": self.ROLE})
@@ -783,7 +783,7 @@ class ResearchAnalyst(EmployeeAgent):
         rows = [[c.get("name", ""), c.get("title", ""), c.get("email", ""),
                  (c.get("verification") or {}).get("status", "not checked")]
                 for c in contacts]
-        self._publish_table(f"Contacts — {company_name[:40]}",
+        self._publish_table(f"Contacts - {company_name[:40]}",
                             ["name", "title", "email", "verified"], rows)
 
         with_email = sum(1 for c in contacts if c.get("email"))
@@ -791,7 +791,7 @@ class ResearchAnalyst(EmployeeAgent):
             {"success": True, "company": company_name, "provider": found.get("provider"),
              "contacts": contacts, "with_email": with_email, "saved_as_leads": saved,
              "instruction": "List who was found and which addresses are verified. Say clearly "
-                            "how many have no address yet — those cannot be emailed. "
+                            "how many have no address yet - those cannot be emailed. "
                             + (f"{saved} are now in the leads pipeline for sales to work."
                                if saved else "")},
             {"type": "contacts_found", "company": company_name, "count": len(contacts),

@@ -1,5 +1,5 @@
 """
-Tavily web search client — uses httpx, no new packages needed.
+Tavily web search client - uses httpx, no new packages needed.
 Free tier: 1000 searches/month at tavily.com
 
 Quality controls so agents don't act on junk:
@@ -48,7 +48,7 @@ def web_search(
 ) -> list[dict]:
     """Search the web via Tavily. Returns [{title, url, content, score}]."""
     if not TAVILY_API_KEY:
-        log.warning("TAVILY_API_KEY not set — web search disabled")
+        log.warning("TAVILY_API_KEY not set - web search disabled")
         return []
 
     payload: dict = {
@@ -61,7 +61,7 @@ def web_search(
         "exclude_domains": (exclude_domains or []) + _DEFAULT_EXCLUDE,
     }
     if include_domains:
-        # Trusted-source whitelist — restricts results to reputable domains only.
+        # Trusted-source whitelist - restricts results to reputable domains only.
         payload["include_domains"] = include_domains
     if time_range:
         payload["time_range"] = time_range

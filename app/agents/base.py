@@ -1,5 +1,5 @@
 """
-Base agent runtime — makes a department_employees row actually WORK.
+Base agent runtime - makes a department_employees row actually WORK.
 
 A node in the agent graph runs with its own persona (system_prompt), field and
 scoped tools. If it has children it can delegate subtasks down the graph
@@ -29,7 +29,7 @@ log = get_logger(__name__)
 
 MAX_DELEGATION_DEPTH = 3
 MAX_ITERATIONS = 5
-MAX_ITERATIONS_DELEGATED = 3  # specialists — faster turnaround on subtasks
+MAX_ITERATIONS_DELEGATED = 3  # specialists - faster turnaround on subtasks
 
 # ── Memory token budget (keep injected context lean) ──
 MEM_COMPANY_K = 2       # most relevant company facts
@@ -43,10 +43,10 @@ MEM_SAVE_OUTPUT_CHARS = 320  # how much of the deliverable to remember
 # get_news, request_approval) are NOT listed here. These are the EXTRA, role-
 # specific capabilities a dynamically-created agent can be granted. Each key maps
 # to REAL tools the agent receives in _tools(). _generate_role lets the LLM pick
-# from this catalog per role — it can't invent a capability that isn't built here.
+# from this catalog per role - it can't invent a capability that isn't built here.
 OPTIN_CAPABILITIES: dict[str, str] = {
     "shell": (
-        "run/write/read code and files in a private sandbox — for ANY coding, "
+        "run/write/read code and files in a private sandbox - for ANY coding, "
         "scripting, data work, compiling, CLI tools, or generating files like a "
         ".pptx / .xlsx / .pdf (e.g. via python-pptx)."
     ),
@@ -56,7 +56,7 @@ OPTIN_CAPABILITIES: dict[str, str] = {
     ),
     "integrations": (
         "use the user's connected EXTERNAL apps via the integration layer "
-        "(Google Slides/Drive, Zoom, Notion, Calendar, Sheets, Slack, etc.) — for "
+        "(Google Slides/Drive, Zoom, Notion, Calendar, Sheets, Slack, etc.) - for "
         "work that lives in a real third-party tool rather than code. The agent "
         "checks availability, asks the user to connect if needed, then uses it."
     ),
@@ -76,7 +76,7 @@ _PROSE_KEYS = ("draft", "content", "copy", "text", "output", "body", "message",
 
 
 def _unwrap_json_deliverable(output: str) -> str:
-    """Agents sometimes answer with the raw JSON they were assembling internally —
+    """Agents sometimes answer with the raw JSON they were assembling internally -
     the user then sees {"platform": ..., "draft": ...} instead of the post. That dict
     is a machine artefact, so lift the prose out of it and render the rest as notes."""
     text = (output or "").strip()
@@ -96,7 +96,7 @@ def _unwrap_json_deliverable(output: str) -> str:
             if k != skip and isinstance(v, (str, int, float)) and str(v).strip()
         ]
 
-    # The deliverable itself lives under one of the content keys — everything else
+    # The deliverable itself lives under one of the content keys - everything else
     # (tone, word_count, platform) is metadata that belongs below it, not instead of it.
     for key in _PROSE_KEYS:
         val = data.get(key)
@@ -110,7 +110,7 @@ def _unwrap_json_deliverable(output: str) -> str:
 
 def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
     """Merge sub-tasks that map to the SAME role into one, so a director never
-    delegates to (and re-runs) the same specialist multiple times in one pass —
+    delegates to (and re-runs) the same specialist multiple times in one pass -
     the specialist handles all its items in a single run instead."""
     by_role: dict[str, dict] = {}
     order: list[str] = []
@@ -180,7 +180,7 @@ def llm(messages: list, tools: list | None, temperature: float,
             if _is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e):
                 secondary = _fallback_primary_provider()
                 if secondary:
-                    log.info(f"{LLM_PROVIDER} unavailable — falling back to {secondary}")
+                    log.info(f"{LLM_PROVIDER} unavailable - falling back to {secondary}")
                     try:
                         pk = dict(kwargs)
                         pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
@@ -189,7 +189,7 @@ def llm(messages: list, tools: list | None, temperature: float,
                         if not ((_is_rate_limit(e2) or _is_tool_malformed(e2) or _is_billing_error(e2)) and GROQ_API_KEY):
                             raise
                 if GROQ_API_KEY:
-                    log.info("Primary LLM unavailable — falling back to Groq")
+                    log.info("Primary LLM unavailable - falling back to Groq")
                     return _llm_call(False, **kwargs)
             raise
 
@@ -198,7 +198,7 @@ def llm(messages: list, tools: list | None, temperature: float,
         return _llm_call(False, **kwargs)
     except Exception as e:
         if (_is_rate_limit(e) or _is_tool_malformed(e)) and primary_key:
-            log.info("Groq unavailable — falling back to primary LLM")
+            log.info("Groq unavailable - falling back to primary LLM")
             return _primary()
         raise
 
@@ -244,28 +244,28 @@ class EmployeeAgent:
         self._news = NewsRepository()
         self._children = self._agents.get_children(node["id"]) if depth < MAX_DELEGATION_DEPTH else []
         # run() sets this to the real brief. Defaulted here so a tool invoked outside
-        # run() — a retry path, a service calling one directly — degrades to "no brief"
+        # run() - a retry path, a service calling one directly - degrades to "no brief"
         # instead of raising AttributeError halfway through the work.
         self._task: str = ""
         self._orch_emit: Callable[[dict], None] | None = None
         self._orch_node_id: str | None = None
-        # Set by director before calling sub.run() — enables specialist→director clarification
+        # Set by director before calling sub.run() - enables specialist→director clarification
         self._director_reply_fn: Callable[[str], str] | None = None
         self._clarifications_used: int = 0
         # Lazily-created code-execution sandbox session (only for shell-capable agents).
         self._sandbox_started = False
         self._sandbox_session = f"{self._agent_id}-{uuid.uuid4().hex[:8]}"
-        # Built once, reused every LLM call this run — see _company_profile_line.
+        # Built once, reused every LLM call this run - see _company_profile_line.
         self._profile_line_memo: str | None = None
 
     def _company_profile_line(self) -> str:
-        """One line describing WHO this company is — name, what it does, industry,
-        audience — always injected into a deliverable's context.
+        """One line describing WHO this company is - name, what it does, industry,
+        audience - always injected into a deliverable's context.
 
         The reason a deck came back as generic 'Transforming workflows with innovation'
         boilerplate: the only grounding was a semantic memory search, so a company whose
         memory hadn't been filled in yet gave the model nothing to anchor on and it made
-        up a plausible startup. Company IDENTITY doesn't belong in fuzzy recall — it's a
+        up a plausible startup. Company IDENTITY doesn't belong in fuzzy recall - it's a
         fixed fact on the company profile, so it's read straight from there and always
         present, even on the very first deliverable before any memory exists."""
         if self._profile_line_memo is not None:
@@ -294,7 +294,7 @@ class EmployeeAgent:
                 parts.append(f"markets: {mkt}")
         except Exception:
             pass
-        self._profile_line_memo = ("OUR COMPANY — " + " · ".join(parts)) if parts else ""
+        self._profile_line_memo = ("OUR COMPANY - " + " · ".join(parts)) if parts else ""
         return self._profile_line_memo
 
     def _emit_orch(self, **payload) -> None:
@@ -326,7 +326,7 @@ class EmployeeAgent:
     )
     # Whose job is literally to produce a picture. Agents auto-created for a new
     # department get an LLM-invented role slug ("presentation_designer", "graphic_artist"),
-    # which no registry entry matches — and a designer with no way to draw silently
+    # which no registry entry matches - and a designer with no way to draw silently
     # returns a text-only deck. Recognise the job, not the slug.
     _IMAGE_CAP_KEYWORDS = (
         "design", "graphic", "visual", "creative", "illustrat",
@@ -338,13 +338,13 @@ class EmployeeAgent:
 
         Precedence:
           1. a NON-EMPTY explicit `capabilities` list on the node (set by the persona
-             generator — the forward-compatible path), else
+             generator - the forward-compatible path), else
           2. a keyword heuristic over role/field/system_prompt so coding / security /
              data / video agents get shell access, and design / presentation agents get
              image generation, without a schema change. Directors never get raw
              execution tools.
 
-        An EMPTY list means the generator simply didn't fill this in — not "this agent
+        An EMPTY list means the generator simply didn't fill this in - not "this agent
         is forbidden everything". Reading [] as an explicit deny is what left every
         auto-created designer unable to generate a single image.
         """
@@ -359,7 +359,7 @@ class EmployeeAgent:
             ).lower()
             return any(kw in blob for kw in self._SHELL_CAP_KEYWORDS)
         if cap == "image_generation":
-            # Role and field only — NOT the system prompt. Almost every marketing persona
+            # Role and field only - NOT the system prompt. Almost every marketing persona
             # says the words "creative" or "visual" somewhere in its prose, so reading the
             # prompt handed a drawing tool to the brand-voice writer and the ads manager.
             # What someone's JOB is titled is the honest signal here.
@@ -391,7 +391,7 @@ class EmployeeAgent:
                 "Do NOT write content yourself. Delegate to the right specialist immediately via delegate_to."
             )
         return (
-            "\n\nThis is a delegated subtask — produce the full deliverable in your response. "
+            "\n\nThis is a delegated subtask - produce the full deliverable in your response. "
             "Write the content directly; only call tools if you need a live fact you cannot infer."
         )
 
@@ -452,7 +452,7 @@ class EmployeeAgent:
                 # The model emitted a malformed tool call (e.g. number sent as string)
                 # → don't crash; fall back to a plain-text deliverable.
                 if "tool_use_failed" in msg_txt or "did not match schema" in msg_txt:
-                    log.warning(f"Agent[{self.node.get('role')}] bad tool call — writing text deliverable instead")
+                    log.warning(f"Agent[{self.node.get('role')}] bad tool call - writing text deliverable instead")
                     try:
                         resp = llm(messages, None, GROQ_TEMPERATURE_CHAT)
                         final = (resp.choices[0].message.content or "").strip() or self._final_synthesis(messages, delegations)
@@ -464,7 +464,7 @@ class EmployeeAgent:
                 # hit the provider at once) → back off briefly and retry ONCE
                 # before giving up, instead of returning an error deliverable.
                 if _is_rate_limit(e):
-                    log.warning(f"Agent[{self.node.get('role')}] rate-limited — backing off and retrying once")
+                    log.warning(f"Agent[{self.node.get('role')}] rate-limited - backing off and retrying once")
                     try:
                         time.sleep(3)
                         resp = llm(messages, tools, GROQ_TEMPERATURE_TOOL,
@@ -499,7 +499,7 @@ class EmployeeAgent:
                     continue
                 text = strip_embedded_tool_markup(msg.content or "").strip()
                 if not text and iteration < 2:
-                    log.warning(f"Agent[{self.node.get('role')}] empty response iter {iteration} — retrying")
+                    log.warning(f"Agent[{self.node.get('role')}] empty response iter {iteration} - retrying")
                     nudge = ("You have tools available. Use them NOW to complete the task. "
                              "Start by calling the most relevant tool." if iteration == 0
                              else "Produce your final deliverable now. Synthesise all work done so far.")
@@ -519,7 +519,7 @@ class EmployeeAgent:
                     args = {}
                 parsed.append((tc, tc.function.name, args if isinstance(args, dict) else {}))
 
-            # Dedupe delegate_to calls to the SAME specialist in one turn — merge
+            # Dedupe delegate_to calls to the SAME specialist in one turn - merge
             # their subtasks so that specialist runs ONCE (handles all its items in
             # a single run) instead of being delegated to and re-run several times.
             kept: list = []
@@ -535,7 +535,7 @@ class EmployeeAgent:
                             keep_args["subtask"] = (keep_args.get("subtask") or "").strip() + f"\nAlso: {extra}"
                         merged_results.append((tc, {
                             "merged": True,
-                            "note": f"Merged into the earlier '{tgt}' delegation this turn — that "
+                            "note": f"Merged into the earlier '{tgt}' delegation this turn - that "
                                     "specialist handles all these items in one run (avoids double work).",
                         }))
                         continue
@@ -578,7 +578,7 @@ class EmployeeAgent:
         team_block = ""
         if self._children:
             roster = "\n".join(
-                f"  • {c.get('name')} — {(c.get('role') or '').replace('_',' ')}"
+                f"  • {c.get('name')} - {(c.get('role') or '').replace('_',' ')}"
                 f"{(' (' + c.get('field') + ')') if c.get('field') else ''}"
                 for c in self._children
             )
@@ -596,7 +596,7 @@ class EmployeeAgent:
                 "copy/visuals/analysis, ready to use. Never reply with a status report: no "
                 "'Pending' or 'Action Required' rows, no owner/status tables, no 'Next Steps' "
                 "checklist, and never ask the user for permission to keep going. If a specialist "
-                "left a gap, send it back to that specialist or close it yourself — do not list it "
+                "left a gap, send it back to that specialist or close it yourself - do not list it "
                 "as an open item for the user to chase."
             )
 
@@ -610,38 +610,38 @@ class EmployeeAgent:
             exec_block = (
                 "\n\nCODE EXECUTION: you have a private sandbox. write_file to create files, "
                 "run_command to compile/run/test in ANY language (python, node, java, go, etc.), "
-                "read_file to inspect output. ALWAYS run and verify your code before delivering it — "
+                "read_file to inspect output. ALWAYS run and verify your code before delivering it - "
                 "if a command errors, read stderr, fix it, and run again. Present the final working "
                 "code AND its real output. If a run_command result says execution is unavailable, "
-                "write the complete code and explain how to run it — never fake an output."
+                "write the complete code and explain how to run it - never fake an output."
             )
 
         return (
             f"{persona}\n\n"
             f"You are {name}, the {role} in the {dept_name} department. Your field: {field}.\n"
-            "You are an operator, not an advisor — actually DO the work and produce a concrete, "
-            "usable deliverable. Use web_search / research for any live facts or numbers — never "
+            "You are an operator, not an advisor - actually DO the work and produce a concrete, "
+            "usable deliverable. Use web_search / research for any live facts or numbers - never "
             "invent data. "
-            "NEVER DELIVER A FILL-IN-THE-BLANK TEMPLATE. A blank form is NOT a deliverable — it is "
+            "NEVER DELIVER A FILL-IN-THE-BLANK TEMPLATE. A blank form is NOT a deliverable - it is "
             "you handing the work back to the founder. This ban covers EVERY empty-slot form, not "
             "one syntax: {{like_this}}, [PLACEHOLDER], [PLACEHOLDER %], _(e.g., …)_, 'Value: ___', "
-            "'(Template)' in a title — all of it is the same wrong answer. If you cannot obtain the "
+            "'(Template)' in a title - all of it is the same wrong answer. If you cannot obtain the "
             "real numbers this turn, do NOT build the shell and leave the founder to fill it; write "
             "in plain prose what you'd need and how to get it, and deliver the parts that ARE real "
             "(the analysis, structure, recommendations). One honest 'here's what I need to pull this' "
             "beats a beautiful empty table every time. "
             "YOU CANNOT SEE INSIDE A COMPANY YOU DON'T OWN. Another business's Google Analytics, "
             "Search Console, private dashboards or internal figures are simply NOT accessible to you "
-            "— there is no way to get them, so a template for them is doubly pointless. If asked to "
+            "- there is no way to get them, so a template for them is doubly pointless. If asked to "
             "pull the analytics/traffic/revenue of a third party (a competitor, or a brand like Nike "
             "that is not us), your FIRST sentence says plainly that their private data isn't "
-            "something we can access. Then offer what you genuinely CAN do from PUBLIC signals — "
+            "something we can access. Then offer what you genuinely CAN do from PUBLIC signals - "
             "traffic/keyword estimates from research, a public SEO teardown, competitive positioning "
-            "— clearly labelled as estimates. Never a placeholder report of their private numbers. "
+            "- clearly labelled as estimates. Never a placeholder report of their private numbers. "
             "SEARCH WELL: make queries specific to our company, product and industry "
-            "(not generic terms) and say 'latest'/'2026' when you need fresh info — results are "
+            "(not generic terms) and say 'latest'/'2026' when you need fresh info - results are "
             "scored for relevance and filtered, so a vague query wastes the search. recall past "
-            "work before redoing it; save_learning for anything the team should remember — "
+            "work before redoing it; save_learning for anything the team should remember - "
             "especially when the brief shows the user had to re-ask, correct earlier work, or "
             "rejected a previous version: save the SPECIFIC cause so nobody repeats it; "
             "request_approval before any risky/costly/irreversible action. Never say 'I am an AI.'"
@@ -652,7 +652,7 @@ class EmployeeAgent:
 
     def _tools(self) -> list:
         if self._children:
-            # Directors with a team: minimal tools — only delegate + recall + save
+            # Directors with a team: minimal tools - only delegate + recall + save
             tools = [
                 tool("recall", "Search your memory for context before delegating.",
                      {"query": {"type": "string"}}, ["query"]),
@@ -667,10 +667,10 @@ class EmployeeAgent:
                 # what changed outside before assigning any of it.
                 tool("check_signals",
                      "Read what has actually moved on things your team is watching. Check this "
-                     "before deciding what the team works on — a plan built on last month's "
+                     "before deciding what the team works on - a plan built on last month's "
                      "picture of the outside world is the expensive kind of wrong. Empty means "
                      "nothing moved, which is a real answer.",
-                     {"entity_name": {"type": "string", "description": "Optional — omit for all"}}),
+                     {"entity_name": {"type": "string", "description": "Optional - omit for all"}}),
             ]
             roles = ", ".join(sorted({(c.get("role") or "") for c in self._children}))
             tools.append(tool(
@@ -708,49 +708,49 @@ class EmployeeAgent:
                  ["content"]),
             tool("request_approval", "Escalate a risky, costly or sensitive action to a human for "
                  "approval before doing it (e.g. spending money, sending external comms, anything "
-                 "irreversible). Does NOT execute — it creates a review request.",
+                 "irreversible). Does NOT execute - it creates a review request.",
                  {"title": {"type": "string"}, "summary": {"type": "string"},
                   "risk_level": {"type": "string", "enum": ["low", "medium", "high"]}},
                  ["title", "summary"]),
             tool("get_news", "Get recent, trusted, pre-verified industry news already gathered from "
                  "the company's whitelisted sources. PREFER this over web_search for 'latest news / "
-                 "what's happening' — it's curated, dated and reliable (no random/fake results).",
+                 "what's happening' - it's curated, dated and reliable (no random/fake results).",
                  {"days": {"type": "integer"}}),
             tool("watch_entity",
                  "Keep watching something OUTSIDE the company so we hear about it when it moves, "
                  "instead of only when someone thinks to ask: an account you are selling to, a "
-                 "competitor, a market, a person. Set watch_for to why YOUR team cares — that is "
+                 "competitor, a market, a person. Set watch_for to why YOUR team cares - that is "
                  "what later findings get judged against, so be specific about what would change "
                  "your next move. Use this whenever you find yourself researching something whose "
                  "answer will go stale.",
                  {"entity_name": {"type": "string"},
                   "entity_type": {"type": "string", "enum": ["company", "person", "market", "topic"]},
                   "watch_for": {"type": "string",
-                                "description": "Why your team cares — what change would matter"}},
+                                "description": "Why your team cares - what change would matter"}},
                  ["entity_name"]),
             tool("check_signals",
                  "Read what has actually moved on things we are watching. Call this BEFORE "
                  "planning outreach, a campaign, or any move that depends on the outside world "
                  "being how you last left it. Pass entity_name to look at one thing, or omit it "
-                 "for everything your team watches. An empty result means nothing moved — that is "
+                 "for everything your team watches. An empty result means nothing moved - that is "
                  "a real answer, not a failure.",
-                 {"entity_name": {"type": "string", "description": "Optional — omit for all"}}),
+                 {"entity_name": {"type": "string", "description": "Optional - omit for all"}}),
             tool("read_image", "Look at an image and get a text description or answer a question about "
                  "it. Pass an image URL (http/https or a data: URL). Use for screenshots, charts, "
-                 "photos, mockups, scanned documents — anything you need to 'see' to do the work.",
+                 "photos, mockups, scanned documents - anything you need to 'see' to do the work.",
                  {"image_url": {"type": "string", "description": "http(s) URL or data: URL of the image"},
-                  "question": {"type": "string", "description": "Optional — what to look for; omit for a full description"}},
+                  "question": {"type": "string", "description": "Optional - what to look for; omit for a full description"}},
                  ["image_url"]),
         ]
         # Cross-department discussion: top-level agents AND director-delegated
         # specialists (depth 1) can consult another team, so real coordination
-        # happens agent-to-agent — not only director-to-director. The consulted
+        # happens agent-to-agent - not only director-to-director. The consulted
         # agent runs capped (MAX depth: answers only, can't consult/delegate back),
         # so this can never loop; deeper agents (depth >= 2) don't get it to keep
         # the call tree bounded.
         if self.depth <= 1:
             tools.append(self._consult_department_tool())
-        # Generic, language-agnostic execution tools — given to any agent whose
+        # Generic, language-agnostic execution tools - given to any agent whose
         # persona implies coding/technical work. The shell is the universal
         # interface to every toolchain, so ONE tool covers every language and
         # domain. What the agent does with it comes purely from its persona.
@@ -772,14 +772,14 @@ class EmployeeAgent:
                 tool("read_file", "Read a file back from your sandbox workspace.",
                      {"path": {"type": "string"}}, ["path"]),
             ]
-        # Image/graphic generation — for agents whose role needs visuals (design,
+        # Image/graphic generation - for agents whose role needs visuals (design,
         # presentation, social, branding). Produces a REAL stored asset.
         if self._has_capability("image_generation"):
             tools.append(tool(
                 "generate_image",
                 "Generate a REAL image/graphic file and store it as a reusable asset "
                 "(returns an asset id + file path). Use for slide visuals, diagrams, "
-                "headers, illustrations, mockups — any visual your deliverable needs. "
+                "headers, illustrations, mockups - any visual your deliverable needs. "
                 "Describe clearly what the image should show.",
                 {"concept": {"type": "string", "description": "What the image should show/communicate"},
                  "style": {"type": "string", "description": "Visual style, e.g. minimal, photographic, 3d, flat, corporate (optional)"},
@@ -807,7 +807,7 @@ class EmployeeAgent:
     def _emit_tool_activity(self, name: str, args: dict) -> None:
         if not self._orch_emit:
             return
-        # Memory is already injected in the system prompt — don't spam "checking memory".
+        # Memory is already injected in the system prompt - don't spam "checking memory".
         if name == "recall" and getattr(self, "_memory_preloaded", False):
             return
         agent = self.node.get("name") or "Agent"
@@ -867,7 +867,7 @@ class EmployeeAgent:
 
         if self._clarifications_used >= 1:
             self._emit_orch(event="activity",
-                            message=f"{agent_name}: already clarified once — proceeding")
+                            message=f"{agent_name}: already clarified once - proceeding")
             return (
                 {"answer": "You've already asked once. Use your professional judgement and proceed."},
                 {"type": "clarification_skipped", "agent": agent_role},
@@ -882,7 +882,7 @@ class EmployeeAgent:
         reply_fn = self._director_reply_fn
         if reply_fn is None:
             return (
-                {"answer": "No director available — use your best professional judgement."},
+                {"answer": "No director available - use your best professional judgement."},
                 {"type": "clarification", "question": question, "answer": None, "agent": agent_role},
             )
         try:
@@ -910,7 +910,7 @@ class EmployeeAgent:
             "Ask a specialist in ANOTHER installed department for their input or a quick "
             "deliverable when the task crosses team lines (e.g. sales asking marketing for "
             "campaign context, marketing asking sales what objections prospects raise). "
-            "Give the department name and a specific, self-contained question — they don't "
+            "Give the department name and a specific, self-contained question - they don't "
             "see your conversation. Use for genuine cross-team needs, not for work your own "
             "team can do.",
             {"department": {"type": "string", "description": "Target department name, e.g. Marketing, Sales"},
@@ -921,7 +921,7 @@ class EmployeeAgent:
 
     def _consult_department(self, args: dict) -> tuple[dict, dict]:
         """Run a bounded consultation with an agent from another department.
-        The consulted agent runs at max depth — it answers directly and cannot
+        The consulted agent runs at max depth - it answers directly and cannot
         delegate or consult further, so cross-team calls can never loop."""
         dept_name = (args.get("department") or "").strip()
         question = (args.get("question") or "").strip()
@@ -942,7 +942,7 @@ class EmployeeAgent:
                                   "Ask the user, or answer from your own expertise."},
                         {"type": "error", "tool": "consult_department"})
             if str(target.get("id")) == str(self._dept_id):
-                return ({"error": "That is your own department — use delegate_to or answer yourself."},
+                return ({"error": "That is your own department - use delegate_to or answer yourself."},
                         {"type": "error", "tool": "consult_department"})
 
             node = None
@@ -968,7 +968,7 @@ class EmployeeAgent:
             asked_role = (self.node.get("role") or "specialist").replace("_", " ")
             result = consulted.run(
                 f"A teammate from another department ({asked_by}, {asked_role}) needs your "
-                f"input. Answer directly and concretely — this feeds their work:\n\n{question}",
+                f"input. Answer directly and concretely - this feeds their work:\n\n{question}",
                 context="",
             )
             answer = (result.get("output") or "").strip()[:2500]
@@ -1002,7 +1002,7 @@ class EmployeeAgent:
                     ) + (
                         f"You are {director_name}, {director_role} of the {dept_name} department. "
                         "One of your team members is asking a quick clarifying question about a task "
-                        "you just delegated to them. Answer directly and concisely — give them exactly "
+                        "you just delegated to them. Answer directly and concisely - give them exactly "
                         "what they need to do excellent work. Be a real director: specific, decisive, brief."
                     ),
                 },
@@ -1076,7 +1076,7 @@ class EmployeeAgent:
             return ({"success": False, "error": "could not create approval"},
                     {"type": "error", "tool": "request_approval"})
         return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
-                 "message": "Sent to a human for approval — do not proceed until approved."},
+                 "message": "Sent to a human for approval - do not proceed until approved."},
                 {"type": "approval_requested", "approval_id": approval["id"],
                  "title": title, "risk": risk, "agent": self.node.get("role")})
 
@@ -1115,7 +1115,7 @@ class EmployeeAgent:
                     {"type": "error", "tool": "watch_entity"})
         return (
             {"success": True, "watching": name, "watch_for": row.get("watch_for"),
-             "instruction": "The watch is now running on a schedule — say what you'll be "
+             "instruction": "The watch is now running on a schedule - say what you'll be "
                             "told about and that it arrives on its own. Nothing has been "
                             "found yet, so do not describe any finding."},
             {"type": "entity_watched", "entity": name, "agent": self.node.get("role")},
@@ -1136,7 +1136,7 @@ class EmployeeAgent:
             return (
                 {"signals": [], "instruction": (
                     "Nothing has moved on what we're watching. Say that plainly and carry on "
-                    "with the work — an absence of news is not a reason to hedge, and it is "
+                    "with the work - an absence of news is not a reason to hedge, and it is "
                     "certainly not a reason to invent a development.")},
                 {"type": "signals_checked", "count": 0, "agent": self.node.get("role")},
             )
@@ -1154,7 +1154,7 @@ class EmployeeAgent:
         return (
             {"count": len(signals), "signals": signals,
              "instruction": "These are real, sourced movements. Say what each one CHANGES "
-                            "about our plan — a signal repeated back without a consequence is "
+                            "about our plan - a signal repeated back without a consequence is "
                             "just news. Use only what is here; do not extrapolate a number, "
                             "date or intention that the signal does not state."},
             {"type": "signals_checked", "count": len(signals), "agent": self.node.get("role")},
@@ -1200,8 +1200,8 @@ class EmployeeAgent:
                 {"stdout": r.get("stdout", ""), "stderr": r.get("stderr", ""),
                  "exit_code": r.get("exit_code", 1), "executed": r.get("executed", False),
                  "note": ("Ran successfully." if r.get("exit_code") == 0
-                          else "Non-zero exit — read stderr and fix, then re-run." if r.get("executed")
-                          else "No execution backend — write and explain the code instead.")},
+                          else "Non-zero exit - read stderr and fix, then re-run." if r.get("executed")
+                          else "No execution backend - write and explain the code instead.")},
                 {"type": "command_executed", "exit_code": r.get("exit_code", 1),
                  "executed": r.get("executed", False), "agent": self.node.get("role")},
             )
@@ -1286,7 +1286,7 @@ class EmployeeAgent:
         if not result.get("success"):
             return (
                 {"error": result.get("error", "image generation failed"),
-                 "fallback": "Describe what you need — adjust the concept and retry."},
+                 "fallback": "Describe what you need - adjust the concept and retry."},
                 {"type": "error", "tool": "generate_image"},
             )
         # Record so _result surfaces it to the chat (harvested as a displayed asset).
@@ -1303,7 +1303,7 @@ class EmployeeAgent:
              "file_path": result.get("relative_path"), "dimensions": dimensions,
              "style": style, "prompt_used": prompt[:200], "reusable": True,
              "instruction": "Image generated and stored. Tell the user the image is shown "
-                            "below in the chat — do NOT replace it with a text description."},
+                            "below in the chat - do NOT replace it with a text description."},
             {"type": "image_generated", "asset_id": result.get("asset_id"),
              "agent": self.node.get("role")},
         )
@@ -1320,7 +1320,7 @@ class EmployeeAgent:
         if not provider:
             return {"error": "provider required"}, {"type": "error", "tool": "use_external_tool"}
 
-        # Availability — only providers OrgOS can actually connect/run.
+        # Availability - only providers OrgOS can actually connect/run.
         try:
             from app.data.integration_catalog import CONNECTOR_CATALOG
             from app.services.integration_action_service import PROVIDER_APP_PROP
@@ -1334,7 +1334,7 @@ class EmployeeAgent:
                  "instruction": f"Tell the user that {label} isn't available in our integrations "
                                 "right now, so you can't do it through that tool. Offer the closest "
                                 "thing you CAN do (e.g. produce the content/file directly) instead. "
-                                "Be honest and brief — do NOT pretend it worked."},
+                                "Be honest and brief - do NOT pretend it worked."},
                 {"type": "tool_unavailable", "provider": provider, "agent": self.node.get("role")},
             )
 
@@ -1342,10 +1342,10 @@ class EmployeeAgent:
         if not self.provider_connected(provider):
             reason = goal or f"To use {label}"
             if provider == "google_slides":
-                reason = "Connect Google Slides — we'll create your deck and save the link to Documents right after."
+                reason = "Connect Google Slides - we'll create your deck and save the link to Documents right after."
             return (
                 {"needs_connect": True, "provider": provider,
-                 "instruction": f"Tell the user {label} must be connected before the deck can be built — "
+                 "instruction": f"Tell the user {label} must be connected before the deck can be built - "
                                 "a Connect button is shown below. Do NOT say 'Here's the draft' or that a "
                                 "presentation already exists. One short friendly sentence is enough."},
                 {"type": "connect_tool_suggestion", "provider": provider,
@@ -1402,7 +1402,7 @@ class EmployeeAgent:
                      f"You {did} item in {label}. Tell the user what changed and "
                      + (f"give them this link: {link}. " if link else "")
                      + (f"Presentation ID: {resource_id}. " if resource_id else "")
-                     + "Summarise the result — do NOT fabricate details or links."
+                     + "Summarise the result - do NOT fabricate details or links."
                  )},
                 {"type": "external_action_done", "provider": provider, "link": link,
                  "resource_id": resource_id, "title": title,
@@ -1452,14 +1452,14 @@ class EmployeeAgent:
         if prior:
             log.info(
                 f"[{self.node.get('role')}] skipping repeat delegation to "
-                f"{child.get('role')} — already ran this turn"
+                f"{child.get('role')} - already ran this turn"
             )
             return ({
                 "already_delegated": True,
                 "delegated_to": child.get("role"),
                 "earlier_subtask": prior.get("subtask"),
                 "output": prior.get("output"),
-                "note": "This specialist already ran this turn — their output is above. "
+                "note": "This specialist already ran this turn - their output is above. "
                         "Use it. Do NOT delegate to them again; if something is genuinely "
                         "missing, delegate that piece to a DIFFERENT specialist.",
             }, {"type": "delegated", "to": child.get("role"),
@@ -1499,7 +1499,7 @@ class EmployeeAgent:
         )
         self._emit_orch(
             event="activity",
-            message=f"{child_name} finished ({elapsed / 1000:.1f}s) — passing back to the team lead…",
+            message=f"{child_name} finished ({elapsed / 1000:.1f}s) - passing back to the team lead…",
         )
         child_output = strip_embedded_tool_markup(out.get("output") or "")
         delegations.append({"to": child.get("role"), "name": child.get("name"),
@@ -1571,7 +1571,7 @@ class EmployeeAgent:
             "marketing plan",
         ):
             if g.lower().startswith(prefix):
-                g = g[len(prefix):].strip(" :—-")
+                g = g[len(prefix):].strip(" :--")
                 break
         title = g.split(".")[0].split("\n")[0].strip()
         if len(title) > 80:
@@ -1625,15 +1625,15 @@ class EmployeeAgent:
             blocks.append("Your own past work:\n" + "\n".join(lines(mine)))
         if not blocks:
             return ""
-        return ("MEMORY (context only — for facts, decisions and continuity):\n"
+        return ("MEMORY (context only - for facts, decisions and continuity):\n"
                 + "\n".join(blocks)
                 + "\n\nUse memory for FACTS and to stay consistent, but produce THIS "
                 "deliverable fresh from YOUR OWN role's lens. If a teammate already "
-                "made something similar, do NOT reproduce their version — bring the angle "
+                "made something similar, do NOT reproduce their version - bring the angle "
                 "only your role would (e.g. a sales analyst weighs deal-fit, conversion and "
                 "numbers; a researcher weighs segments and evidence). Your output must be "
                 "meaningfully different from work another role already delivered."
-                "\n\nDo NOT call recall — the memory above is already loaded for this task.")
+                "\n\nDo NOT call recall - the memory above is already loaded for this task.")
 
     def _save_memory(self, task: str, output: str) -> None:
         """Remember this task's outcome at agent + department scope (one compact
@@ -1658,7 +1658,7 @@ class EmployeeAgent:
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def web_research(self, queries: list[str]) -> str:
-        """Run several contextual searches CONCURRENTLY and concatenate — used by
+        """Run several contextual searches CONCURRENTLY and concatenate - used by
         richer research tools. Bounded pool so independent searches overlap (each
         is ~1-2s) instead of running one after another."""
         from concurrent.futures import ThreadPoolExecutor
@@ -1680,7 +1680,7 @@ class EmployeeAgent:
 
     def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:
         # A director that handed the whole task to ONE specialist should present
-        # that specialist's deliverable AS-IS — re-writing it just duplicates the
+        # that specialist's deliverable AS-IS - re-writing it just duplicates the
         # work (the "director gave the same as the specialist" problem) and burns
         # an extra LLM call. Only genuinely synthesise when 2+ specialists
         # contributed (there's actually something to merge).
@@ -1700,7 +1700,7 @@ class EmployeeAgent:
         trimmed.append({"role": "user", "content":
             "Now write your final deliverable based on the work above. "
             "Synthesise all tool results and delegations into one concrete output.\n"
-            "Output the ARTEFACT itself — the actual copy, design notes, plan or analysis, "
+            "Output the ARTEFACT itself - the actual copy, design notes, plan or analysis, "
             "ready to use. Do NOT write a status report: no 'Pending' / 'Action Required' / "
             "'Next Steps' checklists, no owner-status tables, and no asking whether you should "
             "continue. Where a contributor left a gap, close it yourself and flag that line in "
@@ -1717,7 +1717,7 @@ class EmployeeAgent:
         self._close_sandbox()
         clean_output = strip_embedded_tool_markup(output or "")
         # A director that handed the whole task to ONE specialist should present
-        # THAT specialist's deliverable — its own re-written version just duplicates
+        # THAT specialist's deliverable - its own re-written version just duplicates
         # the work (the "Taylor gave the same thing Morgan already gave" problem)
         # and adds an extra LLM call. Only when 2+ specialists contributed is there
         # something to actually synthesise.

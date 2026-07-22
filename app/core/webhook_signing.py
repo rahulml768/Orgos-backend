@@ -3,7 +3,7 @@ Webhook request signing for outbound calls to third-party (external) agents.
 
 Every call OrgOS makes to a vendor's endpoint is signed with a per-agent shared
 secret so the vendor can prove the request really came from OrgOS (and reject spoofed
-or replayed calls) — the same pattern Stripe/monday use.
+or replayed calls) - the same pattern Stripe/monday use.
 
 Contract for vendors:
     signed_payload = "<X-OrgOS-Timestamp>.<raw request body>"

@@ -43,7 +43,7 @@ def _get_mail():
 async def send_verification_email(to: str, first_name: str, verification_url: str) -> bool:
     mail = _get_mail()
     if not mail:
-        log.warning(f"SMTP not configured — skipped verification email to {to}")
+        log.warning(f"SMTP not configured - skipped verification email to {to}")
         return False
     from fastapi_mail import MessageSchema, MessageType
 
@@ -67,7 +67,7 @@ async def send_task_overdue_email(
 ) -> bool:
     mail = _get_mail()
     if not mail:
-        log.warning(f"SMTP not configured — skipped task reminder email to {to}")
+        log.warning(f"SMTP not configured - skipped task reminder email to {to}")
         return False
     from fastapi_mail import MessageSchema, MessageType
 
@@ -93,11 +93,11 @@ async def send_task_overdue_email(
 async def send_task_stuck_owner_email(
     to: str, task_title: str, assignee_name: str, days_overdue: int,
 ) -> bool:
-    """A workflow is blocked on one unresponsive teammate — let the owner know
+    """A workflow is blocked on one unresponsive teammate - let the owner know
     right away so they can reassign it or take it over themselves."""
     mail = _get_mail()
     if not mail:
-        log.warning(f"SMTP not configured — skipped stuck-task owner alert to {to}")
+        log.warning(f"SMTP not configured - skipped stuck-task owner alert to {to}")
         return False
     from fastapi_mail import MessageSchema, MessageType
 
@@ -122,11 +122,11 @@ async def send_task_stuck_owner_email(
 
 async def send_digest_email(to: str, subject: str, body: str) -> bool:
     """Send a plain-text digest (proactive check-in / weekly review) to the founder's
-    inbox, so it reaches them even when they aren't watching Slack. No template — the body
+    inbox, so it reaches them even when they aren't watching Slack. No template - the body
     is the digest text itself, lightly de-marked from Slack mrkdwn (*bold* → plain)."""
     mail = _get_mail()
     if not mail:
-        log.warning(f"SMTP not configured — skipped digest email to {to}")
+        log.warning(f"SMTP not configured - skipped digest email to {to}")
         return False
     from fastapi_mail import MessageSchema, MessageType
 
@@ -152,7 +152,7 @@ async def send_invitation_email(
 ) -> bool:
     mail = _get_mail()
     if not mail:
-        log.warning(f"SMTP not configured — skipped invitation email to {to} ({invite_url})")
+        log.warning(f"SMTP not configured - skipped invitation email to {to} ({invite_url})")
         return False
     from fastapi_mail import MessageSchema, MessageType
 

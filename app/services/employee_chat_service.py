@@ -52,7 +52,7 @@ _WORK_HINTS = (
     "set up ads", "launch campaign",
 )
 
-# What kind of specialist does this message need? (first match wins — most specific first)
+# What kind of specialist does this message need? (first match wins - most specific first)
 _REQUEST_ROLE_SIGNALS: list[tuple[str, tuple[str, ...]]] = [
     ("google_ads_manager", (
         "google ads", "google ad", "search campaign", "performance max",
@@ -211,7 +211,7 @@ class EmployeeChatService:
         context = self._build_chat_context(history, status, emp, mode, company_id, user_message)
         if cls and cls.get("friction"):
             context += (
-                f"\nFRICTION NOTE (you noticed this yourself): {cls['friction']} — "
+                f"\nFRICTION NOTE (you noticed this yourself): {cls['friction']} - "
                 "address this FIRST: briefly own what missed, then fix it. "
                 "Do not repeat the approach that caused it."
             )
@@ -272,7 +272,7 @@ class EmployeeChatService:
         *,
         session_id: str | None = None,
     ):
-        """SSE-compatible generator — employee replies are single-shot (no token stream from agent)."""
+        """SSE-compatible generator - employee replies are single-shot (no token stream from agent)."""
         from app.agents.ceo_agent import _stream_chunks
 
         if session_id:
@@ -287,7 +287,7 @@ class EmployeeChatService:
         history = self._messages.get_by_session(session_id) if session_id else []
         convo = self._conversation_blob(history, user_message)
         # Keyword guess here is COSMETIC ONLY (picks the "is typing…" line without an
-        # extra LLM call) — the real decision happens in send_message via _classify_turn.
+        # extra LLM call) - the real decision happens in send_message via _classify_turn.
         mode = self._resolve_mode(history, user_message, convo)
 
         yield {"type": "session", "session_id": session_id}
@@ -316,7 +316,7 @@ class EmployeeChatService:
 
     def _classify_turn(self, emp: dict, history: list, user_message: str, convo: str) -> dict | None:
         """ONE LLM judgment replaces the keyword gates: mode, colleague routing,
-        'just do it' urgency, and live friction — decided by principle, not by
+        'just do it' urgency, and live friction - decided by principle, not by
         string matching. Returns None on any failure; callers then fall back to
         the legacy keyword heuristics (graceful degradation, never an override).
         """
@@ -345,17 +345,17 @@ class EmployeeChatService:
             "Decide by judgment, not surface keywords:\n"
             "- mode: 'casual' (greeting/thanks/small talk, no ask) | 'status' (asking what the "
             "agent is doing / progress / a report on its work) | 'work' (wants a real deliverable "
-            "produced NOW — either enough context exists in the thread, or they're telling the "
+            "produced NOW - either enough context exists in the thread, or they're telling the "
             "agent to use its own judgment and proceed) | 'chat' (everything else: scoping, "
             "questions, discussion, answering the agent's intake questions when key info is "
             "still missing).\n"
             "- belongs_to_role: if the requested WORK clearly falls in a listed colleague's remit "
             "and clearly outside the teammate's own, give that colleague's role slug; when in "
-            "doubt, null — the teammate keeps it. null unless mode is work.\n"
+            "doubt, null - the teammate keeps it. null unless mode is work.\n"
             "- just_do_it: true only if the founder is telling the agent to stop asking questions "
             "and proceed with its own judgment (any wording, any language).\n"
             "- friction: if the founder seems frustrated, is repeating an earlier ask, or is "
-            "correcting something the agent got wrong — ONE short sentence naming the cause; "
+            "correcting something the agent got wrong - ONE short sentence naming the cause; "
             "else null.\n\n"
             'Return ONLY JSON: {"mode": str, "belongs_to_role": str|null, '
             '"just_do_it": bool, "friction": str|null}'
@@ -390,7 +390,7 @@ class EmployeeChatService:
             return None
 
     def _message_mode(self, user_message: str) -> str:
-        """LEGACY keyword fallback — only used when _classify_turn fails."""
+        """LEGACY keyword fallback - only used when _classify_turn fails."""
         m = (user_message or "").lower().strip()
         bare = m.rstrip("!?.…")
         if bare in _CASUAL_GREETINGS or (len(bare) <= 12 and bare.split()[0] in {"hi", "hey", "heya", "hello", "yo"}):
@@ -452,12 +452,12 @@ class EmployeeChatService:
             user_lines.append(user_message.strip())
         bullets = "\n".join(f"- {line}" for line in user_lines)
         return (
-            "FOUNDER REQUEST (full thread — execute now with your tools):\n"
+            "FOUNDER REQUEST (full thread - execute now with your tools):\n"
             f"{bullets}\n\n"
             "RULES: Do NOT ask a numbered intake questionnaire. At most ONE question only if "
             "a critical field is truly missing. Otherwise call your tools now: build campaign "
             "structure, keyword plan, and ad copy as appropriate. Deliver concrete output in "
-            "this reply — do not promise to 'send later' or ask for approval before drafting."
+            "this reply - do not promise to 'send later' or ask for approval before drafting."
         )
 
     def _infer_work_role(self, message: str) -> str | None:
@@ -484,7 +484,7 @@ class EmployeeChatService:
         my_role = (emp.get("role") or "").lower()
 
         if cls is not None:
-            # The LLM already judged ownership against the live roster — trust it.
+            # The LLM already judged ownership against the live roster - trust it.
             # null means "keep it"; keyword maps don't get to override that.
             needed = cls.get("belongs_to_role")
         else:
@@ -505,7 +505,7 @@ class EmployeeChatService:
         return self._generate_referral_reply(emp, colleague, needed, user_message)
 
     def _reply_language_instruction(self, user_message: str) -> str:
-        """Tell the LLM to mirror how the founder wrote — language AND script.
+        """Tell the LLM to mirror how the founder wrote - language AND script.
 
         No sniffing: the reply model reads the message anyway and mirrors it by
         principle better than a script check could. The earlier version forced Roman
@@ -514,7 +514,7 @@ class EmployeeChatService:
         """
         return (
             "LANGUAGE: Mirror the founder's language AND the script they wrote in. "
-            "Hinglish — Hindi in Roman letters — is its own register: answer it in Roman "
+            "Hinglish - Hindi in Roman letters - is its own register: answer it in Roman "
             "letters and never convert them into Devanagari. If they wrote Devanagari, "
             "reply in Devanagari. If English, natural English. Match their casual/formal tone."
         )
@@ -535,14 +535,14 @@ class EmployeeChatService:
         system = (
             f"{persona}\n\nYou are {name}, the {role}, talking 1:1 with your founder.\n"
             f"{extra_instruction}\n{lang}\n"
-            "Sound human — your own personality, not a policy bot. "
+            "Sound human - your own personality, not a policy bot. "
             "No markdown, no **bold**, no bullet lists. Never say 'I am an AI.'\n"
             "Read the room: if the founder is repeating an ask, correcting you, or sounding "
-            "frustrated, that means your last answer missed — stop, name what you got wrong, "
+            "frustrated, that means your last answer missed - stop, name what you got wrong, "
             "and fix THAT (one clarifying question or a changed approach). Never plough on "
             "with more of the same."
         )
-        # 1:1 replies carry the read-the-room burden — default to the strong model;
+        # 1:1 replies carry the read-the-room burden - default to the strong model;
         # callers may still pass the fast model for cosmetic/report paths.
         llm_model = model or _GROQ_MODEL
         try:
@@ -581,7 +581,7 @@ class EmployeeChatService:
             route = "Suggest they ask Alex to connect them with the right person."
 
         instruction = (
-            f"They asked you to do work that is NOT what you do — you focus on {my_role}, "
+            f"They asked you to do work that is NOT what you do - you focus on {my_role}, "
             f"but this needs {their_role}.\n"
             f"Decline naturally in your own words. Make it clear you noticed this isn't your expertise. "
             f"Point them to {who}. {route}\n"
@@ -592,21 +592,21 @@ class EmployeeChatService:
         if reply:
             return reply
 
-        # Minimal fallback — still mirrors language, no corporate template
+        # Minimal fallback - still mirrors language, no corporate template
         lang_inst = self._reply_language_instruction(user_message)
         if "Hinglish" in lang_inst or "Roman" in lang_inst:
             if their_name:
                 return (
-                    f"Arre ye mera kaam nahi hai — main {my_role} hoon. "
+                    f"Arre ye mera kaam nahi hai - main {my_role} hoon. "
                     f"Content ke liye {their_name} se baat karo, ya Alex se bolo connect kar de."
                 )
-            return f"Ye mera area nahi hai — {their_role} wale ko dhundho, ya Alex se poochho."
+            return f"Ye mera area nahi hai - {their_role} wale ko dhundho, ya Alex se poochho."
         if their_name:
             return (
-                f"Honestly that's not really what I do — I'm on {my_role}. "
+                f"Honestly that's not really what I do - I'm on {my_role}. "
                 f"{their_name} is your person for this. Message them from Departments or ping Alex."
             )
-        return f"That's more of a {their_role} thing — I'm {my_role}. Ask Alex to hook you up with the right teammate."
+        return f"That's more of a {their_role} thing - I'm {my_role}. Ask Alex to hook you up with the right teammate."
 
     # ── Anti-hallucination / integration grounding (direct chat only) ─────────
 
@@ -658,25 +658,25 @@ class EmployeeChatService:
         elif mode == "chat":
             lines.append(
                 "Have a natural conversation. If they want campaign/ad work and already gave "
-                "goal, geo, or budget in the thread — stop interviewing them; say you'll build "
+                "goal, geo, or budget in the thread - stop interviewing them; say you'll build "
                 "it now (next message should trigger your tools). Never use numbered question lists. "
                 "At most ONE short question if something critical is missing."
             )
         elif mode == "status":
             lines.extend([
-                "They asked about your status. Answer from STATUS DATA only — do not invent.",
+                "They asked about your status. Answer from STATUS DATA only - do not invent.",
                 "",
                 "STATUS DATA:",
                 json.dumps(status or {}, default=str)[:4000],
             ])
         else:  # work
             lines.extend([
-                "They gave you work to do — but ONLY if it matches YOUR role.",
+                "They gave you work to do - but ONLY if it matches YOUR role.",
                 "If it's outside your expertise, decline and name the right teammate (do not do their job).",
                 "Use your tools and produce a real deliverable NOW (structure, keywords, copy, files).",
-                "Do NOT ask a long list of intake questions — thread already has goals/budget/geo.",
+                "Do NOT ask a long list of intake questions - thread already has goals/budget/geo.",
                 "Do NOT say you'll send a proposal later; deliver in this turn.",
-                "Ground yourself in STATUS DATA if helpful — do not invent metrics.",
+                "Ground yourself in STATUS DATA if helpful - do not invent metrics.",
                 "",
                 "STATUS DATA:",
                 json.dumps(status or {}, default=str)[:4000],
@@ -689,11 +689,11 @@ class EmployeeChatService:
         return "\n".join(lines)
 
     def _run_conversational(self, emp: dict, user_message: str, context: str) -> str:
-        """Lightweight chat — no tool-forcing, no 'TASK: do the work' framing."""
+        """Lightweight chat - no tool-forcing, no 'TASK: do the work' framing."""
         lang = self._reply_language_instruction(user_message)
         instruction = (
             f"{context}\n{lang}\n"
-            "Reply naturally in your own voice — not a template."
+            "Reply naturally in your own voice - not a template."
         )
         reply = self._llm_in_character(emp, user_message, instruction)
         if reply:
@@ -706,18 +706,18 @@ class EmployeeChatService:
         return "Hey! What can I help you with?"
 
     def _format_status_reply(self, emp: dict, status: dict | None) -> str:
-        """Instant status from real DB data — no LLM wait."""
+        """Instant status from real DB data - no LLM wait."""
         status = status or {}
         name = emp.get("name") or "I"
         role = (emp.get("role") or "specialist").replace("_", " ")
         avail = status.get("availability", "idle")
 
         if avail == "active":
-            opener = f"Hey — {name} ({role}). I'm actively on something right now."
+            opener = f"Hey - {name} ({role}). I'm actively on something right now."
         elif avail == "has_tasks":
             opener = f"Hi, it's {name}. I've got open tasks but no live workflow at the moment."
         else:
-            opener = f"Hey — {name} here. I'm free right now, nothing blocking me."
+            opener = f"Hey - {name} here. I'm free right now, nothing blocking me."
 
         parts = [opener]
         wfs = status.get("active_workflows") or []
@@ -754,7 +754,7 @@ class EmployeeChatService:
 
         if not wfs and not open_tasks and not actions and avail == "idle":
             parts.append(
-                "\nNo recent workflow activity on my side — ask me to start something, "
+                "\nNo recent workflow activity on my side - ask me to start something, "
                 "or ping Alex for a team-wide update."
             )
         return "\n".join(parts)
@@ -764,7 +764,7 @@ class EmployeeChatService:
         agent = agent_for(company_id, node)
         try:
             result = agent.run(user_message, context=context)
-            out = (result.get("output") or "").strip() or "I couldn't respond right now — try again."
+            out = (result.get("output") or "").strip() or "I couldn't respond right now - try again."
             return out
         except Exception as e:
             log.error(f"employee chat failed [{emp.get('name')}]: {e}")

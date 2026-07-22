@@ -1,5 +1,5 @@
 """
-Operational Forecasting API — task, workflow, and department forecasts.
+Operational Forecasting API - task, workflow, and department forecasts.
 
 All responses are pure data (no LLM) so they are fast and hallucination-free.
 """

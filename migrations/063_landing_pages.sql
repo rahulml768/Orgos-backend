@@ -1,5 +1,5 @@
 -- =====================================
--- LANDING PAGES — where a lead magnet actually lives.
+-- LANDING PAGES - where a lead magnet actually lives.
 --
 -- The demand gen specialist could write a full landing page and it ended as a
 -- document, the same dead end the blog had. A blog post gets read; a landing page is

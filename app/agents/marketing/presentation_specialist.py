@@ -1,4 +1,4 @@
-"""Morgan — Presentation Specialist.
+"""Morgan - Presentation Specialist.
 
 Creates and edits Google Slides decks via connected integrations. Saves presentation
 ID + share link to the company Documents registry after each deck is created or updated.
@@ -53,7 +53,7 @@ class PresentationSpecialist(ContentBaseAgent):
         )
         if slide_n and "slide preview" not in (result.get("output") or "").lower():
             result["output"] = (result.get("output") or "").rstrip() + (
-                f"\n\n**Slide deck:** {slide_n} visual slides are ready — "
+                f"\n\n**Slide deck:** {slide_n} visual slides are ready - "
                 "scroll down to browse the deck preview."
             )
         return result
@@ -65,7 +65,7 @@ class PresentationSpecialist(ContentBaseAgent):
         )
 
     def _ensure_slide_visuals(self, task: str, output: str) -> None:
-        """Guarantee real slide images — Morgan must not return text-only decks."""
+        """Guarantee real slide images - Morgan must not return text-only decks."""
         low = task.lower()
         if "zoom is now connected" in low or "do not rebuild slide" in low:
             return
@@ -75,12 +75,12 @@ class PresentationSpecialist(ContentBaseAgent):
         plan = self._llm_json_ctx(
             "Plan a professional slide deck for the task below.\n"
             f"TASK:\n{task}\n\nOUTLINE SO FAR:\n{output[:2500]}\n\n"
-            "Ground every slide in OUR COMPANY from the context above — our real product, "
+            "Ground every slide in OUR COMPANY from the context above - our real product, "
             "who we serve, what we actually do. Headlines and visual_prompts must be "
             "specific to us; do NOT fall back on generic startup lines like 'Transforming "
             "workflows with innovation' or stock 'Our Solution' phrasing.\n"
             'Return JSON: {"title": str, "slides": [{"num": int, "headline": str, '
-            '"visual_prompt": str}]}. Include 6–10 slides with distinct visual_prompt '
+            '"visual_prompt": str}]}. Include 6-10 slides with distinct visual_prompt '
             "descriptions (16:9 presentation art, navy #1A1F36 + coral #E8915A accents).",
             recall_query=f"presentation deck slides {task[:50]}",
             max_tokens=2200,
@@ -152,7 +152,7 @@ class PresentationSpecialist(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Presentation Specialist — build REAL visual slide decks, not text outlines.\n"
+            "You are the Presentation Specialist - build REAL visual slide decks, not text outlines.\n"
             "DO NOT: write long blog copy (Blake), run ads (Kai/Logan), or only describe slides in text.\n"
             "DO: PowerPoint-style decks with visuals + Google Slides when connected.\n"
             "UPDATE vs NEW:\n"
@@ -164,20 +164,20 @@ class PresentationSpecialist(ContentBaseAgent):
             "1. recall/search memory for brand, audience, and any prior deck context.\n"
             "2. generate_image for EACH key slide visual (platform='slide_01', 'slide_02', … up to ~12). "
             "Concept = that slide's headline visual. Brand: navy #1A1F36, coral #E8915A, clean minimal "
-            "iconography — no stock handshakes, no generic corporate fluff.\n"
+            "iconography - no stock handshakes, no generic corporate fluff.\n"
             "3. use_external_tool(provider='google_slides', goal='Create/update deck: list slide titles "
-            "and bullet copy matching slide_01..N visuals') — REQUIRED if connected.\n"
-            "4. If Google Slides isn't connected, call use_external_tool anyway — the Connect card appears. "
+            "and bullet copy matching slide_01..N visuals') - REQUIRED if connected.\n"
+            "4. If Google Slides isn't connected, call use_external_tool anyway - the Connect card appears. "
             "Still deliver all generate_image slide visuals so the user gets a full visual deck preview.\n"
             "5. After success, give the Open link and presentation ID from the tool result.\n"
-            "6. For follow-up edits, use_external_tool again — edits the existing deck, not a duplicate.\n"
+            "6. For follow-up edits, use_external_tool again - edits the existing deck, not a duplicate.\n"
             "RULES: No numbered intake questionnaire. At most ONE question if critical detail is missing. "
             "Never claim the deck exists without calling use_external_tool when connected."
         )
 
     def _delegated_task_suffix(self) -> str:
         return (
-            "\n\nDelegated presentation task — generate slide images (slide_01, slide_02, …) "
+            "\n\nDelegated presentation task - generate slide images (slide_01, slide_02, …) "
             "AND call use_external_tool(google_slides, ...) when possible. "
             "Text-only slide outlines are NOT acceptable."
         )

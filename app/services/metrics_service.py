@@ -1,5 +1,5 @@
 """
-Metrics Service — agent usage summaries, budget status, and budget alerts.
+Metrics Service - agent usage summaries, budget status, and budget alerts.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class MetricsService:
         }
 
     def get_budget_status(self, company_id: str) -> dict:
-        """Current month usage vs budget — includes % used and alert flag."""
+        """Current month usage vs budget - includes % used and alert flag."""
         now = datetime.now(timezone.utc)
         monthly = self._repo.get_monthly_totals(company_id, now.year, now.month)
         budget = self._repo.get_budget(company_id)

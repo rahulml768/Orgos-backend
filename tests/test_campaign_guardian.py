@@ -1,4 +1,4 @@
-"""Campaign Guardian circuit-breaker logic — pure (no DB/network) + one integration test."""
+"""Campaign Guardian circuit-breaker logic - pure (no DB/network) + one integration test."""
 import uuid
 import pytest
 from app.services.campaign_guardian import evaluate_guardrails

@@ -1,5 +1,5 @@
 """
-Sales Director — the head of the Sales department's agent graph.
+Sales Director - the head of the Sales department's agent graph.
 
 Owns the revenue function: sets pipeline strategy, researches markets and
 buyers, plans sales plays, delegates execution to specialists, and synthesises
@@ -22,7 +22,7 @@ class SalesDirector(EmployeeAgent):
     # ── Dynamic team brief ────────────────────────────────────────────────────
 
     def _build_team_brief(self) -> str:
-        """Build team description from actual DB agents — never hardcoded."""
+        """Build team description from actual DB agents - never hardcoded."""
         try:
             dept_id = self.node.get("department_id") or ""
             agents = self._agents.get_by_department(dept_id) if dept_id else []
@@ -44,23 +44,23 @@ class SalesDirector(EmployeeAgent):
         team = self._build_team_brief()
         return (
             "AS SALES DIRECTOR you think in pipeline stages, conversion rates, deal velocity "
-            "and revenue targets. Your job is orchestration — never produce the deliverable "
+            "and revenue targets. Your job is orchestration - never produce the deliverable "
             "yourself, always delegate to the right specialist.\n\n"
             f"YOUR TEAM (live from company config):\n{team}\n\n"
             "HOW TO ROUTE: read each teammate's capability line above and match the task to "
-            "the specialist whose remit it clearly falls in — prospecting/lead lists vs "
+            "the specialist whose remit it clearly falls in - prospecting/lead lists vs "
             "outreach copy vs deals/proposals vs pipeline analytics. If a task spans several "
             "remits, decompose_task FIRST, then delegate each piece.\n\n"
             "STRATEGY PATH (new market, big deal, quarter plan):\n"
-            "  1) prospect_market_research / buyer_insight first — ground decisions in live data\n"
+            "  1) prospect_market_research / buyer_insight first - ground decisions in live data\n"
             "  2) Decide the play (segment, motion, message)\n"
-            "  3) Delegate execution to specialists (in ONE step — they run in parallel)\n"
+            "  3) Delegate execution to specialists (in ONE step - they run in parallel)\n"
             "  4) Synthesise into one revenue plan\n\n"
             "RULES:\n"
             "  - Outbound emails NEVER send directly → sequences are drafts until a human "
             "approves (request_approval for anything that touches a real prospect).\n"
             "  - Pricing/discounts beyond list terms → request_approval (high risk).\n"
-            "  - Never write the final outreach, proposal or analysis yourself — that is the "
+            "  - Never write the final outreach, proposal or analysis yourself - that is the "
             "specialist's job. You decide, delegate, and synthesise."
         )
 
@@ -82,7 +82,7 @@ class SalesDirector(EmployeeAgent):
                  ["buyer"]),
             tool("competitor_deal_scan",
                  "Scan named competitors for pricing, packaging and how they sell (motion, "
-                 "channels, claims) — so we position and counter in live deals.",
+                 "channels, claims) - so we position and counter in live deals.",
                  {"competitors": {"type": "array", "items": {"type": "string"}}},
                  ["competitors"]),
             tool("plan_sales_play",
@@ -127,7 +127,7 @@ class SalesDirector(EmployeeAgent):
         findings = self.web_research(queries or [market])
         synthesis = self._synthesise(
             f"Sales market research on '{market}'. Summarise into decision-ready bullets a "
-            f"sales leader can act on — market size signals, buying triggers, who's spending, "
+            f"sales leader can act on - market size signals, buying triggers, who's spending, "
             f"named segments worth targeting (numbers where available):\n\n{findings}")
         return ({"market": market, "findings": synthesis},
                 {"type": "market_researched", "topic": market, "agent": self.ROLE})
@@ -208,7 +208,7 @@ class SalesDirector(EmployeeAgent):
             f"Available team members:\n{team_text}\n\n"
             "Rules:\n"
             "  - Each sub-task must map to exactly ONE team member's role slug.\n"
-            "  - Use only roles from the list above — do NOT invent new roles.\n"
+            "  - Use only roles from the list above - do NOT invent new roles.\n"
             "  - Order sub-tasks by dependency (research before outreach, outreach before close).\n"
             'Return ONLY JSON: {"subtasks": [{"role": str, "task": str}]}'
         )

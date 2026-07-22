@@ -1,10 +1,10 @@
 """
 Manual triggers for the self-initiated passes (proactive check-in, weekly review).
 
-They normally fire on the heartbeat — daily at the briefing hour, the review on Fridays.
+They normally fire on the heartbeat - daily at the briefing hour, the review on Fridays.
 These endpoints let the founder (or a demo) run one on demand instead of waiting for the
-clock. Each runs in the background because a full pass — especially the weekly review,
-which pulls a standup + goals + opportunities — takes longer than a request should hold;
+clock. Each runs in the background because a full pass - especially the weekly review,
+which pulls a standup + goals + opportunities - takes longer than a request should hold;
 the result lands where it always does: Slack, email, and the in-app briefing.
 """
 
@@ -36,7 +36,7 @@ def run_proactive(auth: dict = Depends(get_current_user_with_session)):
     from app.services.proactive_service import ProactiveService
     _run_bg(ProactiveService().run_for_company, company_id)
     return success(data={"status": "started",
-                         "message": "Proactive check-in running — the result will arrive in "
+                         "message": "Proactive check-in running - the result will arrive in "
                                     "Slack, your inbox, and the in-app briefing shortly."})
 
 
@@ -47,6 +47,6 @@ def run_weekly(auth: dict = Depends(get_current_user_with_session)):
     from app.services.proactive_service import ProactiveService
     _run_bg(ProactiveService().run_weekly_for_company, company_id)
     return success(data={"status": "started",
-                         "message": "Weekly review running — it pulls a full standup + goals + "
+                         "message": "Weekly review running - it pulls a full standup + goals + "
                                     "opportunities, so give it a minute; it'll land in Slack, "
                                     "your inbox, and the in-app briefing."})

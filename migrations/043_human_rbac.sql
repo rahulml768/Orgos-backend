@@ -93,7 +93,7 @@ ALTER TABLE invitations
 
 CREATE INDEX IF NOT EXISTS idx_invitations_department ON invitations(department_id);
 
--- invited_by may still point at auth.users on older DBs — drop so JWT user ids work
+-- invited_by may still point at auth.users on older DBs - drop so JWT user ids work
 ALTER TABLE invitations DROP CONSTRAINT IF EXISTS invitations_invited_by_fkey;
 
 -- ── Approvals: two-stage routing (dept authority → CEO) ─────────────────────

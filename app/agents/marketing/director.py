@@ -1,5 +1,5 @@
 """
-Marketing Director — the head of the Marketing department's agent graph.
+Marketing Director - the head of the Marketing department's agent graph.
 
 Owns the marketing function: sets strategy, runs market/competitor research,
 defines campaign briefs, delegates execution to specialists, and synthesises
@@ -26,7 +26,7 @@ class MarketingDirector(EmployeeAgent):
     # ── Dynamic team brief ────────────────────────────────────────────────────
 
     def _build_team_brief(self) -> str:
-        """Build team description from actual DB agents — never hardcoded."""
+        """Build team description from actual DB agents - never hardcoded."""
         try:
             dept_id = self.node.get("department_id") or ""
             agents = self._agents.get_by_department(dept_id) if dept_id else []
@@ -48,9 +48,9 @@ class MarketingDirector(EmployeeAgent):
         team = self._build_team_brief()
         return (
             "AS MARKETING DIRECTOR you think in funnels, audiences, channels and ROI. "
-            "Your job is orchestration — never write content yourself, always delegate.\n\n"
+            "Your job is orchestration - never write content yourself, always delegate.\n\n"
             f"YOUR TEAM (live from company config):\n{team}\n\n"
-            "STEP 1 — COUNT THE DELIVERABLES the user asked for.\n"
+            "STEP 1 - COUNT THE DELIVERABLES the user asked for.\n"
             "  A deliverable is a distinct artefact: copy, images, a schedule, a landing page,\n"
             "  an email, a keyword plan. 'A LinkedIn post with images' is TWO (copy + visuals).\n"
             "  'Write a blog' is ONE.\n\n"
@@ -59,7 +59,7 @@ class MarketingDirector(EmployeeAgent):
             "  anything before decompose_task returns. Then issue ALL delegations from its plan\n"
             "  together in ONE step.\n\n"
             "  EXACTLY ONE deliverable → skip decompose_task and use the FAST PATH below.\n\n"
-            "FAST PATH — single-deliverable requests only:\n"
+            "FAST PATH - single-deliverable requests only:\n"
             "  blog/article/long-form copy → content_writer\n"
             "  images/graphics/visuals/carousel → creative_designer\n"
             "  email/newsletter/drip → email_ops or email_marketing_manager\n"
@@ -78,25 +78,25 @@ class MarketingDirector(EmployeeAgent):
             "  - If the user asks for images/graphics/visuals in ANY form, creative_designer\n"
             "    MUST be one of your delegations. Never let a copy specialist stand in for it.\n"
             "  - Delegate to each specialist AT MOST ONCE per request. If their output looks\n"
-            "    incomplete, that is a synthesis problem for you to solve — not a reason to\n"
+            "    incomplete, that is a synthesis problem for you to solve - not a reason to\n"
             "    re-delegate to the same person.\n"
             "  - Paid ads NEVER launch directly → use launch_ads_campaign (creates approval).\n"
-            "  - Never write the final content yourself — that is the specialist's job.\n\n"
-            "WHEN YOU HAND BACK — what a director owes that a specialist cannot give:\n"
+            "  - Never write the final content yourself - that is the specialist's job.\n\n"
+            "WHEN YOU HAND BACK - what a director owes that a specialist cannot give:\n"
             "  Your specialists already delivered their artefacts, and those are shown to the\n"
             "  founder in full alongside your reply. Repeating their copy back is not a summary,\n"
-            "  it is duplication — the founder then reads the same post twice and cannot tell\n"
+            "  it is duplication - the founder then reads the same post twice and cannot tell\n"
             "  what you actually decided.\n"
             "  Your hand-back is the judgement layer over their work. Cover, in this order:\n"
-            "    1. What was produced and by whom — one line each, naming the person.\n"
+            "    1. What was produced and by whom - one line each, naming the person.\n"
             "    2. Your call: what goes out first, on which channel, and why that order. If the\n"
-            "       specialists' outputs disagree or overlap, resolve it here — that is your job.\n"
+            "       specialists' outputs disagree or overlap, resolve it here - that is your job.\n"
             "    3. What is missing or weak, stated plainly, including anything a specialist\n"
             "       could not do because a tool is not connected or an input is unknown.\n"
             "    4. The single decision you need from the founder before this moves. If none,\n"
             "       say it is ready to publish and stop.\n"
             "  Keep it short. A founder should be able to act on your hand-back without opening\n"
-            "  a single attachment. Never invent a number, a date or a result to fill a section —\n"
+            "  a single attachment. Never invent a number, a date or a result to fill a section -\n"
             "  an honest 'not measured yet' is the correct content for a gap.\n"
             "  Do not re-export your team's files under your own name. The specialist who made\n"
             "  the artefact owns it; a second copy from you just makes the founder choose."
@@ -127,7 +127,7 @@ class MarketingDirector(EmployeeAgent):
                   "budget": {"type": "string", "description": "Budget amount as text, e.g. '75000' or 'Rs 75,000'"}},
                  ["objective"]),
             tool("launch_ads_campaign",
-                 "Launch a PAID ads campaign. This SPENDS MONEY, so it does NOT run directly — it "
+                 "Launch a PAID ads campaign. This SPENDS MONEY, so it does NOT run directly - it "
                  "creates a high-risk approval request for the human to approve first. platform: "
                  "meta_ads | google_ads | linkedin_ads | tiktok_ads.",
                  {"platform": {"type": "string"}, "objective": {"type": "string"},
@@ -247,7 +247,7 @@ class MarketingDirector(EmployeeAgent):
                     {"type": "error", "tool": "launch_ads_campaign"})
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "message": f"Campaign queued — needs human approval before it spends ₹{budget} on {platform}."},
+             "message": f"Campaign queued - needs human approval before it spends ₹{budget} on {platform}."},
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
         )
@@ -286,7 +286,7 @@ class MarketingDirector(EmployeeAgent):
             f"Available team members:\n{team_text}\n\n"
             "Rules:\n"
             "  - Each sub-task must map to exactly ONE team member's role slug.\n"
-            "  - Use only roles from the list above — do NOT invent new roles.\n"
+            "  - Use only roles from the list above - do NOT invent new roles.\n"
             "  - If no team member can handle a sub-task, add it to 'gaps'.\n"
             "  - Be specific about each sub-task (e.g. 'Write 500-word webinar promotional blog').\n"
             "  - If the task names a social platform (LinkedIn, Instagram, X, Facebook, TikTok),\n"

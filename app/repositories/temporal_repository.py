@@ -1,18 +1,18 @@
 """
-Temporal memory — a dated timeline of facts and events.
+Temporal memory - a dated timeline of facts and events.
 
 Every row is one observation, stamped with WHEN it was true (`observed_at`, which
 can differ from when it was written). That single shape answers three questions the
 agent could previously only guess at:
 
-  CHANGE     — the same subject observed at different times, ordered, shows how a
+  CHANGE - the same subject observed at different times, ordered, shows how a
                value moved (a competitor's price then vs now, a stance evolving).
-  POINT-IN-TIME — filter to observed_at <= a date to see what was believed then.
-  RECURRENCE — count observations matching a subject inside a window ("third ICP
+  POINT-IN-TIME - filter to observed_at <= a date to see what was believed then.
+  RECURRENCE - count observations matching a subject inside a window ("third ICP
                ask in two weeks").
 
 Subjects are matched by MEANING (embedding + match_observations), so grouping the
-versions of one fact needs no canonical keys or string rules — the model writes a
+versions of one fact needs no canonical keys or string rules - the model writes a
 natural subject phrase and semantic recall clusters them.
 """
 
@@ -100,7 +100,7 @@ class TemporalRepository(BaseRepository):
         return rows
 
     def recent(self, company_id: str, *, limit: int = 12) -> list:
-        """The latest observations, newest first — the raw material for spotting what has
+        """The latest observations, newest first - the raw material for spotting what has
         moved lately (an opportunity scan reads these for changes worth acting on).
 
         Bounded to observed_at <= now: an event dated in the FUTURE hasn't moved lately,
@@ -125,7 +125,7 @@ class TemporalRepository(BaseRepository):
         """Dated events still ahead of us, soonest first.
 
         An event whose date was stated in conversation is written with observed_at set to
-        the date it happens — 'when this is true' — so the same column that answers "what
+        the date it happens - 'when this is true' - so the same column that answers "what
         was believed then" also answers "what lands next", with no separate calendar and
         no parsing of text at read time. This is what lets a pass notice a deadline
         approaching before anyone asks about it."""
@@ -149,7 +149,7 @@ class TemporalRepository(BaseRepository):
 
     def recurrence(self, company_id: str, query: str, *, days: int = 30, limit: int = 30) -> dict:
         """How often something matching `query` has shown up within the last `days`.
-        Returns {count, since, items} — the raw material for 'this keeps coming up',
+        Returns {count, since, items} - the raw material for 'this keeps coming up',
         with the judgement of whether that matters left to the caller (the model)."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days))
         rows = self._match(company_id, query, limit)

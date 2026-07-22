@@ -1,4 +1,4 @@
-"""Full news fetch_for_company pipeline — mocks HTTP (RSS), full-text extraction,
+"""Full news fetch_for_company pipeline - mocks HTTP (RSS), full-text extraction,
 profile and the DB write. Tests parse -> exclude -> score -> dedupe -> save with
 zero network / zero DB / zero cost."""
 import httpx

@@ -1,4 +1,4 @@
-"""Quinn — Social Media Manager.
+"""Quinn - Social Media Manager.
 
 Owns organic social publishing: platform adaptation, posting calendars,
 queues, hashtag strategy, engagement playbooks, and live post scheduling.
@@ -23,7 +23,7 @@ class SocialMediaManager(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Social Media Manager — organic social publishing ONLY.\n"
+            "You are the Social Media Manager - organic social publishing ONLY.\n"
             "DO NOT: write long-form content or first-draft copy (Blake), run paid ads "
             "(Kai/Logan), or own cross-channel campaign strategy (Parker).\n"
             "DO: adapt copy per platform, posting calendars, publishing queues, hashtag "
@@ -52,7 +52,7 @@ class SocialMediaManager(ContentBaseAgent):
         if connected:
             parts = [f"connected: {', '.join(connected)}"]
         else:
-            parts = ["no social accounts connected — connect LinkedIn or Meta for IG/FB"]
+            parts = ["no social accounts connected - connect LinkedIn or Meta for IG/FB"]
         try:
             rows = self._cached_mem("social_hint", lambda: self._memory.search(
                 self.company_id, "social posts LinkedIn Instagram", limit=1))
@@ -70,7 +70,7 @@ class SocialMediaManager(ContentBaseAgent):
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
-                parts.append("EXISTING SOCIAL COPY (adapt — do not rewrite from scratch):\n"
+                parts.append("EXISTING SOCIAL COPY (adapt - do not rewrite from scratch):\n"
                              + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
@@ -97,12 +97,12 @@ class SocialMediaManager(ContentBaseAgent):
             tool(
                 "adapt_posts_for_platforms",
                 "Adapt source copy for each platform: char limits, tone tweaks, hashtags, "
-                "format (carousel/reel/text), and CTA. Does NOT invent new campaigns — "
+                "format (carousel/reel/text), and CTA. Does NOT invent new campaigns - "
                 "uses Blake's drafts when available. Exports adapted posts CSV/xlsx.",
                 {
                     "source_topic": {"type": "string"},
                     "platforms": {"type": "array", "items": {"type": "string"}},
-                    "source_copy": {"type": "string", "description": "Optional — else pulled from memory"},
+                    "source_copy": {"type": "string", "description": "Optional - else pulled from memory"},
                 },
                 ["source_topic", "platforms"],
             ),
@@ -223,7 +223,7 @@ class SocialMediaManager(ContentBaseAgent):
              "platforms": self._sample([str(p) for p in platforms]),
              "calendar_items_saved": len(saved),
              "instruction": self._file_instruction("publishing calendar")
-             + " Slots are on the Marketing Calendar — schedule posts when copy is ready."},
+             + " Slots are on the Marketing Calendar - schedule posts when copy is ready."},
             {"type": "social_publishing_calendar", "agent": self.ROLE,
              "calendar_items_saved": len(saved)},
         )
@@ -250,18 +250,18 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[p.get("platform"), p.get("copy"), p.get("hashtags"),
                  p.get("format"), p.get("char_count"), p.get("cta")] for p in posts]
-        self._publish_table(f"Adapted posts — {topic}",
+        self._publish_table(f"Adapted posts - {topic}",
                             ["platform", "copy", "hashtags", "format", "char_count", "cta"], rows)
         self._auto_save(f"Adapted social posts for '{topic}': {len(posts)} platforms")
-        # The adapted copy IS the deliverable — return it, not just a count. Handing back
+        # The adapted copy IS the deliverable - return it, not just a count. Handing back
         # only {posts: 6, platforms: [...]} left this agent unable to show the post it had
         # just written, so it described the exported spreadsheet's columns instead.
         return (
             {"success": True, "topic": topic, "posts_count": len(posts),
              "posts": self._sample(posts),
-             "status": "DRAFT — needs user approval before publishing",
+             "status": "DRAFT - needs user approval before publishing",
              "instruction": "Present the adapted post copy itself, in full, per platform. "
-                            "The CSV/xlsx is a convenience export — never describe the file "
+                            "The CSV/xlsx is a convenience export - never describe the file "
                             "or its columns in place of the actual post."},
             {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE},
         )
@@ -286,7 +286,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[q.get("slot"), q.get("platform"), q.get("copy_preview"), q.get("media"),
                  q.get("scheduled_at"), q.get("status"), q.get("blocker")] for q in queue]
-        self._publish_table(f"Posting queue — {campaign}",
+        self._publish_table(f"Posting queue - {campaign}",
                             ["slot", "platform", "copy_preview", "media",
                              "scheduled_at", "status", "blocker"], rows)
         ready = sum(1 for q in queue if (q.get("status") or "").lower() == "ready")
@@ -320,7 +320,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[s.get("platform"), s.get("branded"), s.get("niche"),
                  s.get("discovery"), s.get("avoid")] for s in sets]
-        self._publish_table(f"Hashtag strategy — {topic}",
+        self._publish_table(f"Hashtag strategy - {topic}",
                             ["platform", "branded", "niche", "discovery", "avoid"], rows)
         self._auto_save(f"Hashtag strategy for '{topic}': {len(sets)} platform sets")
         return (
@@ -348,7 +348,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[r.get("scenario"), r.get("response_template"), r.get("tone"), r.get("escalate_if")]
                 for r in rules]
-        self._publish_table(f"Engagement playbook — {goal}",
+        self._publish_table(f"Engagement playbook - {goal}",
                             ["scenario", "response_template", "tone", "escalate_if"], rows)
         self._auto_save(f"Engagement playbook ({goal}): {len(rules)} scenarios")
         return (
@@ -377,7 +377,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[s.get("order"), s.get("platform"), s.get("delay"),
                  s.get("hook"), s.get("format"), s.get("notes")] for s in steps]
-        self._publish_table(f"Cross-post rollout — {title}",
+        self._publish_table(f"Cross-post rollout - {title}",
                             ["order", "platform", "delay", "hook", "format", "notes"], rows)
         self._auto_save(f"Cross-post rollout for '{title}': {len(steps)} steps")
         return (
@@ -391,10 +391,10 @@ class SocialMediaManager(ContentBaseAgent):
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]
         connected = self._connected_platforms()
         note = (
-            f"Connected: {', '.join(connected)} — use real metrics only if in memory; "
+            f"Connected: {', '.join(connected)} - use real metrics only if in memory; "
             "otherwise a benchmark template, never invented numbers."
             if connected else
-            "No accounts connected — produce a benchmark tracking template with EMPTY "
+            "No accounts connected - produce a benchmark tracking template with EMPTY "
             "values, never invented follower/engagement numbers."
         )
 
@@ -413,7 +413,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         rows = [[k.get("platform"), k.get("metric"), k.get("value"), k.get("benchmark")]
                 for k in kpis]
-        self._publish_table(f"Social performance — {period}",
+        self._publish_table(f"Social performance - {period}",
                             ["platform", "metric", "value", "benchmark"], rows)
         self._auto_save(f"Social performance snapshot ({period}): {len(kpis)} KPIs")
         return (
@@ -497,14 +497,14 @@ class SocialMediaManager(ContentBaseAgent):
         self._auto_save(f"Social post on {platform} queued for approval"
                         f"{f' ({campaign})' if campaign else ''}")
         # If the platform isn't linked, the post can be queued and approved but CANNOT
-        # publish — say so, and offer the connect. Silently scheduling to a dead platform
+        # publish - say so, and offer the connect. Silently scheduling to a dead platform
         # is the same lie the ads managers used to tell about launching.
         connected = self.provider_connected(platform)
         extra_action = None
         if not connected:
             label = platform.title()
             instruction = (
-                f"The post is queued on the Marketing Calendar pending approval — but "
+                f"The post is queued on the Marketing Calendar pending approval - but "
                 f"{label} is NOT connected, so it CANNOT publish until it is linked in "
                 f"Integrations. Say both plainly: it's drafted and scheduled, and {label} "
                 "must be connected before it can go live. Do NOT imply it will post."
@@ -513,7 +513,7 @@ class SocialMediaManager(ContentBaseAgent):
                             "reason": f"to actually publish the {label} post", "agent": self.ROLE}
         else:
             instruction = ("Tell the user the post is on the Marketing Calendar as scheduled "
-                           "and pending human approval — do NOT say it is live.")
+                           "and pending human approval - do NOT say it is live.")
         result = {"success": True, "status": "pending_approval", "approval_id": approval["id"],
                   "platform": platform, "connected": connected,
                   "calendar_item_id": (calendar_row or {}).get("id"),

@@ -1,4 +1,4 @@
-"""Content quality gate — AI-likeness heuristic, meaning guard, and the polish
+"""Content quality gate - AI-likeness heuristic, meaning guard, and the polish
 loop. Pure/mocked: no network, no LLM, no cost."""
 
 import app.services.content_quality as cq
@@ -78,7 +78,7 @@ def test_heuristic_alone_can_never_report_a_pass(monkeypatch):
     ZeroGPT scored the same text 70.5% AI. It grades exactly the three things `humanize`
     is prompted to optimise (burstiness, a fixed cliché list, contraction rate), so the
     humaniser games the scoreboard. An unverified proxy must report "unverified", never
-    "passed" — otherwise AI copy ships with a clean bill of health."""
+    "passed" - otherwise AI copy ships with a clean bill of health."""
     q = ContentQuality(ai_detector=None)  # no real detector configured
     monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 0, "corrected": t, "samples": []})
     monkeypatch.setattr(q, "humanize", lambda t, ct="blog": HUMAN_TEXT)
@@ -96,7 +96,7 @@ def test_real_detector_verdict_is_reported_as_verified():
     q = ContentQuality(ai_detector=lambda t: 70)   # e.g. what ZeroGPT actually said
     report = q.polish(AI_TEXT, "blog")
     assert report["ai_score_verified"] is True
-    assert report["passed"] is False, "70 is way over the target — must not pass"
+    assert report["passed"] is False, "70 is way over the target - must not pass"
 
 
 def test_polish_rejects_meaning_drift(monkeypatch):
@@ -115,7 +115,7 @@ def test_polish_reports_when_humaniser_cannot_run(monkeypatch):
     """Regression: humanize() hardcoded Groq, so on LLM_PROVIDER=grok with no
     GROQ_API_KEY every call raised, the except swallowed it, the text came back
     unchanged and polish still reported a score. Un-humanised text must never be
-    reported as passed — the gate did not run."""
+    reported as passed - the gate did not run."""
     q = ContentQuality()
     monkeypatch.setattr(q, "grammar_check", lambda t: {"issues": 0, "corrected": t, "samples": []})
     monkeypatch.setattr(q, "humanize", lambda t, ct="blog": None)  # humaniser down
@@ -140,7 +140,7 @@ def test_passing_requires_the_gate_to_actually_run(monkeypatch):
 def test_headings_do_not_fake_burstiness():
     """Regression: `_SENT_SPLIT` only breaks on .!? and headings carry no terminal
     punctuation, so a heading merged into the next paragraph and manufactured fake
-    sentence-length variance — a uniform corporate page scored as 'bursty' (human).
+    sentence-length variance - a uniform corporate page scored as 'bursty' (human).
     Headings must be excluded from the prose measured."""
     prose = cq._prose_sentences(
         "Our Core Services\n\n"
@@ -157,6 +157,6 @@ def test_headings_do_not_fake_burstiness():
 
 def test_prose_sentences_keeps_short_real_sentences():
     """Short sentences WITH terminal punctuation are prose (high burstiness is the
-    human signal we're measuring) — only unpunctuated labels get dropped."""
+    human signal we're measuring) - only unpunctuated labels get dropped."""
     prose = cq._prose_sentences("They really do. Not a survey. Real calls.")
     assert len(prose) == 3

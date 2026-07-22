@@ -1,5 +1,5 @@
 """
-Sandbox backend interface — the seam between agents and code execution.
+Sandbox backend interface - the seam between agents and code execution.
 
 Any execution provider (noop, e2b, docker, …) implements SandboxBackend.
 The agent runtime only ever talks to this interface, so swapping the

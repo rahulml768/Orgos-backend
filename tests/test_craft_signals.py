@@ -1,9 +1,9 @@
 """
-Craft signals — a mirror, not a verdict.
+Craft signals - a mirror, not a verdict.
 
 The ai_likeness composite is meaningless: it grades exactly the three traits `humanize`
 is prompted to change, so it collapsed to 8/100 on a draft ZeroGPT scored 70.5% AI. Its
-COMPONENTS, reported raw, are honest — measured on real production drafts:
+COMPONENTS, reported raw, are honest - measured on real production drafts:
 
     draft                       composite   craft says
     Blake #2   (reads bot)          22      mechanical, robotic     <- craft right
@@ -36,7 +36,7 @@ HUMAN = (
     "building a feature nobody asked for, because the founder was sure he knew best. "
     "Here's what works: ship small, listen hard, fix fast. Talk to ten customers this "
     "week. Not a survey. Real calls. You'll learn more in an hour than in a whole "
-    "quarter of guessing. That's the trick. And it isn't complicated — it's just "
+    "quarter of guessing. That's the trick. And it isn't complicated - it's just "
     "uncomfortable, which is why nobody does it. Don't overthink the process. "
     "We're all guilty of it. I'd rather ship something rough that teaches me something "
     "than polish a guess for a quarter. That's the whole game, honestly."
@@ -46,7 +46,7 @@ HUMAN = (
 # ── The possessive bug ───────────────────────────────────────────────────────
 def test_possessives_are_not_contractions():
     """Regression: `\\w+'(t|re|s|ll|ve|d|m)` counted "today's" and "the company's" as
-    conversational voice, so the known-AI fixture measured 0.20 contractions/sentence —
+    conversational voice, so the known-AI fixture measured 0.20 contractions/sentence -
     as chatty as real writing."""
     assert _CONTRACTION.findall("In today's market the company's team delivers.") == []
 
@@ -69,14 +69,14 @@ def test_human_prose_reads_natural():
 
 
 def test_cliches_are_named_not_just_counted():
-    """Naming them is the point — a count doesn't tell you what to delete."""
+    """Naming them is the point - a count doesn't tell you what to delete."""
     c = craft_signals(BOT + " Furthermore, we leverage robust and seamless solutions.")
     assert c["cliche_hits"] >= 3
     assert "leverage" in c["cliches"]
 
 
 def test_burstiness_is_withheld_when_the_text_is_too_short():
-    """pstdev over a handful of sentences is noise — the repo's own 5-sentence AI fixture
+    """pstdev over a handful of sentences is noise - the repo's own 5-sentence AI fixture
     and 9-sentence human fixture scored 6.2 vs 6.0, i.e. indistinguishable. A signal that
     can't mean anything yet must say so rather than print a number."""
     c = craft_signals("Short piece. Only a few sentences here. Not enough to measure.")

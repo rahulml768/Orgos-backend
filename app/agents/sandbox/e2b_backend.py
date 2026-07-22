@@ -1,5 +1,5 @@
 """
-E2B sandbox backend — runs agent commands in isolated cloud microVMs.
+E2B sandbox backend - runs agent commands in isolated cloud microVMs.
 
 One sandbox per agent session (created lazily on first command, killed when the
 agent's task ends so billing stops). The sandbox is disposable and has no access
@@ -17,7 +17,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# Sandbox lifetime (seconds) before e2b auto-kills it — a safety net in case
+# Sandbox lifetime (seconds) before e2b auto-kills it - a safety net in case
 # stop() is somehow missed. Per-command timeout is separate and smaller.
 _SANDBOX_TTL = 600
 _MAX_CMD_TIMEOUT = 60
@@ -32,7 +32,7 @@ class E2BBackend:
         self._Sandbox = Sandbox
         self._api_key = os.getenv("E2B_API_KEY") or None
         if not self._api_key:
-            log.warning("E2B_API_KEY is not set — e2b sandbox calls will fail.")
+            log.warning("E2B_API_KEY is not set - e2b sandbox calls will fail.")
         self._boxes: dict[str, object] = {}  # session_id -> Sandbox
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
@@ -74,7 +74,7 @@ class E2BBackend:
                 "executed": True,
             }
         except Exception as e:
-            # A non-zero exit raises CommandExitException carrying the streams —
+            # A non-zero exit raises CommandExitException carrying the streams -
             # that's normal for an agent debugging code, so surface it, don't crash.
             code = getattr(e, "exit_code", None)
             return {

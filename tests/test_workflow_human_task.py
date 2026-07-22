@@ -1,4 +1,4 @@
-"""Feature C — human_task step pauses a run and resumes on manual completion."""
+"""Feature C - human_task step pauses a run and resumes on manual completion."""
 
 from app.workflows.engine import WorkflowEngine
 from app.workflows.types import STEP_DONE, RUN_WAITING_TASK, RUN_RUNNING
@@ -166,7 +166,7 @@ def test_resume_after_human_task_ignores_stale_task_id():
 
 
 def test_resume_waits_for_all_pending_humans_before_advancing():
-    """Two real teammates are both working the same step — the run must only
+    """Two real teammates are both working the same step - the run must only
     resume once BOTH have submitted, not just the first."""
     template = {"slug": "x", "definition": {"steps": [{"id": "write_blogs", "kind": "split_task"}]}}
     run = {
@@ -182,7 +182,7 @@ def test_resume_waits_for_all_pending_humans_before_advancing():
     }
     eng = _engine_with_fake_repo(run, template)
 
-    # First teammate finishes — should NOT resume the workflow yet.
+    # First teammate finishes - should NOT resume the workflow yet.
     result1 = eng.resume_after_human_task(
         "run-3", "co-1",
         task={"id": "task-a", "assigned_to": "user-a", "output": {"note": "wrote batch A"}},
@@ -193,7 +193,7 @@ def test_resume_waits_for_all_pending_humans_before_advancing():
         k: v for k, v in eng._repo._run["state"]["steps"].items() if v.get("status") == STEP_DONE
     }
 
-    # Second teammate finishes — now everyone's done, workflow resumes.
+    # Second teammate finishes - now everyone's done, workflow resumes.
     result2 = eng.resume_after_human_task(
         "run-3", "co-1",
         task={"id": "task-b", "assigned_to": "user-b", "output": {"note": "wrote batch B"}},

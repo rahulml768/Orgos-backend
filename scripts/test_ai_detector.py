@@ -2,7 +2,7 @@
 Check that the configured AI detector actually works, and score real copy with it.
 
 Why this exists: if AI_DETECTOR_API_KEY is missing or wrong, ContentQuality.ai_score()
-catches the error and silently falls back to the internal heuristic — which is known to
+catches the error and silently falls back to the internal heuristic - which is known to
 under-report badly (it scored 8/100 on a draft ZeroGPT called 70.5% AI). You'd get a
 number that looks fine and means nothing. Run this first so you KNOW the detector is live.
 
@@ -46,7 +46,7 @@ def main() -> int:
 
     if not detector_enabled():
         print("NOT CONFIGURED -> every score falls back to the heuristic, and polish() will")
-        print("report ai_score_verified=false / passed=false (by design — a proxy can't certify).")
+        print("report ai_score_verified=false / passed=false (by design - a proxy can't certify).")
         print("Set AI_DETECTOR_PROVIDER + AI_DETECTOR_API_KEY in .env.")
         return 2
 

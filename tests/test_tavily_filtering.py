@@ -1,4 +1,4 @@
-"""Tavily client filtering — mocks the HTTP call, so no network / no cost."""
+"""Tavily client filtering - mocks the HTTP call, so no network / no cost."""
 import httpx
 import app.core.tavily_client as tav
 

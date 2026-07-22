@@ -19,7 +19,7 @@ def fallback_reply_from_actions(actions: list[dict]) -> str:
                 ) or "Google Slides"
                 agent = (a.get("agent") or "the specialist").replace("_", " ")
                 return (
-                    f"I handed this to {agent}. Connect {provs} below first — "
+                    f"I handed this to {agent}. Connect {provs} below first - "
                     "then I'll build the slides and drop the link here."
                 )
             if deliverable:
@@ -32,7 +32,7 @@ def fallback_reply_from_actions(actions: list[dict]) -> str:
         if a.get("type") == "integration_checked" and a.get("connected") is False:
             prov = (a.get("provider") or "tool").replace("_", " ")
             return (
-                f"{prov.title()} isn't connected yet — use the Connect button below, "
+                f"{prov.title()} isn't connected yet - use the Connect button below, "
                 "then I'll build your slides."
             )
     return ""

@@ -9,7 +9,7 @@ log = get_logger(__name__)
 class MarketplaceRepository(BaseRepository):
     """The GLOBAL registry of third-party (external) agents vendors publish.
 
-    Unlike marketplace_listings this has NO company_id — a registry row is a product
+    Unlike marketplace_listings this has NO company_id - a registry row is a product
     offered to everyone. A company "hires" one by importing it into its own pool.
     """
 
@@ -27,7 +27,7 @@ class MarketplaceRepository(BaseRepository):
     def get_by_id(self, agent_id) -> dict | None:
         """Guarded override of BaseRepository.get_by_id: the service looks up by id OR
         slug, so a slug passed here (not a uuid) must return None cleanly rather than
-        raise on the uuid cast — and a missing table must not 500 either."""
+        raise on the uuid cast - and a missing table must not 500 either."""
         try:
             res = (self._db.table(self._table).select("*")
                    .eq("id", str(agent_id)).maybe_single().execute())

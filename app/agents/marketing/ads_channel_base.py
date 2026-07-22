@@ -1,4 +1,4 @@
-"""Shared base for platform ad managers (Meta / Google) — no Parker overlap."""
+"""Shared base for platform ad managers (Meta / Google) - no Parker overlap."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _compact_metrics(metrics: dict, *, cap: int = _METRICS_CAP) -> str:
 
 
 class AdsChannelAgent(EmployeeAgent):
-    """Channel executor — deep platform work only; no launch/guardrails/cross-channel."""
+    """Channel executor - deep platform work only; no launch/guardrails/cross-channel."""
 
     PLATFORM: str = ""
     PLATFORM_LABEL: str = ""
@@ -93,16 +93,16 @@ class AdsChannelAgent(EmployeeAgent):
                 f"Platform status: CONNECTED. Active campaigns: {len(platform_camps)}."
             )
         else:
-            # Saying "NOT CONNECTED" on its own gets read as a footnote and ignored — the
+            # Saying "NOT CONNECTED" on its own gets read as a footnote and ignored - the
             # deliverable still ends "ready for approval to launch", and the founder
             # approves a launch that cannot physically happen. State the consequence, not
             # the status.
             status_line = (
-                f"Platform status: NOT CONNECTED — and that changes what you can promise. "
+                f"Platform status: NOT CONNECTED - and that changes what you can promise. "
                 f"{self.PLATFORM_LABEL} is not linked to this company, so NOTHING you produce "
                 "can go live: no campaign can launch, no spend can start, no live metric can "
-                "be read. The blueprint work is still real and worth doing — structure, "
-                "targeting, creatives, placements — but you must NOT close with 'ready to "
+                "be read. The blueprint work is still real and worth doing - structure, "
+                "targeting, creatives, placements - but you must NOT close with 'ready to "
                 "launch', 'approve to go live', or any line implying one approval away from "
                 "running. Say plainly, in the deliverable itself, that "
                 f"{self.PLATFORM_LABEL} has to be connected in Integrations before any of "
@@ -112,13 +112,13 @@ class AdsChannelAgent(EmployeeAgent):
             )
 
         return (
-            f"You are the {self.PLATFORM_LABEL} specialist — platform execution ONLY.\n"
+            f"You are the {self.PLATFORM_LABEL} specialist - platform execution ONLY.\n"
             f"{status_line}\n"
             "DO NOT: launch campaigns, pause live spend, set guardrails, allocate cross-channel "
             "budget, or write 30-day plans (Parker / Taylor own that).\n"
             "DO: structure, targeting/keywords, creatives/copy, live platform insights, "
-            "account audits, placement/bid proposals (recommendations only — Parker approves spend).\n"
-            "MEMORY: ALWAYS recall before starting work — build on past learnings, don't repeat. "
+            "account audits, placement/bid proposals (recommendations only - Parker approves spend).\n"
+            "MEMORY: ALWAYS recall before starting work - build on past learnings, don't repeat. "
             "save_learning after every deliverable with the key takeaway.\n"
             "Deliverables must include exported files (CSV/xlsx), not chat-only advice."
         )
@@ -134,7 +134,7 @@ class AdsChannelAgent(EmployeeAgent):
         doesn't operate in a vacuum."""
         ctx_parts: list[str] = []
 
-        # Who we are, always first — grounds the copy in THIS company even when the
+        # Who we are, always first - grounds the copy in THIS company even when the
         # memory buckets below come back thin. See _company_profile_line.
         profile = self._company_profile_line()
         if profile:
@@ -155,7 +155,7 @@ class AdsChannelAgent(EmployeeAgent):
 
         context_block = ""
         if ctx_parts:
-            context_block = "CONTEXT (past learnings — build on this):\n" + "\n".join(ctx_parts[:8]) + "\n\n"
+            context_block = "CONTEXT (past learnings - build on this):\n" + "\n".join(ctx_parts[:8]) + "\n\n"
 
         enriched_evidence = context_block + evidence if evidence else context_block
         return self.llm_json(instruction, enriched_evidence.strip(), max_tokens=max_tokens)
@@ -201,7 +201,7 @@ class AdsChannelAgent(EmployeeAgent):
                 {
                     "success": False,
                     "status": "not_connected",
-                    "message": f"{self.PLATFORM_LABEL} is not connected — connect it in Integrations.",
+                    "message": f"{self.PLATFORM_LABEL} is not connected - connect it in Integrations.",
                 },
                 {
                     "type": "connect_tool_suggestion",
@@ -232,7 +232,7 @@ class AdsChannelAgent(EmployeeAgent):
                               operator_note: str = "") -> tuple[str, bool]:
         """Real performance numbers for a campaign, and whether any exist.
 
-        `measured=False` means nothing real is available — the platform is disconnected
+        `measured=False` means nothing real is available - the platform is disconnected
         and the operator pasted nothing. Callers must then refuse to emit figures rather
         than let the model fill the columns, because an invented bid or CTR table is
         indistinguishable from a genuine platform export once it lands in a file.
@@ -287,13 +287,13 @@ class AdsChannelAgent(EmployeeAgent):
             rows_out.append(row)
             table.append([
                 camp.get("name"),
-                metrics.get("spend_today", "—"),
-                metrics.get("conversions", "—"),
-                metrics.get("cpa", "—"),
-                metrics.get("roas", "—"),
-                metrics.get("ctr", "—"),
-                metrics.get("clicks", "—"),
-                metrics.get("impressions", "—"),
+                metrics.get("spend_today", "-"),
+                metrics.get("conversions", "-"),
+                metrics.get("cpa", "-"),
+                metrics.get("roas", "-"),
+                metrics.get("ctr", "-"),
+                metrics.get("clicks", "-"),
+                metrics.get("impressions", "-"),
             ])
 
         manifest = self._publish_table(
@@ -338,7 +338,7 @@ class AdsChannelAgent(EmployeeAgent):
 
     def _empty_llm(self, tool_name: str) -> tuple[dict, dict]:
         return (
-            {"error": "LLM returned empty — retry or provide more context."},
+            {"error": "LLM returned empty - retry or provide more context."},
             {"type": "error", "tool": tool_name, "agent": self.node.get("role")},
         )
 

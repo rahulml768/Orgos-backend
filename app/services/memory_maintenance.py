@@ -1,15 +1,15 @@
 """
-Memory Maintenance — keeps the memories table from bloating over time so search
+Memory Maintenance - keeps the memories table from bloating over time so search
 stays sharp and per-prompt token cost stays low.
 
 Three tiers (cheap → expensive), high-value memories always protected:
-  • Tier 1 PRUNE  (rule-based, daily)  — delete low-value memory types older than N days.
-  • Tier 2 DEDUPE (rapidfuzz, daily)   — collapse near-identical content, keep newest.
-  • Tier 3 COMPRESS (LLM, weekly/bounded) — summarise a batch of old verbose memories
+  • Tier 1 PRUNE  (rule-based, daily) - delete low-value memory types older than N days.
+  • Tier 2 DEDUPE (rapidfuzz, daily) - collapse near-identical content, keep newest.
+  • Tier 3 COMPRESS (LLM, weekly/bounded) - summarise a batch of old verbose memories
                                             into one digest, then delete the originals.
 
 Protected forever (never pruned/compressed): contacts, preferences, company/competitor
-profiles, commitments, KPIs, plans, OKRs, digests — only the verbose, high-volume,
+profiles, commitments, KPIs, plans, OKRs, digests - only the verbose, high-volume,
 low-half-life types below are touched.
 """
 
@@ -20,7 +20,7 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 # Low-value, high-volume types whose usefulness fades with age.
-# workflow_learning / workflow_outcome are durable — never listed here.
+# workflow_learning / workflow_outcome are durable - never listed here.
 PRUNE_TYPES = ["ceo_conversation", "agent_work", "research", "agent_learning"]
 
 PRUNE_DAYS = 90            # delete prune-types older than this
@@ -67,7 +67,7 @@ class MemoryMaintenance:
     def compress(self, company_id: str) -> dict:
         if self._mem.count(company_id) < COMPRESS_THRESHOLD:
             return {"compressed": 0, "reason": "under threshold"}
-        # Old-but-not-ancient verbose memories (30–90 days) are the sweet spot.
+        # Old-but-not-ancient verbose memories (30-90 days) are the sweet spot.
         rows = self._mem.fetch_for_maintenance(
             company_id, PRUNE_TYPES, limit=COMPRESS_BATCH,
             min_age_days=90, max_age_days=30)

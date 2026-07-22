@@ -1,4 +1,4 @@
-"""Meta Ads Manager (Kai) — Facebook & Instagram execution specialist."""
+"""Meta Ads Manager (Kai) - Facebook & Instagram execution specialist."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class MetaAdsManager(AdsChannelAgent):
             tool(
                 "meta_placement_plan",
                 "Split Meta budget across placements (Facebook Feed, Stories, Reels, IG Feed). "
-                "Platform-only — not cross-channel. Exports placement table.",
+                "Platform-only - not cross-channel. Exports placement table.",
                 {
                     "campaign": {"type": "string"},
                     "total_budget": {"type": "string", "description": "Total budget amount as text"},
@@ -86,7 +86,7 @@ class MetaAdsManager(AdsChannelAgent):
             tool(
                 "propose_meta_scale",
                 "Recommend Meta ad-set / campaign scale moves (budget %, audience expand). "
-                "Recommendation only — Parker routes live spend changes through approval.",
+                "Recommendation only - Parker routes live spend changes through approval.",
                 {
                     "campaign": {"type": "string"},
                     "performance": {"type": "string"},
@@ -153,7 +153,7 @@ class MetaAdsManager(AdsChannelAgent):
                 adset.get("optimization", ""),
             ])
         self._publish_table(
-            f"Meta structure — {objective[:50]}",
+            f"Meta structure - {objective[:50]}",
             ["ad_set", "name", "audience", "placement", "budget", "optimization"],
             rows,
         )
@@ -161,7 +161,7 @@ class MetaAdsManager(AdsChannelAgent):
                         f"placements={placements[:80]}")
         return (
             {"success": True, "structure": spec,
-             "instruction": "Hand to Parker for launch approval — do not claim live."},
+             "instruction": "Hand to Parker for launch approval - do not claim live."},
             {"type": "meta_structure_built", "agent": self.ROLE},
         )
 
@@ -187,7 +187,7 @@ class MetaAdsManager(AdsChannelAgent):
                 v.get("description", ""), v.get("cta", ""),
             ])
         self._publish_table(
-            f"Meta creatives — {campaign[:40]}",
+            f"Meta creatives - {campaign[:40]}",
             ["variant", "format", "headline", "primary_text", "description", "cta"],
             rows,
         )
@@ -259,7 +259,7 @@ class MetaAdsManager(AdsChannelAgent):
                 p.get("format_notes", ""),
             ])
         self._publish_table(
-            f"Meta placements — {campaign[:40]}",
+            f"Meta placements - {campaign[:40]}",
             ["placement", "pct", "amount", "rationale", "format_notes"],
             rows,
         )
@@ -267,7 +267,7 @@ class MetaAdsManager(AdsChannelAgent):
                         f"{len(rows)} placements")
         return (
             {"success": True, "plan": spec,
-             "instruction": "Meta-only placement split — Parker owns cross-channel budget."},
+             "instruction": "Meta-only placement split - Parker owns cross-channel budget."},
             {"type": "meta_placement_planned", "campaign": campaign, "agent": self.ROLE},
         )
 
@@ -308,7 +308,7 @@ class MetaAdsManager(AdsChannelAgent):
                         f"Summary: {(spec.get('summary') or '')[:120]}")
         return (
             {"success": True, "audit": spec,
-             "instruction": "Present audit checklist; fixes are recommendations — no spend changes."},
+             "instruction": "Present audit checklist; fixes are recommendations - no spend changes."},
             {"type": "meta_account_audited", "agent": self.ROLE},
         )
 
@@ -316,14 +316,14 @@ class MetaAdsManager(AdsChannelAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("propose_meta_scale", "campaign required")
-        # "Scale this ad set by 30%" is only meaningful against real performance —
+        # "Scale this ad set by 30%" is only meaningful against real performance -
         # without it the percentages are invented advice about live money.
         perf, measured = self._performance_evidence(campaign, args.get("performance") or "")
         if not measured:
             return self._needs_platform_data("propose_meta_scale", "propose scaling moves")
         spec = self._llm_json_ctx(
             'Return JSON {"moves":[{"target":"campaign|ad_set","name":"","action":"scale|hold|'
-            'reduce|test","change_pct":0,"rationale":"","risk":""}],"summary":""} — every move must '
+            'reduce|test","change_pct":0,"rationale":"","risk":""}],"summary":""} - every move must '
             'cite the metric that justifies it, and only at the level the data covers: if you were '
             'given campaign totals, do not quote ad-set figures you were not given. Label any '
             'industry benchmark you use as a general benchmark, never as this account\'s data.',
@@ -346,7 +346,7 @@ class MetaAdsManager(AdsChannelAgent):
                 m.get("risk", ""),
             ])
         self._publish_table(
-            f"Meta scale proposal — {campaign[:40]}",
+            f"Meta scale proposal - {campaign[:40]}",
             ["target", "name", "action", "change_pct", "rationale", "risk"],
             rows,
         )
@@ -354,7 +354,7 @@ class MetaAdsManager(AdsChannelAgent):
                         f"{', '.join(m.get('action','') for m in spec.get('moves',[]) if isinstance(m,dict))}")
         return (
             {"success": True, "proposal": spec,
-             "instruction": "Recommendations only — Parker must approve any live budget increase."},
+             "instruction": "Recommendations only - Parker must approve any live budget increase."},
             {"type": "meta_scale_proposed", "campaign": campaign, "agent": self.ROLE},
         )
 
@@ -372,13 +372,13 @@ class MetaAdsManager(AdsChannelAgent):
             metrics_ctx = "\n".join(parts)
         # With ad-level data this is a performance report. Without it, asking for CTR and
         # CPA per creative produced invented figures for creatives that were themselves
-        # invented — so drop to a forward-looking test plan and carry no metric columns.
+        # invented - so drop to a forward-looking test plan and carry no metric columns.
         measured = bool(metrics_ctx)
         if measured:
             spec = self._llm_json_ctx(
                 'Return JSON {"creatives":[{"name":"","format":"","ctr":"","cpa":"","verdict":'
                 '"top|average|underperform","fatigue_risk":"low|medium|high","action":""}],'
-                '"refresh_priority":[""],"summary":""} — use only the metrics given; leave a field '
+                '"refresh_priority":[""],"summary":""} - use only the metrics given; leave a field '
                 'empty rather than estimating it.',
                 f"Campaign: {campaign}\nLive campaign metrics: {metrics_ctx}",
                 max_tokens=2200,
@@ -389,7 +389,7 @@ class MetaAdsManager(AdsChannelAgent):
                 'Return JSON {"creatives":[{"name":"","format":"","hypothesis":"",'
                 '"fatigue_risk":"low|medium|high","action":""}],"refresh_priority":[""],'
                 '"summary":""}. No ad-level data is available, so propose creative concepts to '
-                'TEST — never report performance. Give no CTR, CPA or spend figures, and open the '
+                'TEST - never report performance. Give no CTR, CPA or spend figures, and open the '
                 'summary by stating that no performance data exists yet.',
                 f"Campaign: {campaign}\nAd-level performance data: none available",
                 max_tokens=2200,
@@ -412,7 +412,7 @@ class MetaAdsManager(AdsChannelAgent):
                  c.get("fatigue_risk", ""), c.get("action", "")]
             )
         self._publish_table(
-            f"Meta creative {'report' if measured else 'test plan'} — {campaign[:40]}",
+            f"Meta creative {'report' if measured else 'test plan'} - {campaign[:40]}",
             headers,
             rows,
         )
@@ -423,9 +423,9 @@ class MetaAdsManager(AdsChannelAgent):
                         f"refresh={', '.join(spec.get('refresh_priority',[])[:3])}")
         return (
             {"success": True, "report": spec, "has_performance_data": measured,
-             "instruction": ("Creative-level view for Meta — Parker owns cross-channel performance "
+             "instruction": ("Creative-level view for Meta - Parker owns cross-channel performance "
                              "summary." if measured else
-                             "This is a creative TEST PLAN, not a performance report — no ad-level "
+                             "This is a creative TEST PLAN, not a performance report - no ad-level "
                              "data exists yet. Say that up front and do not describe how any "
                              "creative performed.")},
             {"type": "meta_creative_reported", "campaign": campaign, "agent": self.ROLE},

@@ -1,10 +1,10 @@
 """
-xAI Grok client (OpenAI-compatible) using httpx — no new packages needed.
+xAI Grok client (OpenAI-compatible) using httpx - no new packages needed.
 Interface matches the Groq/Gemini/DeepSeek/Cerebras clients so the agent runtime
 can swap to it transparently via LLM_PROVIDER=grok.
 
 grok-4.3 returns a separate "reasoning_content" field alongside content/tool_calls,
-but (verified) does NOT require it echoed back on the next turn — so no special
+but (verified) does NOT require it echoed back on the next turn - so no special
 message pre-processing is needed here. 1M-token context.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ GROK_MODEL = "grok-4.3"
 # Non-reasoning sibling for the FINAL chat reply. grok-4.3 spends 3-4s in a hidden
 # reasoning phase before its first token; the non-reasoning model returns the first
 # token in ~1.4s with equal-or-better conversational quality (measured). Tool routing
-# still uses grok-4.3 — only the user-facing reply stream uses this.
+# still uses grok-4.3 - only the user-facing reply stream uses this.
 GROK_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
 
 _sync_instance = None
@@ -41,7 +41,7 @@ def _build(model, messages, temperature, max_tokens, tools, tool_choice,
         "max_tokens": max_tokens,
     }
     # grok-4.3 spends most of its wall-clock in a hidden reasoning phase before the first
-    # token — measured at 5-9s on the chat snapshot. "minimal" cuts that roughly in half
+    # token - measured at 5-9s on the chat snapshot. "minimal" cuts that roughly in half
     # and still picks the right tool: choosing which of Alex's tools to call is a routing
     # decision, not a proof. Only set it where that's true.
     if reasoning_effort:

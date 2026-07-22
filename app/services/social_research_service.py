@@ -1,7 +1,7 @@
 """
-Social Research Service — YouTube transcripts and Reddit discussion, for the analyst.
+Social Research Service - YouTube transcripts and Reddit discussion, for the analyst.
 
-YouTube needs no key: it reads the video's caption track. Reddit does — Reddit closed
+YouTube needs no key: it reads the video's caption track. Reddit does - Reddit closed
 its anonymous JSON endpoint (returns 403 to servers), so this uses Reddit's official
 app-only OAuth (a free "script" app: client id + secret). Without those credentials the
 Reddit tools say so plainly rather than pretending.
@@ -65,7 +65,7 @@ def youtube_transcript(url_or_id: str) -> dict:
     try:
         fetched = YouTubeTranscriptApi().fetch(vid)
     except TranscriptsDisabled:
-        return {"success": False, "error": "this video has captions disabled — no transcript to read"}
+        return {"success": False, "error": "this video has captions disabled - no transcript to read"}
     except NoTranscriptFound:
         return {"success": False, "error": "no transcript is available for this video"}
     except VideoUnavailable:
@@ -151,7 +151,7 @@ _NEEDS_SETUP = {
     "success": False,
     "needs_setup": True,
     "error": (
-        "Reddit isn't set up. Reddit now requires an app for API access — create a free "
+        "Reddit isn't set up. Reddit now requires an app for API access - create a free "
         "'script' app at reddit.com/prefs/apps and set REDDIT_CLIENT_ID and "
         "REDDIT_CLIENT_SECRET in the backend .env. (YouTube and web/PDF research work "
         "without this.)"
@@ -176,7 +176,7 @@ def _reddit_search_via_web(query: str, subreddit: str = "") -> dict:
         if "reddit.com" not in url or "/comments/" not in url:
             continue
         posts.append({
-            "title": (h.get("title") or "").replace(" : r/", " — r/").strip(),
+            "title": (h.get("title") or "").replace(" : r/", " - r/").strip(),
             "url": url,
             "snippet": (h.get("content") or "")[:300],
             "score": None,        # not available without the API
@@ -185,7 +185,7 @@ def _reddit_search_via_web(query: str, subreddit: str = "") -> dict:
     return {
         "success": True, "query": query, "subreddit": sub or None,
         "posts": posts[:10], "via": "web_index",
-        "note": ("Found via the web index (Reddit API not set up) — these are real "
+        "note": ("Found via the web index (Reddit API not set up) - these are real "
                  "threads, but without live vote/comment counts.")
         if posts else "No Reddit threads found in the web index for this query.",
     }

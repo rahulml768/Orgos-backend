@@ -1,4 +1,4 @@
-"""Sales department — agent classes, workflow seeds, and cross-department steps."""
+"""Sales department - agent classes, workflow seeds, and cross-department steps."""
 
 from unittest.mock import patch, MagicMock
 
@@ -101,7 +101,7 @@ def test_cross_department_override_survives_validation():
     assert by_id["angle"].get("department") == "Marketing"
     assert by_id["content"].get("department") == "Marketing"
     assert "department" not in by_id["leads"]
-    # Sales pickup depends on the campaign approval — the auto-handoff.
+    # Sales pickup depends on the campaign approval - the auto-handoff.
     assert "approve_campaign" in (by_id["leads"].get("depends_on") or [])
 
 

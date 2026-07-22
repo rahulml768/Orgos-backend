@@ -1,6 +1,6 @@
 """
 Gemini fallback client using Google's OpenAI-compatible endpoint.
-No new packages needed — uses httpx (already installed).
+No new packages needed - uses httpx (already installed).
 Interface matches Groq client so ceo_agent can swap transparently.
 """
 import json
@@ -93,7 +93,7 @@ def _build(model, messages, temperature, max_tokens, tools, tool_choice) -> dict
     }
     if tools:
         p["tools"] = tools
-    # Gemini supports "auto" but not "none" — just omit when "none"
+    # Gemini supports "auto" but not "none" - just omit when "none"
     if tool_choice and tool_choice != "none":
         p["tool_choice"] = tool_choice
     return p

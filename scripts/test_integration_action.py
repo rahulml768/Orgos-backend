@@ -2,7 +2,7 @@
 Fire ONE Pipedream action and print exactly what comes back.
 
 Why this exists: we're about to build fetch tools (Search Console, GA4) that parse a
-response shape. Guessing that shape is how you ship a bug that looks like it works —
+response shape. Guessing that shape is how you ship a bug that looks like it works -
 the same mistake that turned "write content for this site" into a competitor takedown.
 So: make the real call, look at the real JSON, then write the parser against it.
 
@@ -21,7 +21,7 @@ So: make the real call, look at the real JSON, then write the parser against it.
     python scripts/test_integration_action.py --company-id <uuid> \
         --provider google_analytics --action google_analytics-list-accounts
 
-The prop NAMES below are a starting guess — Pipedream decides the real ones. If a call
+The prop NAMES below are a starting guess - Pipedream decides the real ones. If a call
 fails on a missing/unknown prop, the error tells you the correct name; pass it with
 --props and go again. That loop is the point: discover, don't assume.
 """
@@ -38,7 +38,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Check the env BEFORE importing the app — app.db.client builds a Supabase client at
+# Check the env BEFORE importing the app - app.db.client builds a Supabase client at
 # import time, so a missing key surfaces as an unrelated stack trace three modules deep.
 _REQUIRED = (
     "SUPABASE_URL", "SUPABASE_KEY",
@@ -48,7 +48,7 @@ _missing = [k for k in _REQUIRED if not __import__("os").getenv(k)]
 if _missing:
     print("Missing env vars:", ", ".join(_missing))
     print("\nCopy them from Render: your service -> Environment tab -> into Orgos-backend/.env")
-    print("(PIPEDREAM_ENVIRONMENT is optional — defaults to 'development'.)")
+    print("(PIPEDREAM_ENVIRONMENT is optional - defaults to 'development'.)")
     print("Nothing else from the live .env is needed: no LLM keys, no Slack, no Tavily.")
     raise SystemExit(2)
 
@@ -116,7 +116,7 @@ async def main() -> int:
         print(f"summary  : {res['summary']}")
 
     data = res.get("data")
-    print("\n=== RAW DATA — this is the shape the fetch tool must parse ===")
+    print("\n=== RAW DATA - this is the shape the fetch tool must parse ===")
     print(json.dumps(data, indent=2, default=str)[:6000])
 
     # The parser needs to know where the rows live and what a row looks like.
@@ -125,10 +125,10 @@ async def main() -> int:
         print(f"  top-level keys : {list(data)}")
         for k, v in data.items():
             if isinstance(v, list) and v:
-                print(f"  '{k}' is a list of {len(v)} — first item keys: "
+                print(f"  '{k}' is a list of {len(v)} - first item keys: "
                       f"{list(v[0]) if isinstance(v[0], dict) else type(v[0]).__name__}")
     elif isinstance(data, list):
-        print(f"  a list of {len(data)} — first item: "
+        print(f"  a list of {len(data)} - first item: "
               f"{list(data[0]) if data and isinstance(data[0], dict) else type(data[0]).__name__ if data else 'empty'}")
     else:
         print(f"  {type(data).__name__}")

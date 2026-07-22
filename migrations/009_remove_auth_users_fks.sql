@@ -1,5 +1,5 @@
 -- Migration 009: Remove auth.users FK constraints (users managed by Clerk, not Supabase Auth)
--- Run in Supabase SQL editor AFTER migrations 001–008
+-- Run in Supabase SQL editor AFTER migrations 001-008
 
 -- companies.owner_id
 ALTER TABLE companies DROP CONSTRAINT IF EXISTS companies_owner_id_fkey;
@@ -11,7 +11,7 @@ ALTER TABLE company_members DROP CONSTRAINT IF EXISTS company_members_user_id_fk
 ALTER TABLE company_members ADD CONSTRAINT company_members_user_id_fkey
     FOREIGN KEY (user_id) REFERENCES users_profile(id) ON DELETE CASCADE;
 
--- company_members.invited_by (just drop — nullable, no FK needed)
+-- company_members.invited_by (just drop - nullable, no FK needed)
 ALTER TABLE company_members DROP CONSTRAINT IF EXISTS company_members_invited_by_fkey;
 
 -- user_sessions.user_id
@@ -22,5 +22,5 @@ ALTER TABLE user_sessions ADD CONSTRAINT user_sessions_user_id_fkey
 -- invitations.invited_by (just drop)
 ALTER TABLE invitations DROP CONSTRAINT IF EXISTS invitations_invited_by_fkey;
 
--- approvals.reviewed_by (just drop — nullable reviewer)
+-- approvals.reviewed_by (just drop - nullable reviewer)
 ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_reviewed_by_fkey;

@@ -1,5 +1,5 @@
 """
-Dynamic Team Formation — ephemeral agents and departments.
+Dynamic Team Formation - ephemeral agents and departments.
 
 When a task needs a department that doesn't exist yet, this service:
   1. Generates a realistic system_prompt for the primary role (one LLM call).
@@ -24,14 +24,14 @@ log = get_logger(__name__)
 
 # NOTE: there is deliberately NO keyword/department map here.
 # The agent's role, persona, and whether it needs code execution are ALL decided
-# by the LLM from the ACTUAL TASK (see _generate_role) — for any domain. A
+# by the LLM from the ACTUAL TASK (see _generate_role) - for any domain. A
 # keyword map can't cover infinite domains (videographer, VR engineer, smart-
 # contract auditor, …) and naive matching mis-fires (e.g. "pr" inside "product").
 
 
 class EphemeralAgentService:
 
-    # Human first names for ephemeral agents — short, professional, gender-neutral.
+    # Human first names for ephemeral agents - short, professional, gender-neutral.
     # Used both to seed varied examples in the LLM prompt and to pick a fallback /
     # collision-free name. Deliberately broad so a company can spin up many agents
     # without repeats.
@@ -58,7 +58,7 @@ class EphemeralAgentService:
               "primary_agent": {...},  # department_employees row (director/primary)
             }
         """
-        # Check if department already exists (skip when no name was given — the
+        # Check if department already exists (skip when no name was given - the
         # department will be inferred from the task at creation time).
         try:
             rows = (
@@ -96,14 +96,14 @@ class EphemeralAgentService:
             from app.services.slack_service import notify
             from app.core.config import SLACK_WORK_CHANNEL
             nm = (dept or {}).get("name") or dept_name
-            notify(company_id, f":briefcase: *New team spun up:* {nm} — ready to work.",
+            notify(company_id, f":briefcase: *New team spun up:* {nm} - ready to work.",
                    channel=SLACK_WORK_CHANNEL)
         except Exception:
             pass
         return {"dept": dept, "is_new": True, "primary_agent": primary_agent}
 
     def preview_department(self, company_id: str, dept_name: str, task_context: str) -> dict:
-        """Predict the agent for a missing department WITHOUT creating anything —
+        """Predict the agent for a missing department WITHOUT creating anything -
         for the 'do you want me to create this?' card. Fully task-aware (LLM),
         so it's correct for ANY domain and matches the TASK, not just the team
         name the user/Alex happened to use."""
@@ -119,7 +119,7 @@ class EphemeralAgentService:
     def promote_session(self, company_id: str, session_id: str) -> int:
         """Make all ephemeral rows in this session permanent. Returns count promoted."""
         count = 0
-        # department_employees has NO company_id column — it scopes to a company
+        # department_employees has NO company_id column - it scopes to a company
         # via its department. The ephemeral_session_id is a globally-unique uuid,
         # so filtering on it alone is correct and safe.
         try:
@@ -181,7 +181,7 @@ class EphemeralAgentService:
         task_context: str,
         session_id: str,
     ) -> dict:
-        """Ensure the RIGHT specialist for this task exists — reusing the team and
+        """Ensure the RIGHT specialist for this task exists - reusing the team and
         adding a new agent only when no existing one fits.
 
         This is the task-centric entry point (vs ensure_department, which is
@@ -194,7 +194,7 @@ class EphemeralAgentService:
         """
         spec = self._generate_role(company_id, dept_name, task_context)
 
-        # 1. Resolve the department — reuse the caller's named team or the LLM's
+        # 1. Resolve the department - reuse the caller's named team or the LLM's
         #    inferred one; only create a department when neither exists.
         dept = None
         for candidate in (dept_name.strip(), (spec.get("department") or "").strip()):
@@ -244,7 +244,7 @@ class EphemeralAgentService:
         log.info(f"Creating ephemeral department '{dept_name or '(unnamed)'}' for session {session_id[:8]}")
 
         # Role, team, persona and execution capability are ALL decided by the LLM
-        # from the actual task — for any domain, matching the task rather than the
+        # from the actual task - for any domain, matching the task rather than the
         # (possibly wrong/empty) team name. No keyword map.
         spec = self._generate_role(company_id, dept_name, task_context)
         # When the caller didn't name a department, use the one the LLM inferred.
@@ -306,7 +306,7 @@ class EphemeralAgentService:
         """An active agent already in this department that fits the needed role.
         Matched on role_slug or job title (field) so a follow-up for the SAME role
         reuses the agent, while a genuinely different role (frontend vs backend)
-        does not — it gets its own specialist."""
+        does not - it gets its own specialist."""
         role = (spec.get("role_slug") or "").strip().lower()
         title = (spec.get("display_name") or "").strip().lower()
         for a in self._get_dept_agents(dept_id):
@@ -347,7 +347,7 @@ class EphemeralAgentService:
             agent_row = (
                 supabase.table("department_employees")
                 .insert({
-                    # NOTE: no company_id column on this table — scoped via department_id.
+                    # NOTE: no company_id column on this table - scoped via department_id.
                     "department_id": dept_id,
                     "role": spec["role_slug"],
                     "name": agent_name,
@@ -398,7 +398,7 @@ class EphemeralAgentService:
         needs_execution}.
 
         The role is chosen to fit the TASK, not just the team name the user/Alex
-        used — so "Product Development" + a coding task yields a developer, a
+        used - so "Product Development" + a coding task yields a developer, a
         videographer request yields a video editor, a VR team yields a VR
         engineer, etc. No keyword map, no fixed domain list.
         """
@@ -408,7 +408,7 @@ class EphemeralAgentService:
         caps_block = "\n".join(f"  - {k}: {v}" for k, v in OPTIN_CAPABILITIES.items())
         # Show the LLM the company's existing teams so it places the specialist in
         # the BEST-FIT existing team (returning that exact name) instead of inventing
-        # a near-duplicate — e.g. a backend task lands in the same "Product
+        # a near-duplicate - e.g. a backend task lands in the same "Product
         # Development" team that already has the frontend engineer.
         existing_teams = self._company_teams_summary(company_id)
         if existing_teams:
@@ -458,12 +458,12 @@ class EphemeralAgentService:
                             f"A user at {company_name} needs help with this task:\n"
                             f"\"{task_context[:400]}\"\n"
                             + (f"They referred to the team as '{dept_name}'.\n\n" if dept_name.strip()
-                               else "No team was named — infer the right one from the task.\n\n")
+                               else "No team was named - infer the right one from the task.\n\n")
                             + teams_block
                             + "Define the SINGLE best specialist to actually DO this task, and the "
                             "team/department they belong to. The role title (display_name) and "
-                            "role_slug MUST reflect the SUBJECT the user actually asked for — the "
-                            "specialty or work they named — never a generic or unrelated profession. "
+                            "role_slug MUST reflect the SUBJECT the user actually asked for - the "
+                            "specialty or work they named - never a generic or unrelated profession. "
                             "Derive the role from the request itself, not from the team name the user "
                             "happened to use; if the team name and the request conflict, follow the "
                             "REQUEST. Do not substitute a different job than the one the request "
@@ -473,7 +473,7 @@ class EphemeralAgentService:
                             "matching role_slug instead of inventing a near-duplicate of an existing "
                             "role.\n"
                             "Give them a real, human first name (short, professional, gender-neutral, "
-                            f"NOT 'Alex'), like a real teammate — e.g. {name_examples}. "
+                            f"NOT 'Alex'), like a real teammate - e.g. {name_examples}. "
                             "Pick a varied name, don't default to the same one every time.\n"
                             "needs_execution = true if the work involves writing/running code, "
                             "scripts, shell commands, compiling, rendering, data crunching, or CLI "
@@ -481,7 +481,7 @@ class EphemeralAgentService:
                             "automation); false for advisory/writing/planning (legal, PR, HR, "
                             "content, strategy).\n"
                             "capabilities = the subset of these EXTRA tools this role genuinely "
-                            "needs (every agent ALREADY has memory, web search and news — do NOT "
+                            "needs (every agent ALREADY has memory, web search and news - do NOT "
                             "list those). Pick only what the role's real work requires:\n"
                             f"{caps_block}\n"
                             "is_provisioning = true if the user is ONLY asking to create / add / "
@@ -524,7 +524,7 @@ class EphemeralAgentService:
         def _clean(value, limit: int) -> str:
             return value.strip()[:limit] if isinstance(value, str) else ""
 
-        # name — reject empty, generic ('Alex'/'Agent'), the company name, or
+        # name - reject empty, generic ('Alex'/'Agent'), the company name, or
         # anything that isn't a plausible human first name.
         name = _clean(data.get("name"), 40)
         if (not name
@@ -533,7 +533,7 @@ class EphemeralAgentService:
                 or not re.match(r"^[A-Za-z][A-Za-z .'\-]{0,38}$", name)):
             name = fallback["name"]
 
-        # role_slug — force snake_case alnum; never empty.
+        # role_slug - force snake_case alnum; never empty.
         role_slug = re.sub(r"[^a-z0-9]+", "_", _clean(data.get("role_slug"), 60).lower()).strip("_")
         role_slug = role_slug or fallback["role_slug"]
 
@@ -554,7 +554,7 @@ class EphemeralAgentService:
 
         department = _clean(data.get("department"), 60) or fallback["department"]
         # Snap to an existing team when the name matches (exact, or a meaningful
-        # overlap) — keeps the LLM from forking 'Engineering' when 'Engineering
+        # overlap) - keeps the LLM from forking 'Engineering' when 'Engineering
         # Team' already exists, and from inventing a team it only imagined.
         dl = department.lower()
         for t in existing_teams:
@@ -667,7 +667,7 @@ class EphemeralAgentService:
         if pool:
             choice = _random.choice(pool)
             if pref and pref.lower() in used:
-                log.info(f"agent name '{pref}' already used — reassigned '{choice}'")
+                log.info(f"agent name '{pref}' already used - reassigned '{choice}'")
             return choice
         # Pool exhausted (large company) → suffix a number to stay unique.
         base = pref or _random.choice(self._NAME_POOL)

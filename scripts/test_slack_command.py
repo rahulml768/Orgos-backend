@@ -1,5 +1,5 @@
 """
-Simulate a Slack `/orgos` slash command against the backend — no Slack needed.
+Simulate a Slack `/orgos` slash command against the backend - no Slack needed.
 
 Builds the exact form payload Slack sends, signs it with SLACK_SIGNING_SECRET the way
 Slack does (v0 HMAC-SHA256 over "v0:<ts>:<raw-body>"), and POSTs it to the messaging
@@ -75,7 +75,7 @@ def main() -> int:
 
     secret = os.getenv("SLACK_SIGNING_SECRET")
     if not secret:
-        print("SLACK_SIGNING_SECRET is not set — the backend rejects every request without it.")
+        print("SLACK_SIGNING_SECRET is not set - the backend rejects every request without it.")
         return 2
 
     body = build_form(args.text, args.team_id, args.response_url)

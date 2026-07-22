@@ -1,4 +1,4 @@
-"""Shared task workspaces — active work hub with linked chat + approvals."""
+"""Shared task workspaces - active work hub with linked chat + approvals."""
 
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ class WorkspaceService:
 
     def _attach_reviewer_names(self, approvals: list[dict]) -> None:
         """A decided approval stores only the reviewer's id. Coming back to a workspace
-        should say who made the call, not show a uuid — so resolve the names in one hit."""
+        should say who made the call, not show a uuid - so resolve the names in one hit."""
         ids = [a.get("reviewed_by_user_id") for a in approvals if a.get("reviewed_by_user_id")]
         if not ids:
             return

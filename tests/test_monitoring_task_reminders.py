@@ -1,6 +1,6 @@
 """Overdue human_task handling: assignee gets an email reminder (with an
-auto-generated AI draft if none exists yet), and — on the very first reminder
-— the company owner is alerted too, so a workflow never sits silently stuck
+auto-generated AI draft if none exists yet), and - on the very first reminder
+- the company owner is alerted too, so a workflow never sits silently stuck
 on one unresponsive teammate."""
 
 from datetime import datetime, timedelta, timezone

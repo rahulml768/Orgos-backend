@@ -1,6 +1,6 @@
 -- =====================================================================
--- MIGRATION 013 — COMPLETE MEMORY SYSTEM
--- Run in Supabase SQL Editor after migrations 001–012
+-- MIGRATION 013 - COMPLETE MEMORY SYSTEM
+-- Run in Supabase SQL Editor after migrations 001-012
 -- =====================================================================
 --
 -- What this does:
@@ -10,8 +10,8 @@
 --   - Creates 5 triggers
 --   - Enables RLS on all memory tables
 --
--- NOTE: auth.users references REMOVED — project uses Clerk (users_profile)
---       Backend uses service_role key — RLS is bypassed from backend.
+-- NOTE: auth.users references REMOVED - project uses Clerk (users_profile)
+--       Backend uses service_role key - RLS is bypassed from backend.
 --       is_company_member() returns true as placeholder for now.
 -- =====================================================================
 
@@ -59,7 +59,7 @@ alter table memories
 
 -- ─── INDEXES on memories ─────────────────────────────────────────────
 -- Note: idx_memories_embedding, idx_memories_lifecycle, idx_memories_relevance
--- already exist from migration 006 — IF NOT EXISTS handles duplicates safely.
+-- already exist from migration 006 - IF NOT EXISTS handles duplicates safely.
 
 create index if not exists idx_memories_embedding
     on memories using hnsw (embedding vector_cosine_ops);
@@ -759,7 +759,7 @@ create trigger trg_apply_feedback
 -- ROW LEVEL SECURITY
 -- =====================================================================
 -- NOTE: Backend uses service_role key which bypasses RLS automatically.
--- This function is a placeholder — tighten when Clerk JWT is
+-- This function is a placeholder - tighten when Clerk JWT is
 -- configured as a Supabase JWT provider.
 
 create or replace function is_company_member(p_company_id uuid)
@@ -807,7 +807,7 @@ create policy feedback_isolation        on memory_feedback          for all usin
 create policy search_log_isolation      on memory_search_log        for all using (is_company_member(company_id));
 create policy tags_isolation            on memory_tags              for all using (is_company_member(company_id));
 
--- memories table — only add policy if not already done
+-- memories table - only add policy if not already done
 -- (migration 006 may not have added RLS, so we add here safely)
 alter table memories enable row level security;
 drop policy if exists memories_isolation on memories;

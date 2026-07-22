@@ -1,4 +1,4 @@
-"""WorkDistributionPlanner — dynamic (LLM-reasoned) work assignment over the
+"""WorkDistributionPlanner - dynamic (LLM-reasoned) work assignment over the
 department's ACTUAL live workforce, with name/role resolution and graceful
 fallback when the model can't decide."""
 

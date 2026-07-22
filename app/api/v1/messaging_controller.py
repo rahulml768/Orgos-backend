@@ -1,5 +1,5 @@
 """
-Inbound messaging endpoints — a chat platform (Slack today) driving OrgOS.
+Inbound messaging endpoints - a chat platform (Slack today) driving OrgOS.
 
 Thin by design: verify the request via the platform adapter, hand the canonical message
 to the platform-neutral gateway, return the immediate ack. All logic lives in
@@ -26,7 +26,7 @@ def _headers(request: Request) -> dict:
 
 @router.get("/slack/health")
 async def slack_health():
-    """Config sanity check for the Slack integration — presence only, never a secret.
+    """Config sanity check for the Slack integration - presence only, never a secret.
 
     The whole path is silent when misconfigured (no token → the bot can't post its own
     error), so this is the one place that says out loud what production actually has. It
@@ -82,14 +82,14 @@ async def slack_command(request: Request):
 
 @router.post("/slack/events")
 async def slack_events(request: Request):
-    """Slack Events API — DMs and @mentions, i.e. talking to OrgOS instead of commanding
+    """Slack Events API - DMs and @mentions, i.e. talking to OrgOS instead of commanding
     it. Slack wants a 200 within 3s and redelivers if it doesn't get one, so this route
     stays free of any work: verify, hand off, ack."""
     raw = await request.body()
     headers = _headers(request)
 
     # The URL-verification handshake is signed but carries no event, and it's how Slack
-    # activates the subscription in the first place — answer it before anything else.
+    # activates the subscription in the first place - answer it before anything else.
     challenge = _slack.challenge(raw)
     if challenge is not None:
         if not _slack.verify(headers, raw):
@@ -99,7 +99,7 @@ async def slack_events(request: Request):
     if not _slack.verify(headers, raw):
         return PlainTextResponse("invalid signature", status_code=401)
 
-    # A retry means our first ack was slow, not that it failed — the original delivery is
+    # A retry means our first ack was slow, not that it failed - the original delivery is
     # already being worked on, so answering it again would double-post.
     if _slack.is_retry(headers):
         return PlainTextResponse("", status_code=200)
@@ -112,7 +112,7 @@ async def slack_events(request: Request):
 
 @router.post("/slack/interactivity")
 async def slack_interactivity(request: Request):
-    """Slack Block Kit interactions — the Approve/Reject buttons on an approval card.
+    """Slack Block Kit interactions - the Approve/Reject buttons on an approval card.
     Slack wants a 200 within 3s, and executing the approved action can take longer, so we
     verify, hand off to the background, and ack immediately. The card is rewritten to its
     outcome later via the interaction's response_url."""

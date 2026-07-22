@@ -1,4 +1,4 @@
-"""Dynamic work distribution — decide who does a hand-off / bulk task.
+"""Dynamic work distribution - decide who does a hand-off / bulk task.
 
 No magic markers or keyword maps: the planner reads the department's ACTUAL
 live workforce (real invited people + AI agent personas) plus the task and the
@@ -63,7 +63,7 @@ class WorkDistributionPlanner:
 
     def _real_people(self, company_id: str, department_id: str) -> list[dict]:
         """Live roster of real invited humans in this department, with what each is
-        already carrying — a roster of bare names gives the model no way to spread work,
+        already carrying - a roster of bare names gives the model no way to spread work,
         so on a large team it keeps picking the same person while others sit idle."""
         try:
             from app.repositories.task_repository import TaskRepository
@@ -150,14 +150,14 @@ class WorkDistributionPlanner:
             "matters."
             if allow_ai else
             "Between people who could both do it well, give it to the one carrying "
-            "less — a queue on one person is the whole team's delay. Skill fit still "
+            "less - a queue on one person is the whole team's delay. Skill fit still "
             "wins over an even split; balance only breaks the tie.\n"
             "This step must be handled by a REAL PERSON (no AI). Choose exactly the "
             "single most suitable person."
         )
         system = (
             "You assign work to a team. Decide who does how much based on the task, "
-            "the prior context, and the ACTUAL available workers below — reason about "
+            "the prior context, and the ACTUAL available workers below - reason about "
             "fit, do not invent names.\n"
             f"{ai_rule}\n"
             "Also estimate how long the human portion realistically takes.\n"
@@ -219,7 +219,7 @@ class WorkDistributionPlanner:
                 p = people_by_name[key]
                 allocations.append(Allocation("human", count, p["name"], user_id=p["user_id"]))
             else:
-                log.warning(f"work distribution: unknown worker '{name}' — skipped")
+                log.warning(f"work distribution: unknown worker '{name}' - skipped")
 
         minutes = None
         try:

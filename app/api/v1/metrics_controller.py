@@ -1,7 +1,7 @@
 """
 Agent Metrics & Token Budget API.
 
-All endpoints require a valid session — company_id is pulled from the JWT.
+All endpoints require a valid session - company_id is pulled from the JWT.
 """
 
 from datetime import date, timedelta

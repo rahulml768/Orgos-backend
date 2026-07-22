@@ -1,4 +1,4 @@
-"""Company documents — central registry of generated deliverables + uploads."""
+"""Company documents - central registry of generated deliverables + uploads."""
 
 from app.repositories.document_repository import DocumentRepository
 from app.core.logger import get_logger
@@ -33,7 +33,7 @@ class DocumentService:
             if not name or not url:
                 continue
             # External links (Google Slides etc.) are registered directly at creation
-            # via register_external_link — skip here so Documents has no duplicate.
+            # via register_external_link - skip here so Documents has no duplicate.
             if f.get("external"):
                 continue
             title = f.get("title") or name

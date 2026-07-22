@@ -1,5 +1,5 @@
 """
-ExternalAgentAdapter — runs a hired, PAID third-party agent inside our fabric.
+ExternalAgentAdapter - runs a hired, PAID third-party agent inside our fabric.
 
 An external agent is a normal department_employees row whose capabilities
 include "external". The registry routes it here instead of to a native class.
@@ -7,11 +7,11 @@ The adapter enforces the containment rules that make renting a stranger's agent
 safe:
 
   1. SCOPED MEMORY ONLY. It sees its own department's memory and its own past
-     work — NEVER the company-wide tier. (Native agents get three tiers in
+     work - NEVER the company-wide tier. (Native agents get three tiers in
      base._recall; here the company `search` tier is deliberately absent.)
   2. ENTITLEMENT GATE. If the subscription behind it is paused or cancelled,
      the agent refuses to run. No active entitlement record → no execution.
-  3. NO SIDE-EFFECT TOOLS. It gets no shell, no integrations, no delegation —
+  3. NO SIDE-EFFECT TOOLS. It gets no shell, no integrations, no delegation -
      it receives a task + scoped context, returns work. Anything risky it wants
      done goes through a human approval like everyone else.
   4. REMOVAL = FORGETTING. HiringService.remove_external_agent purges every
@@ -72,7 +72,7 @@ class ExternalAgentAdapter(EmployeeAgent):
     # ── No native tool surface ────────────────────────────────────────────────
 
     def _has_capability(self, cap: str) -> bool:
-        return False  # no shell, no integrations, no image gen — containment
+        return False  # no shell, no integrations, no image gen - containment
 
     # ── Run = entitlement gate → vendor call → record ─────────────────────────
 
@@ -82,10 +82,10 @@ class ExternalAgentAdapter(EmployeeAgent):
 
         ent = EntitlementRepository().get_for_employee(self._agent_id) if self._agent_id else None
         if not ent:
-            return self._refuse(f"{name} has no entitlement record — it can't run until the "
+            return self._refuse(f"{name} has no entitlement record - it can't run until the "
                                 "subscription is set up (deploy creates it).")
         if ent.get("status") != "active":
-            return self._refuse(f"{name}'s subscription is {ent.get('status')} — resume it in "
+            return self._refuse(f"{name}'s subscription is {ent.get('status')} - resume it in "
                                 "Team settings to use this agent again.")
 
         endpoint = ent.get("endpoint") or {}
@@ -98,7 +98,7 @@ class ExternalAgentAdapter(EmployeeAgent):
         payload = {
             "task": task,
             "context": (context or "")[:2000],
-            "memory": scoped,                       # dept + own ONLY — by design
+            "memory": scoped,                       # dept + own ONLY - by design
             "agent": {"name": name, "role": self.node.get("role"),
                       "field": self.node.get("field")},
         }
@@ -136,7 +136,7 @@ class ExternalAgentAdapter(EmployeeAgent):
         if not output:
             return self._refuse(f"{name} returned an empty response. The task was not performed.")
 
-        # Persist what it produced — scoped to ITS department + itself, never company-wide.
+        # Persist what it produced - scoped to ITS department + itself, never company-wide.
         try:
             MemoryRepository().save(
                 company_id=self.company_id, memory_type="agent_learning",

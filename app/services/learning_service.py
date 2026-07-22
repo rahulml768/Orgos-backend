@@ -1,5 +1,5 @@
 """
-Learning loop — capture outcomes and feedback, inject into future runs.
+Learning loop - capture outcomes and feedback, inject into future runs.
 
 Closes the Mindra-style quality-improvement gap:
   • Approval rejection → durable lesson (preferences + memory)
@@ -52,7 +52,7 @@ class LearningService:
         """Tag each item {'text','role'} with a fine-grained capability via ONE
         batched LLM call. Existing company tags are provided so the model reuses
         them (scores stay consolidated) and only coins a new snake_case tag when
-        nothing fits. Falls back to the role slug per item on any failure —
+        nothing fits. Falls back to the role slug per item on any failure -
         never a keyword map."""
         if not items:
             return []
@@ -64,7 +64,7 @@ class LearningService:
         )
         prompt = (
             "Tag each piece of agent work below with ONE fine-grained capability tag "
-            "(finer than the agent's role — e.g. a writer's blog work and ad-copy work "
+            "(finer than the agent's role - e.g. a writer's blog work and ad-copy work "
             "are different capabilities).\n\n"
             f"Tags already in use at this company (STRONGLY prefer reusing one that fits, "
             f"so performance scores stay consolidated): {existing_text}\n\n"
@@ -183,7 +183,7 @@ class LearningService:
         self, company_id: str, department_id: str | None, state: dict,
     ) -> None:
         """Credit each agent that completed a step with a capability score nudge.
-        Best-effort and silent — never disrupts the completion flow."""
+        Best-effort and silent - never disrupts the completion flow."""
         steps = (state or {}).get("steps") or {}
         if not department_id:
             return
@@ -230,7 +230,7 @@ class LearningService:
         """Return team learnings + this agent's personal lessons (if agent_id given)."""
         team_block = self._format_block(
             company_id, department_id,
-            header="TEAM LEARNINGS (build on these — do not repeat rejected patterns)",
+            header="TEAM LEARNINGS (build on these - do not repeat rejected patterns)",
             query=query,
         )
         if not agent_id:
@@ -362,7 +362,7 @@ class LearningService:
         )
         log.warning(
             f"[pattern] {agent_role} rejected {sample_count}x on '{capability_tag}' "
-            f"score={new_score:.1f} — escalation saved"
+            f"score={new_score:.1f} - escalation saved"
         )
 
     # ── Prompt improvement ────────────────────────────────────────────────────
@@ -421,7 +421,7 @@ class LearningService:
                         "content": (
                             "You are an AI prompt engineer. Suggest precise improvements to "
                             "an agent's system prompt based on its failure patterns. "
-                            "Be specific — quote the exact additions or rewrites needed."
+                            "Be specific - quote the exact additions or rewrites needed."
                         ),
                     },
                     {"role": "user", "content": user_msg},

@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS marketplace_listings (
     title text NOT NULL,
     source text,                                     -- 'linkedin' | 'inbound' | 'referral' | 'catalog' | 'manual'
     profile jsonb NOT NULL DEFAULT '{}'::jsonb,      -- skills, links, resume text, capabilities
-    -- Pricing for paid external agents. Amount is ALWAYS user-set — never invented.
+    -- Pricing for paid external agents. Amount is ALWAYS user-set - never invented.
     vendor text,
     price_amount numeric,
     price_currency text DEFAULT 'USD',

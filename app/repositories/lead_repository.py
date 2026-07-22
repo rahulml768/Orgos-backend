@@ -9,14 +9,14 @@ _OPEN_STATUSES = ("new", "qualified", "contacted")
 
 
 class LeadRepository(BaseRepository):
-    """Inbound leads — the handoff point between marketing and sales."""
+    """Inbound leads - the handoff point between marketing and sales."""
 
     def __init__(self):
         super().__init__("leads")
 
     def capture(self, company_id: str, data: dict) -> dict | None:
         """Record a lead. A repeat submission from the same email updates the existing
-        row rather than creating a second one — the same person filling a second form
+        row rather than creating a second one - the same person filling a second form
         is more context about one lead, not two leads."""
         email = (data.get("email") or "").strip().lower() or None
         record = {k: v for k, v in {

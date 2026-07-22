@@ -1,5 +1,5 @@
 """
-Dynamic research engine — plans investigations via LLM, gathers evidence in parallel,
+Dynamic research engine - plans investigations via LLM, gathers evidence in parallel,
 synthesises into validated structured reports. No hardcoded topic→query maps.
 """
 
@@ -241,7 +241,7 @@ class ResearchEngine:
             f"Return a single JSON object matching this schema:\n{json.dumps(schema)}\n\n"
             "Rules:\n"
             "- Every finding must map to evidence; tag confidence high/medium/low honestly.\n"
-            "- If evidence is thin, list gaps — do not fill with training knowledge.\n"
+            "- If evidence is thin, list gaps - do not fill with training knowledge.\n"
             "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
             "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
             "- Output JSON only, no markdown fences."
@@ -265,7 +265,7 @@ class ResearchEngine:
         if report_type == "claim_verdict":
             data.setdefault("claim", ctx.get("claim", plan.title))
             data.setdefault("verdict", Verdict.INCONCLUSIVE.value)
-            data.setdefault("summary", "Insufficient structured synthesis — see evidence gaps.")
+            data.setdefault("summary", "Insufficient structured synthesis - see evidence gaps.")
             data.setdefault("safe_to_cite", False)
         if report_type == "comparison_matrix":
             options = ctx.get("options") or []
@@ -277,12 +277,12 @@ class ResearchEngine:
             data.setdefault("criteria", ctx.get("criteria") or [])
         if report_type == "research_brief" and not data.get("findings") and not evidence:
             data.setdefault("gaps", ["No live evidence retrieved for this investigation."])
-            data.setdefault("executive_summary", ["Research incomplete — expand sources or refine queries."])
+            data.setdefault("executive_summary", ["Research incomplete - expand sources or refine queries."])
         return data
 
     def _format_evidence(self, hits: list[EvidenceHit]) -> str:
         if not hits:
-            return "(no evidence retrieved — mark gaps accordingly)"
+            return "(no evidence retrieved - mark gaps accordingly)"
         lines = []
         for i, h in enumerate(hits, 1):
             label = f"{h.source_type}-{i}"

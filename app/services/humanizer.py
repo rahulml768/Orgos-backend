@@ -5,20 +5,20 @@ Replaces the prompt-based rewrite in ContentQuality with a purpose-built humaniz
 (StealthGPT today) when HUMANIZER_PROVIDER + HUMANIZER_API_KEY are set.
 
 Why bother: our own `humanize` is one LLM prompt asking an LLM to sound less like an LLM.
-It reliably moves the things it is told to move — contractions, sentence-length variance,
-a fixed cliché list — which is exactly what our internal heuristic measures, so the score
+It reliably moves the things it is told to move - contractions, sentence-length variance,
+a fixed cliché list - which is exactly what our internal heuristic measures, so the score
 collapses (22 -> 8) while a real detector is unmoved (ZeroGPT: 70.5% AI). Rewriting LLM
 text with an LLM leaves LLM text. A dedicated service attacks the thing detectors actually
-measure, so it is worth a try — but it is NOT a guarantee (published bypass rates sit
+measure, so it is worth a try - but it is NOT a guarantee (published bypass rates sit
 around 70%, not 100%).
 
 Deliberately NOT used: the provider's own self-reported score. StealthGPT returns
 `howLikelyToBeDetected`, whose name says one thing and whose docs say the opposite
-("higher = more human-like") — and either way it is the vendor grading its own homework.
+("higher = more human-like") - and either way it is the vendor grading its own homework.
 ContentQuality scores the OUTPUT with the independently configured AI_DETECTOR_PROVIDER.
 A humanizer never certifies itself.
 
-Network/parse failures raise — ContentQuality catches and falls back to the LLM rewrite.
+Network/parse failures raise - ContentQuality catches and falls back to the LLM rewrite.
 """
 
 from app.core.config import HUMANIZER_API_KEY, HUMANIZER_PROVIDER
@@ -40,7 +40,7 @@ _TONE = {
 
 
 def _stealthgpt(text: str, content_type: str = "blog") -> str:
-    """https://docs.stealthgpt.ai — POST /api/stealthify, humanized text in `result`."""
+    """https://docs.stealthgpt.ai - POST /api/stealthify, humanized text in `result`."""
     res = get_client().post(
         "https://stealthgpt.ai/api/stealthify",
         headers={"api-token": HUMANIZER_API_KEY, "Content-Type": "application/json"},

@@ -1,9 +1,9 @@
 """
-Fabrication gate — invented specifics must never reach a client's page.
+Fabrication gate - invented specifics must never reach a client's page.
 
 Every case below is taken from real production output. A 1,211-word blog for a real
 excavation contractor shipped with 15 invented figures, an invented employee, and
-"NSDAP-certified" — a garbling of NESHAP (the EPA asbestos standard) into the acronym
+"NSDAP-certified" - a garbling of NESHAP (the EPA asbestos standard) into the acronym
 of the Nazi party. The brief already carried "NEVER INVENT FACTS ABOUT THE CLIENT" in
 the system prompt, and the model ignored it.
 
@@ -42,7 +42,7 @@ def test_invented_specifics_are_caught(snippet, expect):
 
 def test_the_nazi_acronym_is_caught():
     """The single worst line shipped: NESHAP garbled into NSDAP on a real contractor's
-    blog. A credential claim is checkable and catastrophic when wrong — it must never
+    blog. A credential claim is checkable and catastrophic when wrong - it must never
     depend on the model having read the brief."""
     flagged = unsourced_claims(
         "Our asbestos-abatement crew is NSDAP-certified, and we keep a log of every bag.",

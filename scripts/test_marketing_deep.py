@@ -130,7 +130,7 @@ def check_agents(dept_id: str):
 
 def test_director_direct(company_id: str, director: dict):
     """Test Taylor (director) directly with a marketing task."""
-    header("TEST 1: Director Direct — Taylor runs a marketing plan")
+    header("TEST 1: Director Direct - Taylor runs a marketing plan")
     from app.agents.registry import agent_for
 
     task = (
@@ -163,7 +163,7 @@ def test_director_direct(company_id: str, director: dict):
             out_len = len(d.get("output", ""))
             print(f"    → {name} ({to}): {out_len} chars output")
     else:
-        fail("No delegations — Taylor did everything alone (should delegate)")
+        fail("No delegations - Taylor did everything alone (should delegate)")
 
     checks = {
         "Output not empty": len(output) > 100,
@@ -217,7 +217,7 @@ def test_ceo_delegation(company_id: str, company_data: dict):
     if delegated:
         ok("CEO properly routed to Marketing department")
     else:
-        fail("CEO did NOT delegate — answered itself (should use Marketing team)")
+        fail("CEO did NOT delegate - answered itself (should use Marketing team)")
         info(f"Action types seen: {action_types}")
 
     subheader("Reply preview")
@@ -282,11 +282,11 @@ def test_all_specialists(company_id: str, dept_id: str):
          ["keyword", "search"]),
         
         ("content_writer",
-         "Write a blog post outline about '5 Invoice Mistakes Indian Freelancers Make' — include hook, sections, CTA.",
+         "Write a blog post outline about '5 Invoice Mistakes Indian Freelancers Make' - include hook, sections, CTA.",
          ["invoice", "freelancer"]),
         
         ("brand_voice_specialist",
-         "Create brand voice guidelines for an invoice SaaS called 'BillEasy' — tone, dos, don'ts, sample lines.",
+         "Create brand voice guidelines for an invoice SaaS called 'BillEasy' - tone, dos, don'ts, sample lines.",
          ["tone", "voice"]),
         
         ("campaign_manager",
@@ -298,7 +298,7 @@ def test_all_specialists(company_id: str, dept_id: str):
          ["email", "subject"]),
         
         ("social_media_manager",
-         "Create a 1-week social media calendar for BillEasy — LinkedIn + Instagram. 2 posts per day per platform.",
+         "Create a 1-week social media calendar for BillEasy - LinkedIn + Instagram. 2 posts per day per platform.",
          ["linkedin", "instagram"]),
         
         ("account_manager",
@@ -319,7 +319,7 @@ def test_all_specialists(company_id: str, dept_id: str):
 
 def test_memory(company_id: str, dept_id: str):
     """Test that agents save and recall memory."""
-    header("TEST 4: Memory — Save & Recall")
+    header("TEST 4: Memory - Save & Recall")
     from app.repositories.agent_repository import AgentRepository
     from app.agents.registry import agent_for
 
@@ -354,7 +354,7 @@ def test_memory(company_id: str, dept_id: str):
 # ── Test: Follow-up conversation ─────────────────────────────────────────────
 
 def test_followup(company_id: str, company_data: dict):
-    """Test multi-turn conversation through CEO — does context carry?"""
+    """Test multi-turn conversation through CEO - does context carry?"""
     header("TEST 5: Multi-turn Follow-up")
     from app.agents.ceo_agent import CeoAgent
 
@@ -394,7 +394,7 @@ def test_followup(company_id: str, company_data: dict):
 
 def test_delegation_depth(company_id: str, dept_id: str):
     """Test that director delegates AND specialists sub-delegate if they have children."""
-    header("TEST 6: Delegation Depth — Director → Campaign Manager → Ads Specialists")
+    header("TEST 6: Delegation Depth - Director → Campaign Manager → Ads Specialists")
     from app.repositories.agent_repository import AgentRepository
     from app.agents.registry import agent_for
 
@@ -409,7 +409,7 @@ def test_delegation_depth(company_id: str, dept_id: str):
     info(f"Parker's direct reports: {[c.get('role') for c in children]}")
 
     if not children:
-        info("Parker has no children — delegation depth test N/A")
+        info("Parker has no children - delegation depth test N/A")
         return
 
     task = "Plan a Meta + Google ads campaign for BillEasy. Budget ₹1.5L. Target: Indian SMB founders 25-45. Delegate to your ads specialists."
@@ -445,7 +445,7 @@ def main():
 
     total_start = time.time()
 
-    # Run tests sequentially — each takes real LLM time
+    # Run tests sequentially - each takes real LLM time
     test_director_direct(company_id, director)
     test_ceo_delegation(company_id, company_data)
     test_all_specialists(company_id, dept_id)

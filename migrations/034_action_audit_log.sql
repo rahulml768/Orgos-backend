@@ -1,5 +1,5 @@
 -- =====================================
--- ACTION AUDIT LOG — durable trail of agent/workflow/user actions
+-- ACTION AUDIT LOG - durable trail of agent/workflow/user actions
 -- =====================================
 
 CREATE TABLE IF NOT EXISTS action_audit_log (

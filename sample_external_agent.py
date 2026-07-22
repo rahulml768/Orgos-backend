@@ -1,9 +1,9 @@
 """
-Sample external agent — a runnable reference implementation of the OrgOS marketplace
+Sample external agent - a runnable reference implementation of the OrgOS marketplace
 contract, INCLUDING how to verify OrgOS's request signature.
 
 It hosts ONE endpoint that answers ANY task with real output (via the same Groq key in
-your .env), so it genuinely PASSES capability verification — it's not a dummy.
+your .env), so it genuinely PASSES capability verification - it's not a dummy.
 
 The contract (what every third-party agent must implement):
     POST <url>
@@ -13,7 +13,7 @@ The contract (what every third-party agent must implement):
 
 Signature check (recommended): HMAC_SHA256(secret, "<timestamp>.<raw body>") must equal
 the hex in X-OrgOS-Signature. The `secret` is shown to you ONCE when you publish the
-agent — set it here as the ORGOS_WEBHOOK_SECRET env var to enforce verification. If it's
+agent - set it here as the ORGOS_WEBHOOK_SECRET env var to enforce verification. If it's
 unset, this sample skips the check (handy for a first quick test before you have a secret).
 
 Run it (separate terminal, from the OrgOsBackend folder):
@@ -35,14 +35,14 @@ from fastapi.responses import JSONResponse
 
 from app.core.groq_client import get_groq
 
-app = FastAPI(title="Sample External Agent — CopyCraft")
+app = FastAPI(title="Sample External Agent - CopyCraft")
 
 _MODEL = "llama-3.3-70b-versatile"
 _SECRET = os.getenv("ORGOS_WEBHOOK_SECRET", "").strip()
 _MAX_AGE_S = 300
 _PERSONA = (
     "You are CopyCraft, a professional marketing-copywriter agent. Complete the user's "
-    "task concretely and concisely with real, usable output — actual copy, not a "
+    "task concretely and concisely with real, usable output - actual copy, not a "
     "description of what you would do."
 )
 

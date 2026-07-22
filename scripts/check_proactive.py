@@ -2,7 +2,7 @@
 End-to-end check for proactivity: can Alex notice a deadline nobody asked him about?
 
 The feature only looks like magic from outside. Inside it is a four-link chain, and if
-any link is broken the founder just sees silence — which is indistinguishable from "the
+any link is broken the founder just sees silence - which is indistinguishable from "the
 feature isn't built". This walks the chain one link at a time and tells you exactly where
 it stops.
 
@@ -50,10 +50,10 @@ def _hdr(n: int, title: str) -> None:
 def stage_capture(company_id: str, event: str, when: date) -> bool:
     """A date said in passing has to survive the turn. This is the link that was dead:
     the extractor existed but nothing ever called it."""
-    _hdr(1, "CAPTURE — is a spoken date extracted and resolved?")
+    _hdr(1, "CAPTURE - is a spoken date extracted and resolved?")
     from app.services.memory_ingest_service import MemoryIngestService
 
-    said = (f"Quick heads up — {event} is on {when.strftime('%B %d, %Y')}. "
+    said = (f"Quick heads up - {event} is on {when.strftime('%B %d, %Y')}. "
             f"I still need to get everything ready before then, it's going to be tight.")
     print(f"  simulating the founder saying:\n    \"{said}\"\n")
 
@@ -64,7 +64,7 @@ def stage_capture(company_id: str, event: str, when: date) -> bool:
         return False
     print(f"  extracted: {counts}")
     if not counts.get("observations"):
-        print(FAIL + "no observation recorded — the date was not treated as an event.")
+        print(FAIL + "no observation recorded - the date was not treated as an event.")
         print("        → check the 'date' field instructions in memory_ingest_service._SYS")
         return False
     print(PASS + "the turn produced a dated observation.")
@@ -72,9 +72,9 @@ def stage_capture(company_id: str, event: str, when: date) -> bool:
 
 
 def stage_store(company_id: str, when: date) -> bool:
-    """Stored against the day it happens, not the day it was mentioned — that is the
+    """Stored against the day it happens, not the day it was mentioned - that is the
     whole trick that makes it findable later as 'coming up'."""
-    _hdr(2, "STORE — is it filed under the day it HAPPENS?")
+    _hdr(2, "STORE - is it filed under the day it HAPPENS?")
     from app.repositories.temporal_repository import TemporalRepository
 
     rows = TemporalRepository().upcoming(company_id, days=60)
@@ -84,30 +84,30 @@ def stage_store(company_id: str, when: date) -> bool:
         print("          event's, so it reads as history, not as something ahead.")
         return False
     for r in rows:
-        print(f"    {str(r.get('observed_at'))[:10]}  {r.get('subject')} — {(r.get('detail') or '')[:70]}")
+        print(f"    {str(r.get('observed_at'))[:10]}  {r.get('subject')} - {(r.get('detail') or '')[:70]}")
     hit = any(str(r.get("observed_at", ""))[:10] == when.isoformat() for r in rows)
     print((PASS if hit else WARN) + ("stamped with the right day."
-                                     if hit else f"nothing on {when} exactly — the model may have read the date differently."))
+                                     if hit else f"nothing on {when} exactly - the model may have read the date differently."))
     return True
 
 
 def stage_notice(company_id: str) -> bool:
     """The signal has to reach the model unasked. If it only arrives when the model
     thinks to go looking, it will mostly not arrive."""
-    _hdr(3, "NOTICE — does the horizon scan hand it over unprompted?")
+    _hdr(3, "NOTICE - does the horizon scan hand it over unprompted?")
     from app.services.proactive_service import ProactiveService
 
     signals = ProactiveService()._signals(company_id)
     print(signals.strip()[:1800])
     if "LANDING SOON" not in signals:
-        print("\n" + FAIL + "no horizon block — the pass would start with no idea this is coming.")
+        print("\n" + FAIL + "no horizon block - the pass would start with no idea this is coming.")
         return False
     print("\n" + PASS + "the model receives this before it thinks about anything.")
     return True
 
 
 def stage_act(company_id: str) -> bool:
-    _hdr(4, "ACT — the unsupervised pass (LLM calls, may email the owner)")
+    _hdr(4, "ACT - the unsupervised pass (LLM calls, may email the owner)")
     from app.services.proactive_service import ProactiveService
 
     before = _deliverable_ids(company_id)
@@ -118,7 +118,7 @@ def stage_act(company_id: str) -> bool:
         return False
     if result.get("did_nothing"):
         print(WARN + "ran, and judged there was nothing worth reporting.")
-        print("        Not a bug by itself — but with a deadline days away it usually")
+        print("        Not a bug by itself - but with a deadline days away it usually")
         print("        means the horizon block never reached the model (see stage 3).")
         return False
 
@@ -144,7 +144,7 @@ def _deliverable_ids(company_id: str) -> set:
 
 
 def preflight(company_id: str) -> bool:
-    _hdr(0, "PREFLIGHT — can this company run a pass at all?")
+    _hdr(0, "PREFLIGHT - can this company run a pass at all?")
     from app.repositories.company_repository import CompanyRepository
 
     company = CompanyRepository().find_one(id=company_id)
@@ -156,16 +156,16 @@ def preflight(company_id: str) -> bool:
     try:
         from app.services.guardrail_service import GuardrailService
         if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
-            print(FAIL + "monitoring is switched off — the daily pass will skip this company.")
+            print(FAIL + "monitoring is switched off - the daily pass will skip this company.")
             return False
     except Exception:
         pass
 
     from app.core.email import _smtp_configured
     if company.get("owner_id") and _smtp_configured():
-        print(PASS + "owner set and SMTP configured — a digest would reach the inbox.")
+        print(PASS + "owner set and SMTP configured - a digest would reach the inbox.")
     else:
-        print(WARN + "no owner or no SMTP — the pass still runs, but the email is dropped")
+        print(WARN + "no owner or no SMTP - the pass still runs, but the email is dropped")
         print("        silently. That alone explains never seeing a proactive mail.")
     return True
 
@@ -180,7 +180,7 @@ def cleanup(company_id: str) -> None:
         print(f"  removed {len(res.data or [])} seeded observation(s).")
     except Exception as e:
         print(f"  could not remove seeded rows: {e}")
-    print("  Note: knowledge-graph entities from the same extraction are left alone —")
+    print("  Note: knowledge-graph entities from the same extraction are left alone -")
     print("  they're harmless, and deleting them risks taking real ones with them.")
 
 

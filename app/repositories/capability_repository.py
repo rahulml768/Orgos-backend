@@ -1,9 +1,9 @@
 """
-Capability Registry (Phase 1) — tracks how well each agent performs per capability.
+Capability Registry (Phase 1) - tracks how well each agent performs per capability.
 
-Scores are an exponential moving average on a 0–10 scale, seeded at a neutral 5.0.
+Scores are an exponential moving average on a 0-10 scale, seeded at a neutral 5.0.
 Each task outcome (approval accepted / rejected, workflow completed) nudges the
-score for the relevant capability tag. Routing does NOT consume this yet — it
+score for the relevant capability tag. Routing does NOT consume this yet - it
 exists so data starts accumulating before there are multiple same-role agents.
 """
 
@@ -96,13 +96,13 @@ class CapabilityRepository(BaseRepository):
             log.warning(f"capability insert failed: {e}")
             return None
 
-    # ── Read side (for future routing — unused for now) ───────────────────────
+    # ── Read side (for future routing - unused for now) ───────────────────────
 
     def best_for_tag(
         self, company_id: str, capability_tag: str, *, min_samples: int = 3,
     ) -> dict | None:
         """Highest-scoring agent for a tag, once it has enough samples to trust.
-        Returns None when no agent meets the confidence bar — caller should then
+        Returns None when no agent meets the confidence bar - caller should then
         fall back to plain role routing."""
         tag = (capability_tag or "").strip().lower().replace(" ", "_")
         if not tag:
@@ -125,7 +125,7 @@ class CapabilityRepository(BaseRepository):
             return None
 
     def tags_for_company(self, company_id: str, limit: int = 40) -> list[str]:
-        """Distinct capability tags already in use for this company — used to keep
+        """Distinct capability tags already in use for this company - used to keep
         LLM-derived tags consistent over time (reuse before coining new ones)."""
         try:
             rows = (

@@ -44,7 +44,7 @@ class TaskRepository(BaseRepository):
         """Every open task a workflow is blocked on, filtered in the database.
 
         Monitoring used to read `get_by_company`, which returns the 100 newest tasks.
-        Past a hundred tasks the oldest — exactly the ones most likely to be stuck —
+        Past a hundred tasks the oldest - exactly the ones most likely to be stuck -
         fell off the end, so reminders and AI cover silently stopped working for them.
         The fix is to ask for the right rows rather than slice the recent ones.
         """
@@ -86,7 +86,7 @@ class TaskRepository(BaseRepository):
         return counts
 
     def get_by_company(self, company_id: str, status: str | None = None) -> list:
-        # 'overdue' / 'completed' are display states — resolve to a real query.
+        # 'overdue' / 'completed' are display states - resolve to a real query.
         db_status = status
         overdue_only = False
         if status == "overdue":
@@ -201,7 +201,7 @@ class TaskRepository(BaseRepository):
         Analytics over internal task state for Alex's situational awareness:
           - counts by display status (pending / in_progress / completed / overdue / cancelled)
           - counts by department
-          - overdue items (due_date passed, not completed) — highest priority
+          - overdue items (due_date passed, not completed) - highest priority
           - stale items (no due_date, pending/in_progress older than `stale_days`)
         """
         rows = self.get_by_company(company_id)
@@ -264,9 +264,9 @@ class TaskRepository(BaseRepository):
         }
 
     def count_overdue(self, company_id: str) -> int:
-        # Count in the database, don't fetch. The old version pulled 100 whole task rows —
+        # Count in the database, don't fetch. The old version pulled 100 whole task rows -
         # each carrying its `output` blob (the full deliverable text) plus a departments
-        # join — purely to take len() of them. It was the slowest query in the chat
+        # join - purely to take len() of them. It was the slowest query in the chat
         # snapshot and it capped the count at the 100 most recent tasks. Same definition
         # as _is_overdue: still open, and due before today.
         today = datetime.now(timezone.utc).date().isoformat()

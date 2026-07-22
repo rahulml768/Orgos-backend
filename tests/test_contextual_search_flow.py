@@ -1,4 +1,4 @@
-"""Full contextual_search.search() pipeline — mocks profile (no DB) and the
+"""Full contextual_search.search() pipeline - mocks profile (no DB) and the
 Tavily call (no network), so exclude + alignment-ranking are tested in isolation."""
 import app.services.contextual_search as csm
 from app.services.contextual_search import ContextualSearch

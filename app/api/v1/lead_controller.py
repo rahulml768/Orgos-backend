@@ -14,7 +14,7 @@ _companies = CompanyRepository()
 
 # A public endpoint invites junk, so two cheap guards: a honeypot field real people
 # never see (bots fill everything), and a per-IP ceiling. Neither blocks a determined
-# attacker — they stop the noise that would otherwise bury genuine leads.
+# attacker - they stop the noise that would otherwise bury genuine leads.
 _MAX_PER_IP_PER_HOUR = 20
 _recent: dict[str, list[float]] = {}
 
@@ -35,7 +35,7 @@ async def capture_public_lead(
     body: dict = Body(...),
 ):
     """Website form → a lead row. No auth: this is called from a public page."""
-    if body.get("website") or body.get("_hp"):        # honeypot — humans leave it empty
+    if body.get("website") or body.get("_hp"):        # honeypot - humans leave it empty
         return success(data={"captured": True})       # look successful; store nothing
     ip = (request.client.host if request.client else "") or "unknown"
     if _rate_limited(ip):
@@ -62,7 +62,7 @@ async def capture_public_lead(
         return error("Could not save that", code="CAPTURE_FAILED", status_code=500)
     log.info(f"Lead captured for {company_id}: {email}")
 
-    # Hand it to the CRM where the sales team actually works — but only after the row
+    # Hand it to the CRM where the sales team actually works - but only after the row
     # is safely stored. If the CRM is down or absent the lead is still ours to retry,
     # and the person filling the form never waits on someone else's API.
     try:
@@ -71,7 +71,7 @@ async def capture_public_lead(
         asyncio.create_task(LeadSyncService().push(company_id, lead))
     except Exception as e:
         log.warning(f"CRM push not started for lead {lead.get('id')}: {e}")
-    # Never echo the stored row back on a public endpoint — it would leak whatever
+    # Never echo the stored row back on a public endpoint - it would leak whatever
     # the company already knows about this person to anyone who submits their email.
     return success(data={"captured": True})
 
@@ -93,7 +93,7 @@ def add_lead(
     body: dict = Body(...),
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """Add a lead by hand — from a call, an event, a referral."""
+    """Add a lead by hand - from a call, an event, a referral."""
     company_id = auth["session"]["active_company_id"]
     lead = _leads.capture(company_id, {**body, "source": body.get("source") or "manual"})
     if not lead:

@@ -1,10 +1,10 @@
 """
-Cerebras client (OpenAI-compatible) using httpx — no new packages needed.
+Cerebras client (OpenAI-compatible) using httpx - no new packages needed.
 Interface matches the Groq/Gemini/DeepSeek clients so the agent runtime can swap
 to it transparently via LLM_PROVIDER=cerebras.
 
 Cerebras Cloud inference is extremely fast (sub-100ms for typical tool-calling
-turns in testing). gpt-oss-120b is a reasoning model like DeepSeek V4 — it
+turns in testing). gpt-oss-120b is a reasoning model like DeepSeek V4 - it
 returns a separate "reasoning" field alongside "content"/"tool_calls", but
 (unlike DeepSeek) it does NOT require that reasoning be echoed back on the next
 turn, so no special message pre-processing is needed here.

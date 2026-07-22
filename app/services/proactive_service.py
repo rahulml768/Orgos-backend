@@ -1,18 +1,18 @@
 """
-Proactive Alex — the daily self-initiated review.
+Proactive Alex - the daily self-initiated review.
 
 Everything else in the product waits to be asked. This does not: once a day, on the
 heartbeat, Alex looks at the company's real state on his own and decides what a chief of
-staff who owns the outcome would DO or RAISE today — then does the safe, reversible things
+staff who owns the outcome would DO or RAISE today - then does the safe, reversible things
 himself and posts a short digest of what he did and what still needs the founder.
 
 Two hard rules make this safe rather than noisy or dangerous:
 
-  Capability boundary — the pass runs with a RESTRICTED toolset (read / research / internal
+  Capability boundary - the pass runs with a RESTRICTED toolset (read / research / internal
   record only). It physically cannot publish, spend, send or approve, no matter what the
   model decides. That's a security scope, not a prompt request.
 
-  Grounded and rare — Alex acts only on real signals already in the data, never invents a
+  Grounded and rare - Alex acts only on real signals already in the data, never invents a
   reason to act, and "nothing needs attention today" is a correct, common outcome that
   produces no post. Proactivity that pings for its own sake is worse than silence.
 """
@@ -31,11 +31,11 @@ HORIZON_DAYS = 14
 
 # Read / research / internal-record tools only. Anything that leaves the company or costs
 # money or publishes (delegate, propose_workflow, prepare_tool_action, review_approval,
-# start_workflow, present_visually, …) is deliberately absent — the unsupervised pass must
+# start_workflow, present_visually, …) is deliberately absent - the unsupervised pass must
 # not be able to reach for them.
 #
 # Every name here must exist in CeoAgent's TOOLS; _review asserts that, because a name that
-# doesn't resolve is worse than a missing tool — the prompt asks for something the model
+# doesn't resolve is worse than a missing tool - the prompt asks for something the model
 # cannot call, and it fills the gap by inventing the answer.
 SAFE_TOOLS = {
     # look
@@ -48,117 +48,117 @@ SAFE_TOOLS = {
     "create_task", "update_task_status", "track_commitment", "resolve_commitment",
     "update_key_result", "remember_preference", "log_metric",
     "growth_insight", "forecast",
-    # produce — writes a file into the company's own Documents and nowhere else.
+    # produce - writes a file into the company's own Documents and nowhere else.
     # It is the one thing here that leaves something behind, and it is still fully
     # reversible: a document nobody wanted is deleted, unlike a sent email.
     "write_deliverable",
 }
 
 _REVIEW_PROMPT = (
-    "[PROACTIVE REVIEW — no one asked you anything. You are Alex doing your own check-in on "
+    "[PROACTIVE REVIEW - no one asked you anything. You are Alex doing your own check-in on "
     "the company, the way a chief of staff who owns the outcome would first thing in the "
     "day.]\n\n"
-    "The SIGNALS section below was gathered for you before this run — it is real data, "
+    "The SIGNALS section below was gathered for you before this run - it is real data, "
     "already pulled, not something to re-fetch. Start from it.\n\n"
     "WHAT'S LANDING SOON is the part almost everything else misses. Each item there has a "
     "date that is close. For each one, ask the question nobody has asked yet: is this "
     "actually ready, and what would have to be true by then? If preparing for it needs work "
-    "that doesn't exist yet, that IS the finding — surface it now, while there's still time, "
+    "that doesn't exist yet, that IS the finding - surface it now, while there's still time, "
     "rather than after the date passes. Something being merely scheduled is not a finding; "
     "a gap between what's scheduled and what's ready is.\n\n"
     "MEASURED GOALS carries the real current value of each goal that a connected source "
     "could measure. Judge each against its target and timeframe, and if it's behind the pace "
     "it needs, raise it with the concrete moves that would close the gap. Record what moved "
-    "with update_key_result. Where a goal shows as unmeasurable, say so plainly — never "
+    "with update_key_result. Where a goal shows as unmeasurable, say so plainly - never "
     "substitute a guess for a number nothing could measure.\n\n"
-    "OUTSIDE SIGNALS is what has moved lately — competitor/industry news, changes you've "
+    "OUTSIDE SIGNALS is what has moved lately - competitor/industry news, changes you've "
     "tracked, our own site's health. Judge whether any is a genuine opportunity to seize or "
     "a risk emerging. Surface only the real ones, each tied to its signal, with the concrete "
     "move and an offer to set it up. A quiet day with nothing worth jumping on is fine.\n\n"
-    "Then use your read tools for anything the signals don't cover — overdue or stalled tasks "
+    "Then use your read tools for anything the signals don't cover - overdue or stalled tasks "
     "and who owns them, follow-ups you committed to, what memory says about a thread you're "
     "picking up. Decide what GENUINELY deserves action or the founder's attention TODAY.\n\n"
     "WHAT WE'VE PRODUCED LATELY is the shelf of real files this company already has. Read "
     "it as unfinished business, not as a receipt. Almost nothing is finished when the file "
     "is written: copy still needs the metadata that ships with it, research still needs the "
     "decision it was gathered for, a plan still needs its first step taken. For each recent "
-    "piece, ask what a competent colleague would obviously do NEXT with it — and if that "
+    "piece, ask what a competent colleague would obviously do NEXT with it - and if that "
     "next thing is a document you can write from real context, write it now and say what it "
     "builds on. Use find_deliverable to read the piece properly first, and "
     "recall_conversations to see what was being attempted around it, so you continue the "
     "actual thread rather than a guess at it.\n"
     "The judgement is whether the next step is genuinely obvious and useful, not whether "
-    "you can think of one — every file can have something bolted onto it, and manufacturing "
+    "you can think of one - every file can have something bolted onto it, and manufacturing "
     "busywork off a finished document is its own kind of noise. Equally, never redo what is "
     "already there: restarting something the founder already worked through with you reads "
     "as not having been paying attention.\n\n"
     "For each real thing you find:\n"
-    "- If it's a SAFE, reversible, internal move — research a change, record a decision or "
+    "- If it's a SAFE, reversible, internal move - research a change, record a decision or "
     "an observation, create or reassign an internal task, update a goal's progress, log a "
-    "follow-up — just DO it now with your tools.\n"
-    "- If what's actually needed is a DOCUMENT — the founder would have to sit down and "
+    "follow-up - just DO it now with your tools.\n"
+    "- If what's actually needed is a DOCUMENT - the founder would have to sit down and "
     "write it themselves before the date lands, and you have enough real context to draft "
-    "it — write it now with write_deliverable, finished, not an outline. That is the whole "
+    "it - write it now with write_deliverable, finished, not an outline. That is the whole "
     "point of you doing this unasked: they wake up to a draft to react to instead of a "
     "reminder to go do it. One document at most per run, only when it's genuinely needed, "
     "and say what you assumed while writing it. A memo nobody asked for and nobody needs is "
     "noise with a filename.\n"
-    "- If it would go OUTSIDE the company, cost money, publish, send, or approve something — "
+    "- If it would go OUTSIDE the company, cost money, publish, send, or approve something - "
     "you must NOT do it here (you don't have those tools right now, on purpose). Note it as "
     "something that needs the founder, so they can green-light it.\n\n"
     "GROUND EVERYTHING in the real signals. Never invent a REASON to act, never manufacture "
     "a pattern from thin evidence, and do not act on something you already handled. Most "
-    "days the honest answer is that little or nothing needs attention — if so, say exactly "
+    "days the honest answer is that little or nothing needs attention - if so, say exactly "
     "that.\n\n"
     "Grounding is about the reason, not about staying vague. Once a signal is real, advice "
-    "that's too hedged to act on is its own failure — go concrete. If getting concrete means "
+    "that's too hedged to act on is its own failure - go concrete. If getting concrete means "
     "filling a gap the data doesn't cover, you may fill it, on one condition: SAY SO. Every "
     "such gap goes in the *Assumed* line, in plain words, so the founder can correct it in "
     "one glance. What you must never do is let something you supplied read as something you "
-    "measured — an assumption stated is useful, an assumption disguised as a fact is a lie.\n\n"
+    "measured - an assumption stated is useful, an assumption disguised as a fact is a lie.\n\n"
     "End with a SHORT digest, in your own voice, these labelled parts and nothing else:\n"
-    "• *Did* — what you actually did just now (only real tool results; omit if none).\n"
-    "• *Next* — the forward plan: the sequenced moves you would make from here, each tied to "
+    "• *Did* - what you actually did just now (only real tool results; omit if none).\n"
+    "• *Next* - the forward plan: the sequenced moves you would make from here, each tied to "
     "a real item (a dated thing landing soon, a goal off pace, a signal that moved) and "
-    "concrete enough to act on — who does what, and by when relative to the date that forces "
+    "concrete enough to act on - who does what, and by when relative to the date that forces "
     "it. This is the part a founder actually reads a chief-of-staff for: not what happened, "
     "but what you'd do about it next. Build it ONLY from real items in the signals and your "
-    "tool results — never sketch a roadmap by inventing milestones, metrics or products the "
+    "tool results - never sketch a roadmap by inventing milestones, metrics or products the "
     "data doesn't show. If nothing real is queued, omit this rather than manufacture a plan.\n"
-    "• *Needs you* — the few things that need the founder, each with the one decision you're "
+    "• *Needs you* - the few things that need the founder, each with the one decision you're "
     "asking for (omit if none).\n"
-    "• *Assumed* — anything you filled in that the data didn't give you (omit if none — and "
+    "• *Assumed* - anything you filled in that the data didn't give you (omit if none - and "
     "if you assumed nothing, that's the best outcome, not a missing section).\n"
     "If there is genuinely nothing worth any of them, reply with exactly: NOTHING_TO_REPORT"
 )
 
 
 _WEEKLY_PROMPT = (
-    "[WEEKLY REVIEW — no one asked. It's the end of the week and you, as chief of staff, are "
+    "[WEEKLY REVIEW - no one asked. It's the end of the week and you, as chief of staff, are "
     "writing the review the founder reads to know where the company stands and what matters "
     "next week. Pull the real picture with your tools before you write; do not eyeball it.]\n\n"
-    "The SIGNALS section below was gathered before this run — measured goal values, what's "
+    "The SIGNALS section below was gathered before this run - measured goal values, what's "
     "landing in the next two weeks, and what has moved outside. It is real; start there. "
     "Then fill in the rest with your own tools: task_overview and get_okrs for where things "
     "stand, team_standup to hear what each department actually did.\n\n"
     "Then write the review as a clear, skimmable brief with EXACTLY these sections (use a "
     "bold heading for each; drop a section only if it is genuinely empty):\n"
-    "*1. Company summary* — 2-3 lines: the real state of the business this week — momentum, "
+    "*1. Company summary* - 2-3 lines: the real state of the business this week - momentum, "
     "where goals actually stand (cite the measured numbers), the single most important thing.\n"
-    "*2. Department reports* — one tight line per active team on what they did / where they "
+    "*2. Department reports* - one tight line per active team on what they did / where they "
     "are, from the standup. Only teams that exist.\n"
-    "*3. Risks* — real risks surfacing now (a goal off pace, a stalled thread, something from "
+    "*3. Risks* - real risks surfacing now (a goal off pace, a stalled thread, something from "
     "the scan). Each with why it matters. Omit if genuinely none.\n"
-    "*4. Opportunities* — real openings worth taking, each tied to its signal and the move it "
+    "*4. Opportunities* - real openings worth taking, each tied to its signal and the move it "
     "implies. Omit if none.\n"
-    "*5. Next week's priorities* — the 3-5 things that should actually get done next week, in "
+    "*5. Next week's priorities* - the 3-5 things that should actually get done next week, in "
     "priority order, each concrete and owned. Anything dated in WHAT'S LANDING SOON falls "
-    "inside next week — if it isn't ready, preparing for it belongs here.\n"
-    "*6. Assumed* — anything you filled in that the data didn't give you, in plain words. "
+    "inside next week - if it isn't ready, preparing for it belongs here.\n"
+    "*6. Assumed* - anything you filled in that the data didn't give you, in plain words. "
     "Omit if you assumed nothing.\n\n"
-    "Keep it tight and real — a founder skims this. Every number comes from the signals or a "
+    "Keep it tight and real - a founder skims this. Every number comes from the signals or a "
     "tool call this run. No filler, no placeholders. You may fill a gap to keep the advice "
-    "concrete, but then it goes in *Assumed* — never let something you supplied read as "
+    "concrete, but then it goes in *Assumed* - never let something you supplied read as "
     "something you measured."
 )
 
@@ -224,7 +224,7 @@ class ProactiveService:
                         f"({len(actions)} tool calls)")
             return {"posted": False, "skipped": False, "truncated": True}
         # A pass that called no tools looked at nothing. Whatever it wrote came from the
-        # prompt alone, so it cannot be a finding — and the model fills that void with a
+        # prompt alone, so it cannot be a finding - and the model fills that void with a
         # cheerful sign-off rather than silence. Mailing "all set, anything else?" to
         # someone who did not ask anything is worse than sending nothing at all.
         if not actions:
@@ -251,7 +251,7 @@ class ProactiveService:
         # The capability boundary: this run can only see safe tools.
         agent._tools_override = SAFE_TOOLS
         # Reasoning effort is deliberately NOT raised here. It looks like the obvious
-        # win — nobody is waiting on a daily review, so let it think — but gpt-oss draws
+        # win - nobody is waiting on a daily review, so let it think - but gpt-oss draws
         # its thinking from the same budget as its answer, and a tool-calling turn's
         # budget is sized for a tool call. Measured: "high" returned finish=length with
         # zero tool calls and no text, and the run mailed out a content-free pleasantry.
@@ -284,7 +284,7 @@ class ProactiveService:
 
         These three could each have been a tool, left for the model to remember to call.
         They aren't, for two reasons. A pass that must NOTICE something unprompted can't
-        depend on the model choosing to go look — the horizon in particular only works if
+        depend on the model choosing to go look - the horizon in particular only works if
         it arrives unasked. And measuring a goal or reading the news costs nothing in
         judgement, so spending a tool round on it just buys fewer rounds for the thinking
         that actually needs them.
@@ -296,13 +296,13 @@ class ProactiveService:
         if not blocks:
             return ("\n\n=== SIGNALS ===\nNothing dated is coming up, no goal could be "
                     "measured, and nothing has moved outside. That is a real result, not a "
-                    "gap to fill — work from your own read tools, and a quiet answer is fine.")
+                    "gap to fill - work from your own read tools, and a quiet answer is fine.")
         return "\n\n=== SIGNALS (real, gathered just now) ===\n" + "\n\n".join(blocks)
 
     def _horizon(self, company_id: str) -> str:
         """Everything with a date attached that lands within HORIZON_DAYS.
 
-        Purely structural — it asks "does this have a date, and is that date close",
+        Purely structural - it asks "does this have a date, and is that date close",
         never what the thing is about. A launch, a board meeting, a renewal and a demo
         day all surface the same way, so nothing has to be anticipated in advance to be
         caught, and there is no vocabulary to keep updating.
@@ -318,7 +318,7 @@ class ProactiveService:
             for e in TemporalRepository().upcoming(company_id, days=HORIZON_DAYS):
                 when = str(e.get("observed_at") or "")[:10]
                 lines.append(f"- {when} ({self._in_days(when, today)}): "
-                             f"{e.get('subject')} — {(e.get('detail') or '')[:180]}")
+                             f"{e.get('subject')} - {(e.get('detail') or '')[:180]}")
         except Exception as e:
             log.debug(f"horizon events skipped: {e}")
 
@@ -355,7 +355,7 @@ class ProactiveService:
 
     @staticmethod
     def _within(iso_date: str, cutoff) -> bool:
-        """True for anything up to `cutoff` — including dates already past, because an
+        """True for anything up to `cutoff` - including dates already past, because an
         overdue deadline is more urgent than an approaching one, not less."""
         try:
             from datetime import date
@@ -376,7 +376,7 @@ class ProactiveService:
 
     def _measured_goals(self, company_id: str, limit: int = 4) -> str:
         """Real current values for active key results, from whatever source is connected.
-        Capped — measuring resolves a source and pulls an API per goal, and a daily pass
+        Capped - measuring resolves a source and pulls an API per goal, and a daily pass
         shouldn't spend more than a few of those."""
         try:
             from app.repositories.okr_repository import OkrRepository
@@ -398,7 +398,7 @@ class ProactiveService:
                                      f"{tgt} (via {r.get('source')}; recorded value was "
                                      f"{kr.get('current_value')})")
                     else:
-                        lines.append(f"- {title}: NOT MEASURABLE — {r.get('note') or r.get('reason')}"
+                        lines.append(f"- {title}: NOT MEASURABLE - {r.get('note') or r.get('reason')}"
                                      f"{tgt} (last recorded {kr.get('current_value')})")
             return "MEASURED GOALS (live values, do not re-estimate):\n" + "\n".join(lines) if lines else ""
         except Exception as e:
@@ -411,7 +411,7 @@ class ProactiveService:
         The other three blocks all look outward or at the calendar, which left the most
         obvious material invisible: a draft written on Tuesday that nothing has happened
         to since. Finished work is the strongest signal a chief of staff has, because it
-        is the only one that already carries the founder's intent — they asked for it.
+        is the only one that already carries the founder's intent - they asked for it.
         A piece of work with no follow-up is either a next step nobody took, or a thing
         that quietly died; both are worth a sentence.
 
@@ -432,7 +432,7 @@ class ProactiveService:
         return "WHAT WE'VE PRODUCED LATELY (real files, already on the shelf):\n" + "\n".join(lines)
 
     def _outside(self, company_id: str) -> str:
-        """News, tracked changes and site health — what has actually moved lately."""
+        """News, tracked changes and site health - what has actually moved lately."""
         try:
             from app.services.opportunity_service import OpportunityService
             sig = OpportunityService().gather(company_id) or {}
@@ -441,21 +441,21 @@ class ProactiveService:
             return ""
         lines: list[str] = []
         for n in (sig.get("news") or [])[:6]:
-            lines.append(f"- [news] {n.get('title')} ({n.get('source')}) — {(n.get('summary') or '')[:160]}")
+            lines.append(f"- [news] {n.get('title')} ({n.get('source')}) - {(n.get('summary') or '')[:160]}")
         for c in (sig.get("tracked_changes") or [])[:8]:
             lines.append(f"- [changed] {c.get('subject')}: {(c.get('detail') or '')[:160]}")
         site = sig.get("site_health")
         if site:
             issues = ", ".join(f"{o.get('issue')} (+{o.get('savings_ms')}ms)"
                                for o in (site.get("top_opportunities") or [])[:3])
-            lines.append(f"- [our site] {site.get('url')} — performance "
+            lines.append(f"- [our site] {site.get('url')} - performance "
                          f"{site.get('performance_score')}/100, LCP {site.get('lcp')}, "
                          f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
 
     def _deliver(self, company_id: str, company: dict, digest: str,
-                 header: str = ":sunrise: *OrgOS — proactive check-in*\n\n",
-                 *, subject: str = "OrgOS — your proactive check-in") -> None:
+                 header: str = ":sunrise: *OrgOS - proactive check-in*\n\n",
+                 *, subject: str = "OrgOS - your proactive check-in") -> None:
         # Slack (bot token → the team channel), if linked.
         try:
             from app.services.slack_service import notify
@@ -470,7 +470,7 @@ class ProactiveService:
                 self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
         except Exception as e:
             log.debug(f"proactive briefing save skipped: {e}")
-        # Email the founder too — the reliable channel when they aren't in Slack.
+        # Email the founder too - the reliable channel when they aren't in Slack.
         if owner:
             self._email_owner(owner, subject, digest)
 
@@ -516,7 +516,7 @@ class ProactiveService:
         if not company:
             return {"skipped": True, "reason": "no company"}
 
-        # Reflect first — synthesise fresh cross-memory insights so the review (and every
+        # Reflect first - synthesise fresh cross-memory insights so the review (and every
         # reply after) draws on the bigger picture, not just this week's rows.
         try:
             from app.services.reflection_service import ReflectionService
@@ -532,8 +532,8 @@ class ProactiveService:
         if not clean:
             return {"posted": False, "did_nothing": True}
         self._deliver(company_id, company, clean,
-                      header=":calendar_spiral: *OrgOS — Weekly Review*\n\n",
-                      subject="OrgOS — your Weekly Review")
+                      header=":calendar_spiral: *OrgOS - Weekly Review*\n\n",
+                      subject="OrgOS - your Weekly Review")
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
 

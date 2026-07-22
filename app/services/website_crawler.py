@@ -1,5 +1,5 @@
 """
-Website Crawler — on-demand deep read of a single site (the company's own or a
+Website Crawler - on-demand deep read of a single site (the company's own or a
 competitor's). Fetches the homepage, discovers same-domain links, prioritises the
 high-signal pages (about / pricing / product / features), and extracts clean text
 with trafilatura.
@@ -7,7 +7,7 @@ with trafilatura.
 Lean by design: httpx + trafilatura, no headless browser. Most marketing sites
 are server-rendered (they want to be crawlable), so this handles ~80% of cases.
 If a page comes back empty (JS-rendered SPA), `thin` is flagged so a Playwright
-fallback can be added later — without changing callers.
+fallback can be added later - without changing callers.
 """
 
 import re

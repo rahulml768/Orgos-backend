@@ -67,12 +67,12 @@ def test_words_from_task(task, expected):
     """Regression: `word_count` is an OPTIONAL tool arg and the model kept omitting it.
     The user's "1000 words" lived in the task text, the arg arrived None, enforcement
     was skipped and a 1000-word brief shipped at 476 words. If the brief states a
-    number, that number is the target — filled field or not."""
+    number, that number is the target - filled field or not."""
     assert words_from_task(task) == expected
 
 
 def test_tolerance_band_is_tight_enough_to_catch_the_real_bug():
-    """The shipped draft was 624 words against a 1000 target — that must read as
+    """The shipped draft was 624 words against a 1000 target - that must read as
     'short' and trigger expansion, not pass as 'spot on'."""
     floor = int(1000 * WORD_COUNT_TOLERANCE)
     assert 624 < floor, "624 words must NOT satisfy a 1000-word target"

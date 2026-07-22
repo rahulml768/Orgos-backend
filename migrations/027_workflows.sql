@@ -1,5 +1,5 @@
 -- =====================================
--- WORKFLOWS — dynamic templates + runnable instances (checkpoint-friendly state)
+-- WORKFLOWS - dynamic templates + runnable instances (checkpoint-friendly state)
 -- Templates live in DB (not hardcoded in executor). Runs store step outputs for resume.
 -- =====================================
 

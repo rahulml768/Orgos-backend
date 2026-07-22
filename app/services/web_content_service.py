@@ -1,12 +1,12 @@
 """
-Web Content Service — fetch and extract readable text from a URL or a PDF.
+Web Content Service - fetch and extract readable text from a URL or a PDF.
 
 Two jobs a research agent constantly needs and previously could not do first-class:
   - scrape_url:  pull the main readable content out of a web page (boilerplate removed)
   - read_pdf:    extract text from a PDF, by URL or from raw bytes
 
 Both are read-only fetches. They refuse anything that isn't a public http(s) URL and
-block private / loopback / cloud-metadata addresses — an agent following a link found on
+block private / loopback / cloud-metadata addresses - an agent following a link found on
 the web must never be a way to reach this server's own internal network (SSRF).
 """
 
@@ -23,7 +23,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# A real browser UA — many sites return 403/empty to obvious bots.
+# A real browser UA - many sites return 403/empty to obvious bots.
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -43,12 +43,12 @@ _BROWSER_HEADERS = {
 }
 # Some sites (Wikipedia, and other well-behaved hosts) reject a browser-mimicking UA and
 # instead ask crawlers to identify themselves with contact info. When the browser UA is
-# refused, retry once as an honest, named bot — the compliant thing to do, not a trick.
+# refused, retry once as an honest, named bot - the compliant thing to do, not a trick.
 _POLITE_UA = (
     "OrgOSResearchBot/1.0 (+https://orgos.ai/bot; research assistant fetching a "
     "user-requested page)"
 )
-_MAX_BYTES = 12 * 1024 * 1024      # 12 MB — refuse to slurp a huge file into memory
+_MAX_BYTES = 12 * 1024 * 1024      # 12 MB - refuse to slurp a huge file into memory
 _MAX_TEXT = 40_000                 # chars handed back to the LLM (≈10k tokens)
 _MAX_PDF_PAGES = 50
 
@@ -64,7 +64,7 @@ def _is_public_url(url: str) -> tuple[bool, str]:
     host = p.hostname
     if not host:
         return False, "no host in URL"
-    # Resolve every address the host maps to and reject if ANY is private — a public
+    # Resolve every address the host maps to and reject if ANY is private - a public
     # name pointed at 127.0.0.1 is the classic SSRF bypass.
     try:
         infos = socket.getaddrinfo(host, None)
@@ -113,7 +113,7 @@ def _fetch(url: str, *, accept: str) -> tuple[bytes | None, str | None, str | No
             return None, None, f"could not fetch the page: {e}", 0
 
     body, ctype, err, status = _attempt(_UA)
-    # 403/429 from the browser UA usually means "identify yourself" — retry as a named bot.
+    # 403/429 from the browser UA usually means "identify yourself" - retry as a named bot.
     if err and status in (403, 429):
         body, ctype, err, _ = _attempt(_POLITE_UA)
     return body, ctype, err
@@ -174,7 +174,7 @@ def read_pdf(url: str) -> dict:
 
 
 def _pdf_from_bytes(data: bytes, *, source: str = "") -> dict:
-    """Shared PDF extraction — used by read_pdf and by scrape_url when a link is a PDF."""
+    """Shared PDF extraction - used by read_pdf and by scrape_url when a link is a PDF."""
     if not data:
         return {"success": False, "error": "the PDF was empty"}
     try:
@@ -206,7 +206,7 @@ def _pdf_from_bytes(data: bytes, *, source: str = "") -> dict:
     if not text:
         return {
             "success": False,
-            "error": "no extractable text — the PDF is likely scanned images (would need "
+            "error": "no extractable text - the PDF is likely scanned images (would need "
                      "OCR, not a text read)",
         }
     return {

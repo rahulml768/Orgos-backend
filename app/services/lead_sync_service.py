@@ -1,12 +1,12 @@
 """
 Push captured leads into the company's CRM.
 
-OrgOS is where a lead is captured and where the attribution lives — which campaign,
+OrgOS is where a lead is captured and where the attribution lives - which campaign,
 keyword or post produced this person, and what the agents concluded. The CRM is where
 the sales team actually works, so a lead that never reaches it does not exist for them.
 
 Neither side is a copy of the other: the CRM gets the person, we keep the story of how
-they arrived. When no CRM is connected, nothing is lost — the lead simply stays here
+they arrived. When no CRM is connected, nothing is lost - the lead simply stays here
 until one is, which is the whole reason a local row exists at all.
 """
 
@@ -21,7 +21,7 @@ from app.utils.provider_utils import is_provider_connected
 
 log = get_logger(__name__)
 
-# Ordered by how commonly they're the sales team's home. First connected one wins —
+# Ordered by how commonly they're the sales team's home. First connected one wins -
 # a company with two CRMs connected has a bigger problem than we can guess our way out of.
 _CRM_PROVIDERS = ("hubspot", "zoho_crm", "pipedrive", "salesforce")
 
@@ -86,12 +86,12 @@ class LeadSyncService:
             log.debug(f"live action list failed for {provider}: {e}")
 
         # Merge rather than replace: the live list comes back capped, and the action we
-        # want may sit past the cut — the curated entry is the one we know works.
+        # want may sit past the cut - the curated entry is the one we know works.
         from app.data.integration_catalog import FALLBACK_ACTIONS
         for a in (FALLBACK_ACTIONS.get(provider) or []):
             candidates.append(((a.get("id") or "").lower(), (a.get("name") or "").lower()))
 
-        # Prefer a lead over a contact where a CRM distinguishes them — an inbound form
+        # Prefer a lead over a contact where a CRM distinguishes them - an inbound form
         # fill is a lead, and dropping it straight into contacts skips their pipeline.
         for want in ("create-lead", "add-lead", "create-or-update-lead", "create-contact",
                      "create-or-update-contact", "add-person", "add-contact",

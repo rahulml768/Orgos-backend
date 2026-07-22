@@ -24,7 +24,7 @@ def _progress(kr: dict) -> int:
 
 
 class OkrRepository(BaseRepository):
-    """Objectives & Key Results — the strategic layer above tasks."""
+    """Objectives & Key Results - the strategic layer above tasks."""
 
     def __init__(self):
         super().__init__("objectives")

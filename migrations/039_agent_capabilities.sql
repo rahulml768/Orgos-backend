@@ -1,6 +1,6 @@
--- Capability Registry (Phase 1) — per-agent, per-capability performance score.
+-- Capability Registry (Phase 1) - per-agent, per-capability performance score.
 -- Silently accumulates data now; routing will consume it later once multiple
--- same-role agents exist. Score is a 0–10 EMA seeded at a neutral 5.0.
+-- same-role agents exist. Score is a 0-10 EMA seeded at a neutral 5.0.
 
 CREATE TABLE IF NOT EXISTS agent_capabilities (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

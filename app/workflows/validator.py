@@ -142,7 +142,7 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
                 "kind": STEP_HUMAN_TASK,
                 "task": task,
             }
-            # assigned_to is intentionally omitted here — chosen at run time by
+            # assigned_to is intentionally omitted here - chosen at run time by
             # whoever is running/approving the workflow, from real department members.
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
@@ -161,7 +161,7 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
             }
             # Who does which share (AI persona vs a real teammate, and how much
             # each) is decided at run time from a preceding step's own output
-            # (e.g. "Split: Blake: 5, Jordan: 5") — not authored in the template.
+            # (e.g. "Split: Blake: 5, Jordan: 5") - not authored in the template.
             if step.get("depends_on"):
                 cleaned["depends_on"] = list(step["depends_on"])
             if step.get("phase"):
@@ -251,7 +251,7 @@ def validate_workflow_seed(seed: dict) -> tuple[dict | None, list[str]]:
                 cleaned["phase"] = str(step["phase"]).strip()
             cleaned_steps.append(cleaned)
 
-    # Dependency sanity — warn-only for unknown refs, strip invalid
+    # Dependency sanity - warn-only for unknown refs, strip invalid
     for step in cleaned_steps:
         deps = step.get("depends_on") or []
         step["depends_on"] = [d for d in deps if d in seen_ids]

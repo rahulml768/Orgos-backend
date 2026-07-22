@@ -1,14 +1,14 @@
 """
-Signal watch — look at the watched entities and notice what moved.
+Signal watch - look at the watched entities and notice what moved.
 
 The company's agents could always research anything, but only when someone asked. That
 makes the system reactive by construction: the founder has to already suspect something
-happened before anyone checks. A watch inverts it — the looking happens on a schedule
+happened before anyone checks. A watch inverts it - the looking happens on a schedule
 and the finding comes to them.
 
 What counts as a signal is NOT enumerated here. A fixed list (funding, hiring, launch)
 would decide in advance what matters, and the useful signal is usually the one nobody
-thought to list — a pricing page rewrite, a key person leaving, a quiet market exit.
+thought to list - a pricing page rewrite, a key person leaving, a quiet market exit.
 Instead each watch carries `watch_for` in the watcher's own words, and the model judges
 relevance against that. An empty sweep is a normal, honest result; nothing is invented
 to fill the report.
@@ -46,7 +46,7 @@ class SignalWatchService:
     def sweep(self, company_id: str, *, limit: int = _MAX_ENTITIES_PER_SWEEP) -> dict:
         """Check the watches that are due and store anything new.
 
-        Returns counts only — the caller decides how to present findings, and reading
+        Returns counts only - the caller decides how to present findings, and reading
         them back through `unsurfaced` keeps one path for "what is new".
         """
         due = self._watches.due_for_check(company_id, limit=limit)
@@ -81,7 +81,7 @@ class SignalWatchService:
                 self._watches.mark_checked(watch["id"])
                 return 0
             # What we already told them about this entity. Passed to the extractor so a
-            # reworded version of yesterday's headline is recognised as the same event —
+            # reworded version of yesterday's headline is recognised as the same event -
             # the DB's unique(headline) only catches character-identical repeats, and the
             # model never phrases the same story the same way twice.
             known = [s.get("headline") or "" for s in
@@ -100,7 +100,7 @@ class SignalWatchService:
             return 0
 
     def _research(self, company_id: str, name: str, entity_type: str) -> str:
-        """Look the entity up as a named thing (factual mode — a proper noun does not
+        """Look the entity up as a named thing (factual mode - a proper noun does not
         want the company's own profile terms bolted on), inside a recent window.
 
         The window is the whole point of a watch: we are asking what MOVED, not what is
@@ -133,7 +133,7 @@ class SignalWatchService:
             already = (
                 "\nWE HAVE ALREADY REPORTED THESE, so they are no longer news:\n"
                 f"{listed}\n"
-                "Judge by the EVENT, not the wording — if a result describes something in "
+                "Judge by the EVENT, not the wording - if a result describes something in "
                 "this list using different words, it is the same event and must be left "
                 "out. Only a genuinely new development belongs in your answer.\n"
             )
@@ -141,18 +141,18 @@ class SignalWatchService:
             f"Below are live web results about '{name}'.\n\n"
             f"We are watching them for: {why}\n"
             f"{already}\n"
-            "Identify only genuine, concrete MOVEMENTS — something that HAPPENED or "
+            "Identify only genuine, concrete MOVEMENTS - something that HAPPENED or "
             "CHANGED RECENTLY. Judge each against what we are watching for, and drop "
             "anything that does not bear on it.\n"
             "RECENCY IS PART OF WHAT MAKES IT A SIGNAL. We are asking what moved, not "
-            "what is true about them. Background and history — how they were founded, a "
+            "what is true about them. Background and history - how they were founded, a "
             "past funding round, what they have always sold, encyclopedia-style summaries "
-            "— are not movements no matter how significant they were at the time. If a "
+            "- are not movements no matter how significant they were at the time. If a "
             "result describes something that plainly happened long ago, leave it out.\n"
             "Exclude too: generic descriptions of what they do, undated evergreen "
             "marketing copy, directory listings, and anything you cannot point to a "
             "source for.\n"
-            "If nothing in the results is a real, recent movement, return an empty list — "
+            "If nothing in the results is a real, recent movement, return an empty list - "
             "that is the correct answer far more often than not, and inventing a plausible "
             "event is worse than reporting none.\n"
             "Never state a date, amount or name that is not present in the results.\n\n"

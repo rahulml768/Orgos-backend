@@ -1,5 +1,5 @@
 """
-Integration tests — hit the real Supabase DB (and a little LLM/embedding).
+Integration tests - hit the real Supabase DB (and a little LLM/embedding).
 Run only these:   pytest -m integration
 Skip them:        pytest -m "not integration"
 

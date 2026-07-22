@@ -1,15 +1,15 @@
 """
-Opportunity signals — gather the REAL things that have moved lately, so Alex can spot a
+Opportunity signals - gather the REAL things that have moved lately, so Alex can spot a
 genuine opportunity or an emerging risk instead of inventing one.
 
-This service does NOT decide what's an opportunity — that's Alex's judgement, with full
+This service does NOT decide what's an opportunity - that's Alex's judgement, with full
 context (goals, decisions, memory). It only collects the raw, real signals from whatever
 sources this company actually has:
 
   - News   : competitor / industry items already gathered by the news heartbeat.
   - Changes: observations Alex has been tracking over time (a price moved, a metric
-             shifted) — the temporal memory, which is exactly a record of what changed.
-  - Site   : our own site's live PageSpeed (real, free, no auth) — a slow site is a
+             shifted) - the temporal memory, which is exactly a record of what changed.
+  - Site   : our own site's live PageSpeed (real, free, no auth) - a slow site is a
              concrete, fixable opportunity.
 
 Deliberately no hardcoded checklist of "check competitor blog, check keyword volume": it
@@ -63,8 +63,8 @@ class OpportunityService:
             log.debug(f"opportunity changes gather skipped: {e}")
 
         # 3. Watched entities: run the sweep, then read what is new. This is the only
-        #    signal source that is about the outside world on OUR terms — someone on a
-        #    team said "tell me when this moves" — so it runs before we report, not on a
+        #    signal source that is about the outside world on OUR terms - someone on a
+        #    team said "tell me when this moves" - so it runs before we report, not on a
         #    separate schedule the founder would have to reason about.
         try:
             from app.services.signal_watch_service import SignalWatchService
@@ -82,7 +82,7 @@ class OpportunityService:
         except Exception as e:
             log.debug(f"opportunity watch sweep skipped: {e}")
 
-        # 4. Our own site's live health — a slow site is a concrete opportunity.
+        # 4. Our own site's live health - a slow site is a concrete opportunity.
         if include_site:
             site = self._site_health(company_id)
             if site:

@@ -1,4 +1,4 @@
-"""Provider-failover detection — Groq malformed tool calls + rate limits must
+"""Provider-failover detection - Groq malformed tool calls + rate limits must
 trigger a fallback to Gemini (regression guard for the 'I'm having trouble' bug)."""
 from app.agents.ceo_agent import _is_rate_limit, _is_tool_malformed, _should_failover
 

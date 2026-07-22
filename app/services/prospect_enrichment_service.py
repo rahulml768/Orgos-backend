@@ -5,7 +5,7 @@ Research produces target companies. Outreach needs a named human with a working
 address. Nothing bridged the two, so prospect lists ended as spreadsheets: real work
 that could never turn into a conversation.
 
-Two providers do this, and they are used for what each is good at — Apollo finds
+Two providers do this, and they are used for what each is good at - Apollo finds
 people by role, Hunter finds and verifies addresses. Verification matters more than
 it looks: sending to dead addresses is what gets a sending domain blacklisted, so an
 unverified address is marked as such rather than quietly passed along as fact.
@@ -59,7 +59,7 @@ class ProspectEnrichmentService:
         else:
             if not domain:
                 return {"success": False, "reason": "domain_required",
-                        "message": f"Hunter searches by domain — {company_name} has no website "
+                        "message": f"Hunter searches by domain - {company_name} has no website "
                                    "on record, so there is nothing to search."}
             result = await actions.execute(company_id, "hunter", "hunter-domain-search",
                                            {"domain": domain, "limit": limit})
@@ -71,7 +71,7 @@ class ProspectEnrichmentService:
         if not people:
             # An empty result is a real answer: this company may simply not be listed.
             return {"success": True, "provider": provider, "contacts": [],
-                    "message": f"No contacts found for {company_name} — the provider has no one "
+                    "message": f"No contacts found for {company_name} - the provider has no one "
                                "listed, which is not the same as the company having nobody."}
 
         return {"success": True, "provider": provider, "contacts": people[:limit]}
@@ -80,7 +80,7 @@ class ProspectEnrichmentService:
         """Is this address deliverable? Only Hunter can answer; say so when it can't."""
         if not is_provider_connected(self._integrations, company_id, "hunter"):
             return {"verified": False, "checked": False,
-                    "note": "not verified — Hunter is not connected"}
+                    "note": "not verified - Hunter is not connected"}
         from app.services.integration_action_service import IntegrationActionService
         res = await IntegrationActionService().execute(
             company_id, "hunter", "hunter-email-verifier", {"email": email})

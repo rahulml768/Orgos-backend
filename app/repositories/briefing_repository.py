@@ -6,7 +6,7 @@ log = get_logger(__name__)
 
 
 class BriefingRepository(BaseRepository):
-    """Daily briefings — Alex's proactive heartbeat output."""
+    """Daily briefings - Alex's proactive heartbeat output."""
 
     def __init__(self):
         super().__init__("daily_briefings")
@@ -38,7 +38,7 @@ class BriefingRepository(BaseRepository):
             return result.data[0] if result.data else None
         except Exception as e:
             if kind != "daily" or subject_id:
-                log.warning(f"Briefing save with kind failed ({e}) — retrying plain")
+                log.warning(f"Briefing save with kind failed ({e}) - retrying plain")
                 return self.save(company_id, user_id, content, approvals_count, tasks_count)
             log.warning(f"Briefing save failed: {e}")
             return None

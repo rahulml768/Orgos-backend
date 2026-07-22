@@ -6,7 +6,7 @@
 create extension if not exists vector;
 
 -- =====================================
--- MEMORIES — vector + metadata columns
+-- MEMORIES - vector + metadata columns
 -- =====================================
 
 alter table memories
@@ -28,7 +28,7 @@ alter table memories
 
 -- NOTE: IVFFlat with (lists = 100) FAILS on an empty table:
 --   "ivfflat index cannot have more lists than rows"
--- Use HNSW instead — works on empty tables (Supabase pgvector 0.5+).
+-- Use HNSW instead - works on empty tables (Supabase pgvector 0.5+).
 -- Rebuild with IVFFlat later if you have 1000+ embedded rows and want it.
 
 create index if not exists idx_memories_embedding

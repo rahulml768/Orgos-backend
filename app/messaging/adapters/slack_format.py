@@ -1,12 +1,12 @@
 """
 Markdown → Slack mrkdwn.
 
-Alex writes Markdown — that's what the web chat renders and what every model reaches for
+Alex writes Markdown - that's what the web chat renders and what every model reaches for
 by habit. Slack's mrkdwn only looks similar: bold is one asterisk, not two; there are no
 headings; there are no tables. Posting Markdown straight into Slack shows the user literal
 `**asterisks**` and `## hashes`, which reads as broken rather than as emphasis.
 
-Prompting the model to write mrkdwn helps but can't be relied on — Markdown is too deep a
+Prompting the model to write mrkdwn helps but can't be relied on - Markdown is too deep a
 reflex, and one slip is visible in a channel. This converts at the boundary instead, so
 correctness doesn't depend on the model remembering.
 
@@ -30,7 +30,7 @@ _SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
 
 def to_mrkdwn(text: str) -> str:
     """Convert a Markdown message to Slack mrkdwn. Content inside fenced code blocks is
-    passed through untouched — that's the one place the raw characters are the point."""
+    passed through untouched - that's the one place the raw characters are the point."""
     if not text:
         return ""
     out: list[str] = []
@@ -43,7 +43,7 @@ def _split_fences(text: str) -> list[tuple[str, bool]]:
     """Split into (chunk, is_code) runs on ``` fences, keeping the fences with the code."""
     parts = text.split("```")
     # Fences alternate: even chunks are prose, odd chunks are code. An unterminated fence
-    # leaves a trailing odd chunk, which we still treat as code — that's what Slack does.
+    # leaves a trailing odd chunk, which we still treat as code - that's what Slack does.
     return [
         (f"```{p}```" if i % 2 else p, bool(i % 2))
         for i, p in enumerate(parts)
@@ -70,7 +70,7 @@ def _convert_line(line: str) -> str:
         return "──────────"
     heading = _HEADING_RE.match(line)
     if heading:
-        # Slack has no headings. Bold is the only emphasis that reads as a section label —
+        # Slack has no headings. Bold is the only emphasis that reads as a section label -
         # so drop any emphasis inside it: the heading is already bold, and a nested
         # asterisk closes the outer span early and mangles the whole line.
         inner = _inline(heading.group(2)).replace("*", "").strip()
@@ -109,7 +109,7 @@ def _is_separator(line: str) -> bool:
 
 
 def _table_at(lines: list[str], i: int) -> list[str]:
-    """The table starting at line i, or []. A table is a row followed by a separator —
+    """The table starting at line i, or []. A table is a row followed by a separator -
     requiring the separator is what stops a stray pipe from swallowing prose."""
     if not (_is_row(lines[i]) and i + 1 < len(lines) and _is_separator(lines[i + 1])):
         return []
@@ -125,8 +125,8 @@ _EMPH_USCORE_RE = re.compile(r"(?<!\w)_{1,2}(?=\S)(.+?)(?<=\S)_{1,2}(?!\w)")
 
 def _table_cell(text: str) -> str:
     """Clean a cell for the monospace table block. Slack renders NOTHING inside a code
-    block, so emphasis markers must be stripped, not converted — otherwise *asterisks*
-    show literally — and a link has to become plain text, since it can't be clickable
+    block, so emphasis markers must be stripped, not converted - otherwise *asterisks*
+    show literally - and a link has to become plain text, since it can't be clickable
     there anyway."""
     text = _IMAGE_RE.sub(lambda m: m.group(1) or "image", text)
     text = _LINK_RE.sub(lambda m: m.group(1), text)

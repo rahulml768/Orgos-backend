@@ -1,5 +1,5 @@
 """
-Content Quality — the "human touch" gate for written content.
+Content Quality - the "human touch" gate for written content.
 
 Pipeline (polish): grammar fix → AI-likeness score → if too AI-like, humanise →
 verify meaning preserved → re-score, bounded loop. So output reads human-written,
@@ -9,8 +9,8 @@ Honest notes:
   - Grammar: LanguageTool free API (Grammarly's API is enterprise-only).
   - AI-likeness: a transparent HEURISTIC (sentence-rhythm burstiness + AI-cliché
     density + contraction rate). Real detectors (GPTZero/Originality) are paid and
-    unreliable — `ai_score` accepts an injected detector for when a key is added.
-  - Meaning guard: embedding cosine similarity — a humanised rewrite that drifts
+    unreliable - `ai_score` accepts an injected detector for when a key is added.
+  - Meaning guard: embedding cosine similarity - a humanised rewrite that drifts
     from the original's meaning is rejected.
 """
 
@@ -25,16 +25,16 @@ _LT_URL = "https://api.languagetool.org/v2/check"
 MEANING_MIN_SIM = 0.82   # rewrite must stay this similar to the original
 AI_TARGET = 25           # polish until estimated AI-likeness is below this
 MAX_HUMANISE_ROUNDS = 3
-# Input cap for a rewrite. This was 8000 — and a 1500-word article is ~11,700 chars, so
+# Input cap for a rewrite. This was 8000 - and a 1500-word article is ~11,700 chars, so
 # the humaniser was handed two thirds of the draft, rewrote what it saw, and polish()
 # stored THAT as the finished piece. ~570 words vanished mid-sentence every time, the
 # word-count gate then noticed the piece was short and padded it back with bolted-on
 # "Deeper look:" blocks. Grok carries 1M tokens; there was never a reason to cut.
 MAX_REWRITE_CHARS = 40000
-# A rewrite that comes back this much shorter than its input didn't get rewritten — it
+# A rewrite that comes back this much shorter than its input didn't get rewritten - it
 # got truncated. Never adopt it.
 REWRITE_MIN_RATIO = 0.85
-MIN_HUMANISE_ROUNDS = 1  # ALWAYS humanise at least once — the heuristic under-detects,
+MIN_HUMANISE_ROUNDS = 1  # ALWAYS humanise at least once - the heuristic under-detects,
                          # so never trust it to skip the de-AI rewrite entirely.
 
 # Phrases that scream "an LLM wrote this".
@@ -49,7 +49,7 @@ _AI_TELLS = [
 _SENT_SPLIT = re.compile(r"[.!?]+\s+")
 # Possessives are not contractions. The old `\w+'(t|re|s|ll|ve|d|m)` counted "today's",
 # "company's" and "the team's" as conversational voice, so the known-AI fixture scored
-# 0.20 contractions/sentence — as chatty as real writing. Only genuine 's contractions
+# 0.20 contractions/sentence - as chatty as real writing. Only genuine 's contractions
 # count; every other apostrophe-s is possessive.
 _CONTRACTION = re.compile(
     r"\b\w+'(?:t|re|ll|ve|d|m)\b"
@@ -64,13 +64,13 @@ def _sentences(text: str) -> list[str]:
 
 
 def _prose_sentences(text: str) -> list[str]:
-    """Sentences of actual PROSE — headings, labels and bullets excluded.
+    """Sentences of actual PROSE - headings, labels and bullets excluded.
 
     Burstiness is measured across sentence lengths, so structure must not pollute it.
     `_SENT_SPLIT` only breaks on .!? and a heading carries no terminal punctuation, so
     "Who We Serve\n\nWe work with companies that…" was being measured as ONE long
     sentence. On a headed page that manufactured fake long/short variance and a uniform
-    corporate draft scored as bursty — i.e. human. Split per line first, then drop any
+    corporate draft scored as bursty - i.e. human. Split per line first, then drop any
     line that is a heading/label rather than prose.
     """
     out: list[str] = []
@@ -110,12 +110,12 @@ def ai_likeness(text: str) -> int:
     return int(round(score))
 
 
-# Craft signals — a mirror, not a verdict.
+# Craft signals - a mirror, not a verdict.
 #
 # These three feed the ai_likeness composite, and that composite is meaningless: it
 # grades exactly what `humanize` is prompted to move, so it collapsed to 8/100 on a draft
 # ZeroGPT scored 70.5% AI. Reported RAW, though, each one names a specific, fixable thing
-# — and unlike the composite they match what you see when you read the piece. Thresholds
+# - and unlike the composite they match what you see when you read the piece. Thresholds
 # below are measured off real drafts, not guessed:
 #   bot-reading drafts : burstiness 4.9-5.9, contractions 0.04-0.05/sentence
 #   humanised draft    : burstiness 8.4,     contractions 0.24/sentence
@@ -154,7 +154,7 @@ def craft_signals(text: str) -> dict:
         burst = statistics.pstdev(lengths)
         out["burstiness"] = round(burst, 1)
         out["burstiness_reads"] = (
-            "mechanical — every sentence the same length" if burst < _BURST_MECHANICAL
+            "mechanical - every sentence the same length" if burst < _BURST_MECHANICAL
             else "varied" if burst >= _BURST_VARIED
             else "flat"
         )
@@ -180,7 +180,7 @@ class ContentQuality:
         # Whether the LAST ai_score() came from a real detector rather than the proxy.
         self._score_verified = False
         # Purpose-built humanizer, if one is configured. Our prompt-based rewrite is the
-        # fallback — it moves the surface traits our own heuristic grades and little else.
+        # fallback - it moves the surface traits our own heuristic grades and little else.
         try:
             from app.services.humanizer import get_humanizer
             self._humanizer = get_humanizer()
@@ -231,7 +231,7 @@ class ContentQuality:
 
     def ai_score(self, text: str) -> int:
         """0..100. Sets `_score_verified` so callers can tell a real detector's verdict
-        from the heuristic's guess — they are NOT interchangeable (measured: this
+        from the heuristic's guess - they are NOT interchangeable (measured: this
         heuristic scored a draft 8/100 that ZeroGPT scored 70.5% AI)."""
         if self._detector:
             try:
@@ -256,7 +256,7 @@ class ContentQuality:
                            "(no salesy tone, earn the reader's trust)",
         }.get(content_type, "natural and human")
 
-        # A purpose-built service beats our prompt at this specific job — try it first.
+        # A purpose-built service beats our prompt at this specific job - try it first.
         # Its own "how human is this" score is ignored on purpose: ContentQuality scores
         # the output with the independent detector instead. No vendor grades itself.
         if self._humanizer:
@@ -267,7 +267,7 @@ class ContentQuality:
                     return out.strip()
                 log.warning(
                     "humanizer service returned empty or truncated output "
-                    f"({len(out or '')} vs {len(text)} chars) — falling back to LLM rewrite",
+                    f"({len(out or '')} vs {len(text)} chars) - falling back to LLM rewrite",
                 )
             except Exception as e:
                 log.warning(f"humanizer service failed, falling back to LLM rewrite: {e}")
@@ -278,7 +278,7 @@ class ContentQuality:
             # This used to hardcode get_groq()/llama-3.3-70b: with LLM_PROVIDER=grok and
             # no GROQ_API_KEY, every call raised, the except below swallowed it, and the
             # ENTIRE human-touch gate silently became a no-op that still reported a score.
-            # Imported lazily — app.agents.base pulls in the agent runtime, which cycles
+            # Imported lazily - app.agents.base pulls in the agent runtime, which cycles
             # back to this module at import time.
             from app.agents.base import llm
             resp = llm(
@@ -338,8 +338,8 @@ class ContentQuality:
                         f"section through to the final sentence:\n\n{text[:MAX_REWRITE_CHARS]}"},
                 ],
                 None,             # no tools
-                0.92,             # temperature — high, we want varied rhythm
-                8000,             # max_tokens — a 1500-word rewrite needs ~2.5k, plus headroom
+                0.92,             # temperature - high, we want varied rhythm
+                8000,             # max_tokens - a 1500-word rewrite needs ~2.5k, plus headroom
                 # Rewriting is transformation, not deliberation, and on gpt-oss the
                 # thinking is charged to the same budget as the answer. Left to itself it
                 # spent that budget reasoning about a copy-edit and returned a draft with
@@ -348,18 +348,18 @@ class ContentQuality:
             )
             out = (resp.choices[0].message.content or "").strip()
             if not out:
-                log.error("humanize: provider returned empty text — human-touch gate did not run")
+                log.error("humanize: provider returned empty text - human-touch gate did not run")
                 return None
             if self.looks_truncated(text, out):
                 log.error(
-                    f"humanize: rewrite came back truncated ({len(out)} vs {len(text)} chars) — "
+                    f"humanize: rewrite came back truncated ({len(out)} vs {len(text)} chars) - "
                     "discarding it. Better un-humanised and whole than humanised and amputated.",
                 )
                 return None
             return out
         except Exception as e:
             # Loud, not silent: this is the whole human-touch gate failing.
-            log.error(f"humanize FAILED — content ships un-humanised: {e}")
+            log.error(f"humanize FAILED - content ships un-humanised: {e}")
             return None
 
     # ── Completeness guard ─────────────────────────────────────────────────────
@@ -370,7 +370,7 @@ class ContentQuality:
 
         Sibling of `meaning_preserved`: that one catches a rewrite that says something
         else, this one catches a rewrite that stops saying anything. Any transform can
-        drop the tail — an input cap, a max_tokens ceiling, a dropped stream — and every
+        drop the tail - an input cap, a max_tokens ceiling, a dropped stream - and every
         one of them looks like a normal successful response. The only tell is the shape
         of what came back.
         """
@@ -406,7 +406,7 @@ class ContentQuality:
         ai_before = self.ai_score(current)
         rounds = 0
         error: str | None = None
-        # ALWAYS humanise at least MIN_HUMANISE_ROUNDS — the heuristic under-detects
+        # ALWAYS humanise at least MIN_HUMANISE_ROUNDS - the heuristic under-detects
         # real AI text, so we must not let a low score skip the de-AI rewrite. Keep
         # going while still too AI-like, up to MAX rounds.
         best, best_score = current, ai_before
@@ -414,7 +414,7 @@ class ContentQuality:
             rewrite = self.humanize(best, content_type)
             if rewrite is None:
                 # The humaniser could not run at all (provider down / no key). The gate
-                # did NOT happen — record it rather than reporting a pass on raw AI text.
+                # did NOT happen - record it rather than reporting a pass on raw AI text.
                 error = "humaniser_unavailable"
                 break
             if rewrite == best or not self.meaning_preserved(text, rewrite):
@@ -428,7 +428,7 @@ class ContentQuality:
             elif score < best_score:
                 best, best_score = rewrite, score
             else:
-                # A later round came back worse — keep the better draft rather than
+                # A later round came back worse - keep the better draft rather than
                 # blindly adopting the last one, which is what this used to do.
                 break
         current, ai_now = best, best_score
@@ -436,18 +436,18 @@ class ContentQuality:
         source = self._score_source()
         # A pass means the gate ran AND a REAL detector says the result is clean.
         #
-        # The heuristic cannot certify anything. It scores exactly three things —
-        # burstiness, a fixed cliché list, contraction rate — and `humanize` is a prompt
+        # The heuristic cannot certify anything. It scores exactly three things -
+        # burstiness, a fixed cliché list, contraction rate - and `humanize` is a prompt
         # that optimises exactly those three. So the humaniser games the scoreboard: a
         # draft scored 8/100 here came back 70.5% AI from ZeroGPT. Reporting that 8 as a
         # pass is how AI copy ships with a clean bill of health. Without a real detector
         # the honest answer is "unverified", never "passed".
         passed = ai_now <= target and rounds > 0 and error is None and verified
         if error:
-            log.error(f"content quality: {error} — {len(text)} chars shipped un-humanised")
+            log.error(f"content quality: {error} - {len(text)} chars shipped un-humanised")
         elif not verified:
             log.warning(
-                "content quality: scored by HEURISTIC only (no AI_DETECTOR_PROVIDER) — "
+                "content quality: scored by HEURISTIC only (no AI_DETECTOR_PROVIDER) - "
                 f"score {ai_now} is an unverified proxy, not a pass",
             )
         return {
@@ -458,7 +458,7 @@ class ContentQuality:
             "ai_score_after": ai_now,
             "ai_score_source": source,
             "ai_score_verified": verified,
-            # The honest half of the report: raw, specific, and free — no API needed.
+            # The honest half of the report: raw, specific, and free - no API needed.
             "craft": craft_signals(current),
             "humaniser": self._humanizer_used,
             "humanise_rounds": rounds,

@@ -1,9 +1,9 @@
-"""Hiring pipeline API — requisitions, candidates, listings, entitlements.
+"""Hiring pipeline API - requisitions, candidates, listings, entitlements.
 
 Thin HTTP layer over HiringService (the same engine the HR agents drive).
 Stage-moving endpoints exist so the OWNER can also run the pipeline by hand
 from the hiring board; the risky transitions keep their guards (deploy stays
-blocked until the offer approval is approved — enforced in the service).
+blocked until the offer approval is approved - enforced in the service).
 """
 
 from typing import Optional
@@ -133,7 +133,7 @@ class ScoreRequest(BaseModel):
 
 
 class OfferRequest(BaseModel):
-    terms: dict = {}  # provided values only — blanks are flagged, never guessed
+    terms: dict = {}  # provided values only - blanks are flagged, never guessed
 
 
 class OnboardRequest(BaseModel):
@@ -189,7 +189,7 @@ def make_offer(
     auth: dict = Depends(get_current_user_with_session),
 ):
     row = _svc().make_offer(candidate_id, terms=body.terms, created_by="owner")
-    return success(data=row, message="Offer recorded — hire approval raised")
+    return success(data=row, message="Offer recorded - hire approval raised")
 
 
 @router.post("/candidates/{candidate_id}/deploy")
@@ -199,7 +199,7 @@ def deploy_hire(
 ):
     svc = _svc()
     # deploy_hire commits the hire (mark_hired) itself, but ONLY after the approval gate
-    # passes — so a blocked deploy no longer strands the candidate in 'hired'.
+    # passes - so a blocked deploy no longer strands the candidate in 'hired'.
     result = svc.deploy_hire(candidate_id)
     if result.get("blocked"):
         return error(result.get("reason") or "Deploy blocked", status_code=409)
@@ -252,6 +252,6 @@ def remove_external_agent(
     auth: dict = Depends(get_current_user_with_session),
 ):
     """Owner-only action by design: cancel the subscription, deactivate the agent,
-    and purge every memory row it wrote — nothing learned is retained."""
+    and purge every memory row it wrote - nothing learned is retained."""
     result = _svc().remove_external_agent(_company(auth), employee_id)
     return success(data=result, message="External agent removed; memory purged")

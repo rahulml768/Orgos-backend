@@ -1,4 +1,4 @@
-"""Structured research output models — validated after LLM synthesis."""
+"""Structured research output models - validated after LLM synthesis."""
 
 from __future__ import annotations
 

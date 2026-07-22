@@ -36,7 +36,7 @@ def list_department_roles(
     auth: dict = Depends(get_current_user_with_session),
     rbac: dict = Depends(get_rbac_context),
 ):
-    """Roles this department actually has — for the invite form's role picker.
+    """Roles this department actually has - for the invite form's role picker.
     The picker is a starting point, not a limit: any other role can be typed in."""
     require_permission(rbac, "team.invite")
     company_id = auth["session"]["active_company_id"]

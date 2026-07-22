@@ -1,10 +1,10 @@
 """
-Slack adapter — verifies Slack's request signature and translates its two very different
+Slack adapter - verifies Slack's request signature and translates its two very different
 ingress shapes into one canonical InboundMessage:
 
   Slash commands (`/orgos …`)  form-encoded, synchronous 3s window, replies via the
-                               payload's response_url — no bot token needed.
-  Events API (DMs, @mentions)  JSON, fire-and-forget, no reply address at all — so
+                               payload's response_url - no bot token needed.
+  Events API (DMs, @mentions)  JSON, fire-and-forget, no reply address at all - so
                                replies go through chat.postMessage with a bot token.
 
 The gateway sees neither difference: both arrive as InboundMessage with a `reply`
@@ -62,7 +62,7 @@ class SlackAdapter(PlatformAdapter):
     def verify(self, headers: dict, raw_body: bytes) -> bool:
         secret = SLACK_SIGNING_SECRET
         if not secret:
-            log.warning("Slack verify: SLACK_SIGNING_SECRET not set — rejecting")
+            log.warning("Slack verify: SLACK_SIGNING_SECRET not set - rejecting")
             return False
         ts = headers.get("x-slack-request-timestamp", "")
         sig = headers.get("x-slack-signature", "")
@@ -112,7 +112,7 @@ class SlackAdapter(PlatformAdapter):
     # ── Slash command (form-encoded) ──────────────────────────────────────────
 
     def _parse_command(self, raw_body: bytes) -> InboundMessage | None:
-        # Parse the form body ourselves rather than via request.form() — that path needs
+        # Parse the form body ourselves rather than via request.form() - that path needs
         # the python-multipart package, which isn't a dependency here, and its absence
         # 500'd every command in production.
         form = {k: v[0] for k, v in parse_qs(raw_body.decode("utf-8", "replace")).items()}
@@ -140,7 +140,7 @@ class SlackAdapter(PlatformAdapter):
         etype = event.get("type")
         if etype not in ("app_mention", "message"):
             return None
-        # Anything with a bot identity is us or another app — never a person to answer.
+        # Anything with a bot identity is us or another app - never a person to answer.
         if event.get("bot_id") or event.get("subtype") in _IGNORED_SUBTYPES:
             return None
         user_id = event.get("user") or ""
@@ -155,7 +155,7 @@ class SlackAdapter(PlatformAdapter):
         ts = event.get("ts") or ""
         is_dm = etype == "message"
         # A DM is one continuous conversation, so the channel is the thread and replies go
-        # flat — threading every DM reply would look broken. A channel mention threads
+        # flat - threading every DM reply would look broken. A channel mention threads
         # under the message that summoned us, keeping the channel readable.
         thread_ts = "" if is_dm else (event.get("thread_ts") or ts)
         thread_id = channel if is_dm else thread_ts
@@ -203,7 +203,7 @@ class SlackAdapter(PlatformAdapter):
 
     @staticmethod
     def _call(method: str, body: dict, timeout: float = 15) -> dict:
-        """One POST to the Slack Web API. Never raises — a failed reaction must not take
+        """One POST to the Slack Web API. Never raises - a failed reaction must not take
         down the answer it was decorating."""
         if not SLACK_BOT_TOKEN:
             log.warning(f"Slack {method} skipped: SLACK_BOT_TOKEN not set")
@@ -232,7 +232,7 @@ class SlackAdapter(PlatformAdapter):
         """Display name for a Slack user id, so Alex can address a person rather than a
         U0123. Needs the users:read scope; without it we just stay anonymous.
 
-        Cached, because this runs while Slack's 3-second delivery window is ticking — and
+        Cached, because this runs while Slack's 3-second delivery window is ticking - and
         capped low for the same reason: a name is a nicety, and waiting on one long enough
         to miss the window would cost the whole answer. A workspace's names don't move, so
         one call per person per process is the real cost.
@@ -252,7 +252,7 @@ class SlackAdapter(PlatformAdapter):
 
     @staticmethod
     def _bot_user_id(payload: dict) -> str:
-        """Our own user id, straight from the event envelope — cheaper and more reliable
+        """Our own user id, straight from the event envelope - cheaper and more reliable
         than an auth.test call, and it's what tells a self-triggered loop from a person."""
         auths = payload.get("authorizations") or []
         return (auths[0].get("user_id") or "") if auths else ""
@@ -269,7 +269,7 @@ class _SlackConversation:
     """One inbound message's reply channel, holding the ids needed to post, edit and react.
 
     It exists so progress() and reply() can share a single message: the first progress line
-    posts it, later lines edit it in place, and the final answer edits it once more — the
+    posts it, later lines edit it in place, and the final answer edits it once more - the
     user watches one message become the result, instead of a pile of 'thinking…' posts.
     Events carry no reply address, so all of this goes through the bot token.
     """
@@ -299,8 +299,8 @@ class _SlackConversation:
             self._status_ts = self._post(line)
 
     def reply(self, message: str) -> None:
-        """Deliver the answer. If a status message is live, morph it into the answer — one
-        message from 'on it' to done — otherwise post fresh."""
+        """Deliver the answer. If a status message is live, morph it into the answer - one
+        message from 'on it' to done - otherwise post fresh."""
         if not self._channel:
             return
         text = to_mrkdwn(message)[:39000]
@@ -327,7 +327,7 @@ class _SlackConversation:
 
 
 # ── Outbound (proactive posts, not replies) ─────────────────────────────────────
-# The bot token can post into a channel on its own — that's how OrgOS surfaces work it
+# The bot token can post into a channel on its own - that's how OrgOS surfaces work it
 # did without being asked (a finished task, an approval). It's the same reliable path as
 # replies, with the same Markdown→mrkdwn conversion, so proactive posts read the same as
 # conversational ones instead of leaking literal **asterisks**.
@@ -338,7 +338,7 @@ _bot_team_id: str | None = None
 def bot_team_id() -> str:
     """The workspace this bot token belongs to. A bot token is scoped to exactly one
     workspace, so this is how a per-company notifier decides whether the bot can speak for
-    that company. Cached — it never changes for a given token."""
+    that company. Cached - it never changes for a given token."""
     global _bot_team_id
     if _bot_team_id is None:
         data = SlackAdapter._call("auth.test", {}, timeout=5) if SLACK_BOT_TOKEN else {}
@@ -348,14 +348,14 @@ def bot_team_id() -> str:
 
 def post_message(channel: str, text: str, *, thread_ts: str = "") -> bool:
     """Post into a channel with the bot token. `channel` may be an id (C…) or a name
-    ('all-orgos-ai') — Slack resolves the name. Returns True only if Slack accepted it, so
+    ('all-orgos-ai') - Slack resolves the name. Returns True only if Slack accepted it, so
     a caller can fall back to another path. Never raises."""
     return bool(post_message_full(channel, text, thread_ts=thread_ts).get("ok"))
 
 
 def post_message_full(channel: str, text: str, *, thread_ts: str = "") -> dict:
     """Like post_message but returns Slack's full response, so a caller can read the
-    resolved channel id and message ts — needed to thread a file upload under the message
+    resolved channel id and message ts - needed to thread a file upload under the message
     (completeUploadExternal wants a channel id, not a name)."""
     if not (SLACK_BOT_TOKEN and channel and (text or "").strip()):
         return {}
@@ -370,7 +370,7 @@ def upload_file(channel_id: str, filename: str, content, *, title: str = "",
                 thread_ts: str = "") -> bool:
     """Upload a real, downloadable file to a channel via Slack's v2 upload flow
     (getUploadURLExternal → PUT bytes → completeUploadExternal). `channel_id` must be an id
-    (C…), not a name — that's why callers post the message first and reuse its resolved id.
+    (C…), not a name - that's why callers post the message first and reuse its resolved id.
     Needs the files:write scope; without it Slack returns missing_scope and this returns
     False, leaving the text message intact. Never raises."""
     if not (SLACK_BOT_TOKEN and channel_id and filename and content):
@@ -411,12 +411,12 @@ def upload_file(channel_id: str, filename: str, content, *, title: str = "",
 # An approval is the one thing that genuinely needs the human, so instead of a nudge that
 # sends them back to the app, we put the decision itself in Slack: a card with Approve /
 # Reject buttons. Clicking runs the real action (publish the post, launch the campaign),
-# then the card rewrites itself to the outcome — the loop closes without leaving chat.
+# then the card rewrites itself to the outcome - the loop closes without leaving chat.
 
 def post_approval_card(channel: str, *, approval_id: str, title: str, risk: str = "",
                        detail: str = "", requested_by: str = "") -> bool:
     """Post an approval as an interactive card. The buttons carry the approval id, so the
-    click that comes back is self-describing — no state to store on our side."""
+    click that comes back is self-describing - no state to store on our side."""
     if not (SLACK_BOT_TOKEN and channel and approval_id):
         return False
     ctx = "  ·  ".join(p for p in (
@@ -479,7 +479,7 @@ def parse_interactivity(raw_body: bytes) -> dict | None:
 
 
 def replace_via_response_url(response_url: str, text: str) -> None:
-    """Rewrite the original interactive message in place (replace_original) — this is how
+    """Rewrite the original interactive message in place (replace_original) - this is how
     the card stops being a pending question and becomes its own outcome. Never raises."""
     if not response_url:
         return

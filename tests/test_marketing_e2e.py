@@ -283,12 +283,12 @@ def _find_taylor(company_id: str) -> dict | None:
 BIG_TASK = """
 Company: Riyash Pvt Ltd
 Product: AI workflow automation for Indian SMBs (Rs 2,999-9,999/month)
-ICP: 10-50 employee companies in Mumbai/Pune — founders or ops heads
+ICP: 10-50 employee companies in Mumbai/Pune - founders or ops heads
 Paid budget CAP: Rs 75,000/month (hard cap, never exceed)
 Primary KPI: qualified product demos booked
 Competitors: Zoho CRM automation, HubSpot workflows, Make.com
 
-EXECUTE THE FOLLOWING (not just advise — produce real deliverables):
+EXECUTE THE FOLLOWING (not just advise - produce real deliverables):
 
 1) Quick market scan on B2B SaaS demand gen for India SMBs 2026
 2) Competitor positioning scan on the 3 competitors above

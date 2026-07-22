@@ -3,8 +3,8 @@
 -- NOTE: a structured `user_preferences` table already exists (migration 013,
 -- one row per user: tone/response_length/likes/dislikes/notes). This is a
 -- SEPARATE append-many log so Alex can accumulate facts and lessons over time:
---   • personalization — who the user is + how they like things (kind: profile|preference)
---   • learning loop    — corrections/feedback so mistakes aren't repeated (kind: learning)
+--   • personalization - who the user is + how they like things (kind: profile|preference)
+--   • learning loop - corrections/feedback so mistakes aren't repeated (kind: learning)
 -- Injected into Alex's context each turn, like commitments.
 -- =====================================
 

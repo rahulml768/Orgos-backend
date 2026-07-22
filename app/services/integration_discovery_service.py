@@ -1,11 +1,11 @@
 """
-Integration Discovery Service — dynamic Pipedream action discovery + execution.
+Integration Discovery Service - dynamic Pipedream action discovery + execution.
 
 NO hardcoded action lists. For ANY connected provider it asks Pipedream which
 actions the app actually exposes, lets the LLM pick the one that fits the user's
 goal, fills that action's REAL props from the goal, then runs it via the existing
 IntegrationActionService. So a presentation agent creates a Google Slides deck, a
-webinar agent a Zoom meeting, a notes agent a Notion page — purely from what each
+webinar agent a Zoom meeting, a notes agent a Notion page - purely from what each
 app offers, decided by the model, not a static map.
 
 The Pipedream component/action endpoints are isolated in _list_actions /
@@ -55,11 +55,11 @@ class IntegrationDiscoveryService:
         """Discover the best action for `goal` on `provider` and execute it.
 
         If we already created a resource on this provider (e.g. a deck), a follow-up
-        that asks to CHANGE it reuses that resource's id and picks an UPDATE action —
+        that asks to CHANGE it reuses that resource's id and picks an UPDATE action -
         so it EDITS the existing file instead of making a new one. Returns
         {"success": True, "message", "link", "edited"} or {"success": False, "error"}.
         """
-        # Check the connection FIRST — before spending two LLM calls and two Pipedream
+        # Check the connection FIRST - before spending two LLM calls and two Pipedream
         # HTTP round-trips picking an action and filling its props, only to discover at
         # the very end (inside IntegrationActionService.execute) that nothing is
         # connected. Fail fast instead.
@@ -121,7 +121,7 @@ class IntegrationDiscoveryService:
                 "resource_id": rid,
                 "edited": edited,
                 "action": chosen["key"],
-                # The raw component output — needed by read actions (a GA/Search Console
+                # The raw component output - needed by read actions (a GA/Search Console
                 # report) whose whole point is the returned rows, not a created resource.
                 "data": result.get("data"),
             }
@@ -164,7 +164,7 @@ class IntegrationDiscoveryService:
 
     def _extract_resource_id(self, data, link: str | None) -> str | None:
         """Best-effort resource id: from the link (Google /d/{id}/ etc.) or any
-        id-like key in the result. Generic — no per-provider field map."""
+        id-like key in the result. Generic - no per-provider field map."""
         import re as _re
         if link:
             m = _re.search(r"/d/([A-Za-z0-9_-]{8,})", link) or _re.search(r"[?&]id=([A-Za-z0-9_-]{8,})", link)
@@ -207,7 +207,7 @@ class IntegrationDiscoveryService:
     def _list_actions(self, token: str, app: str, query: str) -> list[dict]:
         """Actions the app exposes, ranked by Pipedream for the query.
         Returns [{"key","name","description"}]. Best-effort; [] on any failure."""
-        # x-pd-environment is REQUIRED by the Connect API — without it every list call
+        # x-pd-environment is REQUIRED by the Connect API - without it every list call
         # 400s with "Environment missing", which silently returned zero actions and made
         # discovery think LinkedIn (and every app) exposed nothing.
         headers = {"Authorization": f"Bearer {token}",
@@ -217,7 +217,7 @@ class IntegrationDiscoveryService:
         # Pipedream's component search matches short terms against action names, not long
         # sentences: the full goal ("Publish this post to linkedin: <body>") returns zero,
         # while "post" returns six. So try the query, then progressively simpler forms,
-        # then the app's whole catalogue — the LLM picks the right one either way.
+        # then the app's whole catalogue - the LLM picks the right one either way.
         for q in self._query_variants(query):
             try:
                 with httpx.Client(timeout=20) as c:
@@ -277,7 +277,7 @@ class IntegrationDiscoveryService:
             data = res.json()
             comp = data.get("data") if isinstance(data, dict) else data
             props = (comp or {}).get("configurable_props") or []
-            # Drop the auth/app prop — that's injected from the connection, not the LLM.
+            # Drop the auth/app prop - that's injected from the connection, not the LLM.
             return [
                 {"name": p.get("name"), "type": p.get("type"),
                  "label": p.get("label"), "optional": p.get("optional", False)}
@@ -316,7 +316,7 @@ class IntegrationDiscoveryService:
         When a prior resource exists, it may pick an UPDATE action to edit it."""
         from app.agents.base import llm, GROQ_TEMPERATURE_TOOL
         catalog = "\n".join(
-            f"  - {a['key']}: {a['name']} — {a['description']}" for a in actions
+            f"  - {a['key']}: {a['name']} - {a['description']}" for a in actions
         )
         prior_note = ""
         if prior and prior.get("resource_id"):
@@ -344,7 +344,7 @@ class IntegrationDiscoveryService:
             update_action = self._prefer_update_action(actions)
             if update_action:
                 return update_action
-        # LLM returned something off — fall back to the top-ranked action.
+        # LLM returned something off - fall back to the top-ranked action.
         return actions[0] if actions else None
 
     def _fill_props(self, schema: list[dict], goal: str, context: str,
@@ -355,7 +355,7 @@ class IntegrationDiscoveryService:
         from app.agents.base import llm, GROQ_TEMPERATURE_TOOL
         if not schema:
             # No schema available → let the LLM propose generic fields from the goal.
-            fields_desc = "(schema unavailable — infer sensible fields like title/content)"
+            fields_desc = "(schema unavailable - infer sensible fields like title/content)"
             allowed: set[str] | None = None
         else:
             fields_desc = "\n".join(

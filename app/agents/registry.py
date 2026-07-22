@@ -1,10 +1,10 @@
 """
-Agent registry — maps a node's role to its agent class.
+Agent registry - maps a node's role to its agent class.
 
 Resolution is dynamic: a role with a specialised class (e.g. marketing_director
 -> MarketingDirector) uses it; everything else falls back to the generic
 EmployeeAgent. New department agents register here as we build them out, one by
-one. No agent personas are hardcoded — only the *capabilities* differ by class.
+one. No agent personas are hardcoded - only the *capabilities* differ by class.
 """
 
 from app.agents.base import EmployeeAgent
@@ -43,7 +43,7 @@ log = get_logger(__name__)
 # role (as stored in department_employees.role) -> agent class
 #
 # Coding / engineering / security / data / video agents are NOT special classes.
-# They are the generic EmployeeAgent — their specialty comes from the generated
+# They are the generic EmployeeAgent - their specialty comes from the generated
 # persona, and they get the shared run_command/write_file/read_file execution
 # tools automatically via EmployeeAgent._has_capability("shell"). So there is no
 # per-domain class to register: one prompt = one specialist, for any field.
@@ -79,7 +79,7 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
 
 
 # Auto-created departments name their own agents, and the LLM does not pick from this
-# registry — it invents a sensible-sounding slug ("presentation_designer" for a
+# registry - it invents a sensible-sounding slug ("presentation_designer" for a
 # Presentation Design team). An exact-match lookup then misses, the agent quietly falls
 # back to the generic EmployeeAgent, and it loses the very thing that made it a
 # specialist: the real Presentation Specialist guarantees rendered slide images, so
@@ -102,8 +102,8 @@ def _resolve_role(role: str) -> str:
 
 def agent_for(company_id: str, node: dict, *, depth: int = 0) -> EmployeeAgent:
     # Hired third-party agents (capabilities include "external") always run
-    # through the containment adapter — scoped memory, entitlement gate, no
-    # side-effect tools — regardless of what role slug they were hired into.
+    # through the containment adapter - scoped memory, entitlement gate, no
+    # side-effect tools - regardless of what role slug they were hired into.
     caps = node.get("capabilities")
     if isinstance(caps, (list, tuple)) and "external" in caps:
         from app.agents.external_adapter import ExternalAgentAdapter

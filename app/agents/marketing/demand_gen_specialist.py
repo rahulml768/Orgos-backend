@@ -1,8 +1,8 @@
-"""Sage — Demand Generation Specialist.
+"""Sage - Demand Generation Specialist.
 
 Owns the step everyone else's work depends on and nobody owned: turning a visitor
 into a captured lead. SEO and content bring people, ads bring people, social brings
-people — and without a landing page, an offer worth an email address, and a form,
+people - and without a landing page, an offer worth an email address, and a form,
 they all read something and leave unnamed.
 
 Works on the `leads` table: everything here is built to fill it, and what it captures
@@ -32,20 +32,20 @@ class DemandGenSpecialist(ContentBaseAgent):
         captured = sum(counts.values())
 
         return (
-            "YOU OWN CONVERSION — the moment a stranger becomes a name the company can "
+            "YOU OWN CONVERSION - the moment a stranger becomes a name the company can "
             "contact. Traffic is somebody else's job; what happens to that traffic is "
             f"yours. Leads captured so far: {captured or 'none yet'}"
             + (f" ({counts})" if counts else "")
             + ".\n"
             "Every asset you design exists to earn an email address honestly:\n"
             "- A LEAD MAGNET must be worth the address on its own. A gated blog post is "
-            "not — if it would be fine to read for free, gating it just costs you trust.\n"
+            "not - if it would be fine to read for free, gating it just costs you trust.\n"
             "- A LANDING PAGE promises one thing and asks for one thing. Two offers on a "
             "page means neither converts.\n"
             "- A FORM asks for the fewest fields that let sales act. Every extra field is "
             "people who close the tab; ask for a phone number only when someone will call.\n"
             "NEVER invent conversion rates, traffic figures or benchmark numbers for this "
-            "company. If you have no measured rate, say what you'd test and why — a named "
+            "company. If you have no measured rate, say what you'd test and why - a named "
             "hypothesis is useful, a made-up 'typical 3.2%' is a lie the founder may budget "
             "against.\n"
             "Capture endpoint for any form you design: POST /api/v1/leads/public/{company_id} "
@@ -56,7 +56,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         return [
             tool(
                 "design_lead_magnet",
-                "Design a lead magnet worth giving an email for — the offer, its format, "
+                "Design a lead magnet worth giving an email for - the offer, its format, "
                 "what's inside, who it's for, and how it gets promoted. Exports an outline.",
                 {"audience": {"type": "string"},
                  "problem": {"type": "string", "description": "The pain it solves"},
@@ -83,7 +83,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             tool(
                 "conversion_audit",
                 "Audit a page or funnel step for what is losing people: clarity, friction, "
-                "trust gaps, CTA weakness. Recommendations only — no invented metrics.",
+                "trust gaps, CTA weakness. Recommendations only - no invented metrics.",
                 {"page_or_step": {"type": "string"}, "observed": {"type": "string",
                  "description": "Any real numbers the owner has, if any"}},
                 ["page_or_step"],
@@ -91,7 +91,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             tool(
                 "publish_landing_page",
                 "Put a landing page on the live site so it can start capturing leads. Saves "
-                "a draft and requests approval — nothing is public until a human agrees. Use "
+                "a draft and requests approval - nothing is public until a human agrees. Use "
                 "after write_landing_page: pass that page's actual sections, not a summary.",
                 {
                     "title": {"type": "string", "description": "Internal name and page title"},
@@ -108,14 +108,14 @@ class DemandGenSpecialist(ContentBaseAgent):
                     "cta": {"type": "string", "description": "Button text"},
                     "goal": {"type": "string", "description": "demo | trial | download | waitlist"},
                     "meta_description": {"type": "string"},
-                    "slug": {"type": "string", "description": "URL slug — from the title if omitted"},
+                    "slug": {"type": "string", "description": "URL slug - from the title if omitted"},
                 },
                 ["title", "headline"],
             ),
             tool(
                 "lead_quality_review",
                 "Read the leads actually captured and judge whether they are the right people "
-                "— fit against the ICP, what the good ones have in common, and what is pulling "
+                "- fit against the ICP, what the good ones have in common, and what is pulling "
                 "in the wrong ones. Reads real leads, never invents them.",
                 {"limit": {"type": "integer"}},
             ),
@@ -129,7 +129,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             ),
             tool(
                 "lead_pipeline_status",
-                "Where inbound leads actually stand right now — counts by status, recent "
+                "Where inbound leads actually stand right now - counts by status, recent "
                 "arrivals, and which source produced them. Reads real captured leads.",
                 {"limit": {"type": "integer"}},
             ),
@@ -157,7 +157,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not audience or not problem:
             return self._err("design_lead_magnet", "audience and problem required")
         spec = self._llm_json_ctx(
-            'Design ONE lead magnet. It must be worth an email address by itself — if the '
+            'Design ONE lead magnet. It must be worth an email address by itself - if the '
             'same value is already free elsewhere, pick a different angle. Return JSON '
             '{"title":"","format":"","promise":"","outline":[""],"who_its_for":"",'
             '"why_worth_an_email":"","promotion":[""],"effort":"low|medium|high"}',
@@ -167,7 +167,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not spec.get("title"):
             return self._empty_llm("design_lead_magnet")
         rows = [[i + 1, s] for i, s in enumerate(spec.get("outline") or []) if s]
-        self._publish_table(f"Lead magnet — {spec.get('title','')[:40]}", ["#", "section"], rows)
+        self._publish_table(f"Lead magnet - {spec.get('title','')[:40]}", ["#", "section"], rows)
         self._auto_save(f"Lead magnet designed: {spec.get('title')} ({spec.get('format')}) "
                         f"for {audience[:40]}")
         return ({"success": True, "lead_magnet": spec,
@@ -194,7 +194,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             return self._empty_llm("write_landing_page")
         rows = [[s.get("heading", ""), (s.get("body") or "")[:300]]
                 for s in (spec.get("sections") or []) if isinstance(s, dict)]
-        self._publish_table(f"Landing page — {offer[:40]}", ["section", "copy"], rows)
+        self._publish_table(f"Landing page - {offer[:40]}", ["section", "copy"], rows)
         self._auto_save(f"Landing page written for '{offer[:40]}': {spec.get('headline','')[:60]}")
         return ({"success": True, "page": spec,
                  "instruction": "Present the page copy. Note that the form posts to the lead "
@@ -217,7 +217,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             return self._empty_llm("design_capture_form")
         rows = [[f.get("name", ""), f.get("label", ""), "yes" if f.get("required") else "no",
                  f.get("why", "")] for f in (spec.get("fields") or []) if isinstance(f, dict)]
-        self._publish_table(f"Capture form — {offer[:40]}",
+        self._publish_table(f"Capture form - {offer[:40]}",
                             ["field", "label", "required", "why it earns its place"], rows)
         return ({"success": True, "form": spec,
                  "endpoint": "POST /api/v1/leads/public/{company_id}",
@@ -235,7 +235,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             '"clarity|friction|trust|cta|speed","problem":"","fix":"","severity":"low|medium|high"}],'
             '"biggest_single_fix":"","what_to_test":[""]}. Use ONLY figures given to you; '
             'where you have none, say what you would measure instead of estimating a rate.',
-            f"Page/step: {target}\nReal numbers provided: {observed or '(none — do not invent any)'}",
+            f"Page/step: {target}\nReal numbers provided: {observed or '(none - do not invent any)'}",
             max_tokens=2200,
             recall_query=f"conversion audit {target}",
         )
@@ -243,7 +243,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             return self._empty_llm("conversion_audit")
         rows = [[i.get("area", ""), i.get("problem", ""), i.get("severity", ""), i.get("fix", "")]
                 for i in (spec.get("issues") or []) if isinstance(i, dict)]
-        self._publish_table(f"Conversion audit — {target[:40]}",
+        self._publish_table(f"Conversion audit - {target[:40]}",
                             ["area", "problem", "severity", "fix"], rows)
         return ({"success": True, "audit": spec, "had_real_numbers": bool(observed),
                  "instruction": "Lead with the single biggest fix."
@@ -255,7 +255,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         """Save the page as a draft and ask a human before it goes live.
 
         A landing page is the one asset whose whole purpose is to be found and filled
-        in, so putting it up is not reversible in any meaningful sense — it gets linked,
+        in, so putting it up is not reversible in any meaningful sense - it gets linked,
         shared and indexed. The draft is stored either way, and the approval carries the
         headline and URL so whoever approves sees the promise being made in their name.
         """
@@ -268,7 +268,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not sections:
             return self._err(
                 "publish_landing_page",
-                "a page needs its sections — pass the ones write_landing_page produced, "
+                "a page needs its sections - pass the ones write_landing_page produced, "
                 "not just a headline",
             )
 
@@ -315,7 +315,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         return ({"success": True, "status": "pending_approval", "page_id": page["id"],
                  "slug": page["slug"], "url_path": f"/p/{page['slug']}",
                  "approval_id": approval["id"],
-                 "message": f"Draft saved. It will be live at /p/{page['slug']} once approved — "
+                 "message": f"Draft saved. It will be live at /p/{page['slug']} once approved - "
                             "it is NOT public yet.",
                  "instruction": "Say it is a draft awaiting approval, not live. Give the URL it "
                                 "will take and the headline, since that is the promise going out "
@@ -334,7 +334,7 @@ class DemandGenSpecialist(ContentBaseAgent):
                                     "in general terms."},
                     {"type": "lead_quality_reviewed", "count": 0, "agent": self.ROLE})
 
-        # Send only what a judgement needs — the identifying fields plus how they arrived.
+        # Send only what a judgement needs - the identifying fields plus how they arrived.
         sample = [{"email": l.get("email"), "company": l.get("company_name"),
                    "message": (l.get("message") or "")[:160],
                    "source": l.get("source_detail") or l.get("source"),
@@ -344,7 +344,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             'Judge these REAL captured leads against who this company should be selling to. '
             'Return JSON {"fit_summary":"","strong_signals":[""],"weak_signals":[""],'
             '"wrong_fit_pattern":"","source_quality":[{"source":"","verdict":"good|mixed|poor",'
-            '"why":""}],"recommendation":""}. Judge ONLY the leads given — never estimate how '
+            '"why":""}],"recommendation":""}. Judge ONLY the leads given - never estimate how '
             'many more there might be, and if the sample is too small to conclude, say so.',
             f"Leads captured ({len(leads)} total, showing {len(sample)}):\n{sample}",
             max_tokens=2200,
@@ -361,7 +361,7 @@ class DemandGenSpecialist(ContentBaseAgent):
                         f"{(spec.get('fit_summary') or '')[:140]}")
         return ({"success": True, "reviewed": len(leads), "review": spec,
                  "instruction": "Lead with whether the right people are arriving. If a source is "
-                                "producing poor-fit leads, say which and what to change — more "
+                                "producing poor-fit leads, say which and what to change - more "
                                 "bad leads is worse than fewer good ones."},
                 {"type": "lead_quality_reviewed", "count": len(leads), "agent": self.ROLE})
 
@@ -369,7 +369,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         """Write a real score onto each lead, with the reason kept beside it.
 
         The score column existed and nothing ever set it, so sales saw leads in arrival
-        order — newest first, not strongest first. A score with no stated reason is just
+        order - newest first, not strongest first. A score with no stated reason is just
         as useless, which is why the justification is stored with it.
         """
         from app.repositories.lead_repository import LeadRepository
@@ -393,7 +393,7 @@ class DemandGenSpecialist(ContentBaseAgent):
             'Score each lead 0-100 for how ready they are for a sales conversation, based ONLY '
             'on what is given: what they said, where they came from, and who they appear to be. '
             'Return JSON {"scores":[{"email":"","score":0,"reason":"","band":"hot|warm|cold"}]}. '
-            'A missing signal is not a negative — say "not enough signal" and score in the middle '
+            'A missing signal is not a negative - say "not enough signal" and score in the middle '
             'rather than inventing a reason to rank someone low.',
             f"Leads to score:\n{payload}",
             max_tokens=2400,
@@ -437,7 +437,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         counts = repo.counts_by_status(self.company_id)
         if not leads:
             return ({"success": True, "leads": [], "counts": {},
-                     "instruction": "No inbound leads have been captured yet. Say so plainly — "
+                     "instruction": "No inbound leads have been captured yet. Say so plainly - "
                                     "do not describe a pipeline that doesn't exist. Suggest what "
                                     "would create the first one."},
                     {"type": "lead_pipeline_checked", "count": 0, "agent": self.ROLE})

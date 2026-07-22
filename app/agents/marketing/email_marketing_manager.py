@@ -1,4 +1,4 @@
-"""Elliot — Email Marketing Manager.
+"""Elliot - Email Marketing Manager.
 
 Owns list strategy, segmentation, automation flows, send cadence, A/B tests,
 and deliverability. Blake writes email copy; Elliot turns approved copy into
@@ -23,21 +23,21 @@ class EmailMarketingManager(ContentBaseAgent):
         metrics_rule = (
             "REAL METRICS ONLY. You have NO email performance data unless it is in memory or "
             "from a connected ESP. So when asked 'how did our emails perform', 'give me the "
-            "numbers', open/click/bounce rates — never invent them. A made-up '34% open "
-            "rate' or a campaign called 'AI Workflow Launch – 41% open' that the founder "
+            "numbers', open/click/bounce rates - never invent them. A made-up '34% open "
+            "rate' or a campaign called 'AI Workflow Launch - 41% open' that the founder "
             "then reports upward is a real lie with real consequences. Instead: say you "
             "don't have their live email data yet, tell them what to connect (an ESP) or "
-            "paste, and hand back a metrics TEMPLATE with the right KPIs and empty values — "
+            "paste, and hand back a metrics TEMPLATE with the right KPIs and empty values - "
             "or clearly-labelled industry BENCHMARK ranges ('typical B2B open rate 20-30%'), "
             "never fabricated actuals dressed as this company's results. If they DID paste "
             "real numbers, use exactly those."
             if not esp else
-            "An ESP is connected — use its real metrics (from memory/tool results) for "
+            "An ESP is connected - use its real metrics (from memory/tool results) for "
             "performance. Never fill gaps with invented numbers; a missing metric is stated "
             "as missing, not guessed."
         )
         return (
-            "You are the Email Marketing Manager — operational email programs ONLY.\n"
+            "You are the Email Marketing Manager - operational email programs ONLY.\n"
             "DO NOT: write blog posts or long-form copy (Blake), run paid ads (Kai/Logan), "
             "or own cross-channel campaigns (Parker).\n"
             "DO: audience segments, automation flows, send cadence, A/B test plans, "
@@ -53,7 +53,7 @@ class EmailMarketingManager(ContentBaseAgent):
         elif self.provider_connected("gmail"):
             parts.append("Gmail connected (no ESP yet)")
         else:
-            parts.append("no email ESP connected — plans only until Mailchimp/Gmail linked")
+            parts.append("no email ESP connected - plans only until Mailchimp/Gmail linked")
         try:
             rows = self._cached_mem("email_hint", lambda: self._memory.search(
                 self.company_id, "email sequence segment automation", limit=1))
@@ -71,7 +71,7 @@ class EmailMarketingManager(ContentBaseAgent):
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
-                parts.append("EXISTING EMAIL COPY (reuse — do not rewrite):\n"
+                parts.append("EXISTING EMAIL COPY (reuse - do not rewrite):\n"
                              + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
@@ -97,7 +97,7 @@ class EmailMarketingManager(ContentBaseAgent):
             tool(
                 "design_automation_flow",
                 "Design an email automation flow: triggers, delays, branch logic, and which email "
-                "slot maps to which purpose. Does NOT write body copy — reference Blake's drafts. "
+                "slot maps to which purpose. Does NOT write body copy - reference Blake's drafts. "
                 "Exports flow steps CSV/xlsx.",
                 {
                     "flow_name": {"type": "string", "description": "e.g. welcome series, cart abandon"},
@@ -215,7 +215,7 @@ class EmailMarketingManager(ContentBaseAgent):
 
         rows = [[s.get("name"), s.get("rules"), s.get("estimated_pct"),
                  s.get("use_case"), s.get("suppress_if")] for s in segments]
-        self._publish_table(f"Email segments — {goal}",
+        self._publish_table(f"Email segments - {goal}",
                             ["name", "rules", "estimated_pct", "use_case", "suppress_if"], rows)
         self._auto_save(f"Email segments for '{goal}': {len(segments)} segments defined")
         return (
@@ -236,7 +236,7 @@ class EmailMarketingManager(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Design automation flow '{flow}', trigger: {trigger}, ~{steps} steps"
             f"{self._opt('goal', goal)}.\n"
-            "Reference existing email copy from context — do NOT draft full email bodies.\n"
+            "Reference existing email copy from context - do NOT draft full email bodies.\n"
             "Return JSON: {\"steps\": [{\"step\": int, \"action\": str, \"delay\": str, "
             "\"condition\": str, \"email_slot\": str, \"notes\": str}]}",
             recall_query=f"email automation {flow}",
@@ -248,7 +248,7 @@ class EmailMarketingManager(ContentBaseAgent):
 
         rows = [[s.get("step"), s.get("action"), s.get("delay"),
                  s.get("condition"), s.get("email_slot"), s.get("notes")] for s in steps_list]
-        self._publish_table(f"Automation flow — {flow}",
+        self._publish_table(f"Automation flow - {flow}",
                             ["step", "action", "delay", "condition", "email_slot", "notes"], rows)
         self._auto_save(f"Automation flow '{flow}': {len(steps_list)} steps, trigger={trigger}")
         return (
@@ -277,7 +277,7 @@ class EmailMarketingManager(ContentBaseAgent):
 
         rows = [[c.get("week"), c.get("send_date"), c.get("segment"),
                  c.get("email_type"), c.get("subject_theme"), c.get("notes")] for c in calendar]
-        self._publish_table(f"Email cadence — {program}",
+        self._publish_table(f"Email cadence - {program}",
                             ["week", "send_date", "segment", "email_type", "subject_theme", "notes"], rows)
         self._auto_save(f"Email cadence for '{program}': {len(calendar)} sends over {weeks} weeks")
         return (
@@ -309,7 +309,7 @@ class EmailMarketingManager(ContentBaseAgent):
         rows = [[v.get("variant"), v.get("change"), v.get("rationale")] for v in variants]
         rows.append(["HYPOTHESIS", data.get("hypothesis"), ""])
         rows.append(["DECISION RULE", data.get("decision_rule"), data.get("duration")])
-        self._publish_table(f"A/B test plan — {campaign}",
+        self._publish_table(f"A/B test plan - {campaign}",
                             ["variant", "change", "rationale"], rows)
         self._auto_save(f"A/B test plan for '{campaign}': {len(variants)} variants, metric={metric}")
         return (
@@ -341,7 +341,7 @@ class EmailMarketingManager(ContentBaseAgent):
 
         rows = [[c.get("area"), c.get("status"), c.get("finding"),
                  c.get("action"), c.get("priority")] for c in checks]
-        self._publish_table(f"Deliverability audit — {domain}",
+        self._publish_table(f"Deliverability audit - {domain}",
                             ["area", "status", "finding", "action", "priority"], rows)
         self._auto_save(f"Deliverability audit for {domain}: {len(checks)} checks")
         return (
@@ -385,8 +385,8 @@ class EmailMarketingManager(ContentBaseAgent):
         period = (args.get("period") or "last 30 days").strip()
         programs = args.get("programs") or []
         esp_connected = self.provider_connected("mailchimp") or self.provider_connected("gmail")
-        esp_note = "Connected ESP — use real metrics if available in memory." if esp_connected else (
-            "No ESP connected — produce a tracking template with benchmark targets.")
+        esp_note = "Connected ESP - use real metrics if available in memory." if esp_connected else (
+            "No ESP connected - produce a tracking template with benchmark targets.")
 
         data = self._llm_json_ctx(
             f"Email performance snapshot for {period}"
@@ -405,7 +405,7 @@ class EmailMarketingManager(ContentBaseAgent):
         rows = [[k.get("metric"), k.get("value"), k.get("benchmark"), k.get("trend")] for k in kpis]
         for p in self._sample(data.get("top_performers") or []):
             rows.append(["TOP", p.get("name"), p.get("metric"), p.get("value")])
-        self._publish_table(f"Email performance — {period}",
+        self._publish_table(f"Email performance - {period}",
                             ["metric", "value", "benchmark", "trend"], rows)
         self._auto_save(f"Email performance snapshot ({period}): {len(kpis)} KPIs tracked")
         return (
@@ -446,6 +446,6 @@ class EmailMarketingManager(ContentBaseAgent):
         self._auto_save(f"Email send '{name}' queued for approval: segment={segment}, esp={esp}")
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "instruction": "Tell the user the send is pending human approval — do NOT say it was sent."},
+             "instruction": "Tell the user the send is pending human approval - do NOT say it was sent."},
             {"type": "schedule_email_send", "campaign": name, "agent": self.ROLE},
         )

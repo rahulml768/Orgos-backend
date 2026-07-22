@@ -1,7 +1,7 @@
 -- HR & People: split offer/deploy from onboarding.
 --
 -- Devin (people_ops_specialist) was carrying offer + deploy + onboarding.
--- We give onboarding its own owner — Skylar (onboarding_specialist) — so the
+-- We give onboarding its own owner - Skylar (onboarding_specialist) - so the
 -- first-week experience is a real, deliberate step, and refocus Devin on
 -- offer/deploy. Added to the template AND backfilled into installed HR depts.
 
