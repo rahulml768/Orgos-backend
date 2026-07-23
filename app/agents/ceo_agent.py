@@ -6842,10 +6842,24 @@ class CeoAgent:
                     else {"department": dept["name"], "task": task}
                 )
                 log.info(f"CeoAgent stream fast-delegate → {fn_name} {dept['name']}/{role or 'team'}")
-                # Conversational lead-in BEFORE the team starts - so it doesn't feel
-                # like Alex silently jumped straight to work. (User preference:
-                # acknowledge, then work.) Streamed now; carried into the persisted
-                # reply via `lead_in` below.
+                # Open the activity panel FIRST (node_start), THEN stream the lead-in. The
+                # lead-in is streamed as tokens, which sets streamDraft on the client; if it
+                # goes out before node_start, the "who's working" cards were suppressed
+                # (they render only alongside an OPEN orchestration). Panel first = the
+                # founder sees the delegation the moment it begins, lead-in text underneath.
+                yield {"type": "status", "message": f"Handing off to {(role or dept['name']).replace('_', ' ')}"}
+                await asyncio.sleep(0)
+                yield {
+                    "type": "orchestration",
+                    "event": "node_start",
+                    "id": "alex-live",
+                    "agent": "Alex",
+                    "role": "Chief of Staff",
+                    "task": task[:160],
+                }
+                await asyncio.sleep(0)
+                # Conversational lead-in - acknowledge, then work. (User preference.)
+                # Carried into the persisted reply via `lead_in` below.
                 try:
                     lead_in = await asyncio.to_thread(
                         self._quick_lead_in, user_message, route_decision,
@@ -6857,16 +6871,6 @@ class CeoAgent:
                         yield {"type": "token", "content": part}
                         await asyncio.sleep(0)
                     yield {"type": "token", "content": "\n\n"}
-                yield {"type": "status", "message": f"Handing off to {(role or dept['name']).replace('_', ' ')}"}
-                await asyncio.sleep(0)
-                yield {
-                    "type": "orchestration",
-                    "event": "node_start",
-                    "id": "alex-live",
-                    "agent": "Alex",
-                    "role": "Chief of Staff",
-                    "task": task[:160],
-                }
                 self._orch_queue = queue.Queue()
                 loop = asyncio.get_running_loop()
                 future = loop.run_in_executor(

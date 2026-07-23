@@ -76,32 +76,40 @@ class ResearchDeliverableService:
         )
         files.append(self._file_entry(json_path, "json", "data.json"))
 
+        # One styled .xlsx per table - no parallel .csv duplicate. CSV is written only if
+        # the xlsx write fails, so there is always exactly one spreadsheet artifact.
         if report_type == "comparison_matrix" and isinstance(report, ComparisonMatrixReport):
-            csv_path = base / "comparison.csv"
-            self._write_comparison_csv(csv_path, report)
-            files.append(self._file_entry(csv_path, "csv", "comparison.csv"))
             xlsx_path = base / "comparison.xlsx"
-            self._write_xlsx(
-                xlsx_path,
-                ["option", "best_for", "pros", "cons", "evidence_strength", "notes"],
-                [[r.option, r.best_for, "; ".join(r.pros), "; ".join(r.cons),
-                  r.evidence_strength.value, r.notes] for r in report.rows],
-                sheet_title=title,
-            )
-            files.append(self._file_entry(xlsx_path, "xlsx", "comparison.xlsx"))
+            try:
+                self._write_xlsx(
+                    xlsx_path,
+                    ["option", "best_for", "pros", "cons", "evidence_strength", "notes"],
+                    [[r.option, r.best_for, "; ".join(r.pros), "; ".join(r.cons),
+                      r.evidence_strength.value, r.notes] for r in report.rows],
+                    sheet_title=title,
+                )
+                files.append(self._file_entry(xlsx_path, "xlsx", "comparison.xlsx"))
+            except Exception as exc:
+                log.warning(f"comparison XLSX write failed, falling back to CSV: {exc}")
+                csv_path = base / "comparison.csv"
+                self._write_comparison_csv(csv_path, report)
+                files.append(self._file_entry(csv_path, "csv", "comparison.csv"))
 
         if report_type in ("research_brief", "competitor_dossier"):
-            findings_csv = base / "findings.csv"
-            self._write_findings_csv(findings_csv, report)
-            files.append(self._file_entry(findings_csv, "csv", "findings.csv"))
             findings = getattr(report, "findings", None) or []
             xlsx_path = base / "findings.xlsx"
-            self._write_xlsx(
-                xlsx_path, ["headline", "detail", "confidence", "implications"],
-                [[f.headline, f.detail, f.confidence.value, f.implications] for f in findings],
-                sheet_title="Findings",
-            )
-            files.append(self._file_entry(xlsx_path, "xlsx", "findings.xlsx"))
+            try:
+                self._write_xlsx(
+                    xlsx_path, ["headline", "detail", "confidence", "implications"],
+                    [[f.headline, f.detail, f.confidence.value, f.implications] for f in findings],
+                    sheet_title="Findings",
+                )
+                files.append(self._file_entry(xlsx_path, "xlsx", "findings.xlsx"))
+            except Exception as exc:
+                log.warning(f"findings XLSX write failed, falling back to CSV: {exc}")
+                findings_csv = base / "findings.csv"
+                self._write_findings_csv(findings_csv, report)
+                files.append(self._file_entry(findings_csv, "csv", "findings.csv"))
 
         manifest = {
             "report_id": report_id,
@@ -408,19 +416,26 @@ class ResearchDeliverableService:
 
         stem = _slug(title)
 
+        # ONE file per table, not two. The styled .xlsx is the deliverable the founder
+        # sees; a parallel .csv just showed up as a confusing duplicate ("double file").
+        # CSV is written only as a FALLBACK when the xlsx write fails, so there is always
+        # exactly one downloadable artifact.
+        xlsx_ok = False
         xlsx_path = base / f"{stem}.xlsx"
         try:
             self._write_xlsx(xlsx_path, headers, rows, sheet_title=title)
             files.append(self._file_entry(xlsx_path, "xlsx", xlsx_path.name))
+            xlsx_ok = True
         except Exception as exc:
             log.warning(f"XLSX write failed: {exc}")
 
-        csv_path = base / f"{stem}.csv"
-        with csv_path.open("w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(headers)
-            w.writerows(rows)
-        files.append(self._file_entry(csv_path, "csv", csv_path.name))
+        if not xlsx_ok:
+            csv_path = base / f"{stem}.csv"
+            with csv_path.open("w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(headers)
+                w.writerows(rows)
+            files.append(self._file_entry(csv_path, "csv", csv_path.name))
 
         manifest = {
             "report_id": report_id, "title": title, "report_type": "table",
