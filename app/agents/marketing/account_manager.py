@@ -65,6 +65,29 @@ class AccountManager(ContentBaseAgent):
             pass
         return ""
 
+    def _capability_families(self) -> dict:
+        """Group the 9 account tools by the JOB - read where an account stands, or market
+        to retain and grow it - open the family the task needs and keep the rest one
+        open_toolkit call away. The executive summary draws on health AND names growth
+        priorities, so it is listed in both families."""
+        return {
+            "HEALTH": (
+                "reading where an account stands - the real customer portfolio, an "
+                "account's health scorecard, its churn risk, the stakeholder map, and "
+                "the one-page executive summary for leadership",
+                ("customer_portfolio", "account_health_scorecard", "churn_risk_assessment",
+                 "stakeholder_map", "key_account_executive_summary"),
+            ),
+            "GROW": (
+                "marketing to retain and expand an account - the expansion play, the "
+                "renewal push, the touchpoint calendar, the QBR, and the priorities in "
+                "the executive summary",
+                ("expansion_marketing_play", "renewal_campaign_brief",
+                 "account_touchpoint_calendar", "qbr_plan",
+                 "key_account_executive_summary"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

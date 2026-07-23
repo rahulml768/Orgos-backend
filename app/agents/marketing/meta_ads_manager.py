@@ -14,6 +14,25 @@ class MetaAdsManager(AdsChannelAgent):
     PLATFORM = "meta_ads"
     PLATFORM_LABEL = "Meta Ads"
 
+    def _capability_families(self) -> dict:
+        """Group the 8 Meta Ads tools by the JOB - build a new campaign before spend, or
+        optimise a running account from real data - open the family the task needs and keep
+        the rest one open_toolkit call away."""
+        return {
+            "BUILD": (
+                "designing a new campaign before any spend - the campaign structure, the "
+                "ad creatives, the audience targeting spec, and the placement budget split",
+                ("build_meta_campaign_structure", "draft_meta_creatives",
+                 "design_meta_audience", "meta_placement_plan"),
+            ),
+            "OPTIMIZE": (
+                "improving a running account from real data - pull live metrics, audit "
+                "account health, propose scale moves, and the creative performance report",
+                ("pull_meta_insights", "audit_meta_account", "propose_meta_scale",
+                 "meta_creative_report"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

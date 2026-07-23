@@ -103,6 +103,47 @@ class MarketingDirector(EmployeeAgent):
             "  the artefact owns it; a second copy from you just makes the founder choose."
         )
 
+    # ── Capability scoping ────────────────────────────────────────────────────
+
+    def _scope_always(self) -> tuple:
+        # The director's spine. delegate_to and decompose_task are how work leaves this
+        # agent at all - they are not in LEAN_CORE, so without pinning them a scoped turn
+        # that opened, say, OVERSIGHT would leave the director unable to hand anything out.
+        # Kept on every turn regardless of which analysis family the task opened.
+        return ("delegate_to", "decompose_task")
+
+    def _capability_families(self) -> dict:
+        """The director's own analysis tools grouped by the JOB they do, so a given turn
+        carries only the ones the task needs and the rest stay one open_toolkit call away.
+        Delegation is never scoped (see _scope_always) - this only trims the 13 director-
+        grade tools it reaches for when it does the thinking itself. Tools that genuinely
+        serve two jobs are listed in both families, so scoping never hides the right one."""
+        return {
+            "RESEARCH": (
+                "understanding the market, the audience or competitors before any "
+                "decision - what people want, who else is in the space, where attention is",
+                ("market_research", "competitor_scan", "audience_insight"),
+            ),
+            "PLANNING": (
+                "setting direction and turning it into something to execute - the channel "
+                "strategy, the phased plan, a campaign brief, and how the budget is split",
+                # forecast_channel informs a budget call, so it sits here as well as OVERSIGHT;
+                # plan_campaign is the brief that precedes a launch, so it is also in LAUNCH.
+                ("marketing_strategy", "marketing_plan", "plan_campaign",
+                 "allocate_budget", "forecast_channel"),
+            ),
+            "LAUNCH": (
+                "putting real spend or a campaign live - the step that commits money and "
+                "therefore goes through approval, and the brief that sets it up",
+                ("launch_ads_campaign", "plan_campaign"),
+            ),
+            "OVERSIGHT": (
+                "reviewing what is actually happening - the founder-facing report, the "
+                "team's live status, the risks in the signals, and what a change would do",
+                ("marketing_report", "team_standup", "detect_risks", "forecast_channel"),
+            ),
+        }
+
     # ── Extra director tools ──────────────────────────────────────────────────
 
     def _extra_tools(self) -> list:

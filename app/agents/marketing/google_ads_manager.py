@@ -14,6 +14,25 @@ class GoogleAdsManager(AdsChannelAgent):
     PLATFORM = "google_ads"
     PLATFORM_LABEL = "Google Ads"
 
+    def _capability_families(self) -> dict:
+        """Group the 8 Google Ads tools by the JOB - build a new campaign before spend, or
+        optimise a running account from real data - open the family the task needs and keep
+        the rest one open_toolkit call away."""
+        return {
+            "BUILD": (
+                "designing a new campaign before any spend - the campaign/ad-group "
+                "structure, the paid-search keyword plan, and the responsive search ads",
+                ("build_google_campaign_structure", "keyword_plan", "draft_rsa_ads"),
+            ),
+            "OPTIMIZE": (
+                "improving a running account from real data - pull live metrics, audit "
+                "search terms and account health, propose bid changes, and score "
+                "landing-page fit against keyword intent",
+                ("pull_google_insights", "search_terms_audit", "audit_google_account",
+                 "propose_google_bid_adjust", "landing_page_fit"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

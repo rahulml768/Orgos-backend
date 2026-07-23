@@ -80,6 +80,29 @@ class EmailMarketingManager(ContentBaseAgent):
             parts.append(voice)
         return "\n\n".join(parts)
 
+    def _capability_families(self) -> dict:
+        """Group the 8 email tools by the JOB - design the program, keep the list and
+        inbox healthy, or run and measure sends - open the family the task needs and keep
+        the rest one open_toolkit call away."""
+        return {
+            "PROGRAM": (
+                "designing the sending program - audience segments, an automation flow, "
+                "the send cadence, and an A/B test",
+                ("segment_audience", "design_automation_flow", "email_cadence_plan",
+                 "ab_test_plan"),
+            ),
+            "HYGIENE": (
+                "keeping the list and the inbox healthy - a deliverability audit "
+                "(SPF/DKIM/DMARC, warmup) and a list-hygiene plan",
+                ("deliverability_audit", "list_hygiene_plan"),
+            ),
+            "OPERATE": (
+                "running and measuring sends - the program performance snapshot and "
+                "scheduling a send (through approval)",
+                ("email_performance_snapshot", "schedule_email_send"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

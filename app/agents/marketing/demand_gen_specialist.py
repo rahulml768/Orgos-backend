@@ -54,6 +54,30 @@ class DemandGenSpecialist(ContentBaseAgent):
             "with email, name, company_name, message, source_detail and utm."
         )
 
+    def _capability_families(self) -> dict:
+        """Group the 11 demand-gen tools by the JOB - build the capture assets, work the
+        leads once captured, or plan the motion - open the family the task needs and keep
+        the rest one open_toolkit call away."""
+        return {
+            "CAPTURE": (
+                "building the assets that turn a visitor into a lead - the lead magnet, "
+                "the landing page (write it, publish it), the capture form, and auditing "
+                "a page for what is losing people",
+                ("design_lead_magnet", "write_landing_page", "design_capture_form",
+                 "publish_landing_page", "conversion_audit"),
+            ),
+            "LEADS": (
+                "working the leads actually captured - review their quality against the "
+                "ICP, score them for sales-readiness, and read where the pipeline stands",
+                ("lead_quality_review", "score_leads", "lead_pipeline_status"),
+            ),
+            "PLAN": (
+                "targeting and direction for the whole motion - define the ICP, design "
+                "the full-funnel demand-gen plan, and scan for the next opportunity",
+                ("define_icp", "demand_gen_plan", "market_opportunity_engine"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

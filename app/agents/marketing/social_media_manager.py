@@ -79,6 +79,40 @@ class SocialMediaManager(ContentBaseAgent):
             parts.append(voice)
         return "\n\n".join(parts)
 
+    def _capability_families(self) -> dict:
+        """Group the 15 social tools by the JOB, open the family the task needs, keep the
+        rest one open_toolkit call away. Matched on what the founder asked for, not tool
+        names; a tool that does two jobs (the engagement playbook plans AND guides replies)
+        is listed in both so scoping never hides it."""
+        return {
+            "STRATEGY": (
+                "deciding what to post and where - the social strategy, the posting "
+                "calendar, hashtags, trends worth riding, influencers to work with, and "
+                "the engagement playbook",
+                ("social_strategy", "social_publishing_calendar", "hashtag_strategy",
+                 "trend_analyzer", "influencer_discovery", "engagement_playbook"),
+            ),
+            "PRODUCE": (
+                "turning content into platform-ready posts and getting them out - adapt "
+                "copy per platform, build the publish queue, plan a cross-platform "
+                "rollout, and schedule a post (through approval)",
+                ("adapt_posts_for_platforms", "posting_queue", "cross_post_rollout",
+                 "schedule_social_post"),
+            ),
+            "ENGAGE": (
+                "listening to and replying in the community - draft a reply in brand "
+                "voice, scan a post's real comments for risk, post an approved reply, "
+                "guided by the engagement playbook",
+                ("community_reply", "crisis_monitor", "reply_on_linkedin",
+                 "engagement_playbook"),
+            ),
+            "REPORT": (
+                "measuring social - the organic health snapshot and the founder-facing "
+                "report from what actually went out",
+                ("social_performance_snapshot", "social_report"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

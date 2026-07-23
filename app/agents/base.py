@@ -617,6 +617,14 @@ class EmployeeAgent:
         called = {k.split("|", 1)[0] for k in (getattr(self, "_call_cache", None) or {})}
         return [p for p in (getattr(self, "_plan", None) or []) if p not in called]
 
+    def _scope_always(self) -> tuple:
+        """Tool names that must survive scoping no matter which family is open - the spine
+        an agent cannot function without. Empty by default (leaf specialists need nothing
+        pinned - LEAN_CORE already carries the shared tools). A director overrides this to
+        pin delegate_to/decompose_task, which are not in LEAN_CORE and whose loss would
+        leave it unable to hand work out at all."""
+        return ()
+
     def _scope_tools(self, all_tools: list, task: str) -> list:
         families = self._capability_families()
         if not families:
@@ -625,7 +633,7 @@ class EmployeeAgent:
             self._open_families = self._pick_families(task, families)
             log.info(f"Agent[{self.node.get('role')}] toolkit scoped to "
                      f"{sorted(self._open_families)} of {sorted(families)}")
-        keep = set(self._LEAN_CORE)
+        keep = set(self._LEAN_CORE) | set(self._scope_always())
         for f in self._open_families:
             keep.update(families.get(f, ("", ()))[1])
         scoped = [t for t in all_tools if t["function"]["name"] in keep]

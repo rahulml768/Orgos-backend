@@ -37,6 +37,29 @@ class MarketingAnalyst(ContentBaseAgent):
             "assigning all of them somewhere so the table looks complete."
         )
 
+    def _capability_families(self) -> dict:
+        """Group the 7 analyst tools by the JOB - how leads move, what channels returned,
+        or movement and blind spots - open the family the task needs and keep the rest one
+        open_toolkit call away. These are close in flavour, so the embedding match will
+        often be inconclusive and hand off to the LLM classifier - which is the point."""
+        return {
+            "PIPELINE": (
+                "how leads move - where inbound leads actually came from, and the funnel "
+                "from captured to qualified to converted",
+                ("lead_source_report", "funnel_report"),
+            ),
+            "PERFORMANCE": (
+                "what channels and campaigns returned - the channel comparison, ROI per "
+                "campaign, and the at-a-glance KPI dashboard",
+                ("channel_performance", "roi_analysis", "kpi_dashboard"),
+            ),
+            "TREND": (
+                "movement and blind spots - how a metric has changed over time, and what "
+                "the company cannot yet measure and how to fix it",
+                ("trend_analysis", "measurement_gaps"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

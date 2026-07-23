@@ -57,6 +57,42 @@ class ResearchAnalyst(EmployeeAgent):
 
     # ── Tools ─────────────────────────────────────────────────────────────────
 
+    def _capability_families(self) -> dict:
+        """Reese-style scoping for a 23-tool research desk: group by the JOB, open the
+        family the task needs, keep the rest one open_toolkit call away. Grouped by what
+        the founder asked for, not by tool name, and a tool that does two jobs is listed
+        in both families so scoping never hides the right one."""
+        return {
+            "INVESTIGATE": (
+                "answering a research question with synthesis - market, competitors, a "
+                "claim, a comparison, a trend, pricing, a feature, market size, or what "
+                "users are saying, worked up into findings",
+                ("research_brief", "competitor_dossier", "verify_claim", "compare_matrix",
+                 "track_trend", "swot_analysis", "feature_research", "pricing_research",
+                 "market_sizing", "user_feedback_themes"),
+            ),
+            "SOURCES": (
+                "pulling the raw content out of ONE specific source to work from - a web "
+                "page, a PDF, a YouTube video, a Reddit search or thread, an uploaded "
+                "spreadsheet",
+                ("scrape_website", "read_pdf", "youtube_transcript", "reddit_search",
+                 "reddit_thread", "analyze_spreadsheet"),
+            ),
+            "LEADS": (
+                "building a prospect pipeline - find target companies, turn them into "
+                "named contacts, enrich them, clean the list and push it to the CRM or a "
+                "table",
+                # export_table is the deliverable for a leads list AND for any report table.
+                ("find_leads", "find_contacts_at_company", "enrich_lead", "dedupe_data",
+                 "push_leads_to_crm", "export_table"),
+            ),
+            "REPORTS": (
+                "assembling a deliverable from research already done - the periodic roll-up, "
+                "an exported table, a comparison grid",
+                ("research_report", "export_table", "compare_matrix"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

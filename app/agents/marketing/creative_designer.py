@@ -165,6 +165,33 @@ class CreativeDesigner(ContentBaseAgent):
             parts.append(voice)
         return "\n\n".join(parts)
 
+    def _capability_families(self) -> dict:
+        """Group the 10 design tools by the JOB - make new creative, manage the asset
+        library and brand rules, or report - open the family the task needs and keep the
+        rest one open_toolkit call away. find_existing_assets is cross-listed into GENERATE
+        because the right first move before making anything new is to check for reuse."""
+        return {
+            "GENERATE": (
+                "producing actual creative files - a social graphic, a blog header, a "
+                "carousel, a video brief, ad creative, or a full coordinated campaign "
+                "set - after checking whether an existing asset can be reused",
+                ("generate_social_graphic", "generate_blog_header", "design_carousel",
+                 "create_video_brief", "generate_ad_creative", "campaign_creative_set",
+                 "find_existing_assets"),
+            ),
+            "LIBRARY": (
+                "the asset library and brand rules that keep creative on-brand and reused "
+                "- find existing assets, set the visual identity, and QA a generated file "
+                "before it ships",
+                ("find_existing_assets", "set_brand_identity", "design_qa"),
+            ),
+            "REPORT": (
+                "reporting on real design output over a period - what was generated, by "
+                "type and platform, and what is pending",
+                ("design_report",),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

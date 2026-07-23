@@ -48,6 +48,33 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             pass
         return ""
 
+    def _capability_families(self) -> dict:
+        """Group the 12 voice tools by the JOB - define the voice, apply it to copy, or
+        check copy against it - open the family the task needs, keep the rest one
+        open_toolkit call away. rewrite_to_brand both applies the voice and re-checks
+        compliance, so it is listed in both those families."""
+        return {
+            "DEFINE": (
+                "setting the brand's voice and messaging system - the voice guide, "
+                "positioning, messaging framework, names/taglines, the canonical "
+                "dictionary, and reading competitor voice for differentiation",
+                ("define_voice_guide", "positioning_statement", "messaging_framework",
+                 "name_tagline", "set_brand_dictionary", "competitor_voice_analysis"),
+            ),
+            "APPLY": (
+                "shaping copy to the voice - adapt one message across channels, or "
+                "rewrite a piece so it fits the brand and re-checks clean",
+                ("tone_adapt", "rewrite_to_brand"),
+            ),
+            "CHECK": (
+                "judging copy against the voice - review one piece, audit many "
+                "touchpoints, run the deterministic dictionary check, or the full "
+                "voice scorecard",
+                ("review_copy", "brand_audit", "check_brand_compliance",
+                 "brand_voice_report", "rewrite_to_brand"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(
