@@ -181,6 +181,46 @@ class CampaignManager(EmployeeAgent):
                  "content / brand for campaign assets.",
                  {"campaign": {"type": "string"}, "assets": {"type": "array", "items": {"type": "string"}}},
                  ["campaign"]),
+            tool("funnel_analysis",
+                 "Analyse the acquisition funnel from REAL lead data: how many leads entered, "
+                 "qualified, were contacted, and converted - and which STEP leaks the most. "
+                 "Returns the stage-by-stage conversion with the weakest step flagged and a fix "
+                 "for it. Grounded in the leads table, not a guess. Use to find where the funnel "
+                 "is losing people.",
+                 {"period_days": {"type": "integer", "description": "Look-back window, default 30"}},
+                 []),
+            tool("acquisition_breakdown",
+                 "Break down where leads and customers actually come from - by source, with each "
+                 "source's share and how well it CONVERTS (not just volume). From the real leads "
+                 "table. Names the best source to double down on and the worst to question. Use "
+                 "to decide where acquisition spend should go.",
+                 {"period_days": {"type": "integer", "description": "Look-back window, default 30"}},
+                 []),
+            tool("ab_test",
+                 "Set up an A/B test (what to vary - headline, CTA, pricing, form - and the "
+                 "success metric), OR, when given each variant's real numbers, call the winner "
+                 "with an honest read on whether the difference is meaningful or just noise. Never "
+                 "declares a winner on a tiny sample.",
+                 {"element": {"type": "string", "description": "What's being tested, e.g. landing page headline"},
+                  "variants": {"type": "array", "items": {"type": "object"},
+                               "description": "Optional: [{name, visitors, conversions}] to score a finished test"},
+                  "metric": {"type": "string", "description": "Success metric, e.g. demo bookings"}},
+                 ["element"]),
+            tool("growth_experiments",
+                 "Propose and prioritise growth experiments (free trial, referral, exit-intent, "
+                 "pricing change, Product Hunt, webinar) for a goal - each with the hypothesis, "
+                 "the metric it moves, and effort vs expected impact. A prioritised backlog for "
+                 "the founder to pick from, not measured results.",
+                 {"goal": {"type": "string"}, "current_state": {"type": "string", "description": "Optional current metrics"}},
+                 ["goal"]),
+            tool("retention_plan",
+                 "Plan lifecycle/retention campaigns for EXISTING users, not just acquisition: "
+                 "welcome, onboarding, re-engagement, upsell, feature announcements, newsletter - "
+                 "sequenced by lifecycle stage, each with its trigger and goal. A plan to hand to "
+                 "the email specialist.",
+                 {"product": {"type": "string"}, "stages": {"type": "array", "items": {"type": "string"},
+                              "description": "Optional lifecycle stages to focus on"}},
+                 []),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -198,6 +238,11 @@ class CampaignManager(EmployeeAgent):
             "campaign_report": self._campaign_report,
             "campaign_status": self._campaign_status,
             "coordinate_creative": self._coordinate_creative,
+            "funnel_analysis": self._funnel_analysis,
+            "acquisition_breakdown": self._acquisition_breakdown,
+            "ab_test": self._ab_test,
+            "growth_experiments": self._growth_experiments,
+            "retention_plan": self._retention_plan,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
@@ -710,6 +755,259 @@ class CampaignManager(EmployeeAgent):
                 return live, "live"
         last = camp.get("last_metrics") or {}
         return (last, "last_recorded") if last else ({}, "none")
+
+    # ── Funnel & acquisition (grounded in the leads table) ──────────────────────
+
+    def _recent_leads(self, days: int) -> list:
+        from datetime import datetime, timezone, timedelta
+        try:
+            from app.repositories.lead_repository import LeadRepository
+            rows = LeadRepository().list_for_company(self.company_id, limit=2000)
+        except Exception as e:
+            log.warning(f"lead read failed: {e}")
+            return []
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+
+        def _dt(r):
+            try:
+                return datetime.fromisoformat(str(r.get("captured_at") or r.get("created_at") or "").replace("Z", "+00:00"))
+            except Exception:
+                return None
+        return [r for r in rows if (d := _dt(r)) and d >= cutoff]
+
+    def _funnel_analysis(self, args: dict):
+        """The funnel from real lead statuses, and the step that leaks most. Each stage count
+        is an actual query, so 'the demo-booking step is where we lose people' is a fact about
+        this company, not a generic funnel truism."""
+        days = int(args.get("period_days") or 30)
+        leads = self._recent_leads(days)
+        if not leads:
+            return ({"success": True, "period_days": days, "no_data": True,
+                     "instruction": "No leads captured in this window, so there is no funnel to "
+                                    "analyse yet. Say that plainly - the lead form/capture needs to "
+                                    "be live and bringing people in before a funnel exists."},
+                    {"type": "funnel_analysis", "leads": 0, "agent": self.ROLE})
+
+        # Status is a progression: new -> qualified -> contacted -> converted. Count each stage
+        # as "reached this stage or beyond" so the funnel narrows monotonically.
+        order = ["new", "qualified", "contacted", "converted"]
+        rank = {s: i for i, s in enumerate(order)}
+        reached = {s: 0 for s in order}
+        disqualified = 0
+        for l in leads:
+            st = (l.get("status") or "new").lower()
+            if st == "disqualified":
+                disqualified += 1
+                st = "new"   # they still entered the funnel
+            r = rank.get(st, 0)
+            for s in order[:r + 1]:
+                reached[s] += 1
+
+        stages, prev = [], None
+        weakest = None
+        for s in order:
+            n = reached[s]
+            conv = round(n / prev * 100, 1) if prev else 100.0
+            drop = round(100 - conv, 1) if prev else 0.0
+            stages.append({"stage": s, "count": n, "conversion_from_prev": conv, "drop_pct": drop})
+            if prev is not None and (weakest is None or drop > weakest["drop_pct"]):
+                weakest = {"step": f"{order[order.index(s)-1]} -> {s}", "drop_pct": drop}
+            prev = n if n else prev
+
+        rows = [[st["stage"], st["count"], f"{st['conversion_from_prev']}%",
+                 f"{st['drop_pct']}% lost"] for st in stages]
+        if disqualified:
+            rows.append(["(disqualified)", disqualified, "-", "-"])
+        self._publish(f"Funnel - last {days} days", ["stage", "count", "conversion", "drop"], rows)
+        return (
+            {"success": True, "period_days": days, "total_leads": len(leads), "stages": stages,
+             "weakest_step": weakest, "disqualified": disqualified,
+             "instruction": "Present the funnel stage by stage with the real counts, then call out "
+                            "the WEAKEST step (biggest drop) as where to focus - that is the fix "
+                            "with the most leverage. Every number is from the leads table; if a "
+                            "stage is 0 because leads aren't being marked through the stages, say "
+                            "the tracking needs tightening rather than reading it as a real drop."},
+            {"type": "funnel_analysis", "leads": len(leads), "weakest": (weakest or {}).get("step"),
+             "agent": self.ROLE},
+        )
+
+    def _acquisition_breakdown(self, args: dict):
+        """Where leads come from AND which sources convert - volume alone hides that a small
+        source may be the best one. All from the real leads table."""
+        days = int(args.get("period_days") or 30)
+        leads = self._recent_leads(days)
+        if not leads:
+            return ({"success": True, "no_data": True,
+                     "instruction": "No leads in this window, so there's no acquisition data to "
+                                    "break down yet. Say so - don't invent source percentages."},
+                    {"type": "acquisition_breakdown", "leads": 0, "agent": self.ROLE})
+        by_source: dict[str, dict] = {}
+        for l in leads:
+            src = (l.get("source_detail") or l.get("source") or "unknown").strip() or "unknown"
+            d = by_source.setdefault(src, {"leads": 0, "converted": 0})
+            d["leads"] += 1
+            if (l.get("status") or "").lower() == "converted":
+                d["converted"] += 1
+        total = len(leads)
+        rows_data = []
+        for src, d in sorted(by_source.items(), key=lambda x: x[1]["leads"], reverse=True):
+            share = round(d["leads"] / total * 100, 1)
+            cvr = round(d["converted"] / d["leads"] * 100, 1) if d["leads"] else 0.0
+            rows_data.append({"source": src, "leads": d["leads"], "share_pct": share,
+                              "converted": d["converted"], "conversion_pct": cvr})
+        best_vol = rows_data[0]["source"] if rows_data else None
+        best_cvr = max((r for r in rows_data if r["leads"] >= 3), key=lambda r: r["conversion_pct"], default=None)
+
+        rows = [[r["source"], r["leads"], f"{r['share_pct']}%", r["converted"], f"{r['conversion_pct']}%"]
+                for r in rows_data]
+        self._publish(f"Acquisition sources - last {days} days",
+                      ["source", "leads", "share", "converted", "conversion rate"], rows)
+        return (
+            {"success": True, "period_days": days, "total_leads": total, "by_source": rows_data,
+             "highest_volume": best_vol,
+             "best_converting": (best_cvr or {}).get("source") if best_cvr else None,
+             "instruction": "Present each source with its SHARE and its CONVERSION rate. Name the "
+                            "source to double down on - and note if the highest-VOLUME source isn't "
+                            "the best-CONVERTING one, because that's where budget usually gets "
+                            "misallocated. All real; state nothing about a source not in the table."},
+            {"type": "acquisition_breakdown", "sources": len(rows_data), "agent": self.ROLE},
+        )
+
+    def _ab_test(self, args: dict):
+        """Set up a test, or score a finished one honestly. Given real per-variant numbers it
+        computes conversion and flags whether the gap is meaningful or likely noise - it will
+        NOT crown a winner off a handful of conversions, which is how false 'winners' ship."""
+        element = (args.get("element") or "").strip()
+        if not element:
+            return self._err("ab_test", "element (what to test) required")
+        metric = args.get("metric") or "conversions"
+        variants = args.get("variants") or []
+
+        scored = []
+        for v in variants:
+            if not isinstance(v, dict):
+                continue
+            name = v.get("name") or v.get("variant") or f"variant {len(scored)+1}"
+            vis = self._to_float(v.get("visitors")) or 0
+            conv = self._to_float(v.get("conversions")) or 0
+            cvr = round(conv / vis * 100, 2) if vis else None
+            scored.append({"name": name, "visitors": int(vis), "conversions": int(conv), "cvr_pct": cvr})
+
+        if len(scored) >= 2 and all(s["cvr_pct"] is not None for s in scored):
+            scored.sort(key=lambda s: s["cvr_pct"], reverse=True)
+            top, second = scored[0], scored[1]
+            min_vis = min(s["visitors"] for s in scored)
+            total_conv = sum(s["conversions"] for s in scored)
+            # Honesty gate: too little data to trust a winner. Rough, but it stops the
+            # confident-but-wrong call on 12 visitors that A/B testing is notorious for.
+            underpowered = min_vis < 100 or total_conv < 30
+            lift = round(top["cvr_pct"] - second["cvr_pct"], 2)
+            verdict = ("Not enough data to call it - the sample is too small to tell signal from "
+                       "noise. Keep the test running." if underpowered
+                       else f"{top['name']} wins: {top['cvr_pct']}% vs {second['cvr_pct']}% (+{lift} pts).")
+            rows = [[s["name"], s["visitors"], s["conversions"], f"{s['cvr_pct']}%"] for s in scored]
+            self._publish(f"A/B test - {element}", ["variant", "visitors", metric, "conversion"], rows)
+            return (
+                {"success": True, "element": element, "results": scored, "winner": None if underpowered else top["name"],
+                 "underpowered": underpowered, "verdict": verdict,
+                 "instruction": "Give the verdict honestly. If underpowered, say the test needs more "
+                                "traffic before a winner is real - do NOT declare one. If it's "
+                                "conclusive, name the winner and the lift, both from the real "
+                                "numbers."},
+                {"type": "ab_test", "element": element, "winner": None if underpowered else top["name"],
+                 "agent": self.ROLE},
+            )
+
+        # No numbers yet -> design the test.
+        from app.agents.base import llm
+        import json as _json
+        try:
+            resp = llm([{"role": "system", "content": "You are a growth/CRO specialist. Return only valid JSON."},
+                        {"role": "user", "content":
+                         f"Design an A/B test for: {element}. Success metric: {metric}.\n"
+                         "Return JSON: {\"hypothesis\": str, \"variant_a\": str, \"variant_b\": str, "
+                         "\"metric\": str, \"min_sample_per_variant\": int, \"what_to_watch\": [str]}"}],
+                       None, 0.4, max_tokens=700)
+            raw = resp.choices[0].message.content or "{}"
+            import re as _re
+            plan = _json.loads(_re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=_re.M).strip())
+        except Exception as e:
+            return self._err("ab_test", f"Could not design the test: {str(e)[:100]}")
+        return (
+            {"success": True, "element": element, "test_design": plan, "status": "design - not yet run",
+             "instruction": "Present the test design: hypothesis, the two variants, the metric, and "
+                            "the minimum sample per variant before a result can be trusted. Offer to "
+                            "score it once real numbers come in."},
+            {"type": "ab_test", "element": element, "designed": True, "agent": self.ROLE},
+        )
+
+    def _growth_experiments(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return self._err("growth_experiments", "goal required")
+        current = args.get("current_state") or ""
+        from app.agents.base import llm
+        import json as _json, re as _re
+        try:
+            resp = llm([{"role": "system", "content": "You are a growth lead. Return only valid JSON."},
+                        {"role": "user", "content":
+                         f"Propose 5-7 growth experiments for this goal: {goal}."
+                         + (f" Current state: {current}." if current else "") +
+                         " Each with a hypothesis, the metric it moves, effort (low/med/high) and "
+                         "expected impact (low/med/high). Order by impact-to-effort.\n"
+                         "Return JSON: {\"experiments\": [{\"name\": str, \"hypothesis\": str, "
+                         "\"metric\": str, \"effort\": str, \"impact\": str}]}"}],
+                       None, 0.5, max_tokens=1400)
+            raw = resp.choices[0].message.content or "{}"
+            data = _json.loads(_re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=_re.M).strip())
+        except Exception as e:
+            return self._err("growth_experiments", f"Could not generate experiments: {str(e)[:100]}")
+        exps = data.get("experiments") or []
+        if not exps:
+            return self._err("growth_experiments", "No experiments generated - retry.")
+        rows = [[e.get("name"), e.get("hypothesis"), e.get("metric"), e.get("effort"), e.get("impact")] for e in exps]
+        self._publish(f"Growth experiments - {goal[:40]}",
+                      ["experiment", "hypothesis", "metric", "effort", "impact"], rows)
+        return (
+            {"success": True, "goal": goal, "experiments": exps, "status": "Backlog - proposals to pick from",
+             "instruction": "Present the experiment backlog ordered by impact-to-effort. These are "
+                            "PROPOSALS, not results - frame them so, and offer to set up the top one "
+                            "as a real A/B test or campaign."},
+            {"type": "growth_experiments", "count": len(exps), "agent": self.ROLE},
+        )
+
+    def _retention_plan(self, args: dict):
+        product = (args.get("product") or "the product").strip()
+        stages = args.get("stages") or []
+        from app.agents.base import llm
+        import json as _json, re as _re
+        try:
+            resp = llm([{"role": "system", "content": "You are a lifecycle marketing specialist. Return only valid JSON."},
+                        {"role": "user", "content":
+                         f"Plan lifecycle/retention campaigns for existing users of {product}"
+                         + (f", focusing on stages: {', '.join(stages)}" if stages else "") + ".\n"
+                         "Cover welcome/onboarding, re-engagement, upsell, feature announcements, "
+                         "newsletter. Each: trigger, goal, channel.\n"
+                         "Return JSON: {\"campaigns\": [{\"name\": str, \"stage\": str, \"trigger\": str, "
+                         "\"goal\": str, \"channel\": str}]}"}],
+                       None, 0.5, max_tokens=1400)
+            raw = resp.choices[0].message.content or "{}"
+            data = _json.loads(_re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=_re.M).strip())
+        except Exception as e:
+            return self._err("retention_plan", f"Could not build the plan: {str(e)[:100]}")
+        camps = data.get("campaigns") or []
+        if not camps:
+            return self._err("retention_plan", "No campaigns generated - retry.")
+        rows = [[c.get("name"), c.get("stage"), c.get("trigger"), c.get("goal"), c.get("channel")] for c in camps]
+        self._publish(f"Retention plan - {product[:40]}",
+                      ["campaign", "stage", "trigger", "goal", "channel"], rows)
+        return (
+            {"success": True, "product": product, "campaigns": camps, "status": "Plan - hand to email specialist",
+             "instruction": "Present the lifecycle plan grouped by stage. It's a plan to execute, "
+                            "not delivered content - offer to have the email specialist (Elliot) "
+                            "draft the top-priority sequence."},
+            {"type": "retention_plan", "count": len(camps), "agent": self.ROLE},
+        )
 
     def _publish(self, title: str, headers: list[str], rows: list[list]) -> dict | None:
         if not rows:
