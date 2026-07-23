@@ -106,6 +106,72 @@ def unsourced_claims(text: str, sources: str) -> list[str]:
     return out
 
 
+# ── Fabricated social proof gate ─────────────────────────────────────────────────
+# The numbers gate above catches invented figures, but a model told not to invent facts
+# still writes whole fake TESTIMONIALS (named customers, attributed quotes, results) and
+# claims CERTIFICATIONS the company may not hold - and a prompt does not stop it (measured:
+# "omit testimonials" in the brief, the draft kept four fabricated customers and only
+# placeholdered their numbers). These are the most damaging fabrications: a fake customer
+# quote is words put in a real-sounding company's mouth; a false ISO/SOC/GDPR claim is
+# checkable and legally consequential. So they are gated deterministically, not by prompt.
+
+# Well-known compliance / certification names. Claiming one absent from the sources = invented.
+_CERTIFICATIONS = (
+    "iso 27001", "iso27001", "iso 9001", "soc 2", "soc2", "soc ii", "soc-2",
+    "gdpr", "hipaa", "pci dss", "pci-dss", "ccpa", "fedramp", "ferpa", "hitrust",
+)
+# A quote handed to a named source: '"…great." — Maya Patel' / '"…" - Acme Corp'.
+_ATTRIB_RE = re.compile(r'["””]\s*[—–\-]\s*([A-Z][A-Za-z.]+(?:\s+[A-Z][A-Za-z.]+){0,3})')
+# A named customer with an attributed outcome at the start of a line/paragraph:
+# "Euro Bank (Germany) – … month-end close time shrank …".
+_NAMED_CUSTOMER_RE = re.compile(
+    r"^\s*>?\s*([A-Z][A-Za-z0-9&.'’]+(?:\s+[A-Z][A-Za-z0-9&.'’]+){0,3})\s*"
+    r"(?:\([^)]{2,30}\))?\s*[–—\-]\s",
+    re.MULTILINE)
+_RESULT_VERB_RE = re.compile(
+    r"\b(cut|lifted|doubled|tripled|halved|reduc\w+|accelerat\w+|shrank|shrunk|shrink\w*|"
+    r"saved|grew|boost\w+|increas\w+|slash\w+|automat\w+|onboard\w+|lower\w+|improv\w+)\b",
+    re.IGNORECASE)
+
+
+def fabricated_proof(text: str, sources: str) -> list[str]:
+    """Fabricated testimonials, named customers and certifications in `text` that appear
+    nowhere in `sources`. Returned as human-readable flags for the removal editor."""
+    if not text:
+        return []
+    src_low = (sources or "").lower()
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(flag: str):
+        if flag not in seen:
+            seen.add(flag)
+            out.append(flag)
+
+    # 1. Certifications the copy claims but the sources never mention.
+    tl = text.lower()
+    for cert in _CERTIFICATIONS:
+        if cert in tl and cert not in src_low:
+            add(f"certification: {cert.upper()} (claimed but not in your records)")
+
+    # 2. Quotes attributed to a named person/company not in the sources.
+    for m in _ATTRIB_RE.finditer(text):
+        name = m.group(1).strip()
+        if name.lower() not in src_low:
+            add(f"fabricated testimonial attributed to \"{name}\"")
+
+    # 3. Named-customer-with-result lines (no quote needed): the entity is a proper noun,
+    #    an outcome verb follows within the same claim, and it is absent from the sources.
+    for m in _NAMED_CUSTOMER_RE.finditer(text):
+        entity = m.group(1).strip()
+        if entity.lower() in src_low or len(entity) < 4:
+            continue
+        tail = text[m.end():m.end() + 240]
+        if _RESULT_VERB_RE.search(tail):
+            add(f"fabricated customer result for \"{entity}\"")
+    return out
+
+
 # "write 1000 words", "a 1,200-word article", "~800 word page"
 _TASK_WORDS_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d{2,5})\s*[-–—]?\s*word", re.IGNORECASE)
 
@@ -453,25 +519,36 @@ class ContentBaseAgent(EmployeeAgent):
         A bounded single rewrite - this deletes fabrications, it does not go looking for
         replacements, because there is nothing true to replace them with.
         """
-        claims = unsourced_claims(text, sources)
+        numbers = unsourced_claims(text, sources)
+        proof = fabricated_proof(text, sources)
+        claims = numbers + proof
         if not claims:
             return text, []
-        log.warning(f"fabrication gate: {len(claims)} unsourced claim(s) -> {claims[:6]}")
+        log.warning(f"fabrication gate: {len(numbers)} number(s), {len(proof)} proof claim(s) "
+                    f"-> {claims[:6]}")
         try:
             from app.agents.base import llm
             resp = llm(
                 [{"role": "system", "content":
                     "You are a fact-checking editor. The draft states specifics that are NOT in "
                     "the source material, so the writer invented them. Remove every one.\n"
-                    "For each: delete the invented figure/credential and keep the underlying point "
+                    "NUMBERS/CREDENTIALS: delete the invented figure and keep the underlying point "
                     "as a qualitative claim ('cut support tickets 22%' -> 'cut support tickets'), or "
                     "cut the sentence if nothing true survives. Where the client clearly needs a real "
                     "figure, write [PLACEHOLDER - needs a real figure] so they can fill it in.\n"
-                    "Do NOT substitute a different number. Do NOT add new facts. Change NOTHING else: "
-                    "keep the structure, headings, voice and length as close as possible.\n"
+                    "TESTIMONIALS / NAMED CUSTOMERS: DELETE them outright - the whole quote, the "
+                    "attribution, and the customer's result. There is NO real one to swap in, so do "
+                    "NOT rewrite or placeholder them - remove the sentence/bullet entirely, and remove "
+                    "any heading (e.g. 'Leaders Who…', 'Case Studies', 'Results') and intro line left "
+                    "empty once its fabricated examples are gone.\n"
+                    "CERTIFICATIONS (ISO 27001, SOC 2, GDPR, HIPAA…): delete the specific claim - drop "
+                    "the certification name and any 'we are certified/compliant' phrasing around it.\n"
+                    "Do NOT substitute a different fact. Do NOT add new facts. Change NOTHING else: "
+                    "keep the remaining structure, voice and length as close as possible.\n"
                     "Output ONLY the corrected text."},
                  {"role": "user", "content":
-                    "These specifics appear nowhere in the source material and must go:\n"
+                    "These appear nowhere in the source material and must go (delete fabricated "
+                    "testimonials/customers/certifications entirely, do not placeholder them):\n"
                     + "\n".join(f"- {c}" for c in claims[:40])
                     + "\n\nReturn the piece IN FULL - every section through to the final "
                       f"sentence.\n\nDRAFT:\n{text[:40000]}"}],
@@ -493,7 +570,7 @@ class ContentBaseAgent(EmployeeAgent):
                 "keeping the original and reporting the claims instead",
             )
             return text, claims
-        return out, unsourced_claims(out, sources)
+        return out, unsourced_claims(out, sources) + fabricated_proof(out, sources)
 
     # ── Style gate (measure, then correct) ─────────────────────────────────────
     #
