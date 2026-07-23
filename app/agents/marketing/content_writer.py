@@ -65,15 +65,23 @@ class ContentWriter(ContentBaseAgent):
         return ", ".join(parts) if parts else ""
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Injected into EVERY write tool (blog, landing, email, social, ad, case study),
+        # so all of Blake's copy carries the company's voice AND its strategy - one place,
+        # not per-tool. The strategy (Sterling's brand profile) is what stops the copy being
+        # generic; the voice (Skylar's guide) is how it sounds.
+        parts: list[str] = []
         try:
             rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=2)
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
-                return "BRAND VOICE (follow):\n" + "\n".join(f"- {c}" for c in lines)
+                parts.append("BRAND VOICE (follow):\n" + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
-        return ""
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
+        return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
         """Blake's tools grouped by the KIND of writing asked for. Fewer tools than Reese,
@@ -424,7 +432,7 @@ class ContentWriter(ContentBaseAgent):
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"markdown\": str (THE ENTIRE ARTICLE as markdown - your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
-            evidence + serp_brief + self._brand_profile_block() + self._guidance_block(f"{topic} {self._task}"),
+            evidence + serp_brief + self._guidance_block(f"{topic} {self._task}"),
             recall_query=f"blog post {topic} brand voice",
             max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
@@ -578,7 +586,7 @@ class ContentWriter(ContentBaseAgent):
         target_words = self._target_words(args.get("word_count"))
         # Pull any brief a teammate (usually Reese) left for this page and write to ALL of
         # it - length, keywords, subtopics - so the page reflects the SEO work, not a guess.
-        guidance = self._brand_profile_block() + self._guidance_block(f"{offer} {self._task}")
+        guidance = self._guidance_block(f"{offer} {self._task}")
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"

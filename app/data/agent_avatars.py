@@ -23,6 +23,7 @@ _ROLE_SLUG: dict[str, str] = {
     "marketing_analyst": "noa",
     "content_writer": "blake",
     "brand_voice_specialist": "skylar",
+    "brand_strategist": "sterling",
     "email_marketing_manager": "elliot",
     "account_manager": "avery",
     "social_media_manager": "quinn",
