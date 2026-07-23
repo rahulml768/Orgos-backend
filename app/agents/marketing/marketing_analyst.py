@@ -63,6 +63,33 @@ class MarketingAnalyst(ContentBaseAgent):
                 "untracked stages, unattributed leads - with the fix for each.",
                 {},
             ),
+            tool(
+                "kpi_dashboard",
+                "One snapshot of the marketing KPIs that can actually be measured right now: "
+                "leads (from the real leads table), campaign spend and ROAS (from recorded "
+                "campaign metrics), and traffic (GA4 if connected). Every number is real or "
+                "labelled 'not connected' - never a placeholder. The analyst's at-a-glance view.",
+                {"period_days": {"type": "integer", "description": "Window, default 30"}},
+                [],
+            ),
+            tool(
+                "trend_analysis",
+                "How a metric has moved OVER TIME, from the KPIs logged for this company: the "
+                "series period by period and the percent change. Needs history - if a metric has "
+                "fewer than two logged points it says so rather than inventing a trend. Use for "
+                "'is traffic/leads/revenue growing'.",
+                {"metric": {"type": "string", "description": "Optional metric name; omit to trend all logged KPIs"}},
+                [],
+            ),
+            tool(
+                "roi_analysis",
+                "Return on investment per campaign from real recorded metrics: spend vs revenue, "
+                "ROI %. Only campaigns with both numbers recorded are scored; the rest are listed "
+                "as 'revenue not recorded' so the picture is honest. Use to see which campaigns "
+                "actually paid back.",
+                {},
+                [],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -71,9 +98,146 @@ class MarketingAnalyst(ContentBaseAgent):
             "funnel_report": self._funnel_report,
             "channel_performance": self._channel_performance,
             "measurement_gaps": self._measurement_gaps,
+            "kpi_dashboard": self._kpi_dashboard,
+            "trend_analysis": self._trend_analysis,
+            "roi_analysis": self._roi_analysis,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    # ── KPI dashboard / trend / ROI (analyst-specific, grounded) ────────────────
+
+    def _kpi_dashboard(self, args: dict):
+        days = int(args.get("period_days") or 30)
+        leads = self._leads(days)
+        kpis = {"leads_captured": len(leads)}
+        converted = sum(1 for l in leads if (l.get("status") or "").lower() == "converted")
+        kpis["conversions"] = converted
+        kpis["lead_to_customer_pct"] = round(converted / len(leads) * 100, 1) if leads else None
+
+        # Campaign spend / ROAS from recorded metrics.
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            spend = roas_vals = 0
+            roas_list = []
+            for c in CampaignRepository().list_for_company(self.company_id):
+                m = c.get("last_metrics") or {}
+                if m.get("spend") is not None:
+                    spend += float(m["spend"])
+                if m.get("roas") is not None:
+                    roas_list.append(float(m["roas"]))
+            kpis["ad_spend"] = spend or "no campaign spend recorded"
+            kpis["avg_roas"] = round(sum(roas_list) / len(roas_list), 2) if roas_list else "not recorded"
+        except Exception:
+            kpis["ad_spend"] = "not recorded"
+
+        # Traffic from GA4 if connected.
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            ga = asyncio.run(AnalyticsReportsService().ga4_report(self.company_id, days=days))
+            if ga.get("connected") and (ga.get("data") or {}).get("rows"):
+                kpis["traffic"] = (ga["data"].get("totals") or {})
+            else:
+                kpis["traffic"] = "GA4 not connected" if not ga.get("connected") else "GA4 connected, no data yet"
+        except Exception:
+            kpis["traffic"] = "GA4 not connected"
+
+        rows = [[k, str(v)] for k, v in kpis.items()]
+        self._publish_table(f"KPI dashboard - last {days} days", ["metric", "value"], rows)
+        return (
+            {"success": True, "period_days": days, "kpis": kpis,
+             "instruction": "Present the KPI snapshot. Real numbers are real; anything marked 'not "
+                            "connected' / 'not recorded' is stated as such, never filled with an "
+                            "estimate. If most metrics are unmeasurable, say the measurement setup "
+                            "is the first priority."},
+            {"type": "kpi_dashboard", "leads": len(leads), "agent": self.ROLE},
+        )
+
+    def _trend_analysis(self, args: dict):
+        metric = (args.get("metric") or "").strip()
+        try:
+            from app.services.forecast_service import parse_kpi_entries, analyze_kpi_trends
+            entries = [e["content"] for e in self._memory.get_by_type(self.company_id, "kpi", limit=200)]
+        except Exception as e:
+            log.warning(f"trend read failed: {e}")
+            entries = []
+        if not entries:
+            return ({"success": True, "no_history": True,
+                     "instruction": "No KPIs have been logged over time, so there is no trend to "
+                                    "show yet. Say that - a trend needs at least two dated data "
+                                    "points. Suggest logging key metrics (log_metric) so trends "
+                                    "build up."},
+                    {"type": "trend_analysis", "points": 0, "agent": self.ROLE})
+
+        if metric:
+            series = parse_kpi_entries(entries, metric)
+            if len(series) < 2:
+                return ({"success": True, "metric": metric, "points": len(series),
+                         "instruction": f"Only {len(series)} logged point(s) for '{metric}' - not "
+                                        "enough for a trend. Say two or more dated values are needed."},
+                        {"type": "trend_analysis", "points": len(series), "agent": self.ROLE})
+            first, last = series[0], series[-1]
+            change = round((last["value"] - first["value"]) / first["value"] * 100, 1) if first["value"] else None
+            rows = [[s.get("period") or f"point {i+1}", s["value"]] for i, s in enumerate(series)]
+            self._publish_table(f"Trend - {metric}", ["period", "value"], rows)
+            return (
+                {"success": True, "metric": metric, "series": series, "change_pct": change,
+                 "instruction": "Present the series period by period and the overall percent change. "
+                                "These are logged values - real. State the direction plainly."},
+                {"type": "trend_analysis", "metric": metric, "change_pct": change, "agent": self.ROLE},
+            )
+
+        trends = analyze_kpi_trends(entries)
+        real = [t for t in trends if t.get("data_points", 0) >= 2]
+        if not real:
+            return ({"success": True, "instruction": "KPIs are logged but none has two dated points "
+                     "yet, so no trend can be drawn. Say so; suggest logging metrics consistently."},
+                    {"type": "trend_analysis", "points": 0, "agent": self.ROLE})
+        rows = [[t["metric"], t.get("data_points"), t.get("trend"), f"{t.get('avg_growth_pct')}%", t.get("last_value")]
+                for t in real]
+        self._publish_table("KPI trends", ["metric", "points", "trend", "avg growth", "latest"], rows)
+        return (
+            {"success": True, "trends": real,
+             "instruction": "Present each metric's trend direction and average growth from the "
+                            "logged history. Real data; report only metrics with 2+ points."},
+            {"type": "trend_analysis", "metrics": len(real), "agent": self.ROLE},
+        )
+
+    def _roi_analysis(self, args: dict):
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            campaigns = CampaignRepository().list_for_company(self.company_id)
+        except Exception as e:
+            return self._err("roi_analysis", f"Could not read campaigns: {str(e)[:100]}")
+        scored, unmeasured = [], []
+        for c in campaigns:
+            m = c.get("last_metrics") or {}
+            spend = m.get("spend")
+            revenue = m.get("revenue")
+            if spend is not None and revenue is not None and float(spend) > 0:
+                roi = round((float(revenue) - float(spend)) / float(spend) * 100, 1)
+                scored.append({"campaign": c.get("name"), "spend": float(spend),
+                               "revenue": float(revenue), "roi_pct": roi})
+            else:
+                unmeasured.append(c.get("name"))
+        if not scored and not unmeasured:
+            return ({"success": True, "no_campaigns": True,
+                     "instruction": "No campaigns recorded yet, so there's no ROI to analyse. Say so."},
+                    {"type": "roi_analysis", "campaigns": 0, "agent": self.ROLE})
+        scored.sort(key=lambda x: x["roi_pct"], reverse=True)
+        rows = [[s["campaign"], f"${s['spend']:,.0f}", f"${s['revenue']:,.0f}", f"{s['roi_pct']}%"] for s in scored]
+        for name in unmeasured:
+            rows.append([name, "-", "revenue not recorded", "-"])
+        self._publish_table("Campaign ROI", ["campaign", "spend", "revenue", "ROI"], rows)
+        return (
+            {"success": True, "scored": scored, "unmeasured": unmeasured,
+             "instruction": "Present ROI per campaign, best first. Only campaigns with BOTH spend "
+                            "and revenue recorded are scored - the rest are listed as 'revenue not "
+                            "recorded' so nobody reads a blank as a zero. Name the best and worst "
+                            "ROI, and flag any campaign whose revenue isn't being tracked."},
+            {"type": "roi_analysis", "scored": len(scored), "agent": self.ROLE},
+        )
 
     # ── Internals ────────────────────────────────────────────────────────────
 
