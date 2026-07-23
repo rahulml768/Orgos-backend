@@ -256,6 +256,53 @@ class ResearchAnalyst(EmployeeAgent):
                  "top_comments": {"type": "integer"}},
                 ["url"],
             ),
+            tool(
+                "swot_analysis",
+                "Build a SWOT (Strengths, Weaknesses, Opportunities, Threats) for us or a named "
+                "company, grounded in live research and any competitor work on file - each point "
+                "tied to what the research actually shows, not a generic template. Use before a "
+                "strategy or positioning decision.",
+                {"subject": {"type": "string", "description": "Company/product to analyse (us or a competitor)"},
+                 "market": {"type": "string"}, "competitors": {"type": "array", "items": {"type": "string"}}},
+                ["subject"],
+            ),
+            tool(
+                "feature_research",
+                "Research a feature idea before building it: which competitors have it, what their "
+                "version includes, the table-stakes vs differentiating capabilities, and gaps to "
+                "exploit. From live research of real products. Use when the CEO is weighing whether "
+                "/ how to build something.",
+                {"feature": {"type": "string"}, "competitors": {"type": "array", "items": {"type": "string"}}},
+                ["feature"],
+            ),
+            tool(
+                "pricing_research",
+                "Compare competitor pricing in a structured table: plan tiers, monthly price, free "
+                "trial, enterprise/API pricing - pulled from their real pricing pages. Cites where "
+                "each figure came from; marks anything not publicly listed as 'not disclosed' "
+                "rather than guessing a number.",
+                {"competitors": {"type": "array", "items": {"type": "string"}}, "product_type": {"type": "string"}},
+                ["competitors"],
+            ),
+            tool(
+                "user_feedback_themes",
+                "Aggregate what users actually say about a product/topic into themes: top pain "
+                "points, most-requested features, common complaints - mined from real Reddit, "
+                "review-site and forum discussion. Every theme is backed by what was found; says "
+                "when the signal is thin rather than inventing demand.",
+                {"topic": {"type": "string"}, "sources": {"type": "array", "items": {"type": "string"},
+                          "description": "Optional: reddit, g2, capterra, youtube"}},
+                ["topic"],
+            ),
+            tool(
+                "market_sizing",
+                "Find the market size (TAM/SAM/SOM) and growth for a market - from PUBLISHED "
+                "figures found via research, each CITED to its source. Never fabricates a number: "
+                "where no credible figure exists it says so and gives the reasoning bounds "
+                "instead. Use for a market-opportunity or fundraising input.",
+                {"market": {"type": "string"}, "geography": {"type": "string"}},
+                ["market"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -277,6 +324,11 @@ class ResearchAnalyst(EmployeeAgent):
             "youtube_transcript": self._tool_youtube_transcript,
             "reddit_search": self._tool_reddit_search,
             "reddit_thread": self._tool_reddit_thread,
+            "swot_analysis": self._tool_swot_analysis,
+            "feature_research": self._tool_feature_research,
+            "pricing_research": self._tool_pricing_research,
+            "user_feedback_themes": self._tool_user_feedback_themes,
+            "market_sizing": self._tool_market_sizing,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
@@ -797,3 +849,169 @@ class ResearchAnalyst(EmployeeAgent):
             {"type": "contacts_found", "company": company_name, "count": len(contacts),
              "saved": saved, "agent": self.ROLE},
         )
+
+    # ── Structured research: SWOT, feature, pricing, feedback, market size ───────
+
+    def _publish_research_table(self, title: str, headers: list, rows: list):
+        if not rows:
+            return None
+        manifest = self._deliverables.write_table(
+            self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
+            title=title, headers=headers, rows=rows)
+        self._artifacts.append(manifest)
+        return manifest
+
+    def _tool_swot_analysis(self, args: dict):
+        subject = (args.get("subject") or "").strip()
+        if not subject:
+            return {"error": "subject required"}, {"type": "error", "tool": "swot_analysis"}
+        market = args.get("market") or ""
+        competitors = args.get("competitors") or []
+        evidence = self.web_research([
+            f"{subject} strengths advantages {market}",
+            f"{subject} weaknesses criticism limitations",
+            f"{market} market opportunities trends 2026",
+            *([f"{c} vs {subject}" for c in competitors[:2]]),
+        ])
+        data = self._llm_json(
+            f"Build a SWOT for '{subject}'{(' in ' + market) if market else ''}. Ground EVERY point "
+            "in the evidence - if the evidence doesn't support a quadrant, leave it short rather "
+            "than padding with generic items. Each point one concrete line.\n"
+            '{"strengths":[], "weaknesses":[], "opportunities":[], "threats":[], "assessment":""}',
+            evidence) or {}
+        if not any(data.get(k) for k in ("strengths", "weaknesses", "opportunities", "threats")):
+            return ({"error": "The research was too thin to build a grounded SWOT - try a more "
+                     "specific subject/market."}, {"type": "error", "tool": "swot_analysis"})
+        rows = []
+        for quad in ("strengths", "weaknesses", "opportunities", "threats"):
+            for item in (data.get(quad) or []):
+                rows.append([quad.title(), item])
+        self._publish_research_table(f"SWOT - {subject[:40]}", ["quadrant", "point"], rows)
+        return ({"success": True, "subject": subject, "swot": data, "assessment": data.get("assessment"),
+                 "instruction": "Present the SWOT quadrant by quadrant, each point grounded in the "
+                                "research. Close with the assessment. Don't pad a quadrant - a short "
+                                "honest quadrant beats invented items."},
+                {"type": "swot_analysis", "subject": subject, "agent": self.ROLE})
+
+    def _tool_feature_research(self, args: dict):
+        feature = (args.get("feature") or "").strip()
+        if not feature:
+            return {"error": "feature required"}, {"type": "error", "tool": "feature_research"}
+        competitors = args.get("competitors") or []
+        evidence = self.web_research([
+            f"{feature} feature how it works best products",
+            f"{feature} comparison tools 2026",
+            *([f"{c} {feature}" for c in competitors[:3]]),
+        ])
+        data = self._llm_json(
+            f"Research the feature '{feature}' across real products. From the evidence: who has it, "
+            "what their version includes, the table-stakes everyone has, the differentiators only "
+            "some have, and gaps to exploit. Only products in the evidence - invent nothing.\n"
+            '{"who_has_it":[{"product":"","their_version":""}], "table_stakes":[], '
+            '"differentiators":[], "gaps_to_exploit":[], "recommendation":""}',
+            evidence) or {}
+        who = data.get("who_has_it") or []
+        if not who and not data.get("table_stakes"):
+            return ({"error": "Research didn't surface concrete products with this feature - refine "
+                     "the feature name or name competitors."}, {"type": "error", "tool": "feature_research"})
+        rows = [[w.get("product"), w.get("their_version")] for w in who]
+        self._publish_research_table(f"Feature research - {feature[:40]}", ["product", "their version"], rows)
+        return ({"success": True, "feature": feature, "research": data,
+                 "recommendation": data.get("recommendation"),
+                 "instruction": "Present who has the feature and their version, then table-stakes vs "
+                                "differentiators, gaps to exploit, and the build recommendation. All "
+                                "from real products in the research."},
+                {"type": "feature_research", "feature": feature, "agent": self.ROLE})
+
+    def _tool_pricing_research(self, args: dict):
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:6]
+        if not competitors:
+            return {"error": "competitors required"}, {"type": "error", "tool": "pricing_research"}
+        ptype = args.get("product_type") or ""
+        evidence = self.web_research([f"{c} pricing plans cost per month {ptype}" for c in competitors])
+        data = self._llm_json(
+            f"Compare pricing for: {', '.join(competitors)}. Use ONLY figures found in the evidence. "
+            "For any field not publicly stated, put 'not disclosed' - NEVER guess a price.\n"
+            '{"rows":[{"competitor":"","entry_price":"","free_trial":"","enterprise":"",'
+            '"api_pricing":"","source":""}], "note":""}',
+            evidence) or {}
+        prows = data.get("rows") or []
+        if not prows:
+            return ({"error": "Couldn't find public pricing - many tools hide it behind 'contact "
+                     "sales'."}, {"type": "error", "tool": "pricing_research"})
+        rows = [[r.get("competitor"), r.get("entry_price") or "not disclosed",
+                 r.get("free_trial") or "?", r.get("enterprise") or "not disclosed",
+                 r.get("api_pricing") or "-"] for r in prows]
+        self._publish_research_table("Pricing comparison",
+                                     ["competitor", "entry price", "free trial", "enterprise", "API"], rows)
+        return ({"success": True, "competitors": competitors, "pricing": prows, "note": data.get("note"),
+                 "instruction": "Present the pricing table. Every figure is from a real pricing page or "
+                                "marked 'not disclosed' - a 'not disclosed' is the true state, not a "
+                                "gap to fill with a guess."},
+                {"type": "pricing_research", "count": len(prows), "agent": self.ROLE})
+
+    def _tool_user_feedback_themes(self, args: dict):
+        topic = (args.get("topic") or "").strip()
+        if not topic:
+            return {"error": "topic required"}, {"type": "error", "tool": "user_feedback_themes"}
+        sources = args.get("sources") or ["reddit", "g2", "capterra"]
+        evidence = self.web_research([
+            f"{topic} reddit user complaints problems",
+            f"{topic} G2 Capterra reviews pros cons",
+            f"{topic} most requested features users want",
+        ])
+        data = self._llm_json(
+            f"From real user discussion of '{topic}' (sources: {', '.join(sources)}), aggregate into "
+            "themes. Only what the evidence shows - drop unsupported themes. Rough frequency where "
+            "visible.\n"
+            '{"pain_points":[{"theme":"","frequency":""}], "most_requested":[{"feature":"",'
+            '"frequency":""}], "complaints":[], "note":""}',
+            evidence) or {}
+        pains = data.get("pain_points") or []
+        reqs = data.get("most_requested") or []
+        if not pains and not reqs:
+            return ({"success": True, "topic": topic, "no_signal": True,
+                     "instruction": "The research didn't surface concrete user feedback themes. Say so "
+                                    "plainly - don't invent pain points or feature requests."},
+                    {"type": "user_feedback_themes", "count": 0, "agent": self.ROLE})
+        rows = [["pain point", p.get("theme"), p.get("frequency") or ""] for p in pains]
+        rows += [["requested", r.get("feature"), r.get("frequency") or ""] for r in reqs]
+        self._publish_research_table(f"User feedback - {topic[:40]}", ["type", "theme", "frequency"], rows)
+        return ({"success": True, "topic": topic, "pain_points": pains, "most_requested": reqs,
+                 "instruction": "Present the top pain points and most-requested features, each backed "
+                                "by real discussion. Every theme came from the research - claim no "
+                                "demand the evidence doesn't show."},
+                {"type": "user_feedback_themes", "count": len(pains) + len(reqs), "agent": self.ROLE})
+
+    def _tool_market_sizing(self, args: dict):
+        market = (args.get("market") or "").strip()
+        if not market:
+            return {"error": "market required"}, {"type": "error", "tool": "market_sizing"}
+        geo = args.get("geography") or ""
+        evidence = self.web_research([
+            f"{market} market size TAM {geo} 2026",
+            f"{market} market CAGR growth rate forecast",
+            f"{market} industry report billion revenue {geo}",
+        ])
+        data = self._llm_json(
+            f"Find the market size for '{market}'{(' in ' + geo) if geo else ''}. Report ONLY figures "
+            "in the evidence, each with its SOURCE. If no credible published figure exists for a "
+            "field, put 'no credible figure found' - NEVER invent or round a number into existence.\n"
+            '{"tam":{"value":"","source":""}, "sam":{"value":"","source":""}, '
+            '"som":{"value":"","source":""}, "cagr":{"value":"","source":""}, '
+            '"caveat":"", "top_geographies":[]}',
+            evidence) or {}
+
+        def _cell(d):
+            return f"{(d or {}).get('value') or 'no credible figure found'}"
+        rows = [["TAM", _cell(data.get("tam")), (data.get("tam") or {}).get("source") or "-"],
+                ["SAM", _cell(data.get("sam")), (data.get("sam") or {}).get("source") or "-"],
+                ["SOM", _cell(data.get("som")), (data.get("som") or {}).get("source") or "-"],
+                ["CAGR", _cell(data.get("cagr")), (data.get("cagr") or {}).get("source") or "-"]]
+        self._publish_research_table(f"Market sizing - {market[:40]}", ["metric", "figure", "source"], rows)
+        return ({"success": True, "market": market, "sizing": data, "caveat": data.get("caveat"),
+                 "instruction": "Present TAM/SAM/SOM and growth, each WITH its source. Any 'no credible "
+                                "figure found' is stated as such - never replaced with a plausible "
+                                "number. Lead with the caveat that market sizes are third-party "
+                                "estimates, not measured facts."},
+                {"type": "market_sizing", "market": market, "agent": self.ROLE})
