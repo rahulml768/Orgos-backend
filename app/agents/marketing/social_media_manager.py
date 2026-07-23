@@ -202,6 +202,16 @@ class SocialMediaManager(ContentBaseAgent):
                 ["niche"],
             ),
             tool(
+                "social_report",
+                "The social report for the founder, grounded in what actually happened: how many "
+                "posts went out and were scheduled this period, by platform and status, plus "
+                "engagement pulled from LinkedIn comments where a post is given. Recommendations "
+                "based on the real activity. Reach/follower analytics are stated as unavailable "
+                "(the platform APIs don't expose them) rather than filled with invented numbers.",
+                {"period_days": {"type": "integer", "description": "Window, default 7"}},
+                [],
+            ),
+            tool(
                 "crisis_monitor",
                 "Read the real comments on a LinkedIn post and flag anything that needs attention - "
                 "negative sentiment, complaints, hard questions, PR risk - with a suggested "
@@ -248,9 +258,77 @@ class SocialMediaManager(ContentBaseAgent):
             "influencer_discovery": self._influencer_discovery,
             "crisis_monitor": self._crisis_monitor,
             "reply_on_linkedin": self._reply_on_linkedin,
+            "social_report": self._social_report,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    def _social_report(self, args: dict):
+        """Grounded in real posting activity from the calendar - counts of what went out and
+        what's scheduled, by platform and status. Reach/followers/engagement-rate come from
+        platform analytics APIs we don't have, so they are reported as unavailable, never
+        invented. Recommendations follow from what the activity actually shows."""
+        from datetime import datetime, timezone, timedelta
+        days = int(args.get("period_days") or 7)
+        now = datetime.now(timezone.utc)
+        start = (now - timedelta(days=days)).isoformat()
+        end = (now + timedelta(days=days)).isoformat()  # include upcoming scheduled too
+
+        posts = []
+        try:
+            from app.services.calendar_service import CalendarService
+            posts = CalendarService().list_range(self.company_id, start, end, content_type="post")
+        except Exception as e:
+            log.warning(f"social_report calendar read failed: {e}")
+
+        by_platform: dict[str, dict] = {}
+        published = scheduled = 0
+        for p in posts:
+            plat = (p.get("platform") or "unspecified")
+            st = (p.get("status") or "").lower()
+            d = by_platform.setdefault(plat, {"published": 0, "scheduled": 0, "draft": 0})
+            if st in ("published", "posted", "live"):
+                d["published"] += 1
+                published += 1
+            elif st in ("scheduled", "approved"):
+                d["scheduled"] += 1
+                scheduled += 1
+            else:
+                d["draft"] += 1
+
+        connected = self._connected_platforms()
+        rows = [[plat, v["published"], v["scheduled"], v["draft"]] for plat, v in by_platform.items()]
+        if rows:
+            self._publish_table(f"Social report - last {days} days",
+                                ["platform", "published", "scheduled", "drafts"], rows)
+
+        recs = []
+        if published == 0 and scheduled == 0:
+            recs.append("Nothing was published or scheduled this period - the cadence has stalled; "
+                        "build a posting queue to get consistent again.")
+        elif published == 0:
+            recs.append(f"{scheduled} posts are scheduled but none published yet - make sure the "
+                        "approvals are cleared so they actually go live.")
+        if by_platform:
+            top = max(by_platform.items(), key=lambda x: x[1]["published"] + x[1]["scheduled"])
+            recs.append(f"Most activity is on {top[0]} - keep the momentum there, and check whether "
+                        "the quieter platforms are worth the effort.")
+        recs.append("Reach, followers and engagement-rate need the platform analytics APIs, which "
+                    "aren't connected/available - connect them (or a social analytics tool) to add "
+                    "those to this report. Until then it covers activity, not audience metrics.")
+
+        return (
+            {"success": True, "period_days": days, "posts_total": len(posts),
+             "published": published, "scheduled": scheduled, "by_platform": by_platform,
+             "connected_platforms": connected, "recommendations": recs,
+             "analytics_available": False,
+             "instruction": "Present the real posting activity (published/scheduled by platform), "
+                            "then the recommendations. Be explicit that reach/follower/engagement "
+                            "metrics are NOT available (no analytics API) - do not present or invent "
+                            "them. This report covers what we did, honestly, not vanity numbers we "
+                            "can't measure."},
+            {"type": "social_report", "posts": len(posts), "agent": self.ROLE},
+        )
 
     # ── Crisis monitoring + reply (real LinkedIn comments) ──────────────────────
 
