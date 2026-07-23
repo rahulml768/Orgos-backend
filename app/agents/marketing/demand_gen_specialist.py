@@ -11,6 +11,8 @@ is what Sales later works.
 
 from __future__ import annotations
 
+import json
+
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
@@ -133,6 +135,40 @@ class DemandGenSpecialist(ContentBaseAgent):
                 "arrivals, and which source produced them. Reads real captured leads.",
                 {"limit": {"type": "integer"}},
             ),
+            tool(
+                "define_icp",
+                "Define the demand-gen Ideal Customer Profile for a goal: industry, company size, "
+                "geography, the decision-makers to reach, their pain points and where they pay "
+                "attention. Backed by live market research, not assumption. This targets the whole "
+                "demand-gen motion, so everything downstream (content, channels, ads) points at "
+                "the same buyer.",
+                {"product": {"type": "string"}, "goal": {"type": "string"},
+                 "market": {"type": "string", "description": "e.g. US SaaS, UK e-commerce"}},
+                ["product"],
+            ),
+            tool(
+                "demand_gen_plan",
+                "Design the full-funnel demand-gen MOTION for a goal and hand each step to the "
+                "right specialist: ICP -> market research -> buying signals to watch -> content "
+                "needed (SEO/content specialist) -> channels & campaigns (campaign manager) -> "
+                "email nurture (email specialist) -> qualified-lead handoff to Sales. The output "
+                "names the owner of every step so it runs as a coordinated team, not a solo plan. "
+                "A proposal for the founder to approve before kickoff.",
+                {"goal": {"type": "string"}, "icp": {"type": "string", "description": "The target ICP, if already defined"},
+                 "channels": {"type": "array", "items": {"type": "string"}}},
+                ["goal"],
+            ),
+            tool(
+                "market_opportunity_engine",
+                "Scan for demand-gen OPPORTUNITIES from real signals: rising search demand for a "
+                "topic, competitor moves and gaps (from watched entities and research), and "
+                "untapped segments - then recommend the campaigns to seize them. Any impact "
+                "figure is a clearly-labelled PROJECTION with its assumptions, never a promised "
+                "number. Use to surface where the next growth is before competitors take it.",
+                {"topic": {"type": "string", "description": "Product/topic area to scan"},
+                 "competitors": {"type": "array", "items": {"type": "string"}}},
+                ["topic"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -145,9 +181,144 @@ class DemandGenSpecialist(ContentBaseAgent):
             "lead_quality_review": self._lead_quality_review,
             "score_leads": self._score_leads,
             "lead_pipeline_status": self._lead_pipeline_status,
+            "define_icp": self._define_icp,
+            "demand_gen_plan": self._demand_gen_plan,
+            "market_opportunity_engine": self._market_opportunity_engine,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    # ── ICP / motion / opportunity engine ──────────────────────────────────────
+
+    def _define_icp(self, args: dict):
+        product = (args.get("product") or "").strip()
+        if not product:
+            return self._err("define_icp", "product required")
+        goal = args.get("goal") or ""
+        market = args.get("market") or ""
+        findings = self.web_research([
+            f"{product} target customers {market}",
+            f"who buys {product} decision makers {market}",
+            f"{product} buyer pain points {market}",
+        ])
+        spec = self._llm_json_ctx(
+            f"Define the demand-gen ICP for '{product}'"
+            + (f" (goal: {goal})" if goal else "") + (f", market: {market}" if market else "") + ".\n"
+            "Ground it in the research below; where the research is thin, mark that field as an "
+            "assumption to confirm rather than stating it as fact.\n"
+            "Return JSON: {\"industry\": str, \"company_size\": str, \"geography\": str, "
+            "\"decision_makers\": [str], \"pain_points\": [str], \"where_they_gather\": [str], "
+            "\"assumptions\": [str (fields you had to guess)]}",
+            evidence=findings, recall_query=f"ICP {product}", max_tokens=1400)
+        if not spec:
+            return self._empty_llm("define_icp")
+        rows = [["Industry", spec.get("industry")], ["Company size", spec.get("company_size")],
+                ["Geography", spec.get("geography")],
+                ["Decision makers", ", ".join(spec.get("decision_makers") or [])],
+                ["Pain points", "; ".join(spec.get("pain_points") or [])],
+                ["Where they gather", ", ".join(spec.get("where_they_gather") or [])]]
+        self._publish_table(f"ICP - {product[:40]}", ["field", "value"], rows)
+        return (
+            {"success": True, "product": product, "icp": spec,
+             "assumptions": spec.get("assumptions"),
+             "instruction": "Present the ICP. It's research-backed where the research was solid; "
+                            "the fields in 'assumptions' are guesses to confirm with the founder - "
+                            "flag them as such, don't present them as established fact."},
+            {"type": "define_icp", "product": product, "agent": self.ROLE},
+        )
+
+    def _demand_gen_plan(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return self._err("demand_gen_plan", "goal required")
+        icp = args.get("icp") or ""
+        channels = ", ".join(args.get("channels") or []) or "the best-fit channels"
+
+        # The real team available to own each step - so the motion assigns work to
+        # specialists that exist, not to roles it wishes it had.
+        team = ""
+        try:
+            agents = self._agents.get_by_department(self._dept_id) or []
+            team = ", ".join(sorted({(a.get("role") or "") for a in agents
+                                     if a.get("role") and "director" not in (a.get("role") or "").lower()}))
+        except Exception:
+            pass
+        team_line = team or "seo_specialist, content_writer, campaign_manager, email_marketing_manager"
+        spec = self._llm_json_ctx(
+            f"Design a full-funnel demand-gen motion for: {goal}"
+            + (f"\nICP: {icp}" if icp else "") + f"\nChannels: {channels}\n"
+            f"Installed specialists who can own steps: {team_line}\n\n"
+            "Sequence the motion (ICP -> research -> buying signals -> content -> channels/campaigns "
+            "-> email nurture -> qualified-lead handoff to Sales). For EACH step give the owner "
+            "(a real installed role) and what they produce. Assign nothing to a role not available.\n"
+            "Return JSON: {\"steps\": [{\"step\": str, \"owner_role\": str, \"output\": str}], "
+            "\"handoff\": str, \"kpis\": [str]}",
+            recall_query=f"demand gen {goal}", max_tokens=1800)
+        if not spec:
+            return self._empty_llm("demand_gen_plan")
+        steps = spec.get("steps") or []
+        rows = [[s.get("step"), s.get("owner_role"), s.get("output")] for s in steps]
+        self._publish_table(f"Demand-gen motion - {goal[:40]}", ["step", "owner", "produces"], rows)
+        return (
+            {"success": True, "goal": goal, "steps": steps, "handoff": spec.get("handoff"),
+             "kpis": spec.get("kpis"), "status": "Proposed - confirm before kickoff",
+             "instruction": "Present the motion as a coordinated plan: each step, its owner "
+                            "(a real specialist on the team), and what they produce - ending in the "
+                            "qualified-lead handoff to Sales. This is a PROPOSAL; offer to kick off "
+                            "step 1 by consulting that specialist once the founder confirms. Frame "
+                            "it as the team working as one, not you doing it all."},
+            {"type": "demand_gen_plan", "goal": goal, "steps": len(steps), "agent": self.ROLE},
+        )
+
+    def _market_opportunity_engine(self, args: dict):
+        topic = (args.get("topic") or "").strip()
+        if not topic:
+            return self._err("market_opportunity_engine", "topic required")
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
+
+        # Real signals to reason over.
+        signals = {}
+        try:
+            from app.repositories.watch_repository import SignalRepository
+            moved = SignalRepository().recent(self.company_id, limit=10)
+            if moved:
+                signals["watched_movements"] = [{"entity": s.get("entity_name"), "headline": s.get("headline")}
+                                                for s in moved]
+        except Exception:
+            pass
+        demand = self.web_research([
+            f"{topic} search demand trend 2026",
+            f"{topic} rising keywords interest",
+            *( [f"{c} weakness gap reviews" for c in competitors] ),
+        ])
+        spec = self._llm_json_ctx(
+            f"Scan for demand-gen opportunities around '{topic}'. Reason ONLY over the real signals "
+            "below - rising demand, competitor gaps, and any watched-entity movements. Recommend "
+            "the campaigns to seize each opportunity.\n"
+            "CRITICAL: any impact number (extra leads, % lift) is a PROJECTION - put it in "
+            "'projected_impact' with the assumption it rests on, and NEVER state it as a fact or a "
+            "promise. If you cannot ground an opportunity in a signal below, leave it out.\n"
+            "Return JSON: {\"opportunities\": [{\"opportunity\": str, \"signal\": str (what it's "
+            "based on), \"recommended_campaign\": str, \"projected_impact\": str (labelled estimate "
+            "+ assumption)}], \"summary\": str}",
+            evidence=(f"WATCHED SIGNALS: {json.dumps(signals)}\n\nRESEARCH:\n{demand[:4000]}"),
+            recall_query=f"opportunities {topic}", max_tokens=2000)
+        if not spec:
+            return self._empty_llm("market_opportunity_engine")
+        opps = spec.get("opportunities") or []
+        rows = [[o.get("opportunity"), o.get("signal"), o.get("recommended_campaign"),
+                 o.get("projected_impact")] for o in opps]
+        self._publish_table(f"Market opportunities - {topic[:40]}",
+                            ["opportunity", "based on signal", "recommended campaign", "projected impact (est.)"], rows)
+        return (
+            {"success": True, "topic": topic, "opportunities": opps, "summary": spec.get("summary"),
+             "instruction": "Present the opportunities, each tied to the real signal it came from and "
+                            "the campaign to seize it. Impact figures are PROJECTIONS - say so every "
+                            "time ('estimated', 'if X holds'), never a promised number. That honesty "
+                            "is what separates this from a hype tool. Offer to turn the top "
+                            "opportunity into a demand-gen motion."},
+            {"type": "market_opportunity_engine", "topic": topic, "count": len(opps), "agent": self.ROLE},
+        )
 
     # ── Tools ────────────────────────────────────────────────────────────────
 
