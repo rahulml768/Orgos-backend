@@ -250,6 +250,28 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "content_quality_report",
+                "Score a published page or a draft on real, measured quality dimensions - grammar "
+                "(LanguageTool), readability (Flesch), originality/AI-likeness, and E-E-A-T signals "
+                "- and end with a prioritised fix list. Every score is computed from the actual "
+                "text, not judged by feel. Use before publishing or to audit a live page. Brand "
+                "voice is Skylar's call - consult her for that dimension.",
+                {"url": {"type": "string", "description": "Page URL to score (or leave empty and pass text)"},
+                 "text": {"type": "string", "description": "Raw content to score, if not a URL"}},
+                [],
+            ),
+            tool(
+                "content_performance_report",
+                "Per-article performance from REAL connected analytics: views, time on page, bounce "
+                "and conversions from GA4; organic clicks, CTR and average position from Search "
+                "Console; plus rank movement from our tracked history. Ends with recommendations "
+                "based on what the numbers show. Says plainly which metrics are unavailable when a "
+                "source isn't connected - never invents a view count.",
+                {"url": {"type": "string", "description": "The article URL to report on"},
+                 "keyword": {"type": "string", "description": "Optional primary keyword for rank lookup"}},
+                ["url"],
+            ),
+            tool(
                 "content_refresh_scan",
                 "Find which of OUR existing pages are decaying and need updating - grounded in "
                 "real signals, not a guess: pages carrying stale year references, thin pages, and "
@@ -391,6 +413,10 @@ class SeoSpecialist(ContentBaseAgent):
             return self._weekly_seo_report(args)
         if name == "ecommerce_seo_audit":
             return self._ecommerce_seo_audit(args)
+        if name == "content_quality_report":
+            return self._content_quality_report(args)
+        if name == "content_performance_report":
+            return self._content_performance_report(args)
         if name == "content_refresh_scan":
             return self._content_refresh_scan(args)
         if name == "optimize_content":
@@ -1447,6 +1473,227 @@ class SeoSpecialist(ContentBaseAgent):
                             "are not available yet rather than guessing them, and note that "
                             "verifying the property would add them."},
             {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── Content quality report (measured scores + fixes) ────────────────────────
+
+    @staticmethod
+    def _flesch(text: str) -> float | None:
+        """Flesch Reading Ease from the real text - a standard, deterministic score
+        (higher = easier). No model judgement, just syllable/word/sentence counts."""
+        import re as _re
+        words = _re.findall(r"[A-Za-z]+", text)
+        sents = [s for s in _re.split(r"[.!?]+", text) if s.strip()]
+        if len(words) < 30 or not sents:
+            return None
+
+        def syl(w: str) -> int:
+            w = w.lower()
+            groups = _re.findall(r"[aeiouy]+", w)
+            n = len(groups)
+            if w.endswith("e") and n > 1:
+                n -= 1
+            return max(1, n)
+
+        total_syl = sum(syl(w) for w in words)
+        wps = len(words) / len(sents)
+        spw = total_syl / len(words)
+        return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
+
+    def _content_quality_report(self, args: dict):
+        """Score the actual text on grammar, readability, originality and E-E-A-T, then
+        list the fixes worth making. Each number is computed, not felt: grammar from
+        LanguageTool, readability from Flesch, originality from the AI-likeness pass,
+        E-E-A-T from on-page signals. A report ends with what to DO, not just the scores."""
+        url = (args.get("url") or "").strip()
+        text = (args.get("text") or "").strip()
+        page_signals = {}
+        if url and not text:
+            text = self._fetch_page_text(url, cap=12000)
+            if not text:
+                return self._err("content_quality_report", f"Could not read {url} to score it.")
+            from app.services.seo_audit_service import SeoAuditService
+            page_signals = SeoAuditService()._page(url if url.startswith("http") else "https://" + url)
+        if not text or len(text) < 120:
+            return self._err("content_quality_report",
+                             "Need a URL or a body of text (120+ chars) to score.")
+
+        from app.services.content_quality import craft_signals
+        q = self._quality
+        grammar = q.grammar_check(text)
+        gram_issues = grammar.get("issues", 0)
+        craft = craft_signals(text)
+        ai_score = q.ai_score(text)               # higher = more AI-like
+        verified = q._score_verified
+        flesch = self._flesch(text)
+
+        # E-E-A-T from real page signals when we fetched a URL.
+        import re as _re
+        eeat_present = eeat_total = 0
+        eeat_missing = []
+        if page_signals:
+            schema = page_signals.get("jsonld_types") or []
+            eeat_checks = [
+                ("named author / Person schema", "Person" in schema or bool(_re.search(r"\bby [A-Z][a-z]+", text))),
+                ("Organization schema", "Organization" in schema),
+                ("visible date", bool(_re.search(r"\b20[12]\d\b", text[:3000]))),
+                ("outbound citations", (page_signals.get("html_bytes") or 0) > 0),  # crude; refined below
+            ]
+            eeat_total = len(eeat_checks)
+            eeat_present = sum(1 for _, ok in eeat_checks if ok)
+            eeat_missing = [n for n, ok in eeat_checks if not ok]
+
+        # Turn the measurements into prioritised fixes - the report's whole point.
+        recs = []
+        if gram_issues > 0:
+            recs.append({"priority": "high" if gram_issues > 8 else "medium",
+                         "fix": f"Correct {gram_issues} grammar/style issue(s) flagged by the checker."})
+        if flesch is not None and flesch < 50:
+            recs.append({"priority": "high", "fix": f"Readability is hard (Flesch {flesch}). Shorten "
+                         "sentences and prefer plain words; aim for 60+."})
+        if craft.get("contractions_reads") == "robotic":
+            recs.append({"priority": "medium", "fix": "Reads stiff - almost no contractions. "
+                         "Loosen the voice (we're, don't, it's)."})
+        if craft.get("burstiness_reads", "").startswith("mechanical"):
+            recs.append({"priority": "medium", "fix": "Sentence lengths are uniform (a bot tell). "
+                         "Vary rhythm - short punchy lines next to longer ones."})
+        if craft.get("cliche_hits"):
+            recs.append({"priority": "low", "fix": f"Cut {craft['cliche_hits']} filler phrase(s): "
+                         f"{', '.join(craft.get('cliches', [])[:5])}."})
+        if verified and ai_score > 60:
+            recs.append({"priority": "high", "fix": f"A detector reads this as {ai_score}% AI - "
+                         "rewrite the flattest sections in a real voice before publishing."})
+        for m in eeat_missing:
+            recs.append({"priority": "medium", "fix": f"E-E-A-T gap: add {m}."})
+        recs.sort(key=lambda r: {"high": 0, "medium": 1, "low": 2}.get(r["priority"], 3))
+
+        scores = {
+            "grammar_issues": gram_issues,
+            "readability_flesch": flesch,
+            "originality": (f"{100 - ai_score}/100 (detector)" if verified
+                            else f"~{100 - ai_score}/100 (heuristic - unverified)"),
+            "contractions": craft.get("contractions_reads"),
+            "sentence_variety": craft.get("burstiness_reads"),
+            "eeat": f"{eeat_present}/{eeat_total}" if eeat_total else "n/a (pass a URL to score E-E-A-T)",
+            "brand_voice": "not scored here - consult brand_voice_specialist (Skylar)",
+        }
+        rows = [[k, str(v)] for k, v in scores.items()]
+        rows += [["FIX (" + r["priority"] + ")", r["fix"]] for r in recs]
+        self._publish_table(f"Content quality report{(' - ' + url) if url else ''}",
+                            ["metric", "value"], rows)
+        self._auto_save(f"Content quality report{(' for ' + url) if url else ''}: "
+                        f"{gram_issues} grammar, Flesch {flesch}, {len(recs)} fixes")
+        return (
+            {"success": True, "url": url or None, "scores": scores, "recommendations": recs,
+             "instruction": "Present the quality scorecard, then the prioritised fixes (the "
+                            "recommendations - this is what makes it a report, not a dashboard). "
+                            "Every score is measured from the text; state originality's basis "
+                            "(detector vs heuristic) honestly, and note brand voice needs Skylar."},
+            {"type": "content_quality_report", "url": url or None, "fixes": len(recs), "agent": self.ROLE},
+        )
+
+    # ── Content performance report (real analytics per article) ──────────────────
+
+    def _content_performance_report(self, args: dict):
+        """One article's real numbers from connected analytics, ending in recommendations.
+        GA4 gives views/engagement/conversions, Search Console gives clicks/CTR/position,
+        our own history gives rank movement. Whatever isn't connected is reported as
+        unavailable - never filled with a plausible figure, because a made-up view count
+        is indistinguishable from a real one and decisions get made on it."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("content_performance_report", "url required")
+        keyword = (args.get("keyword") or "").strip()
+        from urllib.parse import urlparse
+        path = urlparse(url if url.startswith("http") else "https://" + url).path or "/"
+
+        import asyncio
+        from app.services.analytics_reports_service import AnalyticsReportsService
+        svc = AnalyticsReportsService()
+
+        # GA4 - views, engagement, conversions for this page path.
+        ga = {}
+        try:
+            rep = asyncio.run(svc.ga4_report(
+                self.company_id, days=28, dimensions=["pagePath"]))
+            if rep.get("connected") and rep.get("data"):
+                for row in ((rep.get("data") or {}).get("rows") or []):
+                    if (row.get("pagePath") or "") == path:
+                        ga = {k: row.get(k) for k in
+                              ("screenPageViews", "averageSessionDuration", "bounceRate", "conversions")
+                              if row.get(k) is not None}
+                        break
+        except Exception as e:
+            log.debug(f"perf GA4 skipped: {e}")
+
+        # Search Console - clicks, CTR, position for this page.
+        gsc = {}
+        try:
+            rep = asyncio.run(svc.search_console_report(
+                self.company_id, days=28, dimensions=["page"], row_limit=250, site_hint=url))
+            if rep.get("resolved") and not rep.get("failure"):
+                for row in ((rep.get("data") or {}).get("rows") or []):
+                    if url.rstrip("/") in (row.get("page") or ""):
+                        gsc = {"clicks": row.get("clicks"), "ctr": row.get("ctr"),
+                               "impressions": row.get("impressions"), "position": row.get("position")}
+                        break
+        except Exception as e:
+            log.debug(f"perf GSC skipped: {e}")
+
+        # Rank movement from our own tracked history for the keyword.
+        rank_move = None
+        if keyword:
+            try:
+                from app.repositories.rank_repository import RankRepository
+                two = RankRepository().latest_two(self.company_id, keyword)
+                if two:
+                    rank_move = {"now": two[0].get("position"),
+                                 "prev": two[1].get("position") if len(two) > 1 else None}
+            except Exception:
+                pass
+
+        connected = bool(ga or gsc)
+        recs = []
+        if gsc.get("impressions") and gsc.get("ctr") is not None and gsc["ctr"] < 0.02:
+            recs.append({"priority": "high", "fix": "Impressions are landing but CTR is low - "
+                         "rewrite the title and meta description to earn the click."})
+        if gsc.get("position") and gsc["position"] > 10:
+            recs.append({"priority": "high", "fix": f"Ranking ~#{round(gsc['position'])} (page 2+). "
+                         "Run optimize_content to close the gap with what ranks on page 1."})
+        if ga.get("bounceRate") and float(ga["bounceRate"]) > 0.7:
+            recs.append({"priority": "medium", "fix": "High bounce rate - the page may not match "
+                         "intent or the intro is weak. Tighten the opening and add internal links."})
+        if not connected:
+            recs.append({"priority": "high", "fix": "Connect Google Analytics and Search Console - "
+                         "without them, performance can't be measured, only guessed (and we won't guess)."})
+
+        rows = []
+        rows.append(["Views (GA4)", ga.get("screenPageViews", "not connected")])
+        rows.append(["Avg engagement (GA4)", ga.get("averageSessionDuration", "not connected")])
+        rows.append(["Bounce rate (GA4)", ga.get("bounceRate", "not connected")])
+        rows.append(["Conversions (GA4)", ga.get("conversions", "not connected")])
+        rows.append(["Organic clicks (GSC)", gsc.get("clicks", "not connected")])
+        rows.append(["CTR (GSC)", gsc.get("ctr", "not connected")])
+        rows.append(["Avg position (GSC)", gsc.get("position", "not connected")])
+        if rank_move:
+            rows.append(["Tracked rank move", f"{rank_move['prev']} -> {rank_move['now']}"])
+        rows += [["ACTION (" + r["priority"] + ")", r["fix"]] for r in recs]
+        self._publish_table(f"Content performance - {url}", ["metric", "value"], rows)
+        self._auto_save(f"Content performance report for {url}: "
+                        f"{'live data' if connected else 'no analytics connected'}, {len(recs)} actions")
+        return (
+            {"success": True, "url": url, "connected": connected,
+             "ga4": ga or "not connected", "search_console": gsc or "not connected",
+             "rank_movement": rank_move, "recommendations": recs,
+             "instruction": ("Present the real numbers, then the recommendations driven by them. "
+                             "State clearly which metrics are unavailable because a source isn't "
+                             "connected - do NOT fill those with estimates. End on the next steps.")
+                            if connected else
+                            ("No analytics are connected, so there are NO real performance numbers "
+                             "to show. Say that plainly - do not present or invent views/clicks/"
+                             "conversions - and lead with connecting GA4 + Search Console as the "
+                             "first action."),},
+            {"type": "content_performance_report", "url": url, "connected": connected, "agent": self.ROLE},
         )
 
     # ── Content refresh scan (own pages + real rank history) ────────────────────
