@@ -721,7 +721,11 @@ class EmployeeAgent:
                             MAX_ITERATIONS_CEILING)
         agent_name = self.node.get("name") or "Agent"
         agent_role = (self.node.get("role") or "specialist").replace("_", " ")
-        if self._orch_emit and self.depth == 0:
+        # Announce the start for delegated specialists too, not just Alex. Otherwise a
+        # specialist's node appears and then sits silent for the ~15-20s it spends scoping
+        # its toolkit and planning, which reads as "stuck" - measured: Blake's node showed
+        # at 14s but the first visible activity was not until 36s.
+        if self._orch_emit:
             self._emit_orch(
                 event="activity",
                 message=f"{agent_name} ({agent_role}) started on the task…",
@@ -750,6 +754,11 @@ class EmployeeAgent:
             # The visibility risk it was meant to solve is already covered: when scoping
             # is unsure it opens everything, and open_toolkit reaches the rest.
             if iteration == 0 and not self._plan and len(tools) >= self._PLAN_MIN_TOOLS:
+                # Show the planning step - it is an LLM call that would otherwise be a
+                # silent gap between the node appearing and the first tool running.
+                if self._orch_emit:
+                    self._emit_orch(event="activity",
+                                    message=f"{agent_name} ({agent_role}): planning the work…")
                 self._plan = self._make_plan(task, tools)
                 if self._plan:
                     log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
