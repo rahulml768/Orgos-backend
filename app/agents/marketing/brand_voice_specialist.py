@@ -145,9 +145,61 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                 },
                 ["copy_samples"],
             ),
+            tool(
+                "set_brand_dictionary",
+                "Store THIS company's canonical vocabulary so it can be ENFORCED, not just "
+                "remembered: the exact spellings that are correct (the company's own name and "
+                "key terms, however they capitalise them), and the words to avoid with what to "
+                "say instead. The values come from the company - never assume a name; use what "
+                "they told you. Once set, compliance checks and reviews enforce it.",
+                {"canonical_terms": {"type": "array", "items": {"type": "string"},
+                                     "description": "The company's exact correct spellings - their brand/product names and preferred terms, as they write them"},
+                 "avoid_terms": {"type": "array", "items": {"type": "object"},
+                                 "description": "Words this company avoids, each {term, use_instead}"}},
+                ["canonical_terms"],
+            ),
+            tool(
+                "check_brand_compliance",
+                "Check text against the stored brand dictionary - DETERMINISTIC, not opinion: does "
+                "it misspell a canonical term (any casing other than the exact stored spelling)? "
+                "Does it use a word the company avoids? Returns each violation with its fix. Use "
+                "before publishing anything, or to audit a live page's wording.",
+                {"text": {"type": "string", "description": "Copy to check (or a URL to fetch)"}},
+                ["text"],
+            ),
+            tool(
+                "brand_voice_report",
+                "Full brand-voice scorecard for a piece: deterministic dictionary compliance and "
+                "measured craft signals (AI-likeness, passive voice, readability, cliches) anchor "
+                "it, then voice dimensions (professionalism, confidence, alignment) are judged "
+                "against the stored voice guide. Ends with a 'needs improvement' list. The measured "
+                "parts are facts; the voice scores are judgement, and it says which is which.",
+                {"copy_text": {"type": "string"}, "channel": {"type": "string"}},
+                ["copy_text"],
+            ),
+            tool(
+                "rewrite_to_brand",
+                "Rewrite copy to fit the brand: fixes dictionary violations (canonical spellings, "
+                "swaps avoided words), matches the voice guide and the channel's tone, then "
+                "RE-CHECKS compliance so the output is verified clean. Keeps the meaning; changes "
+                "how it sounds.",
+                {"copy_text": {"type": "string"}, "channel": {"type": "string"},
+                 "audience": {"type": "string", "description": "Optional, e.g. developers, founders"}},
+                ["copy_text"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "define_voice_guide":
+            return self._define_voice_guide(args)
+        if name == "set_brand_dictionary":
+            return self._set_brand_dictionary(args)
+        if name == "check_brand_compliance":
+            return self._check_brand_compliance(args)
+        if name == "brand_voice_report":
+            return self._brand_voice_report(args)
+        if name == "rewrite_to_brand":
+            return self._rewrite_to_brand(args)
         if name == "define_voice_guide":
             return self._define_voice_guide(args)
         if name == "review_copy":
@@ -201,6 +253,255 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             {"success": True, "company": company, "guidelines_count": len(guides),
              "instruction": "These guidelines should be referenced by all content creators."},
             {"type": "define_voice_guide", "company": company, "agent": self.ROLE},
+        )
+
+    # ── Brand dictionary (stored, enforced - not opinion) ───────────────────────
+
+    _DICT_TYPE = "brand_dictionary"
+
+    def _load_dictionary(self) -> dict:
+        """The stored dictionary, or empty. One canonical record per company."""
+        import json
+        try:
+            rows = self._memory.get_by_type(self.company_id, self._DICT_TYPE, limit=1)
+            if rows:
+                content = rows[0].get("content") or ""
+                # save() stores as "title: content"; the JSON starts at the first brace.
+                i = content.find("{")
+                if i >= 0:
+                    return json.loads(content[i:])
+        except Exception as e:
+            log.debug(f"load dictionary failed: {e}")
+        return {}
+
+    def _set_brand_dictionary(self, args: dict):
+        import json
+        canonical = [str(t).strip() for t in (args.get("canonical_terms") or []) if str(t).strip()]
+        if not canonical:
+            return self._err("set_brand_dictionary", "canonical_terms required")
+        avoid = []
+        for a in (args.get("avoid_terms") or []):
+            if isinstance(a, dict) and a.get("term"):
+                avoid.append({"term": str(a["term"]).strip(),
+                              "use_instead": str(a.get("use_instead") or "").strip()})
+            elif isinstance(a, str) and a.strip():
+                avoid.append({"term": a.strip(), "use_instead": ""})
+        dictionary = {"canonical_terms": canonical, "avoid_terms": avoid}
+
+        # Replace the prior dictionary rather than stacking a second one - there is exactly
+        # one canonical dictionary, and compliance must read a single source of truth.
+        try:
+            for r in self._memory.get_by_type(self.company_id, self._DICT_TYPE, limit=10):
+                if r.get("id"):
+                    self._memory.delete(r["id"]) if hasattr(self._memory, "delete") else None
+        except Exception:
+            pass
+        self._memory.save(self.company_id, self._DICT_TYPE, title="Brand dictionary",
+                          content=json.dumps(dictionary), source="brand_voice", permanent=True)
+        rows = [["canonical", t, ""] for t in canonical] + \
+               [["avoid", a["term"], "use: " + (a["use_instead"] or "(no replacement given)")] for a in avoid]
+        self._publish_table("Brand dictionary", ["type", "term", "note"], rows)
+        return (
+            {"success": True, "canonical_terms": canonical, "avoid_terms": avoid,
+             "instruction": "Confirm the dictionary is stored. From now on check_brand_compliance "
+                            "and brand_voice_report enforce it. Tell the writers it's live so they "
+                            "use the canonical spellings."},
+            {"type": "set_brand_dictionary", "terms": len(canonical), "agent": self.ROLE},
+        )
+
+    @staticmethod
+    def _compliance_violations(text: str, dictionary: dict) -> list[dict]:
+        """Deterministic dictionary check - the whole point of a dictionary over a vibe.
+
+        Canonical: any case-insensitive occurrence that is NOT the exact canonical spelling
+        is a capitalization/spelling violation ('orgos', 'Org Os' vs 'OrgOS'). Avoid: any
+        occurrence at all is a banned-term violation. No model judgement, so it cannot drift.
+        """
+        import re
+        out = []
+        for term in (dictionary.get("canonical_terms") or []):
+            # Match the term ignoring case and internal spacing, but flag anything that is
+            # not the exact string. Word-ish boundary so 'AI' doesn't fire inside 'RAID'.
+            pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term).replace(r"\ ", r"\s+")
+                             + r"(?![A-Za-z0-9])", re.IGNORECASE)
+            for m in pat.finditer(text):
+                found = m.group(0)
+                if found != term:
+                    out.append({"type": "wrong_spelling", "found": found, "should_be": term,
+                                "severity": "high"})
+        for a in (dictionary.get("avoid_terms") or []):
+            term = a.get("term") or ""
+            if not term:
+                continue
+            pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+            for m in pat.finditer(text):
+                out.append({"type": "avoided_word", "found": m.group(0),
+                            "use_instead": a.get("use_instead") or "(rephrase)", "severity": "high"})
+        # De-dup identical (found, type) pairs so a word used 10 times is one violation.
+        seen, uniq = set(), []
+        for v in out:
+            k = (v["type"], v["found"].lower(), v.get("should_be") or v.get("use_instead"))
+            if k not in seen:
+                seen.add(k)
+                uniq.append(v)
+        return uniq
+
+    def _check_brand_compliance(self, args: dict):
+        text = (args.get("text") or "").strip()
+        if not text:
+            return self._err("check_brand_compliance", "text required")
+        if text.lower().startswith(("http://", "https://")):
+            from app.services.seo_audit_service import _text as _strip, _NONTEXT
+            from app.core.http_client import get_client
+            try:
+                r = get_client().get(text, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-Brand/1.0)"},
+                                     follow_redirects=True)
+                text = _strip(_NONTEXT.sub(" ", r.text))[:8000] if r.status_code == 200 else text
+            except Exception:
+                pass
+
+        dictionary = self._load_dictionary()
+        if not dictionary.get("canonical_terms") and not dictionary.get("avoid_terms"):
+            return ({"success": False, "no_dictionary": True,
+                     "instruction": "No brand dictionary is stored yet, so there is nothing to "
+                                    "enforce. Set one with set_brand_dictionary first - the "
+                                    "canonical spellings and words to avoid."},
+                    {"type": "check_brand_compliance", "no_dictionary": True, "agent": self.ROLE})
+        violations = self._compliance_violations(text, dictionary)
+        rows = [[v["type"], v["found"], v.get("should_be") or ("use: " + v.get("use_instead", "")), v["severity"]]
+                for v in violations]
+        if rows:
+            self._publish_table("Brand compliance", ["issue", "found", "fix", "severity"], rows)
+        return (
+            {"success": True, "compliant": not violations, "violations": violations,
+             "instruction": ("Every violation here is a DETERMINISTIC match against the stored "
+                             "dictionary - state them as facts and give the exact fixes." if violations
+                             else "Clean against the brand dictionary - no wrong spellings, no "
+                                  "avoided words. Say so plainly.")},
+            {"type": "check_brand_compliance", "violations": len(violations), "agent": self.ROLE},
+        )
+
+    def _brand_voice_report(self, args: dict):
+        """Dimensional scorecard: deterministic compliance + measured craft signals anchor
+        it, then voice dimensions are LLM-judged against the stored guide. The report says
+        which numbers are measured and which are judgement - so nobody reads a voice score
+        as if it were counted."""
+        import re
+        copy = (args.get("copy_text") or "").strip()
+        if not copy:
+            return self._err("brand_voice_report", "copy_text required")
+        channel = args.get("channel") or "general"
+
+        # Measured layer.
+        from app.services.content_quality import craft_signals
+        q = self._quality
+        craft = craft_signals(copy)
+        ai_score = q.ai_score(copy)
+        verified = q._score_verified
+        passive = len(re.findall(r"\b(is|are|was|were|be|been|being)\b\s+\w+(ed|en)\b", copy, re.I))
+        sentences = max(1, len(re.findall(r"[.!?]+", copy)))
+        dictionary = self._load_dictionary()
+        violations = self._compliance_violations(copy, dictionary) if dictionary else []
+
+        # Judgement layer - voice dimensions against the stored guide.
+        data = self._llm_json_ctx(
+            f"Score this copy on brand-voice dimensions for channel '{channel}', against our "
+            "stored voice guidelines. These are JUDGEMENTS (0-100), not measurements.\n\n"
+            f"COPY:\n{copy[:2000]}\n\n"
+            "Return JSON: {\"professionalism\": int, \"confidence\": int, \"innovation\": int, "
+            "\"brand_alignment\": int, \"too_formal\": bool, \"too_salesy\": bool, "
+            "\"generic_intro\": bool, \"notes\": str}",
+            recall_query=f"brand voice guidelines {channel}",
+        )
+
+        measured = {
+            "dictionary_violations": len(violations),
+            "ai_likeness": f"{ai_score}/100 ({'detector' if verified else 'heuristic'})",
+            "originality": f"{100 - ai_score}/100",
+            "passive_constructions": passive,
+            "passive_per_sentence": round(passive / sentences, 2),
+            "readability_reads": craft.get("burstiness_reads"),
+            "contractions_reads": craft.get("contractions_reads"),
+            "cliche_hits": craft.get("cliche_hits"),
+        }
+        judged = {k: data.get(k) for k in ("professionalism", "confidence", "innovation", "brand_alignment")}
+
+        needs = []
+        for v in violations[:6]:
+            needs.append(f"Fix '{v['found']}' -> {v.get('should_be') or v.get('use_instead')}")
+        if passive / sentences > 0.4:
+            needs.append(f"Too many passive sentences ({passive}) - make them active.")
+        if craft.get("cliche_hits"):
+            needs.append(f"Cut {craft['cliche_hits']} filler/cliche phrase(s): {', '.join(craft.get('cliches', [])[:4])}.")
+        if data.get("generic_intro"):
+            needs.append("Opening reads generic - lead with something only we would say.")
+        if verified and ai_score > 60:
+            needs.append(f"Reads {ai_score}% AI - rewrite the flattest parts in a real voice.")
+        if data.get("too_salesy"):
+            needs.append("Tone is too salesy for the brand - dial back the pitch.")
+        if dictionary and not dictionary.get("canonical_terms"):
+            needs.append("No canonical terms in the dictionary yet - set them so terminology can be enforced.")
+
+        rows = [["MEASURED " + k, str(v)] for k, v in measured.items()]
+        rows += [["JUDGED " + k, str(v)] for k, v in judged.items()]
+        rows += [["NEEDS IMPROVEMENT", n] for n in needs]
+        self._publish_table(f"Brand voice report - {channel}", ["dimension", "value"], rows)
+        self._auto_save(f"Brand voice report ({channel}): {len(violations)} dict violations, "
+                        f"ai={ai_score}, {len(needs)} improvements")
+        return (
+            {"success": True, "channel": channel, "measured": measured, "judged": judged,
+             "dictionary_violations": violations, "needs_improvement": needs, "notes": data.get("notes"),
+             "instruction": "Present the scorecard. Be explicit that MEASURED rows (compliance, "
+                            "AI-likeness, passive count, cliches) are counted facts, and JUDGED rows "
+                            "(professionalism, confidence, alignment) are voice judgement against the "
+                            "guide - never blur the two. Close with the 'needs improvement' list."},
+            {"type": "brand_voice_report", "channel": channel, "violations": len(violations), "agent": self.ROLE},
+        )
+
+    def _rewrite_to_brand(self, args: dict):
+        """Rewrite to the brand, then VERIFY: re-run compliance on the output so what we hand
+        back is confirmed clean against the dictionary, not just claimed to be."""
+        copy = (args.get("copy_text") or "").strip()
+        if not copy:
+            return self._err("rewrite_to_brand", "copy_text required")
+        channel = args.get("channel") or "general"
+        audience = args.get("audience") or ""
+        dictionary = self._load_dictionary()
+
+        dict_brief = ""
+        if dictionary.get("canonical_terms") or dictionary.get("avoid_terms"):
+            avoid = "; ".join(f"{a['term']} -> {a.get('use_instead') or 'rephrase'}"
+                              for a in dictionary.get("avoid_terms", []))
+            dict_brief = ("\n\nBRAND DICTIONARY (enforce exactly):\nCanonical spellings: "
+                          + ", ".join(dictionary.get("canonical_terms", []))
+                          + (f"\nNever use: {avoid}" if avoid else ""))
+
+        data = self._llm_json_ctx(
+            f"Rewrite this copy to fit our brand voice for channel '{channel}'"
+            f"{self._opt('audience', audience)}. Keep the MEANING identical; change how it "
+            "sounds. Use our canonical spellings exactly, and replace any avoided words. "
+            "Match the stored voice guide.\n" + dict_brief + f"\n\nCOPY:\n{copy[:2500]}\n\n"
+            "Return JSON: {\"rewritten\": str, \"changes\": [str (what you changed and why)]}",
+            recall_query=f"brand voice guidelines {channel}",
+            max_tokens=2000,
+        )
+        rewritten = (data.get("rewritten") or "").strip()
+        if not rewritten:
+            return self._empty_llm("rewrite_to_brand")
+
+        # Verify the rewrite actually complies - a rewrite that still violates the
+        # dictionary is not a brand rewrite, and we should say so rather than pass it.
+        remaining = self._compliance_violations(rewritten, dictionary) if dictionary else []
+        self._primary_deliverable = rewritten
+        return (
+            {"success": True, "channel": channel, "rewritten": rewritten,
+             "changes": data.get("changes"), "still_violating": remaining,
+             "verified_clean": not remaining,
+             "instruction": ("Show the rewritten copy in full. It was re-checked against the "
+                             "dictionary and is clean." if not remaining else
+                             "Show the rewrite, but flag that these dictionary violations SURVIVED "
+                             f"and still need a manual fix: {remaining}. Do not call it brand-clean.")},
+            {"type": "rewrite_to_brand", "channel": channel, "clean": not remaining, "agent": self.ROLE},
         )
 
     def _review_copy(self, args: dict):
