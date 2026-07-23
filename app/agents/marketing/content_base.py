@@ -481,10 +481,78 @@ class ContentBaseAgent(EmployeeAgent):
         "third_party": "third_party", "guest": "third_party", "guest_post": "third_party",
     }
 
+    # Cross-agent handoff, GENERAL - not one field. When any agent works out a brief for a
+    # specific asset (the SEO specialist's length + keywords + subtopics + gaps for a page,
+    # a designer's colours for a campaign, a brand note), it is saved against that asset.
+    # Whoever works on the asset next pulls the WHOLE brief and writes to all of it. So it
+    # is never "share the word count", it is "share what you know about this page" - a new
+    # dimension of guidance needs no new field, and length is only special because it also
+    # needs hard enforcement, which the parse below is for.
+    _GUIDANCE_TYPE = "asset_guidance"
+    _TGT_WORDS_RE = re.compile(
+        r"(\d[\d,]{1,6})\s*(?:[-–—]|to)\s*(\d[\d,]{1,6})\s*words?|(\d[\d,]{1,6})\s*words?",
+        re.IGNORECASE)
+
+    def _save_asset_guidance(self, asset: str, guidance: str) -> None:
+        """Save this agent's brief for an asset (a page URL, a campaign, a doc), so the
+        next agent to touch it writes to it. Plain text a human reads and a peer recalls."""
+        if not asset or not (guidance or "").strip():
+            return
+        try:
+            self._memory.save(
+                company_id=self.company_id, memory_type=self._GUIDANCE_TYPE,
+                title="Asset guidance",
+                content=f"Guidance for {asset} (from {self.node.get('role')}): "
+                        f"{guidance.strip()[:650]}",
+                source=f"agent:{self.node.get('role')}", department_id=self._dept_id)
+            log.info(f"asset guidance saved for {asset}")
+        except Exception as e:
+            log.debug(f"guidance save skipped: {e}")
+
+    def _recall_asset_guidance(self, hint: str) -> dict | None:
+        """Any brief a teammate left for an asset like this: the FULL text (injected into
+        the work so every dimension of it lands), plus a parsed word target when present
+        (length is enforced deterministically; the rest informs the craft)."""
+        if not hint:
+            return None
+        try:
+            rows = self._memory.search_by_type(
+                self.company_id, hint, self._GUIDANCE_TYPE, limit=3)
+        except Exception:
+            return None
+        if not rows:
+            return None
+        text = "\n".join((r.get("content") or "").strip()[:400]
+                         for r in rows[:2] if r.get("content"))
+        target = None
+        m = self._TGT_WORDS_RE.search(text)
+        if m:
+            target = int((m.group(2) or m.group(3) or m.group(1)).replace(",", ""))
+        return {"text": text, "word_target": target}
+
+    def _guidance_block(self, hint: str) -> str:
+        """The teammate brief for this asset, formatted to drop into a writing prompt so
+        the LLM writes to ALL of it (keywords, subtopics, tone) - not only the length."""
+        g = self._recall_asset_guidance(hint)
+        if not g or not g.get("text"):
+            return ""
+        return ("\n\nA TEAMMATE ALREADY BRIEFED THIS ASSET - follow their guidance, it is why "
+                "this piece will be right rather than generic:\n" + g["text"])
+
     def _target_words(self, arg_value=None) -> int | None:
         """The length to enforce: the tool arg if the model passed one, else whatever the
-        delegated task asked for. Never trust the model to have filled the field."""
-        return parse_target_words(arg_value) or words_from_task(self._task)
+        delegated task asked for. When the founder gave no number, defer to any target a
+        teammate already set for this asset - that is how the SEO brief's length reaches
+        the writer (the rest of the brief flows through _guidance_block)."""
+        explicit = parse_target_words(arg_value) or words_from_task(self._task)
+        if explicit:
+            return explicit
+        g = self._recall_asset_guidance(self._task or "")
+        if g and g.get("word_target"):
+            log.info(f"Agent[{self.node.get('role')}] using teammate word target "
+                     f"{g['word_target']} - no length given by the user")
+            return g["word_target"]
+        return None
 
     def _expand_to_word_count(self, text: str, target: int) -> tuple[str, int]:
         """Grow a short draft until it genuinely reaches `target` words.

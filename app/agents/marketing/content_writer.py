@@ -317,7 +317,9 @@ class ContentWriter(ContentBaseAgent):
         kw = args.get("target_keyword") or topic
         audience = args.get("audience") or ""
         tone = args.get("tone") or "professional"
-        wc = args.get("word_count") or "1000"
+        # A teammate's target (Reese's length for this page) wins over the 1000-word default
+        # when the founder gave no number - so the writer honours the SEO brief.
+        wc = args.get("word_count") or self._target_words(None) or "1000"
         destination = (args.get("destination") or "blog").lower()
 
         # Research BEFORE writing. Without this the article is generated from its own
@@ -422,7 +424,7 @@ class ContentWriter(ContentBaseAgent):
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"markdown\": str (THE ENTIRE ARTICLE as markdown - your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
-            evidence + serp_brief,
+            evidence + serp_brief + self._guidance_block(f"{topic} {self._task}"),
             recall_query=f"blog post {topic} brand voice",
             max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
@@ -574,13 +576,16 @@ class ContentWriter(ContentBaseAgent):
         objective = args.get("objective") or "conversion"
         tone = args.get("tone") or "persuasive"
         target_words = self._target_words(args.get("word_count"))
+        # Pull any brief a teammate (usually Reese) left for this page and write to ALL of
+        # it - length, keywords, subtopics - so the page reflects the SEO work, not a guess.
+        guidance = self._guidance_block(f"{offer} {self._task}")
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"
             f"{self._opt('audience', audience)}, "
             f"objective: {objective}, tone: {tone}."
             + (f" Target length: ~{target_words} words of body copy across the sections."
-               if target_words else "") + "\n"
+               if target_words else "") + guidance + "\n"
             "Return JSON: {\"sections\": [{\"section\": str (e.g. hero, benefits, social_proof, "
             "objections, cta), \"headline\": str, \"subheadline\": str, \"body\": str, "
             "\"cta_text\": str}]}",

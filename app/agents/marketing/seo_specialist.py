@@ -2360,6 +2360,13 @@ class SeoSpecialist(ContentBaseAgent):
             wc = p.get("word_count") or 0
             if 0 < wc < 300:
                 reasons.append(f"thin - only {wc} words")
+                # Leave the writer a brief: this page is thin, expand it to a substantive
+                # length with real depth. 800-1200 is a content floor, not a measured
+                # median (this scan does not fetch what ranks); optimize_content refines it.
+                self._save_asset_guidance(
+                    p["url"],
+                    f"thin page (only {wc} words) - expand to 800-1200 words with real "
+                    "depth: benefits, features, use cases, and answers to buyer questions")
 
             # 3. Ranking loss: a declining tracked keyword that appears on this page.
             for kw, mv in declining.items():
@@ -2471,6 +2478,19 @@ class SeoSpecialist(ContentBaseAgent):
         self._publish_table(f"Content optimisation - {kw}", ["gap_type", "detail", "benchmark", "action"], rows)
         self._auto_save(f"Content optimisation of {url} for '{kw}': "
                         f"{len(data.get('missing_subtopics') or [])} subtopic gaps, ours {our_wc} vs {median_wc}w")
+        # Hand the writer the full brief for this page - length, the subtopics competitors
+        # cover, the entities to add - so a rewrite lands on all of it, not just the count.
+        subs = data.get("missing_subtopics") or []
+        ents = data.get("missing_entities") or []
+        if median_wc or subs or ents:
+            parts = []
+            if median_wc:
+                parts.append(f"target ~{median_wc} words (median of pages ranking for '{kw}')")
+            if subs:
+                parts.append("cover these subtopics competitors have: " + "; ".join(subs[:8]))
+            if ents:
+                parts.append("work in these entities: " + ", ".join(ents[:8]))
+            self._save_asset_guidance(url, ". ".join(parts))
         return (
             {"success": True, "url": url, "target_keyword": kw,
              "our_words": our_wc, "ranking_median_words": median_wc,
