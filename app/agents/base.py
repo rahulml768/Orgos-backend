@@ -521,6 +521,48 @@ class EmployeeAgent:
     # A broad ask is one where "did you finish?" is a real question. A narrow one
     # ("check our title tags") is answered by a single tool and needs no plan.
     _PLAN_MIN_TOOLS = 6
+    _WORKFLOW_MEM_TYPE = "agent_workflow"
+
+    def _recall_workflow(self, task: str) -> str:
+        """How this agent handled a job like this before. Retrieved by meaning, scoped to
+        workflows so a few dozen of them are not buried under thousands of company facts."""
+        try:
+            rows = self._memory.search_by_type(
+                self.company_id, task, self._WORKFLOW_MEM_TYPE, limit=2)
+        except Exception as e:
+            log.debug(f"workflow recall skipped: {e}")
+            return ""
+        out = [(r.get("content") or "").strip()[:300] for r in (rows or []) if r.get("content")]
+        return "\n".join(f"- {o}" for o in out)
+
+    def _remember_workflow(self, task: str) -> None:
+        """Remember HOW a job was done so the next one like it starts from experience
+        rather than a blank page. Saved only when the run actually produced something:
+        a workflow that delivered nothing is not a lesson worth repeating, and teaching
+        the planner to imitate a failure is worse than teaching it nothing."""
+        plan = getattr(self, "_plan", None)
+        if not plan:
+            return
+        called = [k.split("|", 1)[0] for k in (getattr(self, "_call_cache", None) or {})]
+        produced = len(getattr(self, "_artifacts", None) or [])
+        if not called or not produced:
+            return
+        try:
+            import json as _json
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type=self._WORKFLOW_MEM_TYPE,
+                title=f"{self.node.get('role')} workflow",
+                content=_json.dumps({"task": task[:220], "steps_run": called[:10],
+                                     "deliverables": produced}),
+                source=f"agent:{self.node.get('role')}",
+                department_id=self._dept_id,
+                agent_id=self._agent_id,
+            )
+            log.info(f"Agent[{self.node.get('role')}] workflow remembered: "
+                     f"{len(called)} steps, {produced} deliverable(s)")
+        except Exception as e:
+            log.debug(f"workflow memory save skipped: {e}")
 
     def _make_plan(self, task: str, tools: list) -> list[str]:
         """Ask the agent, once, which of ITS OWN tools this job needs - the minimum set,
@@ -534,6 +576,7 @@ class EmployeeAgent:
             listing = "\n".join(
                 f"- {t['function']['name']}: {(t['function'].get('description') or '')[:110]}"
                 for t in tools)
+            prior = self._recall_workflow(task)
             resp = llm(
                 [{"role": "system", "content":
                     "You plan a job before doing it. Given a task and the tools you have, "
@@ -543,8 +586,11 @@ class EmployeeAgent:
                     "('a full audit', 'a report with recommendations'), include every step it "
                     "honestly needs, including the one that produces the final report."},
                  {"role": "user", "content":
-                    f"TASK:\n{task[:600]}\n\nYOUR TOOLS:\n{listing}\n\n"
-                    'Reply with JSON only: {"plan": ["tool_name", ...]}'}],
+                    f"TASK:\n{task[:600]}\n\nYOUR TOOLS:\n{listing}\n"
+                    + (f"\nHOW YOU HANDLED A JOB LIKE THIS BEFORE (your own past runs - "
+                       f"reuse what still fits, change what does not, and do not repeat a "
+                       f"step this task genuinely does not need):\n{prior}\n" if prior else "")
+                    + '\nReply with JSON only: {"plan": ["tool_name", ...]}'}],
                 None, 0.1, 400, reasoning_effort="low",
             )
             txt = (resp.choices[0].message.content or "").strip()
@@ -778,6 +824,7 @@ class EmployeeAgent:
                         "not leave the job short of what you said it needed without "
                         "telling the reader."})
                     continue
+                self._remember_workflow(task)
                 final = text or self._final_synthesis(messages, delegations)
                 return self._result(final, actions, delegations)
 
