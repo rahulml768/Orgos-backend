@@ -609,15 +609,19 @@ class ContentWriter(ContentBaseAgent):
         self._publish_table(f"Landing page - {offer}",
                             ["section", "headline", "subheadline", "body", "cta_text"], rows)
 
-        # Human-touch gate (website voice - concise/conversion).
+        # Human-touch gate (website voice - concise/conversion). The FIRST section (the
+        # hero) becomes the page H1, so the title is the on-strategy headline the writer
+        # actually wrote - not the raw `offer` echoed back, which carried the founder's
+        # old off-strategy framing (e.g. "AI-powered departmental automation platform")
+        # straight into the title while the body had already been fixed.
         body = "\n\n".join(
-            f"## {s.get('headline') or s.get('section')}\n\n{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
-            for s in sections)
+            f"{'#' if i == 0 else '##'} {s.get('headline') or s.get('section')}\n\n"
+            f"{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
+            for i, s in enumerate(sections))
         report = self._humanize_publish(f"Landing page - {offer}", body, destination="website",
                                         target_words=target_words)
 
-        final_md = report["final"] if report else body
-        self._primary_deliverable = f"# {offer}\n\n{final_md}"
+        self._primary_deliverable = report["final"] if report else body
 
         self._auto_save(f"Landing page for '{offer}': {len(sections)} sections, obj={objective}")
         result = {"success": True, "offer": offer, "sections_count": len(sections),
