@@ -465,13 +465,58 @@ class EmployeeAgent:
             # (Measured caveat: vague and specific asks OVERLAP on score, so no threshold
             # can tell them apart - that is what open_toolkit is there to catch.)
             if top < _FAMILY_FLOOR or len(near) >= _FAMILY_BUNCHED:
-                log.info(f"capability pick: low confidence (top={top:.3f}, "
-                         f"bunched={len(near)}) - opening the full toolkit")
+                log.info(f"capability pick: similarity inconclusive (top={top:.3f}, "
+                         f"bunched={len(near)}) - asking the model to read the task")
+                picked = self._pick_families_llm(task, families)
+                if picked:
+                    log.info(f"capability pick (llm): {sorted(picked)}")
+                    return picked
+                log.info("capability pick: unresolved - opening the full toolkit")
                 return set(families)
             return near or {scored[0][1]}
         except Exception as e:
             log.warning(f"capability pick failed, opening all tools: {e}")
             return set(families)
+
+    def _pick_families_llm(self, task: str, families: dict) -> set:
+        """Tier 2: when similarity cannot separate the families, spend ONE short call to
+        actually read the task. This fires only on the ambiguous path, and it is usually
+        CHEAPER than the fallback it replaces - carrying every tool schema on every round
+        of the loop costs far more tokens than one classification. Returns an empty set on
+        any failure so the caller can fall back to the whole toolkit."""
+        import json as _json, re as _re
+        try:
+            # The TOOL NAMES go in, not just the abstract blurb. Measured: given only the
+            # descriptions, "why is our blog post losing rankings, diagnose it" was routed
+            # to AUDIT+RESEARCH and diagnose_content - the exact tool for the job - stayed
+            # hidden. The concrete names are what let the task be matched to real work.
+            listing = "\n".join(
+                f"- {f}: {what}\n    tools: {', '.join(names)}"
+                for f, (what, names) in families.items())
+            resp = llm(
+                [{"role": "system", "content":
+                    "You decide which of an agent's own capabilities a task needs. Read the "
+                    "tool names under each capability: pick a capability when it contains a "
+                    "tool that would actually do part of this task. Usually one, two when "
+                    "the job truly spans both. Do NOT list them all to be safe, and do not "
+                    "pick one that merely sounds adjacent. If the task is not this agent's "
+                    "work at all, or you cannot tell, return an EMPTY list - saying nothing "
+                    "is correct and safe, guessing is not."},
+                 {"role": "user", "content":
+                    f"CAPABILITIES:\n{listing}\n\nTASK:\n{task[:600]}\n\n"
+                    'Reply with JSON only: {"capabilities": ["NAME", ...]}'}],
+                None, 0.1, 300, reasoning_effort="low",
+            )
+            txt = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", txt, _re.S)
+            if not m:
+                return set()
+            names = _json.loads(m.group(0)).get("capabilities") or []
+            wanted = {str(n).strip().upper() for n in names}
+            return {f for f in families if f.upper() in wanted}
+        except Exception as e:
+            log.warning(f"capability pick via model failed: {e}")
+            return set()
 
     def _scope_tools(self, all_tools: list, task: str) -> list:
         families = self._capability_families()
