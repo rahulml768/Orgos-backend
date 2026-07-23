@@ -250,6 +250,17 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "ecommerce_seo_audit",
+                "Audit a product or category page for the SEO faults specific to online stores, "
+                "from the LIVE page: Product schema with price/availability, review markup, image "
+                "alt text, breadcrumbs, and faceted-navigation duplication (filter/sort URLs "
+                "creating duplicate pages - the classic store-killer). Reports what is present vs "
+                "missing with fixes. For any company that sells products; inspects the real page.",
+                {"url": {"type": "string", "description": "A product or category page URL"},
+                 "page_type": {"type": "string", "description": "product | category (optional)"}},
+                ["url"],
+            ),
+            tool(
                 "weekly_seo_report",
                 "Compile the week's SEO report from REAL stored data: how tracked rankings "
                 "moved since last time (from our own snapshot history), the SEO work produced "
@@ -330,6 +341,8 @@ class SeoSpecialist(ContentBaseAgent):
             return self._entity_analysis(args)
         if name == "weekly_seo_report":
             return self._weekly_seo_report(args)
+        if name == "ecommerce_seo_audit":
+            return self._ecommerce_seo_audit(args)
         if name == "eeat_audit":
             return self._eeat_audit(args)
         if name == "ai_search_audit":
@@ -1339,6 +1352,84 @@ class SeoSpecialist(ContentBaseAgent):
                             "are not available yet rather than guessing them, and note that "
                             "verifying the property would add them."},
             {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── E-commerce SEO audit (real store-page signals) ──────────────────────────
+
+    def _ecommerce_seo_audit(self, args: dict):
+        """Store-specific faults, from the fetched page. Built because Reese serves every
+        company, not only this one: OrgOS sells no products, but an e-commerce customer's
+        Reese needs exactly this - and each check reads a real signal off the HTML rather
+        than reciting what stores usually get wrong."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("ecommerce_seo_audit", "url required (a product or category page)")
+        page_type = (args.get("page_type") or "").strip().lower()
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.core.http_client import get_client
+        import re as _re
+        try:
+            target = url if url.lower().startswith("http") else "https://" + url
+            r = get_client().get(target, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+        except Exception as e:
+            return self._err("ecommerce_seo_audit", f"Could not reach {url}: {str(e)[:100]}")
+        if r.status_code != 200:
+            return self._err("ecommerce_seo_audit", f"{url} returned HTTP {r.status_code}")
+        html = r.text
+        page = SeoAuditService()._page(target)
+        schema = page.get("jsonld_types") or []
+        final_url = page.get("url") or target
+
+        # Image alt coverage on the real <img> tags.
+        imgs = _re.findall(r"<img\b[^>]*>", html, _re.I)
+        with_alt = sum(1 for t in imgs if _re.search(r'alt=["\'][^"\']+["\']', t, _re.I))
+        alt_ok = (not imgs) or (with_alt / len(imgs) >= 0.8)
+
+        # Faceted navigation: the store-killer. Filter/sort params spawn duplicate URLs,
+        # and it is only safe if the page canonicalises back to the clean version.
+        has_facet_links = bool(_re.search(r'href=["\'][^"\']*[?&](filter|sort|color|size|price|page)=', html, _re.I))
+        param_in_url = bool(_re.search(r'[?&](filter|sort|color|size|price)=', final_url, _re.I))
+        canon = page.get("canonical") or ""
+        canon_clean = bool(canon) and "?" not in canon
+        facet_safe = (not has_facet_links and not param_in_url) or canon_clean
+
+        checks = [
+            ("Product schema", "Product" in schema,
+             "Add Product JSON-LD (name, image, description) so listings can show rich results."),
+            ("Price & availability in schema", "Offer" in schema or bool(_re.search(r'"price"\s*:', html)),
+             "Include an Offer with price and availability; Google shows these in the SERP."),
+            ("Review markup", "Review" in schema or "AggregateRating" in schema,
+             "Mark up real reviews with Review/AggregateRating - only if the reviews are genuine."),
+            ("Breadcrumbs", "BreadcrumbList" in schema,
+             "Add BreadcrumbList schema; it clarifies catalogue hierarchy for crawlers."),
+            ("Image alt text", alt_ok,
+             f"Only {with_alt}/{len(imgs)} images have alt text; product images need descriptive alt."),
+            ("Faceted-nav safe", facet_safe,
+             "Filter/sort URLs are reachable without a clean canonical - this spawns duplicate "
+             "pages that split ranking signals. Canonicalise filtered URLs to the base page or "
+             "noindex them."),
+        ]
+        rows = [[name, "ok" if ok else "ISSUE", "" if ok else fix] for name, ok, fix in checks]
+        passed = sum(1 for _, ok, _ in checks if ok)
+        # A rating in the markup with no reviews on the page is the same trap as always.
+        if ("AggregateRating" in schema
+                and not _re.search(r'\b(review|rating|stars?)\b', _text(_NONTEXT.sub(" ", html)), _re.I)):
+            rows.append(["Rating without reviews", "ISSUE",
+                         "AggregateRating is marked up but no reviews are visible on the page - "
+                         "remove it or show the real reviews; unbacked ratings are a penalty risk."])
+        self._publish_table(f"E-commerce SEO - {url}", ["check", "status", "fix"], rows)
+        self._auto_save(f"E-commerce SEO audit for {url}: {passed}/{len(checks)} checks passed")
+        return (
+            {"success": True, "url": final_url, "page_type": page_type or "auto",
+             "score": f"{passed}/{len(checks)}",
+             "checks": [{"check": n, "ok": ok} for n, ok, _ in checks],
+             "instruction": "Report the store-specific issues found on this page, each with its "
+                            "fix, leading with faceted-navigation duplication if flagged (it does "
+                            "the most ranking damage). Everything here is observed from the fetched "
+                            "page - state nothing beyond the listed checks."},
+            {"type": "ecommerce_seo_audit", "url": final_url, "agent": self.ROLE},
         )
 
     # ── E-E-A-T audit (real on-page signals) ────────────────────────────────────
