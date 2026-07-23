@@ -34,9 +34,11 @@ class OutreachSpecialist(ContentBaseAgent):
             "- Personalisation must reference something REAL about the prospect (from the "
             "context/lead data) - never 'I came across your profile'.\n"
             "- One clear ask per message. No feature dumps.\n"
-            "- BANNED: 'I hope this email finds you well', 'quick question' as a subject, "
-            "'touching base', 'circling back', 'synergy', 'solution' as a noun crutch, "
-            "'revolutionary', 'game-changer'.\n"
+            "- Cut every line that would read identically in a mail to anyone else. Warm-up "
+            "openers, filler check-in phrases and inflated adjectives all fail the same test: "
+            "they occupy the reader's first seconds while telling them nothing about THEM or "
+            "why you wrote today. That test catches the templates a banned-word list never "
+            "will, because a template rewritten around a list is still a template.\n"
             "- Every sequence is a DRAFT - sending needs human approval. Say so."
         )
 
@@ -196,8 +198,10 @@ class OutreachSpecialist(ContentBaseAgent):
             "- Sound like one busy human writing to another - contractions, plain words.\n"
             "- Personalisation slots in [brackets] where prospect-specific detail goes.\n"
             "- One ask per email. Later touches change the angle, never guilt-trip.\n"
-            "- BANNED: 'I hope this finds you well', 'touching base', 'circling back', "
-            "'quick question' subjects, feature dumps.\n"
+            "- Delete any sentence that would survive unchanged in an email to a different "
+            "prospect. Pleasantries and check-in filler spend the reader's attention without "
+            "telling them anything about themselves, and a subject that hides what the mail "
+            "is about does the same to the inbox.\n"
             "Return JSON: {\"emails\": [{\"touch\": int, \"send_day\": str, \"subject\": str, "
             "\"body\": str, \"goal\": str}]}",
             recall_query=f"cold email {target} {offer} what worked",

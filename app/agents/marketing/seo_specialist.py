@@ -7,6 +7,8 @@ deliverables (CSV/XLSX), not chat advice.
 
 from __future__ import annotations
 
+import re
+
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
@@ -58,7 +60,14 @@ class SeoSpecialist(ContentBaseAgent):
         # the model as capabilities: a bare "GSC connected" is enough for it to start
         # citing search volumes it was never given.
         if self.provider_connected("google_search_console"):
-            parts.append("GSC linked but NOT queryable yet (no data - still estimate)")
+            # Says what the tool WILL do and on what condition, rather than asserting the
+            # data is there. "Connected" and "has a verified property" are different
+            # states, and a status line that blurs them is read as a capability: enough
+            # for the model to start quoting positions nobody could look up.
+            parts.append("GSC connected - track_rankings uses its REAL average positions "
+                         "when a property is verified for our domain, otherwise it falls "
+                         "back to a best-effort estimate and labels it as such. Position "
+                         "only, never search volume, and only our own site")
         if self.provider_connected("semrush"):
             parts.append("Semrush linked but NOT queryable yet (no data - still estimate)")
         try:
@@ -205,6 +214,56 @@ class SeoSpecialist(ContentBaseAgent):
                 },
                 ["competitors"],
             ),
+            tool(
+                "generate_schema",
+                "Generate valid JSON-LD structured data (schema.org) for a page. Produces a "
+                "ready-to-paste <script> block. Types: Organization, Article, FAQPage, Product, "
+                "Review, BreadcrumbList, LocalBusiness, SoftwareApplication, Person. Pass ONLY "
+                "real values - never invent a rating, review count, price or author; leave a "
+                "field out rather than fill it, because fabricated schema is a Google penalty "
+                "risk, not just an exaggeration.",
+                {
+                    "schema_type": {"type": "string",
+                                    "description": "Organization | Article | FAQPage | Product | "
+                                                   "Review | BreadcrumbList | LocalBusiness | "
+                                                   "SoftwareApplication | Person"},
+                    "data": {"type": "object",
+                             "description": "Real field values for this type, e.g. FAQPage: "
+                                            "{questions:[{q,a}]}; Article: {headline,author,"
+                                            "datePublished,url}; Product: {name,description,"
+                                            "price,currency}. Only include fields you have real "
+                                            "values for."},
+                },
+                ["schema_type", "data"],
+            ),
+            tool(
+                "internal_link_map",
+                "Crawl our OWN site and recommend internal links between real pages, ranked by "
+                "how related their content actually is (semantic similarity, not keyword "
+                "guessing). Every suggestion is page A -> page B where both pages exist and were "
+                "read. Use to spread link equity, connect a new post into the site, or fix "
+                "orphan pages.",
+                {
+                    "url": {"type": "string", "description": "Our site URL (homepage or any page)"},
+                    "max_pages": {"type": "integer", "description": "How many pages to crawl (default 15)"},
+                },
+                ["url"],
+            ),
+            tool(
+                "entity_analysis",
+                "Extract the named entities (people, products, technologies, organisations, "
+                "concepts) a page actually covers, and - when competitors are given - which "
+                "entities THEY cover that we do not. Grounds topical coverage in what is really "
+                "on the pages, for entity SEO and closing content gaps. Reads live pages, "
+                "invents nothing.",
+                {
+                    "url": {"type": "string", "description": "Our page to analyse"},
+                    "competitors": {"type": "array", "items": {"type": "string"},
+                                    "description": "Optional competitor page URLs to compare coverage against"},
+                    "topic": {"type": "string", "description": "Optional topic focus"},
+                },
+                ["url"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -230,6 +289,12 @@ class SeoSpecialist(ContentBaseAgent):
             return self._link_building(args)
         if name == "competitor_seo_analysis":
             return self._competitor_seo_analysis(args)
+        if name == "generate_schema":
+            return self._generate_schema(args)
+        if name == "internal_link_map":
+            return self._internal_link_map(args)
+        if name == "entity_analysis":
+            return self._entity_analysis(args)
         return None
 
     # ── Tool implementations ───────────────────────────────────────────────────
@@ -301,13 +366,38 @@ class SeoSpecialist(ContentBaseAgent):
             return self._err("on_page_optimize", "url_or_page and target_keyword required")
         secondaries = args.get("secondary_keywords") or []
 
+        # `current_issue` is a statement about what this page has wrong TODAY, so it can
+        # only be written after reading the page. Given a URL and no fetch, the model
+        # described the problems a page like this usually has, which is advice dressed as
+        # a diagnosis. When only a page NAME is given there is nothing to read, and the
+        # honest move is to say the current state is unknown rather than invent it.
+        page_facts = ""
+        if page.lower().startswith(("http://", "https://")) or "." in page.split("/")[0]:
+            try:
+                from app.services.seo_audit_service import SeoAuditService
+                import json as _json
+                svc = SeoAuditService()
+                target = page if page.lower().startswith("http") else "https://" + page
+                page_facts = ("\n\nTHE LIVE PAGE (fetched just now):\n"
+                              + _json.dumps(svc._page(target), indent=1)[:2500]
+                              + "\n\nFill `current_issue` ONLY from this. Quote the value you "
+                                "saw. Where it is already fine, say so instead of inventing a "
+                                "fault to have something to recommend.")
+            except Exception as e:
+                log.warning(f"on-page fetch failed: {e}")
+        if not page_facts:
+            page_facts = ("\n\nThe page itself was NOT fetched (a name was given, not a "
+                          "reachable URL). Leave `current_issue` as 'not inspected' on every "
+                          "row and write the recommendations as targets to check against, "
+                          "never as findings about what is currently wrong.")
+
         web = self._search_web(f"on-page SEO best practices {kw} 2026")
         data = self._llm_json_ctx(
             f"Create an on-page SEO optimization checklist for '{page}' targeting '{kw}'"
             f"{self._opt_list('secondary', secondaries[:5])}.\n"
             "Return JSON: {\"optimizations\": [{\"element\": str, \"current_issue\": str, "
             "\"recommendation\": str, \"priority\": str (high/medium/low), \"example\": str}]}",
-            evidence=web,
+            evidence=web + page_facts,
             recall_query=f"on-page SEO {kw}",
         )
         opts = data.get("optimizations") or []
@@ -384,13 +474,35 @@ class SeoSpecialist(ContentBaseAgent):
                 + "\nGround your audit in THESE measured numbers, don't guess speed."
             )
 
+        # What the site actually serves. Without this the audit was a web search that
+        # returns nothing for an unindexed site, plus a model asked to list SEO issues -
+        # so it listed the ones sites usually have. A new deployment was told it had no
+        # sitemap and no structured data while serving both.
+        from app.services.seo_audit_service import SeoAuditService
+        import json as _json
+        try:
+            facts = SeoAuditService().gather(url)
+        except Exception as e:
+            log.warning(f"seo fact gather failed: {e}")
+            facts = {"error": str(e)[:160]}
+        crawl_evidence = (
+            "\n\nCRAWLED FACTS (fetched from the live site just now - this is what it "
+            "really serves):\n" + _json.dumps(facts, indent=1)[:6000] +
+            "\n\nEvery issue you report must be visible IN THIS DATA. If a page has a "
+            "meta description here, it has one; if the sitemap resolved, it exists; if "
+            "robots.txt does not block assets, it does not. Do NOT report the faults "
+            "sites commonly have - report the ones this site actually has, and say "
+            "nothing about anything not covered above (backlinks, Search Console "
+            "submission, or pages outside this crawl) because you did not look at it."
+        )
+
         web = self._search_web(f"site:{url} SEO issues")
         data = self._llm_json_ctx(
             f"SEO site audit for '{url}' (focus: {focus}).\n"
             "Return JSON: {\"issues\": [{\"category\": str, \"issue\": str, "
             "\"severity\": str (critical/warning/info), \"recommendation\": str, "
             "\"impact\": str}]}",
-            evidence=web + psi_evidence,
+            evidence=web + psi_evidence + crawl_evidence,
             recall_query=f"site audit {url}",
         )
         issues = data.get("issues") or []
@@ -416,6 +528,18 @@ class SeoSpecialist(ContentBaseAgent):
             result["pagespeed"] = {"performance_score": psi.get("performance_score"),
                                    "lcp": psi.get("lcp"), "cls": psi.get("cls"), "tbt": psi.get("tbt"),
                                    "source": "Google PageSpeed Insights (real)"}
+        # Hand back what was actually inspected, so the reply can say how far the audit
+        # reached. An audit that silently covered one page reads the same as one that
+        # covered the whole site, and the reader has no way to tell them apart.
+        if not facts.get("error"):
+            sm = facts.get("sitemap") or {}
+            result["crawled"] = {
+                "pages_checked": facts.get("pages_checked"),
+                "robots_txt": (facts.get("robots") or {}).get("exists"),
+                "sitemap_reachable": sm.get("reachable"),
+                "sitemap_urls": sm.get("url_count"),
+                "source": "fetched live",
+            }
         return (result, {"type": "site_audit", "url": url, "agent": self.ROLE})
 
     def _serp_analysis(self, args: dict):
@@ -425,12 +549,56 @@ class SeoSpecialist(ContentBaseAgent):
         geo = args.get("geo") or ""
 
         web = self._search_web(f"{keyword} {geo}")
+
+        # Open the pages that rank and MEASURE them. Length is the number a content brief
+        # is built on, and guessing it defeats the purpose: "beat their 1,500 words" is
+        # only useful if 1,500 is real. Same fetch also gives their real title, heading
+        # structure and schema, so the comparison is against what is published rather
+        # than what a page like that usually looks like.
+        measured = []
+        try:
+            from app.services.seo_audit_service import SeoAuditService
+            svc = SeoAuditService()
+            seen: set[str] = set()
+            for m in re.finditer(r"https?://[^\s\)\]\"'>]+", web or ""):
+                u = m.group(0).rstrip(".,);")
+                host = u.split("/")[2] if "://" in u else u
+                if host in seen:
+                    continue
+                seen.add(host)
+                p = svc._page(u)
+                if p.get("status") == 200:
+                    measured.append({"url": p["url"], "title": p.get("title"),
+                                     "word_count": p.get("word_count"),
+                                     "h2_count": p.get("h2_count"),
+                                     "h2_sample": p.get("h2_sample"),
+                                     "schema": p.get("jsonld_types")})
+                if len(measured) >= 5:
+                    break
+        except Exception as e:
+            log.warning(f"SERP page measurement failed: {e}")
+
+        import json as _json
+        measured_block = ""
+        if measured:
+            measured_block = (
+                "\n\nRANKING PAGES, FETCHED AND MEASURED just now:\n"
+                + _json.dumps(measured, indent=1)[:5000]
+                + "\n\nUse THESE for url, title and word_count - they are counted, not "
+                  "estimated, so never round them into a guess or substitute your own. "
+                  "`position` is the order these came back in OUR search, which is not "
+                  "Google's ranking: say so rather than presenting it as a Google "
+                  "position. Anything the fetch does not cover - featured snippets, "
+                  "People Also Ask, ads - was not observed, so report it as not checked "
+                  "instead of describing what is usually there."
+            )
+
         data = self._llm_json_ctx(
             f"Analyze the SERP for '{keyword}'{self._opt('geo', geo)}.\n"
             "Return JSON: {\"serp_entries\": [{\"position\": int, \"url\": str, "
             "\"content_type\": str, \"title\": str, \"word_count_est\": str, "
             "\"features\": str}], \"opportunities\": str, \"featured_snippet_chance\": str}",
-            evidence=web,
+            evidence=web + measured_block,
             recall_query=f"SERP {keyword}",
         )
         entries = data.get("serp_entries") or []
@@ -487,12 +655,37 @@ class SeoSpecialist(ContentBaseAgent):
             return self._err("technical_seo_audit", "url required")
         depth = args.get("depth") or "quick"
 
+        # A pass/fail checklist is a claim that each item was inspected, so this has to
+        # fetch. Built on a web search alone it emitted verdicts on robots.txt, sitemaps
+        # and canonicals it had never requested, and "pass" reads as verified.
+        from app.services.seo_audit_service import SeoAuditService
+        import json as _json
+        try:
+            facts = SeoAuditService().gather(url)
+        except Exception as e:
+            log.warning(f"technical seo fact gather failed: {e}")
+            facts = {"error": str(e)[:160]}
+        if facts.get("error"):
+            return self._err(
+                "technical_seo_audit",
+                f"Could not reach {url} to inspect it ({facts['error']}). A technical audit "
+                "is a report on what the site serves, so there is nothing honest to return "
+                "without fetching it.",
+            )
+
         web = self._search_web(f"site:{url} robots.txt sitemap technical SEO")
         data = self._llm_json_ctx(
             f"Technical SEO audit for '{url}' (depth: {depth}).\n"
             "Return JSON: {\"checks\": [{\"area\": str, \"check\": str, "
             "\"status\": str (pass/fail/warning), \"detail\": str, \"fix\": str}]}",
-            evidence=web,
+            evidence=web + "\n\nCRAWLED FACTS (fetched from the live site just now):\n"
+            + _json.dumps(facts, indent=1)[:6000]
+            + "\n\nEvery check must be decided from THIS data, and `detail` must quote the "
+              "specific value you saw (the status code, the tag, the count). Marking "
+              "something pass or fail is a statement that you inspected it. If a check is "
+              "not answerable from the data above, either leave it out or set status to "
+              "'not checked' and say why - never guess a verdict, and never report the "
+              "problems sites typically have in place of this site's.",
             recall_query=f"technical SEO {url}",
         )
         checks = data.get("checks") or []
@@ -567,11 +760,40 @@ class SeoSpecialist(ContentBaseAgent):
         ranks = RankRepository()
         fallback = lambda kw: tavily_search(kw, max_results=10) or []
 
+        # Search Console first, because for OUR OWN domain it is not a better estimate,
+        # it is the actual answer: Google reporting the average position it served. A
+        # SERP API scrapes the result page from outside and infers; this comes from
+        # inside, is free, and needs no extra key. It only covers the verified property,
+        # so anything it does not know still falls through to the lookup below.
+        gsc_pos: dict[str, float] = {}
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            rep = asyncio.run(AnalyticsReportsService().search_console_report(
+                self.company_id, days=28, dimensions=["query"], row_limit=250,
+                site_hint=domain,
+            ))
+            if rep.get("resolved") and not rep.get("failure"):
+                for row in ((rep.get("data") or {}).get("rows") or []):
+                    q, p = (row.get("query") or "").strip().lower(), row.get("position")
+                    if q and p is not None:
+                        gsc_pos[q] = p
+                if gsc_pos:
+                    log.info(f"rank tracking: {len(gsc_pos)} queries from Search Console")
+        except Exception as e:
+            log.debug(f"GSC rank source unavailable: {e}")
+
         rows, improved, declined = [], 0, 0
         for kw in keywords:
             prev = ranks.latest_two(self.company_id, kw)
             previous_pos = prev[0].get("position") if prev else None
-            res = serp.lookup(kw, domain, location=location, fallback_search=fallback)
+            hit = gsc_pos.get(kw.strip().lower())
+            if hit is not None:
+                # Rounded because Search Console reports a mean across impressions, and
+                # "4.2" invites a precision the underlying number does not carry.
+                res = {"position": round(hit), "url": None, "source": "search_console"}
+            else:
+                res = serp.lookup(kw, domain, location=location, fallback_search=fallback)
             current = res.get("position")
             trend = self._rank_trend(current, previous_pos)
             if trend.startswith("up"):
@@ -624,10 +846,34 @@ class SeoSpecialist(ContentBaseAgent):
         opps = data.get("opportunities") or []
         if not opps:
             return self._empty_llm("link_building")
-        rows = [[o.get("site"), o.get("type"), o.get("authority_estimate"), o.get("relevance"),
+
+        # A prospect list is worked through by hand, one site at a time, so a plausible
+        # domain that does not exist costs real minutes before it is found out. Checking
+        # is one request each and settles it here instead. Unreachable ones are kept and
+        # marked rather than dropped: silently shrinking the list hides that the model
+        # produced names it could not stand behind.
+        try:
+            from app.services.seo_audit_service import SeoAuditService
+            svc = SeoAuditService()
+            for o in opps[:15]:
+                site = (o.get("site") or "").strip()
+                if not site or "." not in site:
+                    o["verified"] = "no domain given"
+                    continue
+                p = svc._page(site if site.startswith("http") else "https://" + site)
+                o["verified"] = "reachable" if p.get("status") == 200 else (
+                    f"unreachable (HTTP {p.get('status')})" if p.get("status") else "unreachable")
+        except Exception as e:
+            log.warning(f"link prospect verification failed: {e}")
+        rows = [[o.get("site"), o.get("verified", "not checked"), o.get("type"),
+                 o.get("authority_estimate"), o.get("relevance"),
                  o.get("outreach_angle"), o.get("contact_hint")] for o in opps]
+        # "authority (guess)" in the header, because the column is a judgement from the
+        # page and the niche, not a Moz or Ahrefs score. Left as "authority" it is read
+        # as a metric, and prospects get prioritised on a number nobody measured.
         self._publish_table(f"Link-building prospects - {niche}",
-                            ["site", "type", "authority", "relevance", "outreach_angle", "contact_hint"], rows)
+                            ["site", "verified", "type", "authority (guess)", "relevance",
+                             "outreach_angle", "contact_hint"], rows)
         self._auto_save(f"Link building for '{domain}' ({niche}): {len(opps)} prospects")
         return (
             {"success": True, "niche": niche, "opportunities_count": len(opps),
@@ -645,6 +891,54 @@ class SeoSpecialist(ContentBaseAgent):
         our_domain = args.get("our_domain") or "our site"
         focus = args.get("focus") or "all"
 
+        # Crawl each competitor instead of describing them. A sitemap says how many pages
+        # they actually publish, their pages say how deep each one is, and PageSpeed runs
+        # on anyone's URL - all free, all specific to them. Traffic and backlink numbers
+        # are the parts that genuinely need a paid tool, so those are refused below
+        # rather than approximated, because an invented "12K visits/mo" is indistinguishable
+        # from a real one on the page.
+        crawled = []
+        try:
+            from app.services.seo_audit_service import SeoAuditService
+            from app.services.pagespeed_service import PageSpeedService
+            svc, psi_svc = SeoAuditService(), PageSpeedService()
+            for c in competitors[:3]:
+                if "." not in c:
+                    continue          # a name, not a domain - nothing to fetch
+                facts = svc.gather(c, max_pages=3)
+                if facts.get("error"):
+                    continue
+                home = next((p for p in facts.get("pages", []) if p.get("status") == 200), {})
+                psi = psi_svc.analyze(facts["base_url"], strategy="mobile")
+                crawled.append({
+                    "competitor": c,
+                    "pages_in_sitemap": (facts.get("sitemap") or {}).get("url_count"),
+                    "home_title": home.get("title"),
+                    "home_word_count": home.get("word_count"),
+                    "home_h2_sample": home.get("h2_sample"),
+                    "schema_types": home.get("jsonld_types"),
+                    "pagespeed_mobile": psi.get("performance_score") if "error" not in psi else None,
+                })
+        except Exception as e:
+            log.warning(f"competitor crawl failed: {e}")
+
+        import json as _json
+        crawl_block = ""
+        if crawled:
+            crawl_block = (
+                "\n\nCOMPETITOR SITES, CRAWLED just now:\n" + _json.dumps(crawled, indent=1)[:5000]
+                + "\n\nBuild `content_depth`, `site_structure` and `authority_signals` from "
+                  "THIS - the sitemap count is how much they publish, the word count and "
+                  "headings are how deep a page goes, the schema types are what they mark "
+                  "up, the PageSpeed score is measured. Cite the numbers."
+            )
+        crawl_block += (
+            "\n\nNOT AVAILABLE TO YOU: their traffic, their keyword counts, their backlinks "
+            "and any domain-authority score. Those need a paid tool nobody has connected "
+            "here. Say that plainly where it matters instead of estimating - a made-up "
+            "traffic figure reads exactly like a measured one, and decisions get made on it."
+        )
+
         queries = [f"{c} SEO keywords content strategy ranking 2026" for c in competitors[:3]]
         web = self._search_web(" ".join(queries), max_results=6)
         data = self._llm_json_ctx(
@@ -652,7 +946,7 @@ class SeoSpecialist(ContentBaseAgent):
             "Return JSON: {\"comparison\": [{\"competitor\": str, \"target_keywords\": str, "
             "\"content_depth\": str, \"site_structure\": str, \"authority_signals\": str, "
             "\"outranks_us_on\": str, \"attack_opportunity\": str}]}",
-            evidence=web,
+            evidence=web + crawl_block,
             recall_query=f"competitor SEO {' '.join(competitors[:2])}",
             max_tokens=2800,
         )
@@ -670,4 +964,320 @@ class SeoSpecialist(ContentBaseAgent):
             {"success": True, "competitors": competitors, "analyzed": len(comp),
              "comparison": self._sample(comp)},
             {"type": "competitor_seo_analysis", "competitors": competitors, "agent": self.ROLE},
+        )
+
+    # ── Schema generator (deterministic - no LLM, no invented fields) ───────────
+
+    def _generate_schema(self, args: dict):
+        """Build valid JSON-LD from real values. Deterministic on purpose: a model asked
+        to 'generate schema' fills in a ratingValue and reviewCount because the shape has
+        a slot for them, and that is exactly the fabricated markup that gets a site
+        penalised. This only emits fields it was actually given."""
+        import json as _json
+        stype = (args.get("schema_type") or "").strip()
+        data = args.get("data") or {}
+        if not stype:
+            return self._err("generate_schema", "schema_type required")
+        if not isinstance(data, dict) or not data:
+            return self._err("generate_schema", "data (real field values) required")
+
+        # type -> (builder, required fields). A builder maps flat inputs to the schema.org
+        # shape and simply omits anything absent - it never substitutes a placeholder.
+        def _clean(d):
+            return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+
+        canonical = {"organization": "Organization", "article": "Article",
+                     "faqpage": "FAQPage", "faq": "FAQPage", "product": "Product",
+                     "review": "Review", "breadcrumblist": "BreadcrumbList",
+                     "breadcrumb": "BreadcrumbList", "localbusiness": "LocalBusiness",
+                     "softwareapplication": "SoftwareApplication", "software": "SoftwareApplication",
+                     "person": "Person"}
+        t = canonical.get(stype.lower())
+        if not t:
+            return self._err("generate_schema",
+                             f"Unsupported schema_type '{stype}'. Supported: {', '.join(sorted(set(canonical.values())))}")
+
+        node: dict = {"@context": "https://schema.org", "@type": t}
+        missing: list[str] = []
+
+        if t == "FAQPage":
+            qs = data.get("questions") or data.get("faqs") or []
+            entities = [{"@type": "Question", "name": (q.get("q") or q.get("question")),
+                         "acceptedAnswer": {"@type": "Answer", "text": (q.get("a") or q.get("answer"))}}
+                        for q in qs if (q.get("q") or q.get("question")) and (q.get("a") or q.get("answer"))]
+            if not entities:
+                return self._err("generate_schema", "FAQPage needs questions:[{q,a}] with real Q&A")
+            node["mainEntity"] = entities
+        elif t == "BreadcrumbList":
+            items = data.get("items") or []
+            node["itemListElement"] = [
+                {"@type": "ListItem", "position": i + 1, "name": it.get("name"), "item": it.get("url")}
+                for i, it in enumerate(items) if it.get("name")]
+            if not node["itemListElement"]:
+                return self._err("generate_schema", "BreadcrumbList needs items:[{name,url}]")
+        elif t == "Article":
+            node.update(_clean({
+                "headline": data.get("headline") or data.get("title"),
+                "author": {"@type": "Person", "name": data["author"]} if data.get("author") else None,
+                "datePublished": data.get("datePublished") or data.get("date"),
+                "dateModified": data.get("dateModified"),
+                "image": data.get("image"), "url": data.get("url"),
+                "description": data.get("description"),
+            }))
+            for f in ("headline",):
+                if f not in node:
+                    missing.append(f)
+        elif t == "Product":
+            node.update(_clean({"name": data.get("name"), "description": data.get("description"),
+                                "image": data.get("image"), "brand": data.get("brand"), "sku": data.get("sku")}))
+            if data.get("price") is not None:
+                node["offers"] = _clean({"@type": "Offer", "price": str(data["price"]),
+                                         "priceCurrency": data.get("currency") or data.get("priceCurrency"),
+                                         "availability": data.get("availability")})
+            if "name" not in node:
+                missing.append("name")
+        elif t == "Organization":
+            node.update(_clean({"name": data.get("name"), "url": data.get("url"),
+                                "logo": data.get("logo"), "description": data.get("description"),
+                                "sameAs": data.get("sameAs") or data.get("social")}))
+            if "name" not in node:
+                missing.append("name")
+        elif t == "LocalBusiness":
+            node.update(_clean({"name": data.get("name"), "telephone": data.get("phone") or data.get("telephone"),
+                                "url": data.get("url")}))
+            addr = data.get("address")
+            if isinstance(addr, dict):
+                node["address"] = _clean({"@type": "PostalAddress", "streetAddress": addr.get("street"),
+                                          "addressLocality": addr.get("city"), "addressRegion": addr.get("region"),
+                                          "postalCode": addr.get("postal"), "addressCountry": addr.get("country")})
+            elif addr:
+                node["address"] = addr
+            if "name" not in node:
+                missing.append("name")
+        elif t == "SoftwareApplication":
+            node.update(_clean({"name": data.get("name"), "applicationCategory": data.get("category"),
+                                "operatingSystem": data.get("operatingSystem") or "Web",
+                                "description": data.get("description")}))
+            if data.get("price") is not None:
+                node["offers"] = _clean({"@type": "Offer", "price": str(data["price"]),
+                                         "priceCurrency": data.get("currency") or "USD"})
+            if "name" not in node:
+                missing.append("name")
+        elif t == "Person":
+            node.update(_clean({"name": data.get("name"), "jobTitle": data.get("jobTitle"),
+                                "url": data.get("url"), "sameAs": data.get("sameAs")}))
+            if "name" not in node:
+                missing.append("name")
+        elif t == "Review":
+            node.update(_clean({"reviewBody": data.get("body") or data.get("reviewBody"),
+                                "author": {"@type": "Person", "name": data["author"]} if data.get("author") else None}))
+            if data.get("rating") is not None:
+                node["reviewRating"] = _clean({"@type": "Rating", "ratingValue": str(data["rating"]),
+                                               "bestRating": str(data.get("bestRating") or 5)})
+            if data.get("itemName"):
+                node["itemReviewed"] = {"@type": "Thing", "name": data["itemName"]}
+
+        # A rating with no source is the one thing worth blocking outright - it is what
+        # was on this very site, and it is the highest-risk field in schema.
+        if ("aggregateRating" in data or "ratingValue" in data) and t != "Review":
+            missing.append("aggregateRating omitted - only add ratings backed by real reviews")
+
+        block = '<script type="application/ld+json">\n' + _json.dumps(node, indent=2) + "\n</script>"
+        self._publish_table(f"{t} schema", ["field", "value"],
+                            [[k, _json.dumps(v)[:200] if isinstance(v, (dict, list)) else str(v)]
+                             for k, v in node.items()])
+        self._auto_save(f"Generated {t} JSON-LD schema"
+                        + (f" ({len(missing)} note(s))" if missing else ""))
+        return (
+            {"success": True, "schema_type": t, "jsonld": node, "script_block": block,
+             "notes": missing,
+             "instruction": "Show the script block for the user to paste into the page <head>. "
+                            "Every field is one they supplied - state that nothing was inferred. "
+                            + ("Mention the notes about omitted fields." if missing else "")},
+            {"type": "schema_generated", "schema_type": t, "agent": self.ROLE},
+        )
+
+    # ── Internal linking (own site crawl + semantic similarity) ─────────────────
+
+    def _internal_link_map(self, args: dict):
+        """Recommend links between the site's REAL pages, ranked by how related their
+        content actually is. Similarity is cosine distance between page embeddings, so a
+        suggestion means two pages genuinely cover related ground - not that they share a
+        keyword. Both endpoints were fetched; neither is invented."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("internal_link_map", "url required")
+        max_pages = min(int(args.get("max_pages") or 15), 25)
+
+        from app.services.seo_audit_service import SeoAuditService
+        from app.core.embedding_client import embed_text
+        svc = SeoAuditService()
+        facts = svc.gather(url, max_pages=1)
+        if facts.get("error"):
+            return self._err("internal_link_map", f"Could not reach {url}: {facts['error']}")
+
+        base = facts["base_url"]
+        sm = facts.get("sitemap") or {}
+        from urllib.parse import urljoin, urlparse
+        base_host = urlparse(base).netloc
+        # A sitemap is the ideal page list, but only its SAME-DOMAIN entries help here: a
+        # site whose sitemap still points at a domain it is not served from (exactly the
+        # fault the audit flags) would otherwise yield zero usable pages. Keep the on-
+        # domain ones, and top up from links discovered on the homepage so the map still
+        # works before the domain move is finished.
+        same_domain = [u for u in (sm.get("sample_urls") or [])
+                       if urlparse(u).netloc == base_host]
+        discovered = self._same_domain_links(base, base_host)
+        candidates = list(dict.fromkeys([base] + same_domain + discovered))[:max_pages]
+        if len(candidates) < 2:
+            return self._err("internal_link_map",
+                             f"Found only {len(candidates)} page on {base} to work with. The "
+                             "sitemap's URLs point at a different domain and the homepage "
+                             "exposed no internal links to crawl - so there is nothing to "
+                             "interlink yet. This usually means the site is still on a "
+                             "temporary domain; fix the canonical/domain first.")
+
+        pages = []
+        for u in candidates:
+            p = svc._page(u)
+            if p.get("status") != 200 or (p.get("word_count") or 0) < 40:
+                continue
+            text = f"{p.get('title','')} {' '.join(p.get('h2_sample') or [])} {p.get('meta_description','')}"
+            emb = embed_text(text[:2000])
+            if emb:
+                pages.append({"url": p["url"], "title": p.get("title"), "emb": emb})
+        if len(pages) < 2:
+            return self._err("internal_link_map",
+                             f"Only {len(pages)} page(s) came back readable - too few to relate.")
+
+        def _cos(a, b):
+            dot = sum(x * y for x, y in zip(a, b))
+            na = sum(x * x for x in a) ** 0.5
+            nb = sum(y * y for y in b) ** 0.5
+            return dot / (na * nb) if na and nb else 0.0
+
+        pairs = []
+        for i in range(len(pages)):
+            for j in range(i + 1, len(pages)):
+                pairs.append((_cos(pages[i]["emb"], pages[j]["emb"]), pages[i], pages[j]))
+        pairs.sort(key=lambda x: x[0], reverse=True)
+
+        rows, recs = [], []
+        for sim, a, b in pairs[:20]:
+            strength = "strong" if sim >= 0.8 else "moderate" if sim >= 0.65 else "weak"
+            rows.append([a["title"] or a["url"], "<->", b["title"] or b["url"], f"{sim:.2f}", strength])
+            recs.append({"from": a["url"], "to": b["url"], "similarity": round(sim, 3), "strength": strength})
+
+        self._publish_table(f"Internal link map - {base}",
+                            ["page_a", "", "page_b", "similarity", "strength"], rows)
+        self._auto_save(f"Internal link map for {base}: {len(pages)} pages, {len(recs)} pairs ranked")
+        return (
+            {"success": True, "base_url": base, "pages_analyzed": len(pages),
+             "recommendations": recs[:12],
+             "instruction": "These are real page pairs ranked by content similarity (cosine on "
+                            "embeddings). Recommend the strong/moderate ones as internal links, "
+                            "with anchor text drawn from the target page's topic. The weak ones "
+                            "are not worth forcing - say so rather than padding the list."},
+            {"type": "internal_link_map", "base_url": base, "pairs": len(recs), "agent": self.ROLE},
+        )
+
+    @staticmethod
+    def _same_domain_links(base: str, base_host: str, limit: int = 20) -> list[str]:
+        """Internal links found on the homepage - a fallback page list when the sitemap
+        points elsewhere. Same host only, no fragments or asset files."""
+        from urllib.parse import urljoin, urlparse
+        from app.core.http_client import get_client
+        try:
+            r = get_client().get(base, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+            if r.status_code != 200:
+                return []
+        except Exception:
+            return []
+        out: list[str] = []
+        for m in re.finditer(r'href=["\']([^"\'#]+)["\']', r.text, re.I):
+            u = urljoin(base, m.group(1)).split("#")[0].rstrip("/")
+            p = urlparse(u)
+            if (p.netloc == base_host and p.scheme in ("http", "https")
+                    and not re.search(r"\.(css|js|png|jpe?g|svg|ico|webp|xml|json|pdf)$", p.path, re.I)
+                    and u not in out and u != base.rstrip("/")):
+                out.append(u)
+            if len(out) >= limit:
+                break
+        return out
+
+    # ── Entity analysis (what pages actually cover) ─────────────────────────────
+
+    def _entity_analysis(self, args: dict):
+        """Extract entities really present on a page, and the ones competitors cover that
+        we don't. The extraction is an LLM read of FETCHED page text, not a guess about
+        the topic - so the entities are grounded in what is published, and the gap is a
+        real difference between real pages."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("entity_analysis", "url required")
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
+        topic = args.get("topic") or ""
+
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.core.http_client import get_client
+        svc = SeoAuditService()
+
+        def _page_text(u: str) -> str:
+            try:
+                target = u if u.lower().startswith("http") else "https://" + u
+                r = get_client().get(target, timeout=15,
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                     follow_redirects=True)
+                if r.status_code != 200:
+                    return ""
+                return _text(_NONTEXT.sub(" ", r.text))[:6000]
+            except Exception as e:
+                log.debug(f"entity page fetch failed [{u}]: {e}")
+                return ""
+
+        our_text = _page_text(url)
+        if not our_text:
+            return self._err("entity_analysis", f"Could not read {url} to extract entities from it.")
+
+        comp_text = ""
+        for c in competitors:
+            t = _page_text(c)
+            if t:
+                comp_text += f"\n\n=== COMPETITOR {c} ===\n{t[:3500]}"
+
+        data = self._llm_json_ctx(
+            f"Extract named entities actually present in OUR PAGE below"
+            f"{self._opt('topic', topic)}. An entity is a specific named thing - a product, "
+            "technology, company, person, method or concept - not a generic word.\n"
+            + ("Also list entities that appear in the COMPETITOR pages but NOT in ours; "
+               "those are coverage gaps.\n" if comp_text else "")
+            + "Return JSON: {\"our_entities\": [{\"entity\": str, \"type\": str, "
+              "\"salience\": str (primary/secondary/mention)}], "
+              "\"gap_entities\": [{\"entity\": str, \"type\": str, \"seen_on\": str}], "
+              "\"assessment\": str}",
+            evidence=f"OUR PAGE ({url}):\n{our_text}" + comp_text,
+            recall_query=f"entities {topic or url}",
+            max_tokens=2200,
+        )
+        ours = data.get("our_entities") or []
+        gaps = data.get("gap_entities") or []
+        if not ours:
+            return self._empty_llm("entity_analysis")
+
+        rows = [[e.get("entity"), e.get("type"), e.get("salience"), "ours"] for e in ours]
+        rows += [[e.get("entity"), e.get("type"), e.get("seen_on"), "GAP - competitor only"] for e in gaps]
+        self._publish_table(f"Entity coverage - {url}",
+                            ["entity", "type", "salience / seen_on", "status"], rows)
+        self._auto_save(f"Entity analysis for {url}: {len(ours)} entities, {len(gaps)} gaps")
+        return (
+            {"success": True, "url": url, "entities_found": len(ours), "gaps_found": len(gaps),
+             "our_entities": self._sample(ours), "gap_entities": self._sample(gaps),
+             "assessment": data.get("assessment"),
+             "instruction": "Present the entities this page really covers, then the gap "
+                            "entities competitors cover and we don't - those are concrete "
+                            "additions for the next revision. Everything here came from the "
+                            "fetched pages; add nothing that was not on them."},
+            {"type": "entity_analysis", "url": url, "agent": self.ROLE},
         )

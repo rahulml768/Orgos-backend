@@ -1,0 +1,188 @@
+"""
+SEO facts - what the site ACTUALLY serves, fetched rather than guessed.
+
+The audit tool previously had two inputs: real PageSpeed numbers, and a web search
+for "site:<url> SEO issues" that returns nothing for any site Google has not indexed
+yet. Everything else in the report came from the model, so a brand new deployment was
+told it had no sitemap, that robots.txt was blocking its CSS, and that it carried no
+structured data. All three were false, and the one real problem - a robots.txt
+pointing its Sitemap line at a domain that was not serving the site yet - went
+unmentioned, because nothing had looked.
+
+This gathers only what can be read off the wire: status codes, head tags, the robots
+file, whether the sitemap it advertises actually resolves. It draws no conclusions.
+Judging what matters stays with the agent, which is the part a model is good at; what
+it cannot do is observe a page it never requested.
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urljoin, urlparse
+
+from app.core.http_client import get_client
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+_UA = {"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"}
+_TIMEOUT = 15
+MAX_PAGES = 6
+
+_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_META = re.compile(r"<meta\s+[^>]*>", re.I)
+_ATTR = re.compile(r'(\w[\w:-]*)\s*=\s*["\']([^"\']*)["\']')
+_CANONICAL = re.compile(r'<link\s+[^>]*rel=["\']canonical["\'][^>]*>', re.I)
+_HREF = re.compile(r'href=["\']([^"\']+)["\']', re.I)
+_H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.I | re.S)
+_H2 = re.compile(r"<h2[^>]*>(.*?)</h2>", re.I | re.S)
+# Everything that carries no reading copy. Counting words without stripping these first
+# scores a script-heavy page as long-form, which is the opposite of the truth.
+_NONTEXT = re.compile(r"<(script|style|noscript|svg|template)[^>]*>.*?</\1>", re.I | re.S)
+_JSONLD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
+_TAGS = re.compile(r"<[^>]+>")
+_LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+
+
+def _text(html: str) -> str:
+    return _TAGS.sub(" ", html or "").strip()
+
+
+def _metas(html: str) -> dict:
+    """name/property -> content for every meta tag on the page."""
+    out: dict[str, str] = {}
+    for tag in _META.findall(html or ""):
+        attrs = {k.lower(): v for k, v in _ATTR.findall(tag)}
+        key = attrs.get("name") or attrs.get("property")
+        if key:
+            out[key.lower()] = attrs.get("content", "")
+    return out
+
+
+class SeoAuditService:
+
+    def gather(self, url: str, max_pages: int = MAX_PAGES) -> dict:
+        base = self._normalize(url)
+        if not base:
+            return {"error": "invalid url"}
+        facts: dict = {"base_url": base}
+        facts["robots"] = self._robots(base)
+        facts["sitemap"] = self._sitemap(base, facts["robots"].get("sitemaps") or [])
+
+        pages_to_check = [base] + [u for u in (facts["sitemap"].get("sample_urls") or [])
+                                   if u != base][: max_pages - 1]
+        facts["pages"] = [self._page(u) for u in pages_to_check]
+
+        # Duplicate titles/descriptions across pages are the classic on-page fault, and
+        # they can only be seen by comparing pages, not by inspecting one.
+        ok = [p for p in facts["pages"] if p.get("status") == 200]
+        facts["duplicate_titles"] = self._dupes(p.get("title") for p in ok)
+        facts["duplicate_descriptions"] = self._dupes(p.get("meta_description") for p in ok)
+        facts["pages_checked"] = len(facts["pages"])
+        return facts
+
+    # ── Pieces ────────────────────────────────────────────────────────────────
+
+    def _page(self, url: str) -> dict:
+        try:
+            r = get_client().get(url, timeout=_TIMEOUT, headers=_UA, follow_redirects=True)
+        except Exception as e:
+            return {"url": url, "status": None, "error": str(e)[:120]}
+        html = r.text if r.status_code == 200 else ""
+        metas = _metas(html)
+        title = _text((_TITLE.search(html) or [None, ""])[1]) if _TITLE.search(html) else ""
+        canon = ""
+        cm = _CANONICAL.search(html)
+        if cm:
+            hrefs = _HREF.findall(cm.group(0))
+            canon = hrefs[0] if hrefs else ""
+        jsonld_types: list[str] = []
+        for block in _JSONLD.findall(html):
+            jsonld_types += [t for t in re.findall(r'"@type"\s*:\s*"([^"]+)"', block)]
+        desc = metas.get("description", "")
+        return {
+            "url": str(r.url),
+            "status": r.status_code,
+            "title": title[:200],
+            "title_length": len(title),
+            "meta_description": desc[:300],
+            "meta_description_length": len(desc),
+            "canonical": canon,
+            "has_viewport": "viewport" in metas,
+            "robots_meta": metas.get("robots", ""),
+            "og_title": metas.get("og:title", "")[:120],
+            "h1_count": len(_H1.findall(html)),
+            "h2_count": len(_H2.findall(html)),
+            "h2_sample": [_text(h)[:70] for h in _H2.findall(html)[:8]],
+            # Measured, not estimated. This is the number a content brief is built on
+            # ("how long to beat them"), and it was previously the model's guess about a
+            # page it had never opened.
+            "word_count": len(_text(_NONTEXT.sub(" ", html)).split()),
+            "jsonld_types": sorted(set(jsonld_types)),
+            "html_bytes": len(html),
+        }
+
+    def _robots(self, base: str) -> dict:
+        url = urljoin(base, "/robots.txt")
+        try:
+            r = get_client().get(url, timeout=_TIMEOUT, headers=_UA, follow_redirects=True)
+        except Exception as e:
+            return {"url": url, "status": None, "error": str(e)[:120]}
+        if r.status_code != 200:
+            return {"url": url, "status": r.status_code, "exists": False}
+        body = r.text[:8000]
+        return {
+            "url": url,
+            "status": 200,
+            "exists": True,
+            "sitemaps": re.findall(r"(?im)^\s*sitemap:\s*(\S+)", body),
+            "disallow_count": len(re.findall(r"(?im)^\s*disallow:\s*\S+", body)),
+            # Only the rules that would stop rendering matter here; a Disallow on an app
+            # route is intentional and must not be reported as a fault.
+            "blocks_assets": bool(re.search(r"(?im)^\s*disallow:\s*/?(_next|static|assets|.*\.(css|js))",
+                                            body)),
+            "raw": body[:1200],
+        }
+
+    def _sitemap(self, base: str, declared: list[str]) -> dict:
+        """Check the sitemap the site advertises, then the conventional path.
+
+        A declared sitemap that does not resolve is worse than none at all: the site
+        looks configured while search engines get a dead link, and nothing on the page
+        reveals it.
+        """
+        candidates = list(dict.fromkeys(declared + [urljoin(base, "/sitemap.xml")]))
+        for cand in candidates:
+            try:
+                r = get_client().get(cand, timeout=_TIMEOUT, headers=_UA, follow_redirects=True)
+            except Exception as e:
+                if cand == candidates[-1]:
+                    return {"url": cand, "status": None, "reachable": False, "error": str(e)[:120],
+                            "declared_in_robots": declared}
+                continue
+            if r.status_code == 200 and "<loc" in r.text.lower():
+                locs = _LOC.findall(r.text)
+                return {"url": cand, "status": 200, "reachable": True, "url_count": len(locs),
+                        "sample_urls": locs[:MAX_PAGES], "declared_in_robots": declared}
+        return {"url": candidates[0] if candidates else None, "reachable": False,
+                "declared_in_robots": declared,
+                "note": "Declared sitemap did not resolve" if declared else "No sitemap found"}
+
+    @staticmethod
+    def _dupes(values) -> list[str]:
+        seen: dict[str, int] = {}
+        for v in values:
+            v = (v or "").strip()
+            if v:
+                seen[v] = seen.get(v, 0) + 1
+        return [v[:90] for v, n in seen.items() if n > 1]
+
+    @staticmethod
+    def _normalize(url: str) -> str:
+        url = (url or "").strip()
+        if not url:
+            return ""
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        p = urlparse(url)
+        return f"{p.scheme}://{p.netloc}" if p.netloc else ""
