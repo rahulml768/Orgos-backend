@@ -516,6 +516,27 @@ class ContentBaseAgent(EmployeeAgent):
         return dashes, (dashes / words * 1000) if words else 0.0
 
     @staticmethod
+    def _strip_em_dashes(text: str) -> str:
+        """Remove the em/en dash CHARACTER deterministically - it is the clearest AI tell.
+        A numeric range keeps a hyphen (2020-2021); everywhere else the dash was standing
+        in for a comma or a full stop, so that is what it becomes. Cleans up the doubled
+        punctuation that a blind swap would leave behind."""
+        if not text or ("—" not in text and "–" not in text):
+            return text
+        # numeric range: 2020—2021, 10–20  -> hyphen
+        text = re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", "-", text)
+        # a dash already sitting next to sentence punctuation: drop it, keep the mark
+        text = re.sub(r"\s*[—–]\s*([.,;:!?])", r"\1", text)
+        text = re.sub(r"([.,;:!?])\s*[—–]\s*", r"\1 ", text)
+        # remaining break dashes -> comma (spaced) so clauses stay separated, not run on
+        text = re.sub(r"\s*[—–]\s*", ", ", text)
+        # tidy artefacts a blind swap can leave: ", ," / doubled spaces / space-before-comma
+        text = re.sub(r",\s*,", ",", text)
+        text = re.sub(r"\s+,", ",", text)
+        text = re.sub(r"[ \t]{2,}", " ", text)
+        return text
+
+    @staticmethod
     def _misspelt_names(text: str, sources: str) -> list[tuple[str, str]]:
         """Names the draft spells differently from the material it was written from.
 
@@ -568,6 +589,38 @@ class ContentBaseAgent(EmployeeAgent):
             out.append((word, ref[best]))
         return out
 
+    def _brand_name(self) -> str:
+        """This company's own name, from its record - the one proper noun we must never
+        let a draft respell."""
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            c = CompanyRepository().find_one(id=self.company_id) or {}
+            return (c.get("name") or "").strip()
+        except Exception:
+            return ""
+
+    def _brand_name_clashes(self, text: str) -> list[tuple[str, str]]:
+        """The company's OWN name respelled - the costliest proper-noun error and exactly
+        the one the generic prefix-matched gate misses ('Argos' for 'OrgOs' shares no
+        prefix, so difflib never even compares them there). Compared ONLY against the one
+        known brand name, so a fuzzy threshold is safe: there is a single right answer."""
+        import difflib
+        brand = self._brand_name()
+        if not brand or len(brand) < 4:
+            return []
+        bl = brand.lower()
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for tok in set(re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", text)):
+            low = tok.lower()
+            if low == bl or low in seen:
+                continue
+            if abs(len(low) - len(bl)) <= 1 and \
+                    difflib.SequenceMatcher(None, low, bl).ratio() >= 0.8:
+                seen.add(low)
+                out.append((tok, brand))
+        return out
+
     def _style_pass(self, text: str, sources: str = "") -> str:
         """One corrective rewrite for the tells a measurement can catch. Any failure
         returns the text untouched - a flagged draft beats a damaged one."""
@@ -579,6 +632,12 @@ class ContentBaseAgent(EmployeeAgent):
             # the one piece of source material we always have.
             reference = f"{sources}\n{self._task or ''}"
             clashes = self._misspelt_names(text, reference)
+            # The brand name is checked separately, against the company record, because it
+            # is both the highest-cost error and the one the source-prefix gate misses.
+            brand_clashes = self._brand_name_clashes(text)
+            for written, correct in brand_clashes:
+                if (written, correct) not in clashes:
+                    clashes.append((written, correct))
             problems = []
             if rate > self._DASH_PER_1000:
                 problems.append(
@@ -677,6 +736,11 @@ class ContentBaseAgent(EmployeeAgent):
         # to 25 - every stage that generates prose reintroduces the tell, so the check
         # only means anything once nothing else is going to rewrite the text.
         final = self._style_pass(final, src or "")
+        # Deterministic last word on the em/en dash - the single clearest machine-writing
+        # tell. The style gate only fires above a density threshold and rewrites via a
+        # model that often leaves the CHARACTER in; this guarantees none ship, whatever the
+        # count. Runs after every other rewrite so nothing can reintroduce them.
+        final = self._strip_em_dashes(final)
         report["final"] = final
         report["dash_per_1000"] = round(self._dash_rate(final)[1], 1)
 
