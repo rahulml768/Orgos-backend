@@ -150,14 +150,16 @@ class SeoSpecialist(ContentBaseAgent):
                 "Research organic keywords for a topic/product: estimated search intent, "
                 "difficulty tier, SERP features, keyword clusters. Exports keywords CSV/xlsx.",
                 {
-                    "topic": {"type": "string"},
+                    "topic": {"type": "string", "description":
+                              "Subject to research. OMIT for OUR OWN keywords - it uses the "
+                              "company's own business/site. Never ask the user for a keyword list."},
                     "geo": {"type": "string"},
                     "intent_filter": {
                         "type": "string",
                         "description": "e.g. informational, commercial, transactional",
                     },
                 },
-                ["topic"],
+                [],
             ),
             tool(
                 "on_page_optimize",
@@ -315,7 +317,7 @@ class SeoSpecialist(ContentBaseAgent):
                 {"url": {"type": "string", "description": "Our site URL. OMIT to use our own website (auto-filled)"},
                  "topic": {"type": "string", "description": "Seed topic / product area for the keywords"},
                  "geo": {"type": "string", "description": "Optional market, e.g. UK, US"}},
-                ["topic"],
+                [],
             ),
             tool(
                 "internal_link_map",
@@ -546,9 +548,13 @@ class SeoSpecialist(ContentBaseAgent):
     # ── Tool implementations ───────────────────────────────────────────────────
 
     def _keyword_research(self, args: dict):
-        topic = (args.get("topic") or "").strip()
+        topic = (args.get("topic") or "").strip() or self._own_topic()
         if not topic:
-            return self._err("keyword_research", "topic required")
+            return self._err(
+                "keyword_research",
+                "No topic given and nothing on file describing this company, so there is "
+                "no subject to research. Ask what the business sells - do NOT ask the "
+                "founder to supply a keyword list; finding those is this job.")
         geo = args.get("geo") or ""
         intent = args.get("intent_filter") or ""
 
@@ -1282,10 +1288,15 @@ class SeoSpecialist(ContentBaseAgent):
         page that actually exists by content similarity, so 'target page' is a real URL, not
         a made-up bucket. Volumes are real when a keyword tool is connected, estimates
         otherwise, and labelled so nobody mistakes one for the other."""
-        url = (args.get("url") or "").strip()
-        topic = (args.get("topic") or "").strip()
-        if not url or not topic:
-            return self._err("keyword_map", "url and topic required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
+        topic = (args.get("topic") or "").strip() or self._own_topic()
+        if not topic:
+            return self._err(
+                "keyword_map",
+                "No topic given and nothing on file describing this company. Ask what "
+                "the business sells - never ask the founder for the keyword list.")
         geo = args.get("geo") or ""
 
         base, page_urls = self._own_pages(url, 15)
@@ -1597,6 +1608,31 @@ class SeoSpecialist(ContentBaseAgent):
             return CompanyRepository().find_one(id=self.company_id) or {}
         except Exception:
             return {}
+
+    def _own_topic(self) -> str:
+        """What THIS company is about, for when the founder says 'our keywords' and names
+        no topic. Asking them to supply the subject of their own business is the same
+        failure as asking them for their own URL: the answer is on file and on the site.
+        Company record first, then the homepage's own title/description."""
+        c = self._company_record()
+        bits = [(c.get("name") or "").strip(),
+                (c.get("description") or "").strip(),
+                (c.get("industry") or "").strip()]
+        topic = " - ".join(b for b in bits if b)[:220]
+        if topic:
+            return topic
+        site = self._known_domain()
+        if site:
+            try:
+                from app.services.seo_audit_service import SeoAuditService
+                p = SeoAuditService()._page(site)
+                got = " ".join(x for x in [(p.get("title") or ""),
+                                           (p.get("meta_description") or "")] if x)
+                if got.strip():
+                    return got.strip()[:220]
+            except Exception as e:
+                log.debug(f"own-topic crawl failed: {e}")
+        return ""
 
     def _known_domain(self) -> str:
         """Our own site URL, from the company record - so a weekly report can run without
