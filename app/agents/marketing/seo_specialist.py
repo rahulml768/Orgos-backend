@@ -1524,15 +1524,45 @@ class SeoSpecialist(ContentBaseAgent):
             {"type": "internal_link_map", "base_url": base, "pairs": len(recs), "agent": self.ROLE},
         )
 
+    def _company_record(self) -> dict:
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            return CompanyRepository().find_one(id=self.company_id) or {}
+        except Exception:
+            return {}
+
     def _known_domain(self) -> str:
         """Our own site URL, from the company record - so a weekly report can run without
         the caller repeating the domain every time."""
-        try:
-            from app.repositories.company_repository import CompanyRepository
-            c = CompanyRepository().find_one(id=self.company_id) or {}
-            return (c.get("website") or c.get("url") or c.get("domain") or "").strip()
-        except Exception:
-            return ""
+        c = self._company_record()
+        return (c.get("website") or c.get("url") or c.get("domain") or "").strip()
+
+    @staticmethod
+    def _registrable(host: str) -> str:
+        from urllib.parse import urlparse
+        h = host if "://" in host else "http://" + host
+        h = (urlparse(h).hostname or "").lower()
+        if h.startswith("www."):
+            h = h[4:]
+        parts = h.split(".")
+        return ".".join(parts[-2:]) if len(parts) >= 2 else h
+
+    def _looks_like_name_guess(self, supplied: str, own: str) -> bool:
+        """Is `supplied` a domain the model INVENTED from the company name, rather than
+        the real site? Signature of the fabrication: its registrable domain differs from
+        our actual website, and its main label is just the company name slugged
+        ('OrgOs' -> orgos.com). A URL the user genuinely typed for some OTHER site
+        (a competitor, a client) will NOT match the company name, so it is left alone."""
+        sup_reg = self._registrable(supplied)
+        own_reg = self._registrable(own)
+        if not sup_reg or not own_reg or sup_reg == own_reg:
+            return False
+        import re
+        name = (self._company_record().get("name") or "").strip().lower()
+        name_slug = re.sub(r"[^a-z0-9]", "", name)
+        sup_label = sup_reg.split(".")[0]
+        # e.g. name 'orgos' == label of 'orgos.com'/'orgos.ai'/'www.orgos.com'
+        return bool(name_slug) and len(name_slug) >= 3 and sup_label == name_slug
 
     def _resolve_url(self, args: dict, key: str = "url"):
         """The site to work on. Prefer an explicit arg; otherwise fall back to the
@@ -1540,9 +1570,17 @@ class SeoSpecialist(ContentBaseAgent):
         company name (that is how a live site at orgos-frontend-…vercel.app got
         'researched' as a dead orgos.com). Returns (url, error_tuple_or_None)."""
         supplied = (args.get(key) or "").strip()
-        if supplied:
-            return supplied, None
         own = self._known_domain()
+        if supplied:
+            # Guard against the invented-domain case: the model passed a URL that is just
+            # the company name turned into a domain, while we have a real website on file.
+            # Trust the real website - an audit of a hallucinated domain is worthless.
+            if own and self._looks_like_name_guess(supplied, own):
+                log.warning(
+                    f"seo _resolve_url: ignoring guessed domain {supplied!r} "
+                    f"(derived from company name); using stored website {own!r}")
+                return own, None
+            return supplied, None
         if own:
             return own, None
         return "", self._err(

@@ -48,7 +48,14 @@ def _build(model, messages, temperature, max_tokens, tools, tool_choice,
     # rewrites lose their tail to deliberation nobody asked for, and short judgement
     # calls get less thought than they deserve.
     if reasoning_effort:
-        p["reasoning_effort"] = reasoning_effort
+        # gpt-oss-120b's chat template applies ONLY low/medium/high. The request schema
+        # also advertises "none", but it 400s at template time ("Unsupported reasoning
+        # effort: none") - so it is NOT usable here. Other stacks (and our own call sites)
+        # speak OpenAI's "minimal", which Cerebras also rejects. Clamp at the boundary so
+        # no caller can break the request: "minimal"/"none"/anything unknown -> "low".
+        _VALID = {"low", "medium", "high"}
+        eff = str(reasoning_effort).strip().lower()
+        p["reasoning_effort"] = eff if eff in _VALID else "low"
     if tools:
         p["tools"] = tools
         if tool_choice and tool_choice != "none":
