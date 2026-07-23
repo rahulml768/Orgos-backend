@@ -43,6 +43,13 @@ MAX_ITERATIONS_CEILING = 20
 # Capability-family descriptions are fixed strings, so their embeddings are computed
 # once per process rather than on every delegated run.
 _FAMILY_EMB_CACHE: dict[str, list] = {}
+# Confidence thresholds for capability scoping, set from measured score distributions
+# over real prompts (see _pick_families). A task scoring below the floor resembles no
+# family at all; one where this many families sit within the margin has told us nothing.
+# Both cases open the whole toolkit - the cost is only the saving we forgo.
+_FAMILY_FLOOR = 0.55
+_FAMILY_MARGIN = 0.05
+_FAMILY_BUNCHED = 3
 
 # ── Memory token budget (keep injected context lean) ──
 MEM_COMPANY_K = 2       # most relevant company facts
@@ -403,9 +410,17 @@ class EmployeeAgent:
     # This changes what the agent SEES this turn, never what it owns: every tool stays
     # one call away, and the agent is told to reach for a closed capability the moment
     # the work needs it. Agents that define no families are untouched.
+    # Kept on EVERY scoped turn. Deliberately almost the whole base toolkit: the real
+    # saving is in the specialist tools (27 -> ~6 for Reese), so trimming shared
+    # capabilities buys little and silently takes something away - the signal watcher is
+    # meant to live inside every department, and quietly removing it from two agents is
+    # a regression, not an optimisation. Only read_image is left out, and only because it
+    # demonstrably misfires here: an SEO turn called it on a web page and lost a round to
+    # "400 Unsupported MIME type: text/html". Text-first specialists have no use for it.
     _LEAN_CORE = (
         "recall", "save_learning", "clarify", "web_search",
         "consult_teammate", "consult_department", "request_approval",
+        "watch_entity", "check_signals", "get_news",
     )
 
     def _capability_families(self) -> dict:
@@ -441,7 +456,19 @@ class EmployeeAgent:
                 return set(families)
             scored.sort(reverse=True)
             top = scored[0][0]
-            return {f for s, f in scored if s >= top - 0.04} or {scored[0][1]}
+            near = {f for s, f in scored if s >= top - _FAMILY_MARGIN}
+            # Confidence gate. Scoping is an OPTIMISATION, not a decision: when the match
+            # is weak, or every family scores alike, we have learned nothing and must fall
+            # back to the full toolkit rather than narrow on a coin flip. Thresholds come
+            # from measuring real prompts, not taste - off-topic asks scored 0.497-0.501
+            # against 0.547-0.697 for real ones, which is what _FAMILY_FLOOR separates.
+            # (Measured caveat: vague and specific asks OVERLAP on score, so no threshold
+            # can tell them apart - that is what open_toolkit is there to catch.)
+            if top < _FAMILY_FLOOR or len(near) >= _FAMILY_BUNCHED:
+                log.info(f"capability pick: low confidence (top={top:.3f}, "
+                         f"bunched={len(near)}) - opening the full toolkit")
+                return set(families)
+            return near or {scored[0][1]}
         except Exception as e:
             log.warning(f"capability pick failed, opening all tools: {e}")
             return set(families)
