@@ -84,26 +84,36 @@ class ContentWriter(ContentBaseAgent):
         return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
-        """Blake's tools grouped by the KIND of writing asked for. Fewer tools than Reese,
-        so the win here is mostly the leaner turn (the base toolkit is trimmed too) - but
-        the same rule holds: the rest are one open_toolkit call away, never gone."""
+        """Blake's tools grouped by the JOB the writing does, not by tool name - so the
+        match is made on what the founder asked for. Fewer tools than Reese, so the win is
+        mostly the leaner turn; but the same rules hold: the rest are one open_toolkit call
+        away, never gone, AND a tool that genuinely does two jobs sits in BOTH families.
+        A single-bucket map hides the right writer on a spanning ask - 'turn this landing
+        page into an email sequence' reads as SOCIAL (repurpose) yet needs write_email_
+        sequence, which would live only in CONVERSION - so those tools are cross-listed the
+        same way Reese cross-lists topical_authority_map."""
         return {
             "LONGFORM": (
                 "long-form prose that gets published - articles, blog posts, case "
                 "studies, and pushing a finished draft live",
-                ("write_blog_post", "write_case_study", "publish_blog_post"),
+                # write_case_study is also CONVERSION (a case study is proof that sells);
+                # repurpose_content lands here too when it spins existing work into an article.
+                ("write_blog_post", "write_case_study", "publish_blog_post",
+                 "repurpose_content"),
             ),
             "CONVERSION": (
-                "copy written to make someone act - landing pages, ads, and email "
-                "sequences that sell or nurture",
-                ("write_landing_page", "write_ad_copy", "write_email_sequence"),
+                "copy written to make someone act - landing pages, ads, email sequences "
+                "and case studies that sell or nurture",
+                ("write_landing_page", "write_ad_copy", "write_email_sequence",
+                 "write_case_study", "repurpose_content"),
             ),
             "SOCIAL": (
                 "short social copy and turning existing work into new formats",
-                ("write_social_posts", "repurpose_content"),
+                ("write_social_posts", "repurpose_content", "content_calendar"),
             ),
             "PLANNING": (
-                "deciding what gets written and when, rather than writing it",
+                "deciding what gets written and when, rather than writing it - the "
+                "calendar and cadence across channels",
                 ("content_calendar",),
             ),
         }
