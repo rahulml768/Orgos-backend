@@ -606,7 +606,10 @@ class ContentBaseAgent(EmployeeAgent):
             bits.append(f"LEAD with our category - we ARE: {p['company_category']}. Position us "
                         "here, never in a nearby category.")
         if p.get("category_is_not"):
-            bits.append("We are NOT (never frame us as one of these): " + _names(p["category_is_not"]))
+            bits.append("We are NOT these adjacent categories - do not frame us as one, and do "
+                        "not describe what we do in their vocabulary either (a category's "
+                        "signature words file us in that category, which is exactly the wrong "
+                        "box). The categories to avoid sounding like: " + _names(p["category_is_not"]))
         if p.get("core_worldview"):
             bits.append(f"Carry our worldview: {p['core_worldview']}")
         mh = p.get("messaging_hierarchy") or {}
