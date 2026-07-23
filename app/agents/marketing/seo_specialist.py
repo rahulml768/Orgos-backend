@@ -112,11 +112,16 @@ class SeoSpecialist(ContentBaseAgent):
                 ("site_audit", "technical_seo_audit", "eeat_audit", "ai_search_audit",
                  "ecommerce_seo_audit"),
             ),
+            # A tool may sit in more than one family - the families are a map of jobs, and
+            # some tools genuinely do two. Measured: "map our topical authority" opened
+            # RESEARCH (it reads as analysis) while topical_authority_map lived only in
+            # STRATEGY, so the one tool named for that exact job could not be planned.
             "RESEARCH": (
                 "demand and the competitive field - what people search for, who ranks "
-                "for it, and what rivals cover that we do not",
+                "for it, what rivals cover that we do not, and how our own coverage maps",
                 ("keyword_research", "keyword_map", "serp_analysis",
-                 "competitor_seo_analysis", "content_gap_analysis", "entity_analysis"),
+                 "competitor_seo_analysis", "content_gap_analysis", "entity_analysis",
+                 "topical_authority_map"),
             ),
             "CONTENT": (
                 "one piece of content - brief it, optimise it, diagnose why it is "
