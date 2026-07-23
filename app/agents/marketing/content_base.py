@@ -591,6 +591,18 @@ class ContentBaseAgent(EmployeeAgent):
         p = self._recall_brand_profile()
         if not p:
             return ""
+        # Announce ONCE per run, so the founder SEES the strategy being applied - otherwise
+        # it is an invisible memory recall and the writer looks like it just wrote copy.
+        if not getattr(self, "_brand_strategy_announced", False):
+            self._brand_strategy_announced = True
+            try:
+                cat = str(p.get("company_category") or "the company strategy")[:44]
+                agent = self.node.get("name") or "Agent"
+                role = (self.node.get("role") or "writer").replace("_", " ")
+                self._emit_orch(event="activity",
+                                message=f"{agent} ({role}): applying company strategy - {cat}")
+            except Exception:
+                pass
         def _names(v):
             # A list that may hold strings OR {category/objection/competitor: ...} dicts.
             out = []
