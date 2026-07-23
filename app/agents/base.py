@@ -604,6 +604,13 @@ class EmployeeAgent:
             log.warning(f"tool planning failed (continuing without a plan): {e}")
             return []
 
+    def _families_for_tools(self, names: list[str]) -> set:
+        """Which capability families the planned steps live in - so scoping opens what the
+        PLAN needs, instead of the plan being limited to what scoping happened to open."""
+        families = self._capability_families()
+        wanted = set(names or [])
+        return {f for f, (_what, tools) in families.items() if wanted & set(tools)}
+
     def _plan_shortfall(self) -> list[str]:
         """Planned tools that were never called. The check that turns a plan into
         coverage - compared against what actually ran, not what the agent says it did."""
@@ -731,8 +738,17 @@ class EmployeeAgent:
         for iteration in range(max_iters):
             # Recomputed each round so open_toolkit takes effect immediately.
             tools = self._scope_tools(all_tools, task)
-            # Plan once, on the first round, and only when there is enough toolkit for
-            # 'did you finish?' to be a real question. The plan is the agent's own.
+            # Plan AFTER scoping, over the tools this job actually opened.
+            #
+            # Planning first, over the whole toolkit, is the tempting order - a planner
+            # that only sees what scoping chose cannot plan a tool scoping discarded. It
+            # was tried and measured worse on every count: shown all 38 tools the planner
+            # over-plans, an audit became an 8-step plan spanning every family, so scoping
+            # opened everything and saved nothing, the same audit went 80s -> 193s, and a
+            # diagnose job spiralled into 20 searches and produced no file at all. A
+            # planner constrained to the tools in front of it plans the job it can do.
+            # The visibility risk it was meant to solve is already covered: when scoping
+            # is unsure it opens everything, and open_toolkit reaches the rest.
             if iteration == 0 and not self._plan and len(tools) >= self._PLAN_MIN_TOOLS:
                 self._plan = self._make_plan(task, tools)
                 if self._plan:
