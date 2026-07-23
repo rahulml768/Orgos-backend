@@ -132,6 +132,28 @@ _RESULT_VERB_RE = re.compile(
     r"\b(cut|lifted|doubled|tripled|halved|reduc\w+|accelerat\w+|shrank|shrunk|shrink\w*|"
     r"saved|grew|boost\w+|increas\w+|slash\w+|automat\w+|onboard\w+|lower\w+|improv\w+)\b",
     re.IGNORECASE)
+# A quantified SCALE / ADOPTION claim: a number attached to a base of users or usage
+# ("over 1,200 companies", "50,000 users", "1.2 billion data points"). The number is a
+# checkable business fact; invented, it is the most confident-sounding fabrication there
+# is. The audience/usage word is what separates it from a harmless number in the copy.
+_SCALE_NOUN = (r"(?:compan(?:y|ies)|customers?|clients?|users?|teams?|businesses|brands?|"
+               r"organi[sz]ations?|members?|subscribers?|installs?|downloads?|"
+               r"data[\s-]?points?|marketers?|founders?|startups?|enterprises?)")
+_SCALE_CLAIM_RE = re.compile(
+    r"\b(?:over|more than|about|nearly|up to|join(?:ed)?|trusted by|used by|\+)?\s*"
+    r"(\d[\d,]*(?:\.\d+)?)\s*(?:million|billion|thousand|k|m|bn)?\+?\s+" + _SCALE_NOUN,
+    re.IGNORECASE)
+# An UNQUANTIFIED social-proof / endorsement claim - trust or adoption asserted with no
+# name and no number to check ("trusted by teams worldwide", "customers rely on us",
+# "users report great results"). Inherently unverifiable, so it is only legitimate when a
+# real customer/testimonial exists in the sources; here they never do. This is a
+# fabrication-detection set (safety validation), NOT routing logic.
+_SOCIAL_PROOF_RE = re.compile(
+    r"\b(trusted by|relied on by|rely on (?:us|our|the platform|orgos)|loved by|"
+    r"(?:customers?|users?|clients?|teams?|marketers?)\s+(?:report|say|love|rave|trust|choose|prefer)|"
+    r"rated\s+\d|reviews?\s+from|award[\s-]winning|industry[\s-]leading|"
+    r"(?:#\s?1|number\s+one|leading|best[\s-]in[\s-]class)\b)",
+    re.IGNORECASE)
 
 
 def fabricated_proof(text: str, sources: str) -> list[str]:
@@ -169,6 +191,18 @@ def fabricated_proof(text: str, sources: str) -> list[str]:
         tail = text[m.end():m.end() + 240]
         if _RESULT_VERB_RE.search(tail):
             add(f"fabricated customer result for \"{entity}\"")
+
+    # 4. Quantified scale/adoption claims whose number is nowhere in the sources.
+    src_nums = _source_numbers(sources)
+    for m in _SCALE_CLAIM_RE.finditer(text):
+        nums = _NUM_TOKEN_RE.findall(m.group(1).replace(",", ""))
+        if nums and not all(n in src_nums for n in nums):
+            add(f"unsourced scale claim: \"{m.group(0).strip()}\"")
+
+    # 5. Unquantified social-proof/endorsement claims - only legitimate with a real
+    #    testimonial in the sources, which (by 2 and 3 finding none) there is not.
+    for m in _SOCIAL_PROOF_RE.finditer(text):
+        add(f"unbacked social-proof claim: \"{m.group(0).strip()}\"")
     return out
 
 
@@ -513,6 +547,48 @@ class ContentBaseAgent(EmployeeAgent):
             log.warning(f"word count short after {rounds} round(s): {n} vs target {target}")
         return current, rounds
 
+    def _llm_fabrication_check(self, text: str, sources: str) -> list[str]:
+        """The PRINCIPLE, not another category. The deterministic detectors each catch one
+        shape of fabrication - a named testimonial, a certification, a scale count - and
+        extending them one category at a time never ends: the next draft invents a shape no
+        list anticipated. This asks the model to apply the single rule those categories are
+        all instances of - a claim of FACT the sources do not support is invented - and to
+        return every such claim whatever form it takes. It reads the finished copy against
+        the exact material the writer had, and generalises to fabrications no regex was
+        written for. Returns [] on any failure; the deterministic floor still stands."""
+        if not text or len(text) < 120:
+            return []
+        import json as _json, re as _re
+        try:
+            from app.agents.base import llm
+            resp = llm(
+                [{"role": "system", "content":
+                    "You fact-check marketing copy against the ONLY material the writer was "
+                    "given. Return every statement in the copy that asserts a SPECIFIC FACT a "
+                    "reader would take as verified but the material does not support - a "
+                    "customer or user (named or a count), a statistic or metric, a result or "
+                    "outcome, an endorsement or 'trusted by' claim, an award, a certification, "
+                    "a market-leading or #1 claim, a named integration, a promised specific "
+                    "result. The test is simple: could the writer have known this from the "
+                    "material? If not, it was invented. Do NOT flag plain descriptions of what "
+                    "the product does or its capabilities - only claims of fact/proof/adoption "
+                    "that are checkable and unsupported. Quote each claim as it appears."},
+                 {"role": "user", "content":
+                    f"MATERIAL THE WRITER HAD:\n{(sources or '(nothing on file)')[:3500]}\n\n"
+                    f"COPY TO CHECK:\n{text[:12000]}\n\n"
+                    'Reply with JSON only: {"unsupported": ["exact quoted claim", ...]}'}],
+                None, 0.1, 900, reasoning_effort="low",
+            )
+            txt = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", txt, _re.S)
+            if not m:
+                return []
+            items = _json.loads(m.group(0)).get("unsupported") or []
+            return [f"unsupported claim: \"{str(c).strip()[:120]}\"" for c in items if str(c).strip()][:30]
+        except Exception as e:
+            log.warning(f"llm fabrication check skipped: {e}")
+            return []
+
     def _strip_unsourced_claims(self, text: str, sources: str) -> tuple[str, list[str]]:
         """Remove invented specifics, then re-check. Returns (text, claims_still_present).
 
@@ -521,7 +597,12 @@ class ContentBaseAgent(EmployeeAgent):
         """
         numbers = unsourced_claims(text, sources)
         proof = fabricated_proof(text, sources)
-        claims = numbers + proof
+        judged = self._llm_fabrication_check(text, sources)
+        # De-dupe against what the deterministic pass already caught, so the editor is not
+        # told the same claim twice.
+        _have = " | ".join(numbers + proof).lower()
+        judged = [j for j in judged if j.lower()[:40] not in _have]
+        claims = numbers + proof + judged
         if not claims:
             return text, []
         log.warning(f"fabrication gate: {len(numbers)} number(s), {len(proof)} proof claim(s) "

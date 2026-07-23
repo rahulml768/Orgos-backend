@@ -1154,6 +1154,11 @@ class EmployeeAgent:
         # Memory is already injected in the system prompt - don't spam "checking memory".
         if name == "recall" and getattr(self, "_memory_preloaded", False):
             return
+        # open_toolkit is internal plumbing - the agent reaching for one of its own tool
+        # groups. It is not work the founder asked for and reads as noise ("Blake: open
+        # toolkit"), so it never surfaces in the activity trail.
+        if name == "open_toolkit":
+            return
         agent = self.node.get("name") or "Agent"
         role = (self.node.get("role") or "specialist").replace("_", " ")
         label = _tool_activity_label(name, args)
