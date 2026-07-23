@@ -595,29 +595,37 @@ class ContentBaseAgent(EmployeeAgent):
             return "; ".join(str(x) for x in v[:n]) if isinstance(v, list) else str(v)
         bits: list[str] = []
         if p.get("company_category"):
-            bits.append(f"Category we own: {p['company_category']}")
+            bits.append(f"LEAD with our category - we ARE: {p['company_category']}. The piece "
+                        "must position us here, not in a nearby category.")
+        if p.get("category_is_not"):
+            bits.append("We are NOT (never position us as, never frame us like): "
+                        + _join(p["category_is_not"], 6))
+        if p.get("core_worldview"):
+            bits.append(f"Our worldview to carry through: {p['core_worldview']}")
         if p.get("company_positioning"):
             bits.append(f"Positioning: {p['company_positioning']}")
         if p.get("messaging_pillars"):
-            bits.append("Messaging pillars to reinforce naturally: " + _join(p["messaging_pillars"], 6))
+            bits.append("Reinforce these pillars naturally: " + _join(p["messaging_pillars"], 6))
         if p.get("differentiators"):
             bits.append("How we differ from competitors: " + _join(p["differentiators"], 5))
         if p.get("brand_voice"):
             bits.append("Voice: " + _join(p["brand_voice"], 6))
         if p.get("preferred_words"):
-            bits.append("Prefer these words: " + _join(p["preferred_words"], 12))
+            bits.append("Use the language of our category: " + _join(p["preferred_words"], 12))
         if p.get("avoid_words"):
-            bits.append("NEVER use these words: " + _join(p["avoid_words"], 12))
+            bits.append("BANNED words - using them files us in the wrong category, so do not "
+                        "use them at all: " + _join(p["avoid_words"], 14))
         hm = p.get("homepage_message")
         if isinstance(hm, dict) and hm.get("hero"):
-            bits.append(f"Core message: {hm.get('hero')}")
+            bits.append(f"Anchor message: {hm.get('hero')}")
         elif hm:
-            bits.append(f"Core message: {hm}")
+            bits.append(f"Anchor message: {hm}")
         if not bits:
             return ""
-        return ("\n\nBRAND STRATEGY (set once for the whole company by the brand strategist - "
-                "every piece MUST reflect it; this is what makes the copy on-strategy rather "
-                "than generic):\n" + "\n".join(f"- {b}" for b in bits))
+        return ("\n\nBRAND STRATEGY - NON-NEGOTIABLE (the strategist set this for the whole "
+                "company; it is what makes the copy OURS, not generic SaaS copy any competitor "
+                "could ship). Lead with the category, carry the worldview, and treat the banned "
+                "words as banned:\n" + "\n".join(f"- {b}" for b in bits))
 
     def _target_words(self, arg_value=None) -> int | None:
         """The length to enforce: the tool arg if the model passed one, else whatever the

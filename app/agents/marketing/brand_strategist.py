@@ -96,11 +96,11 @@ class BrandStrategist(ContentBaseAgent):
     # ── Tools ──────────────────────────────────────────────────────────────────
 
     _PROFILE_FIELDS = (
-        "company_category", "company_positioning", "mission", "vision", "purpose",
-        "core_beliefs", "company_story", "brand_voice", "brand_personality",
-        "tone_rules", "messaging_pillars", "preferred_words", "avoid_words",
-        "target_audience", "competitors", "differentiators", "messaging_framework",
-        "homepage_message", "elevator_pitch", "taglines",
+        "company_category", "category_is_not", "company_positioning", "core_worldview",
+        "mission", "vision", "purpose", "core_beliefs", "company_story", "brand_voice",
+        "brand_personality", "tone_rules", "messaging_pillars", "preferred_words",
+        "avoid_words", "target_audience", "competitors", "differentiators",
+        "messaging_framework", "homepage_message", "elevator_pitch", "taglines",
     )
 
     def _brand_profile(self, args: dict):
@@ -145,17 +145,31 @@ class BrandStrategist(ContentBaseAgent):
             evidence += f"\n\nFOUNDER STEER: {notes}"
 
         data = self._llm_json_ctx(
-            "Define this company's brand strategy from the evidence below. Positioning is a "
-            "DECISION about what the product is and who it is for - make a sharp, specific one, "
-            "not a safe generic label. The category should claim a space the product can own; "
-            "the differentiators must contrast a real competitor's approach with ours; the "
-            "messaging pillars are the 3-6 themes every piece of content should reinforce; "
-            "preferred/avoid words shape vocabulary. Ground everything in what the site and "
-            "competitors actually show - never invent traction, customers or numbers.\n"
+            "Define this company's brand strategy. This is a POSITIONING DECISION, not a "
+            "summary of the current site - if you only mirror the words already on the page, "
+            "you reproduce its generic framing and add nothing. A sharp position is as much "
+            "about what the company REFUSES to be as what it is.\n"
+            "1. CATEGORY: name the space this product should OWN - a category it can lead, not "
+            "the crowded one it would lazily be filed under. Then name `category_is_not`: the "
+            "adjacent categories buyers will confuse it with (e.g. automation tool, workflow "
+            "builder, chatbot, agent framework, productivity app) that it must define AGAINST. "
+            "The whole brand fails if it reads like one of those.\n"
+            "2. WORLDVIEW: the contrarian belief the company is built on - the 'the old way is "
+            "X, we believe Y' thesis. This should run through every pillar and the homepage.\n"
+            "3. AVOID_WORDS: MUST include the vocabulary of the wrong categories from "
+            "category_is_not - the words that, if a writer uses them, file the product in the "
+            "wrong box. If the category is not 'automation', then 'automation', 'workflow', "
+            "'bot' and the like belong in avoid_words, never preferred. PREFERRED_WORDS are the "
+            "language of the category it owns.\n"
+            "4. differentiators contrast a REAL competitor's approach with ours; pillars are the "
+            "3-6 themes every piece must reinforce; homepage_message leads with the category and "
+            "the worldview, not a feature. Ground it in what the product genuinely is - invent "
+            "no traction, customers or numbers.\n"
             "Return JSON with EXACTLY these keys: {"
-            "\"company_category\": str, \"company_positioning\": str, \"mission\": str, "
-            "\"vision\": str, \"purpose\": str, \"core_beliefs\": [str], \"company_story\": str, "
-            "\"brand_voice\": [str], \"brand_personality\": [str], "
+            "\"company_category\": str, \"category_is_not\": [str], \"company_positioning\": str, "
+            "\"core_worldview\": str, \"mission\": str, \"vision\": str, \"purpose\": str, "
+            "\"core_beliefs\": [str], \"company_story\": str, \"brand_voice\": [str], "
+            "\"brand_personality\": [str], "
             "\"tone_rules\": {\"website\": str, \"twitter\": str, \"linkedin\": str, \"email\": str}, "
             "\"messaging_pillars\": [str], \"preferred_words\": [str], \"avoid_words\": [str], "
             "\"target_audience\": [str], \"competitors\": [str], \"differentiators\": [str], "
@@ -164,7 +178,7 @@ class BrandStrategist(ContentBaseAgent):
             "\"elevator_pitch\": str, \"taglines\": [str]}",
             evidence=evidence,
             recall_query="brand positioning strategy",
-            max_tokens=3200,
+            max_tokens=3400,
         )
         if not data or not data.get("company_positioning"):
             return self._empty_llm("set_brand_strategy")
@@ -242,7 +256,8 @@ class BrandStrategist(ContentBaseAgent):
                 return " | ".join(f"{k}: {vv}" for k, vv in v.items())
             return str(v)
         labels = [
-            ("company_category", "Category"), ("company_positioning", "Core positioning"),
+            ("company_category", "Category we own"), ("category_is_not", "NOT (define against)"),
+            ("company_positioning", "Core positioning"), ("core_worldview", "Worldview"),
             ("mission", "Mission"), ("vision", "Vision"),
             ("messaging_pillars", "Messaging pillars"), ("target_audience", "Target audience"),
             ("brand_voice", "Voice"), ("preferred_words", "Always use"),
