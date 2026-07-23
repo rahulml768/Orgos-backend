@@ -202,6 +202,25 @@ class SocialMediaManager(ContentBaseAgent):
                 ["niche"],
             ),
             tool(
+                "crisis_monitor",
+                "Read the real comments on a LinkedIn post and flag anything that needs attention - "
+                "negative sentiment, complaints, hard questions, PR risk - with a suggested "
+                "response for each. Pulls actual comments via the connected LinkedIn account, so "
+                "this is real community listening, not a guess. Give the post URL or its URN.",
+                {"post_url": {"type": "string", "description": "LinkedIn post URL or urn:li:activity:... / urn:li:share:..."},
+                 "max": {"type": "integer", "description": "How many comments to pull, default 50"}},
+                ["post_url"],
+            ),
+            tool(
+                "reply_on_linkedin",
+                "Post a reply to a LinkedIn comment - through human approval, never directly. Pair "
+                "with community_reply to draft the text first. Creates an approval the founder "
+                "confirms before anything goes live; nothing is posted by this tool itself.",
+                {"comment_urn": {"type": "string", "description": "The comment/post URN to reply under"},
+                 "reply_text": {"type": "string"}},
+                ["comment_urn", "reply_text"],
+            ),
+            tool(
                 "influencer_discovery",
                 "Find real influencers, creators, podcasts and communities in a niche that could "
                 "amplify the brand - via live research, with why each fits and how to approach. "
@@ -227,9 +246,108 @@ class SocialMediaManager(ContentBaseAgent):
             "community_reply": self._community_reply,
             "trend_analyzer": self._trend_analyzer,
             "influencer_discovery": self._influencer_discovery,
+            "crisis_monitor": self._crisis_monitor,
+            "reply_on_linkedin": self._reply_on_linkedin,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    # ── Crisis monitoring + reply (real LinkedIn comments) ──────────────────────
+
+    @staticmethod
+    def _extract_urn(text: str) -> str:
+        """Pull a LinkedIn URN out of a post URL or accept a raw URN. LinkedIn post URLs
+        embed the activity URN (…/urn:li:activity:123/ or …-activity-123-…)."""
+        import re
+        m = re.search(r"urn:li:(?:activity|share|ugcPost):\d+", text)
+        if m:
+            return m.group(0)
+        m = re.search(r"activity[:-](\d{6,})", text)
+        if m:
+            return f"urn:li:activity:{m.group(1)}"
+        return text.strip()
+
+    def _crisis_monitor(self, args: dict):
+        post = (args.get("post_url") or "").strip()
+        if not post:
+            return self._err("crisis_monitor", "post_url required")
+        if not self.provider_connected("linkedin"):
+            return self._err("crisis_monitor", "LinkedIn isn't connected - connect it to read comments.")
+        urn = self._extract_urn(post)
+        mx = min(int(args.get("max") or 50), 100)
+
+        import asyncio, json as _json
+        from app.services.integration_action_service import IntegrationActionService
+        try:
+            res = asyncio.run(IntegrationActionService().execute(
+                self.company_id, "linkedin", "linkedin-retrieve-comments-shares",
+                {"entityUrn": urn, "max": mx}))
+        except Exception as e:
+            return self._err("crisis_monitor", f"Could not read comments: {str(e)[:120]}")
+        if not res.get("success", True) and res.get("error"):
+            return self._err("crisis_monitor",
+                             f"LinkedIn returned: {res.get('error')}. Check the post URN is correct "
+                             "and the account can see this post's comments.")
+
+        # The raw payload shape varies; hand it to the model to extract + classify rather
+        # than hard-coding LinkedIn's nesting. It reasons ONLY over what was returned.
+        raw = _json.dumps(res.get("data") or res.get("result") or res, default=str)[:8000]
+        data = self._llm_json_ctx(
+            "Below is the raw LinkedIn API response of comments on one of our posts. Extract the "
+            "actual comments and flag any that need attention: negative sentiment, a complaint, a "
+            "hard/critical question, or PR risk. For each flagged comment give a suggested reply in "
+            "a calm brand voice. Use ONLY comments present in the data - invent nothing. If there "
+            "are no comments or none need attention, return empty lists and say the thread is calm.\n\n"
+            f"RAW:\n{raw}\n\n"
+            "Return JSON: {\"total_comments\": int, \"flagged\": [{\"comment\": str, \"issue\": str "
+            "(negative/complaint/question/pr_risk), \"priority\": str (high/medium/low), "
+            "\"suggested_reply\": str}], \"summary\": str}",
+            recall_query="product features", max_tokens=2000)
+        flagged = (data or {}).get("flagged") or []
+        rows = [[f.get("comment"), f.get("issue"), f.get("priority"), f.get("suggested_reply")] for f in flagged]
+        if rows:
+            self._publish_table(f"Crisis monitor - {urn[-12:]}",
+                                ["comment", "issue", "priority", "suggested reply"], rows)
+        return (
+            {"success": True, "post": urn, "total_comments": (data or {}).get("total_comments"),
+             "flagged": flagged, "summary": (data or {}).get("summary"),
+             "instruction": "Present what needs attention, highest priority first, each with the "
+                            "real comment and a suggested reply. These are ACTUAL comments pulled "
+                            "from LinkedIn - if none need attention, say the thread is calm rather "
+                            "than manufacturing a crisis. To actually post a reply, use "
+                            "reply_on_linkedin (it goes through approval)."},
+            {"type": "crisis_monitor", "flagged": len(flagged), "agent": self.ROLE},
+        )
+
+    def _reply_on_linkedin(self, args: dict):
+        urn = (args.get("comment_urn") or "").strip()
+        reply = (args.get("reply_text") or "").strip()
+        if not urn or not reply:
+            return self._err("reply_on_linkedin", "comment_urn and reply_text required")
+        if not self.provider_connected("linkedin"):
+            return self._err("reply_on_linkedin", "LinkedIn isn't connected.")
+        # Never posts here - queues an approval the human confirms. The actual create-comment
+        # call runs only when the approval is approved, so nothing goes live unreviewed.
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Reply to LinkedIn comment {urn[-12:]}",
+            type="social_post",
+            payload={"platform": "linkedin", "action": "linkedin-create-comment",
+                     "urnToComment": urn, "message": reply[:2000],
+                     "post_copy": reply[:2000],  # so the approval card shows the text
+                     "requested_by": self.node.get("name")},
+            department_id=self._dept_id, risk_level="high", created_by=self.node.get("name"))
+        if not approval:
+            return self._err("reply_on_linkedin", "could not create approval")
+        return (
+            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+             "reply_preview": reply[:200],
+             "instruction": "Tell the user the reply is QUEUED for their approval - it will not post "
+                            "until they approve it on the Approvals page. Show the reply text so they "
+                            "can review it. Nothing has gone live."},
+            {"type": "reply_on_linkedin", "approval_id": approval["id"], "agent": self.ROLE},
+        )
 
     # ── Strategy / community / trends / influencers ─────────────────────────────
 
