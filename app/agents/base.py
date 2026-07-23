@@ -29,7 +29,16 @@ log = get_logger(__name__)
 
 MAX_DELEGATION_DEPTH = 3
 MAX_ITERATIONS = 5
-MAX_ITERATIONS_DELEGATED = 3  # specialists - faster turnaround on subtasks
+# A FLOOR for a delegated specialist, not its budget. The loop ends the moment the agent
+# stops asking for tools, so the task sets the real number of rounds; these only bound a
+# runaway loop. A flat 3 was cutting legitimate multi-step work (audit -> analyse ->
+# report -> recommend) off mid-job. See how max_iters is derived in run().
+MAX_ITERATIONS_DELEGATED = 4
+# Hard runaway guard only - deliberately far above what real work needs, so it is never
+# the reason a job stops short. A single round can carry several tool calls at once, so
+# 20 sequential rounds is ample for an agent to reach every tool it owns; a normal task
+# still finishes in 2-4 because the loop exits as soon as the agent stops calling tools.
+MAX_ITERATIONS_CEILING = 20
 
 # ── Memory token budget (keep injected context lean) ──
 MEM_COMPANY_K = 2       # most relevant company facts
@@ -418,7 +427,20 @@ class EmployeeAgent:
         memory_block = self._load_memory(task)
         self._memory_preloaded = bool(memory_block)
         tools = self._tools()
-        max_iters = MAX_ITERATIONS if self.depth == 0 else MAX_ITERATIONS_DELEGATED
+        # How many rounds this agent gets is NOT a fixed number. The loop already ends the
+        # instant the agent stops asking for tools, so the WORK sets the real budget: a
+        # one-tool ask finishes in one round; an audit -> analyse -> report -> recommend
+        # chain runs as long as it genuinely needs. max_iters is only a runaway guard, so
+        # it carries real headroom and scales with the agent's own toolset - a 27-tool SEO
+        # specialist can legitimately chain more steps than a single-purpose writer.
+        if self.depth == 0:
+            max_iters = MAX_ITERATIONS
+        else:
+            # Never let the guard be the reason a job stops short: give the agent room to
+            # reach EVERY tool it owns if the work genuinely calls for it (and a round can
+            # carry several tool calls at once, so this is generous headroom, not a quota).
+            max_iters = min(max(MAX_ITERATIONS_DELEGATED, len(tools)),
+                            MAX_ITERATIONS_CEILING)
         agent_name = self.node.get("name") or "Agent"
         agent_role = (self.node.get("role") or "specialist").replace("_", " ")
         if self._orch_emit and self.depth == 0:
