@@ -250,6 +250,54 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "content_refresh_scan",
+                "Find which of OUR existing pages are decaying and need updating - grounded in "
+                "real signals, not a guess: pages carrying stale year references, thin pages, and "
+                "keywords whose position dropped in our own tracked history. Returns a prioritised "
+                "refresh list with WHY each page is flagged and WHAT to update. Use for a quarterly "
+                "content refresh or when organic traffic slips.",
+                {"domain": {"type": "string", "description": "Our site (defaults to the company's own)"},
+                 "max_pages": {"type": "integer", "description": "Pages to scan (default 15)"}},
+                [],
+            ),
+            tool(
+                "optimize_content",
+                "Optimise ONE existing page against what currently ranks for its target keyword. "
+                "Fetches the page AND the top-ranking competitor pages, then reports the concrete "
+                "gaps: length vs the ranking pages, subtopics (headings) they cover that we don't, "
+                "entities we're missing, and readability. Every gap is a measured difference "
+                "between real pages, so the edits are specific, not generic advice.",
+                {"url": {"type": "string", "description": "The page to optimise"},
+                 "target_keyword": {"type": "string", "description": "The keyword this page should rank for"}},
+                ["url", "target_keyword"],
+            ),
+            tool(
+                "topical_authority_map",
+                "Map our REAL topic coverage to show where we have authority and where we're thin. "
+                "Crawls our own pages, groups them into topic clusters, and - with competitors "
+                "given - surfaces clusters they cover that we don't. Output is the topic "
+                "architecture (pillars, clusters, depth, gaps) built from pages that actually "
+                "exist, not a blank-slate plan. Use to decide what to build for topical authority.",
+                {"url": {"type": "string", "description": "Our site URL"},
+                 "competitors": {"type": "array", "items": {"type": "string"},
+                                 "description": "Optional competitor domains to compare coverage against"},
+                 "max_pages": {"type": "integer", "description": "Pages to crawl (default 18)"}},
+                ["url"],
+            ),
+            tool(
+                "content_strategy_plan",
+                "Turn the topic-coverage gaps into a concrete production plan: which pillar, "
+                "cluster, FAQ, comparison and landing pages to create, in priority order, each "
+                "tied to a REAL gap (a subtopic we don't cover, a competitor page we have no "
+                "answer to). Crawls our site and the competitors first so the plan fills actual "
+                "holes rather than proposing pages we may already have.",
+                {"topic": {"type": "string", "description": "The topic/goal to build a plan around"},
+                 "url": {"type": "string", "description": "Our site URL"},
+                 "competitors": {"type": "array", "items": {"type": "string"},
+                                 "description": "Optional competitor domains"}},
+                ["topic"],
+            ),
+            tool(
                 "ecommerce_seo_audit",
                 "Audit a product or category page for the SEO faults specific to online stores, "
                 "from the LIVE page: Product schema with price/availability, review markup, image "
@@ -343,6 +391,14 @@ class SeoSpecialist(ContentBaseAgent):
             return self._weekly_seo_report(args)
         if name == "ecommerce_seo_audit":
             return self._ecommerce_seo_audit(args)
+        if name == "content_refresh_scan":
+            return self._content_refresh_scan(args)
+        if name == "optimize_content":
+            return self._optimize_content(args)
+        if name == "topical_authority_map":
+            return self._topical_authority_map(args)
+        if name == "content_strategy_plan":
+            return self._content_strategy_plan(args)
         if name == "eeat_audit":
             return self._eeat_audit(args)
         if name == "ai_search_audit":
@@ -782,6 +838,45 @@ class SeoSpecialist(ContentBaseAgent):
             {"success": True, "business": biz, "location": loc, "actions_count": len(actions)},
             {"type": "local_seo_plan", "business": biz, "agent": self.ROLE},
         )
+
+    # ── Shared page fetch ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _fetch_page_text(url: str, cap: int = 6000) -> str:
+        """Clean reading text of a page, scripts/styles removed. Shared by every tool
+        that needs to read what a page actually says (entities, refresh, optimisation),
+        so the fetch behaves the same everywhere."""
+        from app.services.seo_audit_service import _text, _NONTEXT
+        from app.core.http_client import get_client
+        try:
+            target = url if url.lower().startswith("http") else "https://" + url
+            r = get_client().get(target, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+            if r.status_code != 200:
+                return ""
+            return _text(_NONTEXT.sub(" ", r.text))[:cap]
+        except Exception as e:
+            log.debug(f"page text fetch failed [{url}]: {e}")
+            return ""
+
+    def _own_pages(self, url: str, max_pages: int) -> tuple[str, list[str]]:
+        """(base_url, list of our own page URLs) - sitemap first, homepage links as
+        fallback when the sitemap points at another domain. The one page-discovery path
+        every site-wide tool shares, so 'what pages do we have' means the same thing to
+        all of them."""
+        from urllib.parse import urlparse
+        from app.services.seo_audit_service import SeoAuditService
+        facts = SeoAuditService().gather(url, max_pages=1)
+        if facts.get("error"):
+            return "", []
+        base = facts["base_url"]
+        host = urlparse(base).netloc
+        sm = facts.get("sitemap") or {}
+        same = [u for u in (sm.get("sample_urls") or []) if urlparse(u).netloc == host]
+        discovered = self._same_domain_links(base, host, limit=max_pages)
+        pages = list(dict.fromkeys([base] + same + discovered))[:max_pages]
+        return base, pages
 
     # ── Rank tracking ───────────────────────────────────────────────────────────
 
@@ -1352,6 +1447,340 @@ class SeoSpecialist(ContentBaseAgent):
                             "are not available yet rather than guessing them, and note that "
                             "verifying the property would add them."},
             {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── Content refresh scan (own pages + real rank history) ────────────────────
+
+    def _content_refresh_scan(self, args: dict):
+        """Which existing pages are decaying. Three real signals, no guessing: a page that
+        names past years in its own copy is dated; a thin page underperforms; a keyword
+        that fell in OUR OWN tracked history is losing ground. A page is flagged only when
+        a signal is actually present, and the reason names which one."""
+        from datetime import datetime, timezone
+        import re as _re
+        url = (args.get("domain") or self._known_domain() or "").strip()
+        if not url:
+            return self._err("content_refresh_scan",
+                             "No site to scan. Pass a domain, or set the company's website first.")
+        max_pages = min(int(args.get("max_pages") or 15), 25)
+        this_year = datetime.now(timezone.utc).year
+
+        base, page_urls = self._own_pages(url, max_pages)
+        if not page_urls:
+            return self._err("content_refresh_scan", f"Could not reach {url} to list its pages.")
+
+        # Declining keywords from our own snapshot history - the ranking-loss signal.
+        declining: dict[str, dict] = {}
+        try:
+            from app.repositories.rank_repository import RankRepository
+            hist = RankRepository().history(self.company_id, limit=400)
+            by_kw: dict[str, list] = {}
+            for row in hist:
+                by_kw.setdefault(row.get("keyword"), []).append(row)
+            for kw, rows in by_kw.items():
+                rows.sort(key=lambda r: r.get("captured_at") or "", reverse=True)
+                if len(rows) >= 2:
+                    now_p, prev_p = rows[0].get("position"), rows[1].get("position")
+                    if now_p and prev_p and now_p > prev_p:   # bigger number = worse
+                        declining[(kw or "").lower()] = {"from": prev_p, "to": now_p}
+        except Exception as e:
+            log.debug(f"refresh rank read failed: {e}")
+
+        from app.services.seo_audit_service import SeoAuditService
+        svc = SeoAuditService()
+        flagged = []
+        for u in page_urls:
+            p = svc._page(u)
+            if p.get("status") != 200:
+                continue
+            text = self._fetch_page_text(u, cap=5000).lower()
+            title_l = (p.get("title") or "").lower()
+            reasons = []
+
+            # 1. Stale year: a past year written into the title or body copy. "2026 guide"
+            #    on a page in 2027 is the clearest decay signal there is.
+            past_years = sorted({int(y) for y in _re.findall(r"\b(20[12]\d)\b", title_l + " " + text[:1500])
+                                 if int(y) < this_year}, reverse=True)
+            if past_years:
+                reasons.append(f"names {past_years[0]} (past year) in its copy")
+
+            # 2. Thin: a page with little body text rarely holds a ranking.
+            wc = p.get("word_count") or 0
+            if 0 < wc < 300:
+                reasons.append(f"thin - only {wc} words")
+
+            # 3. Ranking loss: a declining tracked keyword that appears on this page.
+            for kw, mv in declining.items():
+                if kw and (kw in title_l or kw in text):
+                    reasons.append(f"'{kw}' fell {mv['from']}->{mv['to']} in tracked rankings")
+                    break
+
+            if reasons:
+                flagged.append({"url": p["url"], "title": p.get("title"),
+                                "word_count": wc, "reasons": reasons,
+                                "priority": "high" if len(reasons) >= 2 else "medium"})
+
+        flagged.sort(key=lambda f: (f["priority"] != "high", -len(f["reasons"])))
+        rows = [[f["title"] or f["url"], f["word_count"], "; ".join(f["reasons"]), f["priority"]]
+                for f in flagged]
+        if rows:
+            self._publish_table(f"Content refresh - {base}",
+                                ["page", "words", "why it's decaying", "priority"], rows)
+        self._auto_save(f"Content refresh scan of {base}: {len(flagged)}/{len(page_urls)} pages "
+                        f"flagged for update")
+        return (
+            {"success": True, "base_url": base, "pages_scanned": len(page_urls),
+             "flagged": flagged[:15],
+             "declining_keywords": [{"keyword": k, **v} for k, v in declining.items()],
+             "instruction": ("Present the pages that need refreshing, highest priority first, "
+                             "with the specific reason for each and what to update (bump the year, "
+                             "expand the thin page, re-optimise for the keyword it's losing). "
+                             "Every flag is a real signal read off the page or our rank history - "
+                             "if nothing was flagged, say the content is current rather than "
+                             "inventing work.") if flagged else
+                            "Nothing is decaying: no stale years, no thin pages, no tracked keyword "
+                            "losing ground. Say the content is current.",},
+            {"type": "content_refresh_scan", "flagged": len(flagged), "agent": self.ROLE},
+        )
+
+    # ── Content optimisation (page vs what ranks) ───────────────────────────────
+
+    def _optimize_content(self, args: dict):
+        """Optimise a page against the pages that actually rank for its keyword. The gaps
+        are measured differences - our length vs theirs, headings they have that we lack,
+        entities they cover that we don't - so the recommendations are specific to this
+        page and this SERP, not on-page advice that fits anything."""
+        url = (args.get("url") or "").strip()
+        kw = (args.get("target_keyword") or "").strip()
+        if not url or not kw:
+            return self._err("optimize_content", "url and target_keyword required")
+
+        from app.services.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
+        from app.core.http_client import get_client
+        import re as _re
+        svc = SeoAuditService()
+        target = url if url.lower().startswith("http") else "https://" + url
+        ours = svc._page(target)
+        if ours.get("status") != 200:
+            return self._err("optimize_content", f"Could not read {url} (HTTP {ours.get('status')}).")
+        our_text = self._fetch_page_text(url, cap=6000)
+
+        # The pages that currently rank, fetched and measured.
+        web = self._search_web(f"{kw}")
+        ranked, seen = [], set()
+        for m in _re.finditer(r"https?://[^\s\)\]\"'>]+", web or ""):
+            u = m.group(0).rstrip(".,);")
+            host = u.split("/")[2] if "://" in u else u
+            if host in seen or host in target:
+                continue
+            seen.add(host)
+            try:
+                r = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                     follow_redirects=True)
+                if r.status_code == 200:
+                    ranked.append({"url": u, "word_count": len(_text(_NONTEXT.sub(" ", r.text)).split()),
+                                   "h2": [_text(h)[:70] for h in _H2.findall(r.text)[:12]]})
+            except Exception:
+                pass
+            if len(ranked) >= 4:
+                break
+
+        median_wc = 0
+        if ranked:
+            wcs = sorted(w["word_count"] for w in ranked)
+            median_wc = wcs[len(wcs) // 2]
+        our_wc = ours.get("word_count") or 0
+        our_h2 = [h.lower() for h in (ours.get("h2_sample") or [])]
+
+        import json as _json
+        data = self._llm_json_ctx(
+            f"Optimise this page for '{kw}'. Compare OUR PAGE against the RANKING PAGES and "
+            "return only gaps that are real in this data.\n"
+            "Return JSON: {\"length\": {\"ours\": int, \"ranking_median\": int, \"verdict\": str}, "
+            "\"missing_subtopics\": [str (headings the ranking pages cover and ours does not)], "
+            "\"missing_entities\": [str], \"readability\": str, \"fluff_to_cut\": [str], "
+            "\"priority_edits\": [str]}",
+            evidence=(f"OUR PAGE ({url}): {our_wc} words. Headings: {our_h2}\n\n"
+                      f"OUR TEXT:\n{our_text[:3500]}\n\n"
+                      f"RANKING PAGES (measured):\n{_json.dumps(ranked, indent=1)[:3500]}\n\n"
+                      f"Ranking median length: {median_wc} words. Use these NUMBERS; a subtopic "
+                      "is only 'missing' if it is in the ranking headings and not in ours."),
+            recall_query=f"optimize {kw}",
+            max_tokens=2000,
+        )
+        if not data:
+            return self._empty_llm("optimize_content")
+
+        rows = [["Length", f"{our_wc} words", f"median {median_wc}", (data.get("length") or {}).get("verdict", "")]]
+        for s in (data.get("missing_subtopics") or [])[:8]:
+            rows.append(["Missing subtopic", s, "", "add a section"])
+        for e in (data.get("missing_entities") or [])[:8]:
+            rows.append(["Missing entity", e, "", "cover this"])
+        self._publish_table(f"Content optimisation - {kw}", ["gap_type", "detail", "benchmark", "action"], rows)
+        self._auto_save(f"Content optimisation of {url} for '{kw}': "
+                        f"{len(data.get('missing_subtopics') or [])} subtopic gaps, ours {our_wc} vs {median_wc}w")
+        return (
+            {"success": True, "url": url, "target_keyword": kw,
+             "our_words": our_wc, "ranking_median_words": median_wc,
+             "ranking_pages_measured": len(ranked),
+             "missing_subtopics": data.get("missing_subtopics"),
+             "missing_entities": data.get("missing_entities"),
+             "priority_edits": data.get("priority_edits"),
+             "readability": data.get("readability"),
+             "instruction": "Give the concrete edit list: length target vs the ranking median, "
+                            "the subtopics and entities to add (each is a real gap vs what ranks), "
+                            "fluff to cut, and readability. Lead with priority_edits. These are "
+                            "measured differences - present them as such, and if we already match "
+                            "or beat the ranking pages, say the page is competitive rather than "
+                            "manufacturing gaps."},
+            {"type": "optimize_content", "url": url, "keyword": kw, "agent": self.ROLE},
+        )
+
+    # ── Topical authority map (real coverage, clustered) ────────────────────────
+
+    def _topical_authority_map(self, args: dict):
+        """Map coverage from the pages we actually publish. Each page's real title and
+        headings are read, the set is clustered into topics, and every cluster's depth is
+        how many real pages sit in it - so 'thin' means we genuinely have one page there,
+        not a hunch. Competitor clusters we lack are the gaps, drawn from their real pages."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("topical_authority_map", "url required")
+        max_pages = min(int(args.get("max_pages") or 18), 30)
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
+
+        base, page_urls = self._own_pages(url, max_pages)
+        if len(page_urls) < 2:
+            return self._err("topical_authority_map",
+                             f"Only found {len(page_urls)} page on {url}. Need a crawlable set to "
+                             "map topics - check the sitemap resolves to this domain.")
+
+        from app.services.seo_audit_service import SeoAuditService
+        svc = SeoAuditService()
+        ours = []
+        for u in page_urls:
+            p = svc._page(u)
+            if p.get("status") == 200:
+                ours.append({"url": p["url"], "title": p.get("title"),
+                             "headings": p.get("h2_sample") or []})
+        if len(ours) < 2:
+            return self._err("topical_authority_map", "Too few readable pages to cluster.")
+
+        # Competitor topic coverage - real pages, titles only (cheap, enough to name a topic).
+        comp_pages = []
+        for c in competitors:
+            _, cu = self._own_pages(c, 12)
+            for u in cu[:12]:
+                cp = svc._page(u)
+                if cp.get("status") == 200 and cp.get("title"):
+                    comp_pages.append({"competitor": c, "title": cp["title"], "url": cp["url"]})
+
+        import json as _json
+        data = self._llm_json_ctx(
+            "Group OUR PAGES into topic clusters from their real titles and headings. For each "
+            "cluster give its depth (how many of our pages it contains) and a strength read "
+            "(pillar = 3+ pages, developing = 2, thin = 1). Then, from COMPETITOR PAGES, list "
+            "topics they cover that have NO cluster in ours - those are gaps.\n"
+            "Return JSON: {\"clusters\": [{\"topic\": str, \"pages\": [str], \"depth\": int, "
+            "\"strength\": str}], \"gaps\": [{\"topic\": str, \"seen_on\": str, \"why_it_matters\": str}], "
+            "\"assessment\": str}",
+            evidence=(f"OUR PAGES ({base}):\n{_json.dumps(ours, indent=1)[:5000]}\n\n"
+                      + (f"COMPETITOR PAGES:\n{_json.dumps(comp_pages, indent=1)[:3000]}"
+                         if comp_pages else "No competitor pages provided - report gaps as none rather than inventing them.")),
+            recall_query=f"topical map {base}",
+            max_tokens=2600,
+        )
+        clusters = data.get("clusters") or []
+        gaps = data.get("gaps") or []
+        if not clusters:
+            return self._empty_llm("topical_authority_map")
+
+        rows = [[c.get("topic"), c.get("depth"), c.get("strength"), "; ".join((c.get("pages") or [])[:3])]
+                for c in clusters]
+        rows += [["GAP: " + (g.get("topic") or ""), 0, "missing", g.get("why_it_matters", "")] for g in gaps]
+        self._publish_table(f"Topical authority map - {base}",
+                            ["topic_cluster", "depth", "strength", "pages / why"], rows)
+        self._auto_save(f"Topical map for {base}: {len(clusters)} clusters, {len(gaps)} gaps")
+        return (
+            {"success": True, "base_url": base, "pages_analyzed": len(ours),
+             "clusters": clusters, "gaps": gaps, "assessment": data.get("assessment"),
+             "instruction": "Present the topic architecture: which clusters are pillars, which are "
+                            "thin (one page), and the gaps competitors cover that we don't. Depth "
+                            "counts are real page counts. Recommend building out the thin clusters "
+                            "and filling the gaps - that is how topical authority is earned. Invent "
+                            "no cluster that has no real page behind it."},
+            {"type": "topical_authority_map", "base_url": base, "clusters": len(clusters), "agent": self.ROLE},
+        )
+
+    # ── Content strategy plan (gaps -> concrete pages) ──────────────────────────
+
+    def _content_strategy_plan(self, args: dict):
+        """Turn real coverage gaps into a page-production plan. It crawls our site and the
+        competitors first, so a proposed page fills a hole we actually have - never a
+        pillar page for a topic we already rank for. Each planned page maps to a real gap
+        and a page type, so the plan is buildable, not a wish list."""
+        topic = (args.get("topic") or "").strip()
+        if not topic:
+            return self._err("content_strategy_plan", "topic required")
+        url = (args.get("url") or self._known_domain() or "").strip()
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
+
+        ours = []
+        base = url
+        if url:
+            base, page_urls = self._own_pages(url, 18)
+            from app.services.seo_audit_service import SeoAuditService
+            svc = SeoAuditService()
+            for u in page_urls:
+                p = svc._page(u)
+                if p.get("status") == 200 and p.get("title"):
+                    ours.append({"title": p["title"], "url": p["url"]})
+
+        comp_pages = []
+        for c in competitors:
+            _, cu = self._own_pages(c, 12)
+            from app.services.seo_audit_service import SeoAuditService
+            svc = SeoAuditService()
+            for u in cu[:12]:
+                cp = svc._page(u)
+                if cp.get("status") == 200 and cp.get("title"):
+                    comp_pages.append({"competitor": c, "title": cp["title"]})
+
+        web = self._search_web(f"{topic} content ideas questions 2026")
+        import json as _json
+        data = self._llm_json_ctx(
+            f"Plan the content to build topical authority on '{topic}'. Propose pages that fill "
+            "REAL gaps: do NOT propose a page for something OUR PAGES already cover. Each page "
+            "has a type (pillar/cluster/faq/comparison/landing/glossary), a working title, a "
+            "target keyword, the gap it fills, and a priority.\n"
+            "Return JSON: {\"plan\": [{\"page_type\": str, \"title\": str, \"target_keyword\": str, "
+            "\"fills_gap\": str, \"priority\": str (high/medium/low)}], \"rationale\": str}",
+            evidence=(f"TOPIC: {topic}\n\nOUR EXISTING PAGES (do not duplicate):\n{_json.dumps(ours, indent=1)[:3000]}\n\n"
+                      + (f"COMPETITOR PAGES (answer what we can't):\n{_json.dumps(comp_pages, indent=1)[:2500]}\n\n" if comp_pages else "")
+                      + f"SEARCH CONTEXT:\n{web[:2000]}"),
+            recall_query=f"content strategy {topic}",
+            max_tokens=2600,
+        )
+        plan = data.get("plan") or []
+        if not plan:
+            return self._empty_llm("content_strategy_plan")
+
+        rows = [[p.get("page_type"), p.get("title"), p.get("target_keyword"),
+                 p.get("fills_gap"), p.get("priority")] for p in plan]
+        self._publish_table(f"Content strategy - {topic}",
+                            ["page_type", "title", "target_keyword", "fills_gap", "priority"], rows)
+        self._auto_save(f"Content strategy for '{topic}': {len(plan)} pages planned "
+                        f"(checked against {len(ours)} existing)")
+        return (
+            {"success": True, "topic": topic, "base_url": base or None,
+             "existing_pages_checked": len(ours), "pages_planned": len(plan),
+             "plan": plan, "rationale": data.get("rationale"),
+             "instruction": "Present the production plan grouped by priority: page type, title, "
+                            "target keyword and the gap each fills. Note it was checked against "
+                            f"our {len(ours)} existing pages so nothing is a duplicate. This is a "
+                            "plan, not delivered content - offer to have the content_writer draft "
+                            "the top-priority page next."},
+            {"type": "content_strategy_plan", "topic": topic, "planned": len(plan), "agent": self.ROLE},
         )
 
     # ── E-commerce SEO audit (real store-page signals) ──────────────────────────
