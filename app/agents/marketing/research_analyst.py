@@ -303,6 +303,16 @@ class ResearchAnalyst(EmployeeAgent):
                 {"market": {"type": "string"}, "geography": {"type": "string"}},
                 ["market"],
             ),
+            tool(
+                "research_report",
+                "The periodic research roll-up for the founder: what the research surfaced lately - "
+                "new competitors, new trends, feature/opportunity findings - aggregated from the "
+                "research actually produced (not re-run), with recommendations. Says plainly when "
+                "little was researched rather than padding the report. Use for a weekly/monthly "
+                "research digest.",
+                {"period_days": {"type": "integer", "description": "Look-back window, default 7"}},
+                [],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -329,6 +339,7 @@ class ResearchAnalyst(EmployeeAgent):
             "pricing_research": self._tool_pricing_research,
             "user_feedback_themes": self._tool_user_feedback_themes,
             "market_sizing": self._tool_market_sizing,
+            "research_report": self._tool_research_report,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
@@ -849,6 +860,72 @@ class ResearchAnalyst(EmployeeAgent):
             {"type": "contacts_found", "company": company_name, "count": len(contacts),
              "saved": saved, "agent": self.ROLE},
         )
+
+    # ── Periodic research report (aggregates real recent research) ──────────────
+
+    def _tool_research_report(self, args: dict):
+        """Roll up what the research function actually PRODUCED lately - it does not re-run
+        research, it reports on it. Grounded in the deliverables shelf and saved research, so
+        the digest reflects real work; an empty period is reported as empty, not padded."""
+        from datetime import datetime, timezone, timedelta
+        days = int(args.get("period_days") or 7)
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+
+        # What Morgan produced recently, from the shelf.
+        produced = []
+        try:
+            for d in self._deliverables.list_recent(self.company_id, limit=40):
+                if (d.get("created") or "") >= since:
+                    produced.append({"title": d.get("title"), "type": d.get("report_type"),
+                                     "date": d.get("created")})
+        except Exception as e:
+            log.debug(f"research report shelf read failed: {e}")
+
+        # Recent research saved to memory (findings, competitor notes, trends).
+        mem = []
+        try:
+            for m in self._memory_rows("research competitor trend finding market", 12):
+                c = (m.get("content") or "").strip()
+                if c:
+                    mem.append(c[:220])
+        except Exception:
+            pass
+
+        if not produced and not mem:
+            return ({"success": True, "no_research": True, "period_days": days,
+                     "instruction": "No research was produced in this window, so there is nothing to "
+                                    "roll up. Say so plainly - don't invent competitors, trends or "
+                                    "findings to fill a report. Suggest what to research next if useful."},
+                    {"type": "research_report", "items": 0, "agent": self.ROLE})
+
+        import json as _json
+        data = self._llm_json(
+            f"Roll up the research produced in the last {days} days into a founder-facing digest. "
+            "Use ONLY what is in the produced deliverables and saved research below - do not add "
+            "competitors, trends or findings that aren't there, and give real counts.\n"
+            '{"new_competitors":[], "new_trends":[], "key_findings":[], "opportunities":[], '
+            '"recommendations":[{"recommendation":"","why":""}], "summary":""}',
+            f"PRODUCED THIS PERIOD:\n{_json.dumps(produced)}\n\nSAVED RESEARCH:\n" + "\n".join(f"- {x}" for x in mem)
+        ) or {}
+
+        counts = {"new competitors": len(data.get("new_competitors") or []),
+                  "new trends": len(data.get("new_trends") or []),
+                  "key findings": len(data.get("key_findings") or []),
+                  "opportunities": len(data.get("opportunities") or []),
+                  "recommendations": len(data.get("recommendations") or [])}
+        rows = [[k, v] for k, v in counts.items()]
+        for r in (data.get("recommendations") or [])[:8]:
+            rows.append(["RECOMMENDATION", f"{r.get('recommendation')} - {r.get('why')}"])
+        self._publish_research_table(f"Research report - last {days} days", ["item", "value"], rows)
+        return ({"success": True, "period_days": days, "counts": counts,
+                 "new_competitors": data.get("new_competitors"), "new_trends": data.get("new_trends"),
+                 "opportunities": data.get("opportunities"), "recommendations": data.get("recommendations"),
+                 "summary": data.get("summary"), "deliverables_this_period": len(produced),
+                 "instruction": "Present the digest: the counts (new competitors, trends, findings, "
+                                "opportunities), then the recommendations - which is the point, not "
+                                "just tallies. Everything is drawn from research actually produced "
+                                "this period; claim nothing beyond it."},
+                {"type": "research_report", "items": len(produced), "agent": self.ROLE})
 
     # ── Structured research: SWOT, feature, pricing, feedback, market size ───────
 
