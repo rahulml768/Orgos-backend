@@ -424,7 +424,7 @@ class ContentWriter(ContentBaseAgent):
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"markdown\": str (THE ENTIRE ARTICLE as markdown - your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
-            evidence + serp_brief + self._guidance_block(f"{topic} {self._task}"),
+            evidence + serp_brief + self._brand_profile_block() + self._guidance_block(f"{topic} {self._task}"),
             recall_query=f"blog post {topic} brand voice",
             max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
@@ -578,7 +578,7 @@ class ContentWriter(ContentBaseAgent):
         target_words = self._target_words(args.get("word_count"))
         # Pull any brief a teammate (usually Reese) left for this page and write to ALL of
         # it - length, keywords, subtopics - so the page reflects the SEO work, not a guess.
-        guidance = self._guidance_block(f"{offer} {self._task}")
+        guidance = self._brand_profile_block() + self._guidance_block(f"{offer} {self._task}")
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"

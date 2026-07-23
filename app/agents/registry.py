@@ -18,6 +18,7 @@ from app.agents.marketing.demand_gen_specialist import DemandGenSpecialist
 from app.agents.marketing.marketing_analyst import MarketingAnalyst
 from app.agents.marketing.content_writer import ContentWriter
 from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
+from app.agents.marketing.brand_strategist import BrandStrategist
 from app.agents.marketing.email_marketing_manager import EmailMarketingManager
 from app.agents.marketing.account_manager import AccountManager
 from app.agents.marketing.social_media_manager import SocialMediaManager
@@ -58,6 +59,7 @@ _REGISTRY: dict[str, type[EmployeeAgent]] = {
     "marketing_analyst": MarketingAnalyst,
     "content_writer": ContentWriter,
     "brand_voice_specialist": BrandVoiceSpecialist,
+    "brand_strategist": BrandStrategist,
     "email_marketing_manager": EmailMarketingManager,
     "account_manager": AccountManager,
     "social_media_manager": SocialMediaManager,

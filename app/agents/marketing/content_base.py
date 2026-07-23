@@ -539,6 +539,86 @@ class ContentBaseAgent(EmployeeAgent):
         return ("\n\nA TEAMMATE ALREADY BRIEFED THIS ASSET - follow their guidance, it is why "
                 "this piece will be right rather than generic:\n" + g["text"])
 
+    # ── Company brand profile (the strategist's one decision, read by every writer) ──
+    # The company-level twin of the per-asset guidance above. The brand strategist writes
+    # ONE profile - category, positioning, pillars, voice, differentiation, homepage
+    # message. Every content agent reads it, so a piece reflects the company's strategy
+    # instead of being generic. Same principle, one level up: shared brief, all consume it.
+    _BRAND_PROFILE_TYPE = "brand_profile"
+
+    def _recall_brand_profile(self) -> dict | None:
+        try:
+            rows = self._memory.get_by_type(self.company_id, self._BRAND_PROFILE_TYPE, limit=1)
+        except Exception:
+            return None
+        if not rows:
+            return None
+        raw = rows[0].get("content") or ""
+        i = raw.find("{")
+        if i < 0:
+            return None
+        try:
+            import json as _json
+            d = _json.loads(raw[i:])
+            return d if isinstance(d, dict) else None
+        except Exception:
+            return None
+
+    def _save_brand_profile(self, profile: dict) -> None:
+        if not isinstance(profile, dict) or not profile:
+            return
+        import json as _json
+        try:
+            for r in self._memory.get_by_type(self.company_id, self._BRAND_PROFILE_TYPE, limit=10):
+                if r.get("id") and hasattr(self._memory, "delete"):
+                    self._memory.delete(r["id"])
+        except Exception:
+            pass
+        try:
+            self._memory.save(
+                company_id=self.company_id, memory_type=self._BRAND_PROFILE_TYPE,
+                title="Brand profile",
+                content="Brand profile: " + _json.dumps(profile),
+                source=f"agent:{self.node.get('role')}", department_id=self._dept_id,
+                permanent=True)
+            log.info("brand profile saved")
+        except Exception as e:
+            log.debug(f"brand profile save skipped: {e}")
+
+    def _brand_profile_block(self) -> str:
+        """The company strategy, formatted to drop into any writing prompt. Empty when the
+        strategist has not run - a writer never invents a positioning, it only follows one."""
+        p = self._recall_brand_profile()
+        if not p:
+            return ""
+        def _join(v, n):
+            return "; ".join(str(x) for x in v[:n]) if isinstance(v, list) else str(v)
+        bits: list[str] = []
+        if p.get("company_category"):
+            bits.append(f"Category we own: {p['company_category']}")
+        if p.get("company_positioning"):
+            bits.append(f"Positioning: {p['company_positioning']}")
+        if p.get("messaging_pillars"):
+            bits.append("Messaging pillars to reinforce naturally: " + _join(p["messaging_pillars"], 6))
+        if p.get("differentiators"):
+            bits.append("How we differ from competitors: " + _join(p["differentiators"], 5))
+        if p.get("brand_voice"):
+            bits.append("Voice: " + _join(p["brand_voice"], 6))
+        if p.get("preferred_words"):
+            bits.append("Prefer these words: " + _join(p["preferred_words"], 12))
+        if p.get("avoid_words"):
+            bits.append("NEVER use these words: " + _join(p["avoid_words"], 12))
+        hm = p.get("homepage_message")
+        if isinstance(hm, dict) and hm.get("hero"):
+            bits.append(f"Core message: {hm.get('hero')}")
+        elif hm:
+            bits.append(f"Core message: {hm}")
+        if not bits:
+            return ""
+        return ("\n\nBRAND STRATEGY (set once for the whole company by the brand strategist - "
+                "every piece MUST reflect it; this is what makes the copy on-strategy rather "
+                "than generic):\n" + "\n".join(f"- {b}" for b in bits))
+
     def _target_words(self, arg_value=None) -> int | None:
         """The length to enforce: the tool arg if the model passed one, else whatever the
         delegated task asked for. When the founder gave no number, defer to any target a
