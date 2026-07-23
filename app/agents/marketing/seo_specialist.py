@@ -100,6 +100,44 @@ class SeoSpecialist(ContentBaseAgent):
             pass
         return ", ".join(parts) if parts else ""
 
+    def _capability_families(self) -> dict:
+        """Reese owns a lot of ground, so its tools are grouped by the JOB they do. The
+        matching family is opened per task and the rest stay one open_toolkit call away -
+        this is what Reese sees on a given turn, not a smaller Reese. Grouped by job
+        rather than by tool name so the match is made on what the founder asked for."""
+        return {
+            "AUDIT": (
+                "the health of a site or page we can fetch - what it actually serves "
+                "right now, its technical setup, trust and citability signals",
+                ("site_audit", "technical_seo_audit", "eeat_audit", "ai_search_audit",
+                 "ecommerce_seo_audit"),
+            ),
+            "RESEARCH": (
+                "demand and the competitive field - what people search for, who ranks "
+                "for it, and what rivals cover that we do not",
+                ("keyword_research", "keyword_map", "serp_analysis",
+                 "competitor_seo_analysis", "content_gap_analysis", "entity_analysis"),
+            ),
+            "CONTENT": (
+                "one piece of content - brief it, optimise it, diagnose why it is "
+                "underperforming, score its quality, or find what needs refreshing",
+                ("content_brief_seo", "on_page_optimize", "optimize_content",
+                 "diagnose_content", "content_refresh_scan", "content_quality_report"),
+            ),
+            "STRATEGY": (
+                "the shape of the site over time - what to build next, how pages link "
+                "to each other, structured data, local presence and earned links",
+                ("topical_authority_map", "content_strategy_plan", "internal_link_map",
+                 "link_building", "local_seo_plan", "generate_schema"),
+            ),
+            "REPORTS": (
+                "what has happened and what to do next, assembled from data we already "
+                "hold - rankings, performance, the weekly picture",
+                ("seo_report", "weekly_seo_report", "content_performance_report",
+                 "track_rankings"),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

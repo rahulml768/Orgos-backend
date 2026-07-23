@@ -75,6 +75,31 @@ class ContentWriter(ContentBaseAgent):
             pass
         return ""
 
+    def _capability_families(self) -> dict:
+        """Blake's tools grouped by the KIND of writing asked for. Fewer tools than Reese,
+        so the win here is mostly the leaner turn (the base toolkit is trimmed too) - but
+        the same rule holds: the rest are one open_toolkit call away, never gone."""
+        return {
+            "LONGFORM": (
+                "long-form prose that gets published - articles, blog posts, case "
+                "studies, and pushing a finished draft live",
+                ("write_blog_post", "write_case_study", "publish_blog_post"),
+            ),
+            "CONVERSION": (
+                "copy written to make someone act - landing pages, ads, and email "
+                "sequences that sell or nurture",
+                ("write_landing_page", "write_ad_copy", "write_email_sequence"),
+            ),
+            "SOCIAL": (
+                "short social copy and turning existing work into new formats",
+                ("write_social_posts", "repurpose_content"),
+            ),
+            "PLANNING": (
+                "deciding what gets written and when, rather than writing it",
+                ("content_calendar",),
+            ),
+        }
+
     def _extra_tools(self) -> list:
         return [
             tool(

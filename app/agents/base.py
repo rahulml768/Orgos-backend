@@ -40,6 +40,10 @@ MAX_ITERATIONS_DELEGATED = 4
 # still finishes in 2-4 because the loop exits as soon as the agent stops calling tools.
 MAX_ITERATIONS_CEILING = 20
 
+# Capability-family descriptions are fixed strings, so their embeddings are computed
+# once per process rather than on every delegated run.
+_FAMILY_EMB_CACHE: dict[str, list] = {}
+
 # ── Memory token budget (keep injected context lean) ──
 MEM_COMPANY_K = 2       # most relevant company facts
 MEM_DEPT_K = 3          # recent team/department memory
@@ -388,6 +392,104 @@ class EmployeeAgent:
         """Department/role-specific tools beyond the shared ones."""
         return []
 
+    # ── Capability scoping (one persona, a focused toolkit per turn) ───────────
+    #
+    # A senior specialist can carry dozens of tools, and every one of them is re-sent on
+    # EVERY round of the loop. That is expensive, and measurably harmful: an SEO audit
+    # turn once called read_image on a web page and burned a round on a 400 because the
+    # tool was simply there. So an agent may group its tools into capability families -
+    # the family that matches the task is opened, the rest stay behind open_toolkit.
+    #
+    # This changes what the agent SEES this turn, never what it owns: every tool stays
+    # one call away, and the agent is told to reach for a closed capability the moment
+    # the work needs it. Agents that define no families are untouched.
+    _LEAN_CORE = (
+        "recall", "save_learning", "clarify", "web_search",
+        "consult_teammate", "consult_department", "request_approval",
+    )
+
+    def _capability_families(self) -> dict:
+        """{family: (what it covers, (tool names,))}. Empty = no scoping (the default)."""
+        return {}
+
+    def _pick_families(self, task: str, families: dict) -> set:
+        """Which families this task belongs to, judged by MEANING (embeddings), not a
+        keyword table. Returns the best match plus anything close behind it, so a task
+        spanning two capabilities opens both. Any failure opens everything - a wrongly
+        narrowed toolkit is worse than an unfiltered one."""
+        from app.core.embedding_client import embed_text
+        try:
+            te = embed_text(task[:1000])
+            if not te:
+                return set(families)
+            def _cos(a, b):
+                dot = sum(x * y for x, y in zip(a, b))
+                na = sum(x * x for x in a) ** 0.5
+                nb = sum(y * y for y in b) ** 0.5
+                return dot / (na * nb) if na and nb else 0.0
+            scored = []
+            for fam, (what, _names) in families.items():
+                key = f"{fam}: {what}"
+                emb = _FAMILY_EMB_CACHE.get(key)
+                if emb is None:
+                    emb = embed_text(key)
+                    if emb:
+                        _FAMILY_EMB_CACHE[key] = emb
+                if emb:
+                    scored.append((_cos(te, emb), fam))
+            if not scored:
+                return set(families)
+            scored.sort(reverse=True)
+            top = scored[0][0]
+            return {f for s, f in scored if s >= top - 0.04} or {scored[0][1]}
+        except Exception as e:
+            log.warning(f"capability pick failed, opening all tools: {e}")
+            return set(families)
+
+    def _scope_tools(self, all_tools: list, task: str) -> list:
+        families = self._capability_families()
+        if not families:
+            return all_tools
+        if not getattr(self, "_open_families", None):
+            self._open_families = self._pick_families(task, families)
+            log.info(f"Agent[{self.node.get('role')}] toolkit scoped to "
+                     f"{sorted(self._open_families)} of {sorted(families)}")
+        keep = set(self._LEAN_CORE)
+        for f in self._open_families:
+            keep.update(families.get(f, ("", ()))[1])
+        scoped = [t for t in all_tools if t["function"]["name"] in keep]
+        closed = [f for f in families if f not in self._open_families]
+        if closed:
+            scoped.append(tool(
+                "open_toolkit",
+                "Open another capability of YOUR OWN toolkit when the job needs it. "
+                "Still closed: "
+                + "; ".join(f"{f} ({families[f][0]})" for f in closed)
+                + ". Call this the moment the work needs something you cannot currently "
+                  "see - never work around a missing capability, and never call a job "
+                  "finished because the tool for the next step was not in front of you.",
+                {"capability": {"type": "string",
+                                "description": "One of: " + ", ".join(closed)}},
+                ["capability"]))
+        return scoped
+
+    def _open_toolkit(self, args: dict) -> tuple[dict, dict]:
+        cap = (args.get("capability") or "").strip()
+        families = self._capability_families()
+        match = next((f for f in families if f.lower() == cap.lower()), None)
+        if not match:
+            return ({"error": f"No capability '{cap}'. Yours are: {', '.join(families)}"},
+                    {"type": "error", "tool": "open_toolkit"})
+        if not getattr(self, "_open_families", None):
+            self._open_families = set()
+        self._open_families.add(match)
+        names = list(families[match][1])
+        log.info(f"Agent[{self.node.get('role')}] opened capability {match}")
+        return ({"opened": match, "tools_now_available": names,
+                 "instruction": f"The {match} tools are available now. Call the one you need."},
+                {"type": "toolkit_opened", "capability": match,
+                 "agent": self.node.get("role")})
+
     def _execute_extra(self, name: str, args: dict) -> tuple[dict, dict] | None:
         """Handle a tool from _extra_tools. Return None if not handled here."""
         return None
@@ -426,7 +528,9 @@ class EmployeeAgent:
             pass
         memory_block = self._load_memory(task)
         self._memory_preloaded = bool(memory_block)
-        tools = self._tools()
+        all_tools = self._tools()
+        tools = all_tools
+        self._open_families = set()
         # How many rounds this agent gets is NOT a fixed number. The loop already ends the
         # instant the agent stops asking for tools, so the WORK sets the real budget: a
         # one-tool ask finishes in one round; an audit -> analyse -> report -> recommend
@@ -439,7 +543,7 @@ class EmployeeAgent:
             # Never let the guard be the reason a job stops short: give the agent room to
             # reach EVERY tool it owns if the work genuinely calls for it (and a round can
             # carry several tool calls at once, so this is generous headroom, not a quota).
-            max_iters = min(max(MAX_ITERATIONS_DELEGATED, len(tools)),
+            max_iters = min(max(MAX_ITERATIONS_DELEGATED, len(all_tools)),
                             MAX_ITERATIONS_CEILING)
         agent_name = self.node.get("name") or "Agent"
         agent_role = (self.node.get("role") or "specialist").replace("_", " ")
@@ -458,6 +562,8 @@ class EmployeeAgent:
         ]
 
         for iteration in range(max_iters):
+            # Recomputed each round so open_toolkit takes effect immediately.
+            tools = self._scope_tools(all_tools, task)
             # Force tool use on first iteration:
             # - top-level leaf agents (no team, many tools) → must use a tool
             # - directors with a team at depth >= 1 → must delegate immediately
@@ -882,6 +988,8 @@ class EmployeeAgent:
             return self._consult_department(args)
         if name == "consult_teammate":
             return self._consult_teammate(args)
+        if name == "open_toolkit":
+            return self._open_toolkit(args)
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled
