@@ -594,8 +594,16 @@ class ContentWriter(ContentBaseAgent):
             f"objective: {objective}, tone: {tone}."
             + (f" Target length: ~{target_words} words of body copy across the sections."
                if target_words else "") + guidance + "\n"
-            "Return JSON: {\"sections\": [{\"section\": str (e.g. hero, benefits, social_proof, "
-            "objections, cta), \"headline\": str, \"subheadline\": str, \"body\": str, "
+            "STRUCTURE IT AS A NARRATIVE THAT SELLS THE POSITIONING, not a generic feature list. "
+            "If a company strategy is given above, its primary message leads the HERO (the "
+            "category and worldview, not a feature or a discount), and the page then moves from "
+            "WHY this new way exists, to HOW it works and what makes it different, to the proof "
+            "and objections, and the CTA LAST - the CTA must reinforce the category, never read "
+            "as a generic 'get started'. A page that opens with features or 'benefits' has "
+            "already conceded the positioning. Choose the sections THIS page needs to carry that "
+            "arc - do not fill a fixed template.\n"
+            "Return JSON: {\"sections\": [{\"section\": str (your own short label for what this "
+            "section does in the arc), \"headline\": str, \"subheadline\": str, \"body\": str, "
             "\"cta_text\": str}]}",
             recall_query=f"landing page {offer} brand voice",
             max_tokens=3000,
