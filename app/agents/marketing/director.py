@@ -54,10 +54,11 @@ class MarketingDirector(EmployeeAgent):
             "  A deliverable is a distinct artefact: copy, images, a schedule, a landing page,\n"
             "  an email, a keyword plan. 'A LinkedIn post with images' is TWO (copy + visuals).\n"
             "  'Write a blog' is ONE.\n\n"
-            "  TWO OR MORE deliverables, OR the task is unfamiliar/multi-step (webinar, podcast,\n"
-            "  product launch, event) → you MUST call decompose_task FIRST. Do not delegate\n"
+            "  TWO OR MORE deliverables, OR a task that plainly needs several kinds of work in\n"
+            "  sequence to complete → you MUST call decompose_task FIRST. Do not delegate\n"
             "  anything before decompose_task returns. Then issue ALL delegations from its plan\n"
-            "  together in ONE step.\n\n"
+            "  together in ONE step. Judge multi-step from THIS task's own needs - never from a\n"
+            "  list of example project types, which only makes you pattern-match a wrong one on.\n\n"
             "  EXACTLY ONE deliverable → skip decompose_task and use the FAST PATH below.\n\n"
             "FAST PATH - single-deliverable requests only:\n"
             "  blog/article/long-form copy → content_writer\n"
@@ -135,8 +136,8 @@ class MarketingDirector(EmployeeAgent):
                   "targeting": {"type": "string"}, "creative_angle": {"type": "string"}},
                  ["platform", "objective", "budget"]),
             tool("decompose_task",
-                 "Break a complex or unfamiliar task (webinar, podcast, product launch, event, etc.) "
-                 "into concrete sub-tasks and map each to the best available team member. "
+                 "Break a task that genuinely needs several kinds of work in sequence into "
+                 "concrete sub-tasks and map each to the best available team member. "
                  "Call this BEFORE delegating when the task is multi-step or doesn't obviously "
                  "belong to a single specialist.",
                  {"task": {"type": "string",

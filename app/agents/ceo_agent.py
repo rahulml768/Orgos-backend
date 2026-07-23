@@ -3751,6 +3751,10 @@ class CeoAgent:
         sub._orch_emit = self._orch
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_alex_reply_fn(task)
+        # So a specialist's clarify shows "Alex -> Reese" with Alex's face, not a generic
+        # "Director" the frontend can't map to an avatar.
+        sub._director_name = "Alex"
+        sub._director_role = "Chief of Staff"
         result = sub.run(task)
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
@@ -4077,6 +4081,8 @@ class CeoAgent:
         agent._orch_emit = self._orch
         agent._orch_node_id = director_id
         agent._director_reply_fn = self._make_alex_reply_fn(task)
+        agent._director_name = "Alex"
+        agent._director_role = "Chief of Staff"
         result = agent.run(task)
         self._orch(
             event="node_done",

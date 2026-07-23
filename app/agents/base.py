@@ -1470,7 +1470,15 @@ class EmployeeAgent:
                 },
             ]
             resp = llm(msgs, None, GROQ_TEMPERATURE_CHAT, max_tokens=180)
-            return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
+            answer = (resp.choices[0].message.content or "").strip()
+            # A reasoning model sometimes emits a tool-call shape as its text
+            # ('{"tool": "search_memory", ...}') even with tools disabled. That is not an
+            # answer - it would show verbatim as "Director -> Reese: {tool: ...}" and tells
+            # the specialist nothing. Reject it and fall back to a real directive.
+            low = answer.lower()
+            if not answer or (answer.startswith("{") and ('"tool"' in low or '"parameters"' in low)):
+                return "Use your professional judgement and the details already in the task."
+            return answer
 
         return reply
 
