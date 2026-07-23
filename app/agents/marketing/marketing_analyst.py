@@ -143,14 +143,30 @@ class MarketingAnalyst(ContentBaseAgent):
         except Exception:
             kpis["traffic"] = "GA4 not connected"
 
+        # Recommendations from what the numbers show - a dashboard the CEO can act on.
+        recs = []
+        conv = kpis.get("lead_to_customer_pct")
+        if isinstance(conv, (int, float)) and conv < 5:
+            recs.append(f"Lead-to-customer is low ({conv}%) - qualify harder or fix the handoff to sales.")
+        if kpis.get("traffic") in ("GA4 not connected",) or "not connected" in str(kpis.get("traffic")):
+            recs.append("Connect Google Analytics - without traffic, CAC and channel ROI can't be measured.")
+        elif "no data" in str(kpis.get("traffic")):
+            recs.append("GA4 is connected but returns no data - verify the property so traffic flows in.")
+        if kpis.get("avg_roas") == "not recorded":
+            recs.append("No campaign ROAS recorded - record campaign metrics so paid performance shows here.")
+        if not kpis.get("leads_captured"):
+            recs.append("No leads captured this period - the lead form/capture must be live before KPIs mean anything.")
+
         rows = [[k, str(v)] for k, v in kpis.items()]
+        for r in recs:
+            rows.append(["ACTION", r])
         self._publish_table(f"KPI dashboard - last {days} days", ["metric", "value"], rows)
         return (
-            {"success": True, "period_days": days, "kpis": kpis,
-             "instruction": "Present the KPI snapshot. Real numbers are real; anything marked 'not "
-                            "connected' / 'not recorded' is stated as such, never filled with an "
-                            "estimate. If most metrics are unmeasurable, say the measurement setup "
-                            "is the first priority."},
+            {"success": True, "period_days": days, "kpis": kpis, "recommendations": recs,
+             "instruction": "Present the KPI snapshot, then the recommendations. Real numbers are "
+                            "real; anything 'not connected' / 'not recorded' is stated as such, never "
+                            "an estimate. If most metrics are unmeasurable, the first recommendation "
+                            "is fixing the measurement setup."},
             {"type": "kpi_dashboard", "leads": len(leads), "agent": self.ROLE},
         )
 
@@ -283,14 +299,29 @@ class MarketingAnalyst(ContentBaseAgent):
             if camp:
                 by_campaign[camp] = by_campaign.get(camp, 0) + 1
 
-        rows = sorted(([s, n, f"{n / len(leads) * 100:.0f}%"] for s, n in by_source.items()),
-                      key=lambda r: -r[1])
-        self._publish_table(f"Lead sources - last {days} days",
-                            ["source", "leads", "share"], rows)
+        ranked = sorted(by_source.items(), key=lambda x: -x[1])
+        rows = [[s, n, f"{n / len(leads) * 100:.0f}%"] for s, n in ranked]
+
+        # Recommendations from the real split.
+        recs = []
+        if ranked:
+            best = ranked[0]
+            if best[0] != "unattributed":
+                recs.append(f"'{best[0]}' is the top source ({best[1]} leads) - worth doubling down on.")
+        if untraceable > len(leads) * 0.3:
+            recs.append(f"{untraceable} of {len(leads)} leads have NO source - add UTM tags to your "
+                        "links so attribution works; right now a third of leads can't be credited.")
+        weak = [s for s, n in ranked if s != "unattributed" and n <= max(1, len(leads) * 0.05)]
+        if weak:
+            recs.append(f"Low-yield sources ({', '.join(weak[:3])}) - review whether they earn their effort.")
+        for r in recs:
+            rows.append(["ACTION", r, ""])
+        self._publish_table(f"Lead sources - last {days} days", ["source", "leads", "share"], rows)
         return ({"success": True, "days": days, "total": len(leads),
                  "by_source": by_source, "by_campaign": by_campaign,
-                 "unattributed": untraceable,
-                 "instruction": "Report the real split. "
+                 "unattributed": untraceable, "recommendations": recs,
+                 "instruction": "Report the real split, then the recommendations - name the source "
+                                "to double down on and the attribution gap to fix. "
                                 + (f"{untraceable} of {len(leads)} leads carry no source - say so "
                                    "rather than distributing them across channels."
                                    if untraceable else "")},
@@ -308,20 +339,44 @@ class MarketingAnalyst(ContentBaseAgent):
         rows = [[s, counts.get(s, 0),
                  f"{counts.get(s, 0) / captured * 100:.0f}%" if captured else "-"]
                 for s in stages]
+
+        # Recommendations from the real drop-offs - a report ends in what to DO, not just
+        # the counts. The biggest fall between adjacent stages is where the leverage is.
+        recs = []
+        if not captured:
+            recs.append("No leads captured yet - the lead form/capture needs to be live before "
+                        "there's a funnel to improve.")
+        else:
+            flow = ["new", "qualified", "contacted", "converted"]
+            worst_drop, worst_step = 0.0, None
+            for i in range(1, len(flow)):
+                prev, cur = counts.get(flow[i - 1], 0), counts.get(flow[i], 0)
+                if prev:
+                    drop = 100 - (cur / prev * 100)
+                    if drop > worst_drop:
+                        worst_drop, worst_step = drop, f"{flow[i-1]} -> {flow[i]}"
+            if worst_step:
+                recs.append(f"Biggest leak is {worst_step} ({worst_drop:.0f}% lost) - focus fixes "
+                            "there for the most leverage.")
+            if counts.get("disqualified", 0) > captured * 0.3:
+                recs.append("Over 30% of leads are disqualified - the top-of-funnel targeting may be "
+                            "too broad; tighten the ICP.")
+            recs.append("Connect analytics to add the visitor->lead step - the biggest drop is often "
+                        "above lead capture, invisible here.")
         if captured:
-            self._publish_table(f"Lead funnel - last {days} days",
-                                ["stage", "leads", "share"], rows)
+            for r in recs:
+                rows.append(["ACTION", r, ""])
+            self._publish_table(f"Lead funnel - last {days} days", ["stage", "leads", "share"], rows)
 
         # Traffic and visitor counts live in analytics, which this tool does not read.
-        # Presenting a funnel that starts at "lead" as if it started at "visitor" would
-        # overstate conversion enormously, so the missing top is stated, not implied.
         return ({"success": True, "days": days, "captured": captured, "by_stage": counts,
-                 "visible_from": "lead capture onward",
-                 "instruction": "Present the funnel from lead capture onward. State clearly "
-                                "that visits and traffic are NOT included here - without "
-                                "analytics connected, no visitor-to-lead rate can be given."
-                                + ("" if captured else " No leads yet, so there is no funnel to "
-                                   "show; say that instead of showing empty stages.")},
+                 "visible_from": "lead capture onward", "recommendations": recs,
+                 "instruction": "Present the funnel from lead capture onward, then the "
+                                "recommendations - lead with the biggest leak. State clearly that "
+                                "visits/traffic are NOT included (no analytics connected), so no "
+                                "visitor-to-lead rate can be given."
+                                + ("" if captured else " No leads yet, so there is no funnel; say "
+                                   "that instead of showing empty stages.")},
                 {"type": "funnel_reported", "count": captured, "agent": self.ROLE})
 
     def _channel_performance(self, args: dict):
