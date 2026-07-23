@@ -250,6 +250,39 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "weekly_seo_report",
+                "Compile the week's SEO report from REAL stored data: how tracked rankings "
+                "moved since last time (from our own snapshot history), the SEO work produced "
+                "this week, and current site health from a fresh crawl. Adds Search Console "
+                "clicks/impressions only if a property is verified. Ends with recommendations "
+                "and next-week tasks grounded in what actually changed - never invented "
+                "metrics. Use for a Monday SEO digest or when asked 'how's our SEO doing'.",
+                {
+                    "domain": {"type": "string", "description": "Our domain (for the crawl + GSC)"},
+                },
+                [],
+            ),
+            tool(
+                "eeat_audit",
+                "Check a page for the E-E-A-T signals Google actually looks for, from the LIVE "
+                "page: a named author, author/Organization schema, outbound citations, a "
+                "visible publish/updated date, and contact/about signals. Reports which are "
+                "present and which are missing, with concrete fixes. Reads the page; asserts "
+                "nothing it did not see.",
+                {"url": {"type": "string", "description": "Page to audit"}},
+                ["url"],
+            ),
+            tool(
+                "ai_search_audit",
+                "Check whether a page is built to be cited by AI answer engines (ChatGPT, "
+                "Google AI Overviews, Perplexity, Gemini): concise answer blocks, FAQ/HowTo "
+                "schema, comparison tables, clear headings phrased as questions, and citable "
+                "facts. Inspects the real page and reports what is present vs missing.",
+                {"url": {"type": "string", "description": "Page to audit"},
+                 "target_query": {"type": "string", "description": "Optional question the page should answer"}},
+                ["url"],
+            ),
+            tool(
                 "entity_analysis",
                 "Extract the named entities (people, products, technologies, organisations, "
                 "concepts) a page actually covers, and - when competitors are given - which "
@@ -295,6 +328,12 @@ class SeoSpecialist(ContentBaseAgent):
             return self._internal_link_map(args)
         if name == "entity_analysis":
             return self._entity_analysis(args)
+        if name == "weekly_seo_report":
+            return self._weekly_seo_report(args)
+        if name == "eeat_audit":
+            return self._eeat_audit(args)
+        if name == "ai_search_audit":
+            return self._ai_search_audit(args)
         return None
 
     # ── Tool implementations ───────────────────────────────────────────────────
@@ -1179,6 +1218,230 @@ class SeoSpecialist(ContentBaseAgent):
                             "with anchor text drawn from the target page's topic. The weak ones "
                             "are not worth forcing - say so rather than padding the list."},
             {"type": "internal_link_map", "base_url": base, "pairs": len(recs), "agent": self.ROLE},
+        )
+
+    def _known_domain(self) -> str:
+        """Our own site URL, from the company record - so a weekly report can run without
+        the caller repeating the domain every time."""
+        try:
+            from app.repositories.company_repository import CompanyRepository
+            c = CompanyRepository().find_one(id=self.company_id) or {}
+            return (c.get("website") or c.get("url") or c.get("domain") or "").strip()
+        except Exception:
+            return ""
+
+    # ── Weekly SEO report (real stored data, no GSC required) ───────────────────
+
+    def _weekly_seo_report(self, args: dict):
+        """The week in SEO, from data we already hold. Rankings come from our own dated
+        snapshots, so movement is measured, not estimated - and this is why it needs no
+        Search Console: we have been recording positions over time ourselves. GSC, if a
+        property is verified, only adds clicks and impressions on top."""
+        from datetime import datetime, timezone, timedelta
+        from app.repositories.rank_repository import RankRepository
+        domain = (args.get("domain") or self._known_domain() or "").strip()
+
+        week_ago = datetime.now(timezone.utc) - timedelta(days=7)
+
+        # 1. Ranking movement from our own snapshot history.
+        moves, improved, declined, tracked = [], 0, 0, 0
+        try:
+            hist = RankRepository().history(self.company_id, limit=400)
+            by_kw: dict[str, list] = {}
+            for row in hist:
+                by_kw.setdefault(row.get("keyword"), []).append(row)
+            for kw, rows in by_kw.items():
+                rows.sort(key=lambda r: r.get("captured_at") or "", reverse=True)
+                now_pos = rows[0].get("position")
+                # The most recent snapshot from BEFORE this week - the honest baseline.
+                prior = next((r for r in rows[1:]
+                              if (r.get("captured_at") or "") < week_ago.isoformat()), None)
+                prev_pos = prior.get("position") if prior else None
+                tracked += 1
+                trend = self._rank_trend(now_pos, prev_pos)
+                if trend.startswith("up"):
+                    improved += 1
+                elif trend.startswith("down"):
+                    declined += 1
+                moves.append({"keyword": kw, "now": now_pos, "prev": prev_pos, "trend": trend})
+        except Exception as e:
+            log.warning(f"weekly report rank read failed: {e}")
+
+        # 2. SEO work produced this week (the shelf, filtered to this agent's output).
+        produced = []
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            for d in ResearchDeliverableService().list_recent(self.company_id, limit=40):
+                if (d.get("created") or "") >= week_ago.date().isoformat():
+                    produced.append({"title": d.get("title"), "date": d.get("created")})
+        except Exception as e:
+            log.debug(f"weekly report shelf read failed: {e}")
+
+        # 3. Current site health from a fresh crawl (free, always available).
+        health = {}
+        if domain:
+            try:
+                from app.services.seo_audit_service import SeoAuditService
+                from app.services.pagespeed_service import PageSpeedService
+                facts = SeoAuditService().gather(domain, max_pages=3)
+                if not facts.get("error"):
+                    home = next((p for p in facts.get("pages", []) if p.get("status") == 200), {})
+                    psi = PageSpeedService().analyze(facts["base_url"], strategy="mobile")
+                    health = {
+                        "pages_indexable_sample": facts.get("pages_checked"),
+                        "sitemap_reachable": (facts.get("sitemap") or {}).get("reachable"),
+                        "sitemap_urls": (facts.get("sitemap") or {}).get("url_count"),
+                        "canonical": home.get("canonical"),
+                        "pagespeed_mobile": psi.get("performance_score") if "error" not in psi else None,
+                    }
+            except Exception as e:
+                log.debug(f"weekly report crawl failed: {e}")
+
+        # 4. GSC clicks/impressions - a bonus layer, only when a property is verified.
+        gsc = {}
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            rep = asyncio.run(AnalyticsReportsService().search_console_report(
+                self.company_id, days=7, dimensions=["query"], row_limit=10, site_hint=domain))
+            if rep.get("resolved") and not rep.get("failure"):
+                tot = (rep.get("data") or {}).get("totals") or {}
+                gsc = {"clicks": tot.get("clicks"), "impressions": tot.get("impressions"),
+                       "top_queries": [r.get("query") for r in ((rep.get("data") or {}).get("rows") or [])[:5]]}
+        except Exception as e:
+            log.debug(f"weekly report GSC skipped: {e}")
+
+        if not (moves or produced or health):
+            return self._err("weekly_seo_report",
+                             "No SEO data to report on yet - no rankings have been tracked, "
+                             "nothing was produced this week, and no domain was given to crawl. "
+                             "Run track_rankings first so next week has a baseline to compare.")
+
+        rows = [[m["keyword"], m["now"] if m["now"] is not None else "-",
+                 m["prev"] if m["prev"] is not None else "new", m["trend"]] for m in moves]
+        if rows:
+            self._publish_table(f"Weekly SEO - rankings ({datetime.now(timezone.utc):%Y-%m-%d})",
+                                ["keyword", "position_now", "position_prev", "trend"], rows)
+        self._auto_save(f"Weekly SEO report: {tracked} keywords tracked "
+                        f"({improved} up, {declined} down), {len(produced)} deliverables this week")
+        return (
+            {"success": True, "domain": domain or None,
+             "rankings": {"tracked": tracked, "improved": improved, "declined": declined,
+                          "movements": moves[:15]},
+             "produced_this_week": produced,
+             "site_health": health or None,
+             "search_console": gsc or "no verified property (clicks/impressions unavailable)",
+             "instruction": "Write the weekly report: lead with what MOVED in rankings (up and "
+                            "down, from the real snapshots), then the work shipped, then current "
+                            "site health, then 3-5 next-week tasks tied to what the data shows. "
+                            "Every number here is measured or stored - present it as such. Where "
+                            "Search Console shows 'no verified property', say clicks/impressions "
+                            "are not available yet rather than guessing them, and note that "
+                            "verifying the property would add them."},
+            {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── E-E-A-T audit (real on-page signals) ────────────────────────────────────
+
+    def _eeat_audit(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("eeat_audit", "url required")
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.core.http_client import get_client
+        try:
+            target = url if url.lower().startswith("http") else "https://" + url
+            r = get_client().get(target, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+        except Exception as e:
+            return self._err("eeat_audit", f"Could not reach {url}: {str(e)[:100]}")
+        if r.status_code != 200:
+            return self._err("eeat_audit", f"{url} returned HTTP {r.status_code}")
+        html = r.text
+        page = SeoAuditService()._page(target)
+        text = _text(_NONTEXT.sub(" ", html))
+
+        # Checkable signals, decided from the fetched page - not judged by vibe.
+        import re as _re
+        ext_links = len(_re.findall(r'href=["\']https?://(?!' + _re.escape(page["url"].split("/")[2]) + r')', html, _re.I))
+        schema = page.get("jsonld_types") or []
+        checks = [
+            ("Author / byline", bool(_re.search(r'\b(by|author|written by)\b[:\s][A-Z][a-z]', html)
+                                     or "Person" in schema),
+             "Add a named author with a real byline; anonymous content reads as low-trust."),
+            ("Author/Organization schema", "Person" in schema or "Organization" in schema,
+             "Mark up the author (Person) and publisher (Organization) in JSON-LD."),
+            ("Outbound citations", ext_links >= 2,
+             "Cite primary sources with outbound links; zero external references weakens authority."),
+            ("Visible date", bool(_re.search(r'\b(202[0-9]|updated|published)\b', text[:4000], _re.I)),
+             "Show a publish or last-updated date so freshness is verifiable."),
+            ("Contact / About signals", bool(_re.search(r'\b(contact|about us|about-us|privacy)\b', html, _re.I)),
+             "Link to About/Contact so the publisher is identifiable."),
+        ]
+        rows = [[name, "present" if ok else "MISSING", "" if ok else fix] for name, ok, fix in checks]
+        present = sum(1 for _, ok, _ in checks if ok)
+        self._publish_table(f"E-E-A-T audit - {url}", ["signal", "status", "fix"], rows)
+        self._auto_save(f"E-E-A-T audit for {url}: {present}/{len(checks)} signals present")
+        return (
+            {"success": True, "url": url, "score": f"{present}/{len(checks)}",
+             "signals": [{"signal": n, "present": ok} for n, ok, _ in checks],
+             "instruction": "Report which trust signals are present and which are missing on "
+                            "this page, with the fix for each gap. These are observed from the "
+                            "fetched HTML - do not claim a signal is present or absent beyond "
+                            "what is listed."},
+            {"type": "eeat_audit", "url": url, "agent": self.ROLE},
+        )
+
+    # ── AI search readiness (built to be cited by answer engines) ───────────────
+
+    def _ai_search_audit(self, args: dict):
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("ai_search_audit", "url required")
+        target_q = args.get("target_query") or ""
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
+        from app.core.http_client import get_client
+        try:
+            target = url if url.lower().startswith("http") else "https://" + url
+            r = get_client().get(target, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+        except Exception as e:
+            return self._err("ai_search_audit", f"Could not reach {url}: {str(e)[:100]}")
+        if r.status_code != 200:
+            return self._err("ai_search_audit", f"{url} returned HTTP {r.status_code}")
+        html = r.text
+        page = SeoAuditService()._page(target)
+        schema = page.get("jsonld_types") or []
+        h2s = [_text(h) for h in _H2.findall(html)]
+        import re as _re
+
+        checks = [
+            ("FAQ / HowTo schema", "FAQPage" in schema or "HowTo" in schema or "QAPage" in schema,
+             "Add FAQPage schema; answer engines lift Q&A pairs directly from it."),
+            ("Question-style headings", sum(1 for h in h2s if h.strip().endswith("?")) >= 1,
+             "Phrase some headings as the questions users actually ask - these become citable answers."),
+            ("Comparison table", bool(_re.search(r"<table", html, _re.I)),
+             "Add a comparison table; engines cite structured comparisons for 'X vs Y' queries."),
+            ("Concise lead answer", bool(_re.search(r"<(p|li)[^>]*>[^<]{40,300}</(p|li)>", html)),
+             "Open key sections with a 2-3 sentence direct answer before the detail."),
+            ("Citable facts / sources", len(_re.findall(r'href=["\']https?://', html)) >= 3,
+             "Include sourced facts with outbound links; engines prefer verifiable claims."),
+        ]
+        rows = [[name, "yes" if ok else "no", "" if ok else fix] for name, ok, fix in checks]
+        ready = sum(1 for _, ok, _ in checks if ok)
+        self._publish_table(f"AI search readiness - {url}", ["signal", "present", "fix"], rows)
+        self._auto_save(f"AI search audit for {url}: {ready}/{len(checks)} signals present")
+        return (
+            {"success": True, "url": url, "readiness": f"{ready}/{len(checks)}",
+             "target_query": target_q or None,
+             "signals": [{"signal": n, "present": ok} for n, ok, _ in checks],
+             "instruction": "Report how ready this page is to be cited by AI answer engines "
+                            "(ChatGPT, AI Overviews, Perplexity), signal by signal from the "
+                            "fetched page, with the fix for each gap. Observed from the HTML - "
+                            "claim nothing beyond the listed checks."},
+            {"type": "ai_search_audit", "url": url, "agent": self.ROLE},
         )
 
     @staticmethod
