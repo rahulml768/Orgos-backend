@@ -250,6 +250,19 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "seo_report",
+                "One combined SEO report for a page: primary keyword and current vs previous rank, "
+                "how many queries it ranks for, internal and external link counts, and missing "
+                "entities vs what ranks - each pulled from real data (our rank history / Search "
+                "Console, a live crawl, entity extraction). Ends with recommendations. Says plainly "
+                "what needs a paid SERP tool (featured snippet, AI Overview) rather than guessing.",
+                {"url": {"type": "string", "description": "The page to report on"},
+                 "keyword": {"type": "string", "description": "Primary keyword the page targets"},
+                 "competitors": {"type": "array", "items": {"type": "string"},
+                                 "description": "Optional competitor URLs for the entity gap"}},
+                ["url", "keyword"],
+            ),
+            tool(
                 "diagnose_content",
                 "Diagnose WHY a published article is underperforming and hand back a prioritised "
                 "action plan - the content-director layer, not just a writer. Fetches our page AND "
@@ -425,6 +438,8 @@ class SeoSpecialist(ContentBaseAgent):
             return self._weekly_seo_report(args)
         if name == "ecommerce_seo_audit":
             return self._ecommerce_seo_audit(args)
+        if name == "seo_report":
+            return self._seo_report(args)
         if name == "diagnose_content":
             return self._diagnose_content(args)
         if name == "content_quality_report":
@@ -1487,6 +1502,128 @@ class SeoSpecialist(ContentBaseAgent):
                             "are not available yet rather than guessing them, and note that "
                             "verifying the property would add them."},
             {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── Combined SEO report (one view, real signals) ────────────────────────────
+
+    def _seo_report(self, args: dict):
+        """The whole SEO picture of one page in a single report, assembled from signals we
+        can actually measure: rank from our history / Search Console, link counts from the
+        live page, entity gaps from fetched competitors. What genuinely needs a paid SERP
+        tool (featured snippet, AI Overview presence) is labelled 'not checked', never
+        filled in - a report that guesses those is worse than one that admits the limit."""
+        url = (args.get("url") or "").strip()
+        kw = (args.get("keyword") or "").strip()
+        if not url or not kw:
+            return self._err("seo_report", "url and keyword required")
+        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
+
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.core.http_client import get_client
+        from urllib.parse import urlparse
+        import re as _re
+        svc = SeoAuditService()
+        target = url if url.lower().startswith("http") else "https://" + url
+        host = urlparse(target).netloc
+
+        # Live page → link counts (internal vs external) and on-page basics.
+        internal = external = 0
+        page = {}
+        try:
+            r = get_client().get(target, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+            if r.status_code == 200:
+                page = svc._page(target)
+                for m in _re.finditer(r'href=["\'](https?://[^"\']+|/[^"\']*)["\']', r.text, _re.I):
+                    h = m.group(1)
+                    if h.startswith("/") or urlparse(h).netloc == host:
+                        internal += 1
+                    elif h.startswith("http"):
+                        external += 1
+        except Exception as e:
+            log.debug(f"seo_report page fetch failed: {e}")
+
+        # Rank now vs previous, and how many queries the page ranks for (GSC).
+        rank_now = rank_prev = keywords_ranked = None
+        rank_source = "not tracked"
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            rep = asyncio.run(AnalyticsReportsService().search_console_report(
+                self.company_id, days=28, dimensions=["query"], row_limit=250, site_hint=url))
+            if rep.get("resolved") and not rep.get("failure"):
+                rows = (rep.get("data") or {}).get("rows") or []
+                keywords_ranked = len([r for r in rows if (r.get("impressions") or 0) > 0])
+                for row in rows:
+                    if (row.get("query") or "").lower() == kw.lower():
+                        rank_now = round(row["position"]) if row.get("position") else None
+                        rank_source = "search_console"
+                        break
+        except Exception:
+            pass
+        try:
+            from app.repositories.rank_repository import RankRepository
+            two = RankRepository().latest_two(self.company_id, kw)
+            if two:
+                if rank_now is None:
+                    rank_now = two[0].get("position")
+                    rank_source = "tracked_history"
+                rank_prev = two[1].get("position") if len(two) > 1 else None
+        except Exception:
+            pass
+
+        # Missing entities vs competitors (reuse the grounded extractor).
+        missing_entities = None
+        if competitors:
+            ent_res, _ = self._entity_analysis({"url": url, "competitors": competitors, "topic": kw})
+            if ent_res.get("success"):
+                missing_entities = [e.get("entity") for e in (ent_res.get("gap_entities") or [])]
+
+        report = {
+            "primary_keyword": kw,
+            "current_rank": rank_now if rank_now is not None else "not tracked",
+            "previous_rank": rank_prev if rank_prev is not None else "no prior snapshot",
+            "rank_source": rank_source,
+            "keywords_ranked": keywords_ranked if keywords_ranked is not None else "needs Search Console",
+            "featured_snippet": "not checked (needs a SERP tool)",
+            "ai_overview": "not checked (needs a SERP tool)",
+            "missing_entities": missing_entities if missing_entities is not None else "pass competitors to compute",
+            "internal_links": internal,
+            "external_links": external,
+            "word_count": page.get("word_count"),
+            "schema_types": page.get("jsonld_types") or [],
+        }
+
+        recs = []
+        if isinstance(rank_now, (int, float)) and rank_now > 10:
+            recs.append({"priority": "high", "action": f"Page 2 (~#{rank_now}) - run optimize_content "
+                         "to close the gap with page-1 pages."})
+        if internal < 3:
+            recs.append({"priority": "medium", "action": f"Only {internal} internal links - run "
+                         "internal_link_map and add links from related pages."})
+        if external < 2:
+            recs.append({"priority": "low", "action": "Few outbound citations - cite primary sources "
+                         "to strengthen authority."})
+        if missing_entities:
+            recs.append({"priority": "medium", "action": f"Cover missing entities competitors have: "
+                         f"{', '.join(missing_entities[:5])}."})
+        if keywords_ranked is None:
+            recs.append({"priority": "high", "action": "Connect Search Console for real rank, CTR and "
+                         "the full set of queries this page ranks for."})
+        recs.sort(key=lambda a: {"high": 0, "medium": 1, "low": 2}.get(a["priority"], 3))
+
+        rows = [[k, str(v)] for k, v in report.items()]
+        rows += [["ACTION (" + a["priority"] + ")", a["action"]] for a in recs]
+        self._publish_table(f"SEO report - {url}", ["field", "value"], rows)
+        self._auto_save(f"SEO report for {url} ('{kw}'): rank {report['current_rank']}, "
+                        f"{internal} internal / {external} external links, {len(recs)} actions")
+        return (
+            {"success": True, "url": url, "report": report, "recommendations": recs,
+             "instruction": "Present the combined SEO report, then the recommendations. Every value "
+                            "is measured or clearly labelled 'not tracked' / 'needs a SERP tool' - "
+                            "relay those labels honestly, never substitute a number. End on the "
+                            "prioritised actions."},
+            {"type": "seo_report", "url": url, "keyword": kw, "agent": self.ROLE},
         )
 
     # ── Diagnose content (why it's underperforming + action plan) ───────────────
