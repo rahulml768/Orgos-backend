@@ -120,12 +120,15 @@ class SeoSpecialist(ContentBaseAgent):
             tool(
                 "site_audit",
                 "Run an SEO health check: title tags, meta descriptions, page speed signals, "
-                "crawlability, indexation issues. Exports audit checklist CSV/xlsx.",
+                "crawlability, indexation issues. Exports audit checklist CSV/xlsx. "
+                "To audit OUR OWN site just call this with no url - it uses the company's "
+                "stored website automatically. Never stop to ask the user for our own URL.",
                 {
-                    "url": {"type": "string", "description": "Site URL to audit"},
+                    "url": {"type": "string", "description":
+                            "Page/site to audit. OMIT to audit our own website (auto-filled)."},
                     "focus": {"type": "string", "description": "e.g. technical, on-page, both"},
                 },
-                ["url"],
+                [],
             ),
             tool(
                 "serp_analysis",
@@ -158,13 +161,13 @@ class SeoSpecialist(ContentBaseAgent):
                 "structured data, Core Web Vitals signals, mobile-friendliness. "
                 "Exports technical audit CSV with severity levels.",
                 {
-                    "url": {"type": "string"},
+                    "url": {"type": "string", "description": "OMIT to use our own website (auto-filled)"},
                     "depth": {
                         "type": "string",
                         "description": "quick (top issues) or deep (full crawl sim)",
                     },
                 },
-                ["url"],
+                [],
             ),
             tool(
                 "local_seo_plan",
@@ -245,10 +248,10 @@ class SeoSpecialist(ContentBaseAgent):
                 "page with a clear go/consider/avoid tier - the agency-style keyword-research "
                 "deliverable. Real volumes need a keyword tool connected; otherwise they're "
                 "labelled estimates.",
-                {"url": {"type": "string", "description": "Our site URL"},
+                {"url": {"type": "string", "description": "Our site URL. OMIT to use our own website (auto-filled)"},
                  "topic": {"type": "string", "description": "Seed topic / product area for the keywords"},
                  "geo": {"type": "string", "description": "Optional market, e.g. UK, US"}},
-                ["url", "topic"],
+                ["topic"],
             ),
             tool(
                 "internal_link_map",
@@ -270,11 +273,11 @@ class SeoSpecialist(ContentBaseAgent):
                 "entities vs what ranks - each pulled from real data (our rank history / Search "
                 "Console, a live crawl, entity extraction). Ends with recommendations. Says plainly "
                 "what needs a paid SERP tool (featured snippet, AI Overview) rather than guessing.",
-                {"url": {"type": "string", "description": "The page to report on"},
+                {"url": {"type": "string", "description": "Page to report on. OMIT to use our own website (auto-filled)"},
                  "keyword": {"type": "string", "description": "Primary keyword the page targets"},
                  "competitors": {"type": "array", "items": {"type": "string"},
                                  "description": "Optional competitor URLs for the entity gap"}},
-                ["url", "keyword"],
+                ["keyword"],
             ),
             tool(
                 "diagnose_content",
@@ -389,8 +392,8 @@ class SeoSpecialist(ContentBaseAgent):
                 "visible publish/updated date, and contact/about signals. Reports which are "
                 "present and which are missing, with concrete fixes. Reads the page; asserts "
                 "nothing it did not see.",
-                {"url": {"type": "string", "description": "Page to audit"}},
-                ["url"],
+                {"url": {"type": "string", "description": "Page to audit. OMIT to use our own website (auto-filled)"}},
+                [],
             ),
             tool(
                 "ai_search_audit",
@@ -398,9 +401,9 @@ class SeoSpecialist(ContentBaseAgent):
                 "Google AI Overviews, Perplexity, Gemini): concise answer blocks, FAQ/HowTo "
                 "schema, comparison tables, clear headings phrased as questions, and citable "
                 "facts. Inspects the real page and reports what is present vs missing.",
-                {"url": {"type": "string", "description": "Page to audit"},
+                {"url": {"type": "string", "description": "Page to audit. OMIT to use our own website (auto-filled)"},
                  "target_query": {"type": "string", "description": "Optional question the page should answer"}},
-                ["url"],
+                [],
             ),
             tool(
                 "entity_analysis",
