@@ -237,6 +237,54 @@ class ContentWriter(ContentBaseAgent):
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
+    def _serp_structure(self, keyword: str, max_pages: int = 5) -> dict:
+        """What currently ranks for this keyword, MEASURED - so the article is written to
+        compete with real pages, not from a blank page. Fetches the top results and reads
+        their length, their headings (the subtopics a strong piece covers), and any
+        question-style headings (the FAQs readers actually ask). A senior writer studies
+        the SERP before outlining; this is that step, grounded.
+
+        Returns {} on failure - the blog still writes, just without the competitive shape.
+        """
+        try:
+            from app.services.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
+            from app.core.http_client import get_client
+        except Exception:
+            return {}
+        web = self._search_web(keyword, max_results=6)
+        pages, seen, all_h2, faqs = [], set(), [], []
+        for m in re.finditer(r"https?://[^\s\)\]\"'>]+", web or ""):
+            u = m.group(0).rstrip(".,);")
+            host = u.split("/")[2] if "://" in u else u
+            if host in seen:
+                continue
+            seen.add(host)
+            try:
+                r = get_client().get(u, timeout=15,
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                     follow_redirects=True)
+                if r.status_code != 200:
+                    continue
+            except Exception:
+                continue
+            h2s = [_text(h)[:80] for h in _H2.findall(r.text)[:14]]
+            wc = len(_text(_NONTEXT.sub(" ", r.text)).split())
+            pages.append({"url": u, "word_count": wc, "headings": h2s})
+            all_h2 += h2s
+            faqs += [h for h in h2s if h.strip().endswith("?")]
+            if len(pages) >= max_pages:
+                break
+        if not pages:
+            return {}
+        wcs = sorted(p["word_count"] for p in pages)
+        return {
+            "pages_measured": len(pages),
+            "median_words": wcs[len(wcs) // 2],
+            "range_words": [wcs[0], wcs[-1]],
+            "competitor_headings": all_h2[:24],
+            "questions_they_answer": list(dict.fromkeys(faqs))[:10],
+        }
+
     def _write_blog_post(self, args: dict):
         topic = (args.get("topic") or "").strip()
         if not topic:
@@ -257,6 +305,28 @@ class ContentWriter(ContentBaseAgent):
         else:
             log.warning(f"blog research returned nothing for '{topic[:60]}' - "
                         "the draft will be generic; say so rather than inventing detail")
+
+        # Study the SERP before outlining: what ranks, how long it runs, which subtopics
+        # and questions it covers. Blog/website pieces are written to rank, so this shapes
+        # the outline to compete; a guest post is judged by the host, not the SERP, so it
+        # is skipped there. Best-effort - the piece still writes if the fetch fails.
+        serp = {}
+        serp_brief = ""
+        if destination in ("blog", "website"):
+            serp = self._serp_structure(kw)
+            if serp:
+                import json as _json
+                log.info(f"blog SERP study: {serp['pages_measured']} ranking pages, "
+                         f"median {serp['median_words']}w")
+                serp_brief = (
+                    "\n\nWHAT RANKS FOR THIS KEYWORD (measured from the live top results - shape the "
+                    "outline to compete with it, do not copy it):\n" + _json.dumps(serp, indent=1)[:2200]
+                    + f"\n\nAim for depth near the ranking median ({serp['median_words']} words) unless "
+                      "the topic genuinely needs less - a piece far thinner than everything that ranks "
+                      "will not compete. COVER the subtopics in competitor_headings that are genuinely "
+                      "relevant (those are the sections readers and Google expect), and ANSWER the items "
+                      "in questions_they_answer somewhere in the body. Do not invent a heading just "
+                      "because a competitor has it; include it only if it truly belongs.")
 
         # Destination shapes the writing brief (own blog vs site page vs guest post).
         dest_brief = {
@@ -315,7 +385,7 @@ class ContentWriter(ContentBaseAgent):
             "Return JSON: {\"title\": str, \"meta_description\": str, "
             "\"markdown\": str (THE ENTIRE ARTICLE as markdown - your own headings, your own "
             "structure, escaped newlines. Not an outline, not sections, the finished piece)}",
-            evidence,
+            evidence + serp_brief,
             recall_query=f"blog post {topic} brand voice",
             max_tokens=6000,   # 3600 truncated 1500-word articles mid-sentence
         )
@@ -345,6 +415,14 @@ class ContentWriter(ContentBaseAgent):
                   "content": self._primary_deliverable,
                   "instruction": "Show this FULL article content to the user verbatim in your reply. "
                                  "Do NOT just say you saved it - display the actual blog text."}
+        if serp:
+            # Report that the piece was written against the real SERP, and how it compares
+            # on the one dimension that is measurable - length vs what ranks.
+            result["serp_informed"] = {
+                "ranking_pages_studied": serp["pages_measured"],
+                "ranking_median_words": serp["median_words"],
+                "target_length": wc,
+            }
         if report:
             result["quality"] = {
                 "ai_score_before": report["ai_score_before"],
