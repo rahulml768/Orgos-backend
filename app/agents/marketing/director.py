@@ -142,6 +142,58 @@ class MarketingDirector(EmployeeAgent):
                  {"task": {"type": "string",
                            "description": "The full task description to decompose"}},
                  ["task"]),
+            tool("marketing_report",
+                 "Compile the marketing report for the founder from REAL data: leads (count, by "
+                 "source, trend), active campaigns and their status, plus traffic/search numbers "
+                 "when GA4/Search Console are connected. Names the best and worst channel from "
+                 "actual lead sources, and ENDS with prioritised recommendations (shift budget, "
+                 "pause a channel, scale another). Says plainly what needs a connection rather "
+                 "than inventing a figure. Use for a weekly/monthly marketing update to the CEO.",
+                 {"period_days": {"type": "integer", "description": "Look-back window, default 30"}},
+                 []),
+            tool("team_standup",
+                 "Run a standup of the marketing team: each specialist's real status from their "
+                 "tasks, workflows and recent output - who's on track, behind, or blocked. Reads "
+                 "live data, not a guess. Use for a weekly team coordination summary.",
+                 {}),
+            tool("marketing_strategy",
+                 "Design the channel strategy for a goal: which channels to use and how much effort "
+                 "each gets, grounded in which specialists are installed and which platforms are "
+                 "actually connected. Effort splits are a PROPOSAL for the founder to confirm, not "
+                 "measured fact - labelled as such. Use when setting direction for a goal.",
+                 {"goal": {"type": "string"}, "timeframe": {"type": "string"},
+                  "budget": {"type": "string", "description": "Total budget as text, optional"}},
+                 ["goal"]),
+            tool("marketing_plan",
+                 "Turn a strategy into a phased, month-by-month execution plan: what launches when, "
+                 "on which channel, owned by which specialist. Sequenced against the team you "
+                 "actually have. A proposal for the founder to confirm before work starts.",
+                 {"goal": {"type": "string"}, "months": {"type": "integer", "description": "How many months, default 3"},
+                  "channels": {"type": "array", "items": {"type": "string"}}},
+                 ["goal"]),
+            tool("allocate_budget",
+                 "Split a marketing budget across channels. When campaign performance data exists "
+                 "it shifts toward what actually returns (real ROAS/CPL); without it, the split is "
+                 "a starting PROPOSAL from channel norms, clearly flagged as needing the founder's "
+                 "confirmation. Never presents an assumed number as measured.",
+                 {"total_budget": {"type": "string"},
+                  "channels": {"type": "array", "items": {"type": "string"}},
+                  "goal": {"type": "string"}},
+                 ["total_budget"]),
+            tool("forecast_channel",
+                 "Project the likely outcome of a channel/budget change (e.g. 'SEO budget +20%'). "
+                 "Uses real performance history when we have it; otherwise gives a clearly-labelled "
+                 "projection with its assumptions stated, never a fabricated ROI. Use to weigh a "
+                 "budget decision before making it.",
+                 {"change": {"type": "string", "description": "The change to model, e.g. 'increase SEO budget 20%'"},
+                  "metric": {"type": "string", "description": "What to project, e.g. traffic, leads"}},
+                 ["change"]),
+            tool("detect_risks",
+                 "Scan for marketing risks from real signals: a falling lead trend, a campaign the "
+                 "guardian flagged, a tracked competitor that moved, an off-pace goal. Each risk is "
+                 "tied to the signal it came from and paired with a concrete action. Surfaces only "
+                 "real ones - a quiet result is a valid answer.",
+                 {}),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -157,6 +209,20 @@ class MarketingDirector(EmployeeAgent):
             return self._launch_ads_campaign(args)
         if name == "decompose_task":
             return self._decompose_task(args)
+        if name == "marketing_report":
+            return self._marketing_report(args)
+        if name == "team_standup":
+            return self._team_standup(args)
+        if name == "marketing_strategy":
+            return self._marketing_strategy(args)
+        if name == "marketing_plan":
+            return self._marketing_plan(args)
+        if name == "allocate_budget":
+            return self._allocate_budget(args)
+        if name == "forecast_channel":
+            return self._forecast_channel(args)
+        if name == "detect_risks":
+            return self._detect_risks(args)
         return None
 
     # ── Tool implementations (real research, then synthesise) ─────────────────
@@ -337,6 +403,345 @@ class MarketingDirector(EmployeeAgent):
             {"type": "task_decomposed", "task": task,
              "sub_task_count": len(sub_tasks), "gaps": gaps, "agent": self.ROLE},
         )
+
+    # ── Director tools: report, coordinate, plan, forecast, risk ────────────────
+
+    def _leads_snapshot(self, days: int) -> dict:
+        """Real lead numbers from the leads table: how many, by source, and the trend
+        against the prior window. The one hard marketing outcome we store ourselves, so
+        it needs no external connection to report."""
+        from datetime import datetime, timezone, timedelta
+        try:
+            from app.repositories.lead_repository import LeadRepository
+            rows = LeadRepository().list_for_company(self.company_id, limit=1000)
+        except Exception as e:
+            log.warning(f"leads snapshot failed: {e}")
+            return {}
+        now = datetime.now(timezone.utc)
+        cur_start = now - timedelta(days=days)
+        prev_start = now - timedelta(days=days * 2)
+
+        def _dt(r):
+            try:
+                return datetime.fromisoformat(str(r.get("captured_at") or r.get("created_at") or "").replace("Z", "+00:00"))
+            except Exception:
+                return None
+        cur = [r for r in rows if (d := _dt(r)) and d >= cur_start]
+        prev = [r for r in rows if (d := _dt(r)) and prev_start <= d < cur_start]
+        by_source: dict[str, int] = {}
+        for r in cur:
+            s = (r.get("source_detail") or r.get("source") or "unknown")
+            by_source[s] = by_source.get(s, 0) + 1
+        trend = None
+        if prev:
+            trend = round((len(cur) - len(prev)) / len(prev) * 100, 1)
+        return {"window_days": days, "leads_this_period": len(cur),
+                "leads_prior_period": len(prev),
+                "trend_pct": trend, "by_source": by_source}
+
+    def _marketing_report(self, args: dict):
+        """The founder-facing marketing report, from real data. Leads and campaigns come
+        from our own tables; traffic/search from GA4/GSC when connected, and are reported
+        as 'not connected' otherwise rather than filled with a plausible number. It ends
+        with recommendations because a report the CEO cannot act on is just a dashboard."""
+        days = int(args.get("period_days") or 30)
+        leads = self._leads_snapshot(days)
+
+        campaigns = []
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            for c in CampaignRepository().list_for_company(self.company_id)[:12]:
+                campaigns.append({"name": c.get("name"), "status": c.get("status"),
+                                  "channel": c.get("channel") or c.get("platform"),
+                                  "metrics": c.get("last_metrics") or {}})
+        except Exception as e:
+            log.debug(f"report campaigns skipped: {e}")
+
+        traffic = {}
+        ga_state = "not connected"   # not connected | no data | live
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            svc = AnalyticsReportsService()
+            ga = asyncio.run(svc.ga4_report(self.company_id, days=days, dimensions=["sessionDefaultChannelGroup"]))
+            rows = ((ga.get("data") or {}).get("rows") or []) if ga.get("connected") else []
+            if ga.get("connected") and rows:
+                ga_state = "live"
+                traffic["ga4"] = {"totals": (ga["data"].get("totals") or {}),
+                                  "by_channel": [{k: r.get(k) for k in r} for r in rows[:8]]}
+            elif ga.get("connected"):
+                # Connected but the property returns nothing - as unusable as unconnected
+                # for a report, and the founder needs to know which of the two it is.
+                ga_state = "no data"
+                traffic["ga4"] = "connected but no traffic data yet (verify the GA4 property)"
+            else:
+                traffic["ga4"] = "not connected"
+        except Exception:
+            traffic["ga4"] = "not connected"
+
+        best = worst = None
+        if leads.get("by_source"):
+            ranked = sorted(leads["by_source"].items(), key=lambda x: x[1], reverse=True)
+            best = ranked[0][0]
+            worst = ranked[-1][0] if len(ranked) > 1 else None
+
+        # Recommendations grounded in what the numbers show.
+        recs = []
+        if leads.get("trend_pct") is not None and leads["trend_pct"] < 0:
+            recs.append({"priority": "high", "action": f"Leads fell {leads['trend_pct']}% vs the prior "
+                         f"{days} days - diagnose the top channel's drop before it compounds."})
+        if best:
+            recs.append({"priority": "medium", "action": f"'{best}' is the strongest lead source - "
+                         "consider shifting more effort/budget to it."})
+        if worst and worst != best:
+            recs.append({"priority": "medium", "action": f"'{worst}' brings the fewest leads - review "
+                         "whether it earns its spend or should be paused."})
+        if ga_state == "not connected":
+            recs.append({"priority": "high", "action": "Connect Google Analytics - traffic, CAC and "
+                         "channel ROI can't be reported without it, only guessed (and we won't)."})
+        elif ga_state == "no data":
+            recs.append({"priority": "high", "action": "GA4 is connected but returns no data - verify "
+                         "the property/site in Analytics so traffic actually flows into reports."})
+        if not leads.get("leads_this_period") and ga_state != "live":
+            recs.append({"priority": "high", "action": "No leads captured and no traffic data yet - "
+                         "the lead form and analytics need to be live before performance can be "
+                         "reported. Until then there is nothing real to measure."})
+
+        synthesis = self._synthesise(
+            "Write a tight marketing report for the founder from this REAL data. State the lead "
+            "numbers and trend, name the best and worst channel, note campaign status, and be "
+            "explicit about any metric that is unavailable because a source isn't connected - never "
+            "invent traffic/revenue figures. Keep it skimmable.\n\n"
+            f"LEADS: {json.dumps(leads)}\nCAMPAIGNS: {json.dumps(campaigns)[:800]}\n"
+            f"TRAFFIC: {json.dumps(traffic)[:600]}\nBEST/WORST channel: {best} / {worst}")
+        return (
+            {"success": True, "period_days": days, "leads": leads, "campaigns": campaigns,
+             "traffic": traffic, "best_channel": best, "worst_channel": worst,
+             "recommendations": recs, "report": synthesis,
+             "instruction": "Present the report, then the recommendations (this is the point - "
+                            "action, not just numbers). Every figure is real or labelled 'not "
+                            "connected'; relay those labels, never substitute a number."},
+            {"type": "marketing_report", "leads": leads.get("leads_this_period"), "agent": self.ROLE},
+        )
+
+    def _team_standup(self, args: dict):
+        """Marketing team status from real task/workflow/audit data, reusing the same
+        standup the CEO runs - scoped to this director's own department."""
+        try:
+            from app.core.container import container
+            standup = container.employee_chat.team_standup(self.company_id, self._dept_id)
+        except Exception as e:
+            log.warning(f"team_standup failed: {e}")
+            return ({"error": f"Standup failed: {str(e)[:120]}"},
+                    {"type": "error", "tool": "team_standup"})
+        return (
+            {"success": True, **standup,
+             "instruction": "Present each specialist's real status (on track / behind / blocked) "
+                            "and close with the 1-2 things that need your attention as director. "
+                            "This is from live task and workflow data - do not embellish a status "
+                            "the data doesn't show."},
+            {"type": "team_standup", "member_count": standup.get("member_count", 0), "agent": self.ROLE},
+        )
+
+    def _detect_risks(self, args: dict):
+        """Marketing risks from real signals only: a falling lead trend (our table), a
+        campaign the guardian flagged, a tracked competitor that moved (watched entities).
+        Each risk names the signal it rests on, so none is manufactured."""
+        risks = []
+        leads = self._leads_snapshot(30)
+        if leads.get("trend_pct") is not None and leads["trend_pct"] < -10:
+            risks.append({"risk": f"Lead volume down {leads['trend_pct']}% over 30 days",
+                          "signal": f"{leads['leads_this_period']} leads vs {leads['leads_prior_period']} prior",
+                          "action": "Diagnose the top-source drop; if it's organic, run a content refresh."})
+        # Campaigns the guardian has flagged / paused.
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            for c in CampaignRepository().list_for_company(self.company_id):
+                if (c.get("status") or "").lower() in ("paused", "flagged", "at_risk"):
+                    risks.append({"risk": f"Campaign '{c.get('name')}' is {c.get('status')}",
+                                  "signal": "campaign status in our records",
+                                  "action": "Review why it stalled and decide relaunch vs reallocation."})
+        except Exception:
+            pass
+        # Watched-entity movement (competitors etc.) via the shared signal store.
+        try:
+            from app.repositories.watch_repository import SignalRepository
+            for s in SignalRepository().unsurfaced(self.company_id, department_id=self._dept_id, limit=8):
+                risks.append({"risk": f"{s.get('entity_name')}: {s.get('headline')}",
+                              "signal": f"watched for '{s.get('watch_for')}'",
+                              "action": "Assess whether this competitor move needs a response."})
+        except Exception:
+            pass
+
+        if not risks:
+            return ({"success": True, "risks": [],
+                     "instruction": "No marketing risks surfaced from the real signals - falling "
+                                    "leads, flagged campaigns, or competitor moves. Say that plainly; "
+                                    "a quiet result is valid, do not invent a risk to look vigilant."},
+                    {"type": "detect_risks", "count": 0, "agent": self.ROLE})
+        rows = [[r["risk"], r["signal"], r["action"]] for r in risks]
+        self._publish_table_safe("Marketing risks", ["risk", "signal", "action"], rows)
+        return (
+            {"success": True, "risks": risks,
+             "instruction": "Present each risk with the signal it rests on and the action it calls "
+                            "for. Every one traces to real data above - claim no risk the signals "
+                            "don't show."},
+            {"type": "detect_risks", "count": len(risks), "agent": self.ROLE},
+        )
+
+    def _team_channels_context(self) -> str:
+        """What the team can actually execute and what's connected - the real constraints
+        a strategy/plan/budget must fit. A plan for channels we have no specialist or no
+        connection for is fiction."""
+        parts = []
+        try:
+            dept_id = self.node.get("department_id") or ""
+            agents = self._agents.get_by_department(dept_id) if dept_id else []
+            roles = sorted({(a.get("role") or "") for a in agents if a.get("role") and "director" not in (a.get("role") or "").lower()})
+            parts.append("Installed specialists: " + (", ".join(roles) or "none"))
+        except Exception:
+            pass
+        try:
+            from app.services.integration_service import IntegrationService
+            connected = IntegrationService().list_connected(self.company_id) if hasattr(IntegrationService(), "list_connected") else []
+            if connected:
+                parts.append("Connected platforms: " + ", ".join(str(c) for c in connected[:12]))
+        except Exception:
+            pass
+        return "\n".join(parts)
+
+    def _marketing_strategy(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return {"error": "goal required"}, {"type": "error", "tool": "marketing_strategy"}
+        tf = args.get("timeframe") or ""
+        budget = args.get("budget") or ""
+        ctx = self._team_channels_context()
+        out = self._synthesise(
+            f"Design a channel strategy for this goal: {goal}"
+            + (f" (timeframe: {tf})" if tf else "") + (f", budget {budget}" if budget else "") + ".\n"
+            "Ground it in what the team can ACTUALLY execute and what is connected:\n" + ctx + "\n\n"
+            "Give a channel mix with a rough effort weighting per channel and the reasoning. "
+            "The effort split is a PROPOSAL for the founder to confirm, NOT measured fact - say so. "
+            "Do not recommend a channel we have no specialist or no connection for without flagging "
+            "that it needs setup first. No invented performance numbers.")
+        return (
+            {"success": True, "goal": goal, "strategy": out, "status": "Proposed - confirm",
+             "instruction": "Present the channel strategy as a PROPOSAL for the founder to confirm. "
+                            "Effort weightings are a starting judgement, not measured allocations - "
+                            "keep that framing. Note any channel that needs a specialist or "
+                            "connection before it can run."},
+            {"type": "marketing_strategy", "goal": goal, "agent": self.ROLE},
+        )
+
+    def _marketing_plan(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return {"error": "goal required"}, {"type": "error", "tool": "marketing_plan"}
+        months = min(int(args.get("months") or 3), 12)
+        channels = ", ".join(args.get("channels") or []) or "the best-fit channels"
+        ctx = self._team_channels_context()
+        out = self._synthesise(
+            f"Turn this goal into a {months}-month phased marketing plan: {goal}.\n"
+            f"Channels: {channels}\nTeam & connections available:\n{ctx}\n\n"
+            "For each month, list what launches, on which channel, owned by which installed "
+            "specialist (use only roles that exist above). Sequence sensibly - foundations before "
+            "amplification. This is a PROPOSAL for the founder to confirm before work starts; label "
+            "it so. Assign nothing to a specialist or channel that isn't available.")
+        return (
+            {"success": True, "goal": goal, "months": months, "plan": out, "status": "Proposed - confirm",
+             "instruction": "Present the phased plan as a proposal. Owners are real installed "
+                            "specialists; flag anything that needs a role or connection we don't "
+                            "have yet. Offer to kick off month 1 once the founder confirms."},
+            {"type": "marketing_plan", "goal": goal, "months": months, "agent": self.ROLE},
+        )
+
+    def _allocate_budget(self, args: dict):
+        total = (args.get("total_budget") or "").strip()
+        if not total:
+            return {"error": "total_budget required"}, {"type": "error", "tool": "allocate_budget"}
+        channels = args.get("channels") or []
+        goal = args.get("goal") or ""
+
+        # Real campaign performance, if we have it - the only thing that turns an allocation
+        # from a guess into a decision.
+        perf = []
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            for c in CampaignRepository().list_for_company(self.company_id):
+                m = c.get("last_metrics") or {}
+                if m:
+                    perf.append({"channel": c.get("channel") or c.get("platform"),
+                                 "spend": m.get("spend"), "roas": m.get("roas"), "cpl": m.get("cpl")})
+        except Exception:
+            pass
+        grounded = bool(perf)
+        out = self._synthesise(
+            f"Split a marketing budget of {total} across "
+            + (", ".join(channels) if channels else "the sensible channels for this goal")
+            + (f" (goal: {goal})" if goal else "") + ".\n"
+            + ("REAL campaign performance to weight toward what returns:\n" + json.dumps(perf)
+               if grounded else
+               "We have NO campaign performance data yet, so this split is a STARTING PROPOSAL from "
+               "channel norms - say so clearly and do not present any number as measured ROI.")
+            + "\n\nGive the per-channel split and the reasoning. Where performance data drove a shift, "
+              "cite it. Where it's a norm-based guess, flag it for the founder to confirm.")
+        return (
+            {"success": True, "total_budget": total, "grounded_in_performance": grounded,
+             "allocation": out, "status": "Measured shift" if grounded else "Proposed - confirm",
+             "instruction": ("Present the split. It's weighted by REAL campaign performance - cite "
+                             "the numbers." if grounded else
+                             "Present the split as a STARTING PROPOSAL - we have no performance data "
+                             "yet, so it's channel norms, not measured ROI. Say so plainly.")},
+            {"type": "allocate_budget", "grounded": grounded, "agent": self.ROLE},
+        )
+
+    def _forecast_channel(self, args: dict):
+        change = (args.get("change") or "").strip()
+        if not change:
+            return {"error": "change required"}, {"type": "error", "tool": "forecast_channel"}
+        metric = args.get("metric") or "leads and traffic"
+
+        # Any real history to anchor a projection.
+        leads = self._leads_snapshot(30)
+        perf = []
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            for c in CampaignRepository().list_for_company(self.company_id):
+                if c.get("last_metrics"):
+                    perf.append({"channel": c.get("channel") or c.get("platform"), **(c.get("last_metrics") or {})})
+        except Exception:
+            pass
+        have_history = bool(perf) or bool(leads.get("leads_this_period"))
+        out = self._synthesise(
+            f"Project the likely effect of: {change}. Metric(s): {metric}.\n"
+            + ("Real data to anchor it:\nLEADS: " + json.dumps(leads) + "\nCAMPAIGNS: " + json.dumps(perf)
+               if have_history else
+               "We have NO performance history to anchor this, so give a clearly-labelled directional "
+               "projection with the assumptions stated - NOT a precise ROI, and never a fabricated number.")
+            + "\n\nState the projected direction and rough magnitude, the assumptions behind it, and "
+              "your confidence. Be explicit that a forecast is a projection, not a promise.")
+        return (
+            {"success": True, "change": change, "anchored_in_data": have_history,
+             "forecast": out, "status": "Projection - not a guarantee",
+             "instruction": ("Present the projection anchored in our real history - cite it, and "
+                             "state assumptions + confidence." if have_history else
+                             "Present as a DIRECTIONAL projection only - we have no history to anchor "
+                             "it. State the assumptions, give no false precision, and say what data "
+                             "would sharpen it.")},
+            {"type": "forecast_channel", "anchored": have_history, "agent": self.ROLE},
+        )
+
+    def _publish_table_safe(self, title: str, headers: list, rows: list) -> None:
+        """Directors have no file service of their own; publish through a specialist's
+        deliverable writer if available, else skip silently - the data is in the reply."""
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            ResearchDeliverableService().write_table(
+                self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
+                title=title, headers=headers, rows=rows)
+        except Exception as e:
+            log.debug(f"director table publish skipped: {e}")
 
     # ── internal ──────────────────────────────────────────────────────────────
 
