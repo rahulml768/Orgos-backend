@@ -155,6 +155,15 @@ class AccountManager(ContentBaseAgent):
                 },
                 ["account_name"],
             ),
+            tool(
+                "customer_portfolio",
+                "The REAL customer portfolio, from converted leads: who our customers are, where "
+                "they came from, their score, when they converted. The grounded view of the "
+                "accounts to manage - not a made-up list. Use to see the book of business before "
+                "prioritising accounts.",
+                {"limit": {"type": "integer", "description": "Max accounts, default 50"}},
+                [],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -167,9 +176,60 @@ class AccountManager(ContentBaseAgent):
             "account_touchpoint_calendar": self._account_touchpoint_calendar,
             "renewal_campaign_brief": self._renewal_campaign_brief,
             "key_account_executive_summary": self._key_account_executive_summary,
+            "customer_portfolio": self._customer_portfolio,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    # ── Real customer grounding (converted leads = customers) ───────────────────
+
+    def _customers(self) -> list[dict]:
+        try:
+            from app.repositories.lead_repository import LeadRepository
+            rows = LeadRepository().list_for_company(self.company_id, limit=1000)
+        except Exception as e:
+            log.warning(f"customer read failed: {e}")
+            return []
+        return [r for r in rows if (r.get("status") or "").lower() == "converted"]
+
+    def _find_customer(self, account: str) -> dict | None:
+        """Match a named account to a real converted-lead customer, so a scorecard is
+        grounded in that customer's actual record instead of a guess about the name."""
+        a = (account or "").strip().lower()
+        if not a:
+            return None
+        for c in self._customers():
+            name = (c.get("company_name") or c.get("name") or "").lower()
+            if name and (a in name or name in a):
+                return c
+        return None
+
+    def _customer_portfolio(self, args: dict):
+        limit = min(int(args.get("limit") or 50), 200)
+        customers = self._customers()[:limit]
+        if not customers:
+            return ({"success": True, "no_customers": True,
+                     "instruction": "No converted customers in the leads table yet, so there is no "
+                                    "portfolio to manage. Say so plainly - accounts appear here once "
+                                    "leads convert; nothing is invented before then."},
+                    {"type": "customer_portfolio", "count": 0, "agent": self.ROLE})
+        rows = []
+        for c in customers:
+            rows.append([c.get("company_name") or c.get("name") or "(unnamed)",
+                         c.get("source_detail") or c.get("source") or "-",
+                         c.get("score") if c.get("score") is not None else "-",
+                         str(c.get("captured_at") or c.get("created_at") or "")[:10]])
+        self._publish_table("Customer portfolio", ["account", "source", "score", "converted"], rows)
+        return (
+            {"success": True, "count": len(customers),
+             "accounts": [{"account": c.get("company_name") or c.get("name"),
+                           "source": c.get("source_detail") or c.get("source"),
+                           "score": c.get("score")} for c in customers],
+             "instruction": "Present the real customer book: who they are, where they came from, "
+                            "their lead score. These are actual converted customers - the accounts "
+                            "worth managing. Recommend which to prioritise (highest score / value)."},
+            {"type": "customer_portfolio", "count": len(customers), "agent": self.ROLE},
+        )
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
@@ -181,14 +241,36 @@ class AccountManager(ContentBaseAgent):
         tenure = args.get("tenure") or ""
         signals = args.get("known_signals") or ""
 
+        # Ground it in the real customer record when this account is a converted lead, so
+        # the scorecard reasons over what we actually know (source, score, when they
+        # converted) instead of guessing about a name. What we don't track (product usage,
+        # support tickets, NPS) is named as unknown rather than invented.
+        import json as _json
+        record = self._find_customer(account)
+        grounding = ""
+        if record:
+            grounding = ("\nREAL CUSTOMER RECORD (ground the scorecard in this, and mark any "
+                         "dimension we have no data for as 'not tracked' rather than scoring it "
+                         "from imagination):\n"
+                         + _json.dumps({"company": record.get("company_name") or record.get("name"),
+                                        "source": record.get("source_detail") or record.get("source"),
+                                        "score": record.get("score"),
+                                        "converted_at": str(record.get("captured_at") or "")[:10],
+                                        "notes": record.get("notes")}, default=str))
+        else:
+            grounding = ("\nThis account is NOT a converted customer in our records, so there is no "
+                         "real data to score. Say the scorecard is a framework/estimate to confirm, "
+                         "not a measured health read - do not present guessed scores as fact.")
+
         data = self._llm_json_ctx(
             f"Account health scorecard for '{account}'"
             f"{self._opt('contract_value', value)}"
             f"{self._opt('tenure', tenure)}"
-            f"{self._opt('known_signals', signals)}.\n"
+            f"{self._opt('known_signals', signals)}.\n" + grounding + "\n"
             "Return JSON: {\"overall_tier\": str (green/yellow/red), \"dimensions\": "
-            "[{\"dimension\": str, \"score\": str (1-10), \"evidence\": str, \"trend\": str}], "
-            "\"summary\": str, \"recommended_actions\": [str]}",
+            "[{\"dimension\": str, \"score\": str (1-10 or 'not tracked'), \"evidence\": str, "
+            "\"trend\": str}], \"summary\": str, \"recommended_actions\": [str]}",
+            evidence=grounding,
             recall_query=f"account health {account}",
             max_tokens=2600,
         )
