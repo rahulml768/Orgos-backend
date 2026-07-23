@@ -25,17 +25,21 @@ class BrandStrategist(ContentBaseAgent):
 
     def _specialty_brief(self) -> str:
         return (
-            "You are the Brand Strategist - you own what the company SAYS and STANDS FOR, "
-            "the layer ABOVE voice.\n"
-            "DO NOT: write full articles (Blake), enforce vocabulary/tone compliance "
-            "(Skylar - she owns how it SOUNDS), keyword research (Reese), ads (Kai/Logan).\n"
-            "DO: category definition, positioning, mission/vision/beliefs, ICP and personas, "
-            "messaging pillars, competitive differentiation, the messaging framework, and the "
-            "homepage message. You decide the STRATEGY every other writer then executes.\n"
-            "GROUND IT: read the real site before you position it, and name a difference "
-            "against a real competitor, not a generic one. Positioning is a decision made "
-            "from what the product actually is - never invent a category or a claim of "
-            "traction the site does not support."
+            "You are the Company Strategist - you define what the COMPANY is and stands for. "
+            "This is broader than marketing: you set the category, positioning, market view, "
+            "audience, narrative and identity; marketing (and sales, and product copy) are "
+            "consumers of that strategy, not the scope of it.\n"
+            "DO NOT: write full articles (Blake), or own voice/tone/vocabulary (Skylar - she "
+            "owns how it SOUNDS; you own what it SAYS and STANDS FOR). Do not emit voice or "
+            "word-lists - that overlaps her and muddies both.\n"
+            "DO: category classification (with confidence and why-not the adjacent ones), "
+            "positioning, worldview and narrative (why-now), messaging hierarchy, the real "
+            "buyer objections and their answers, the PROOF STRATEGY (what proof is honestly "
+            "available vs off-limits), the competitor matrix, and the homepage message. You "
+            "decide the strategy every writer then executes.\n"
+            "GROUND IT: read the real site before you position it, and contrast a REAL "
+            "competitor. Positioning is a decision from what the product actually is - never "
+            "invent a category, a customer, or traction the site does not support."
         )
 
     def _role_status_extra(self) -> str:
@@ -50,8 +54,8 @@ class BrandStrategist(ContentBaseAgent):
         p = self._recall_brand_profile()
         if not p:
             return ""
-        keep = {k: p.get(k) for k in ("company_category", "company_positioning",
-                                      "messaging_pillars", "differentiators") if p.get(k)}
+        keep = {k: p.get(k) for k in ("company_category", "category_is_not",
+                                      "company_positioning", "core_worldview") if p.get(k)}
         if keep:
             return ("EXISTING BRAND PROFILE (refine, don't contradict):\n"
                     + json.dumps(keep)[:MEM_SNIPPET_CHARS * 3])
@@ -95,12 +99,13 @@ class BrandStrategist(ContentBaseAgent):
 
     # ── Tools ──────────────────────────────────────────────────────────────────
 
+    # Strategy ONLY - no voice/tone/vocabulary (those are the Brand Voice Specialist's).
     _PROFILE_FIELDS = (
-        "company_category", "category_is_not", "company_positioning", "core_worldview",
-        "mission", "vision", "purpose", "core_beliefs", "company_story", "brand_voice",
-        "brand_personality", "tone_rules", "messaging_pillars", "preferred_words",
-        "avoid_words", "target_audience", "competitors", "differentiators",
-        "messaging_framework", "homepage_message", "elevator_pitch", "taglines",
+        "company_category", "category_confidence", "category_reasoning", "category_is_not",
+        "company_positioning", "core_worldview", "mission", "vision", "purpose",
+        "core_beliefs", "brand_narrative", "messaging_hierarchy", "target_audience",
+        "objections", "proof_strategy", "competitor_matrix", "homepage_message",
+        "elevator_pitch", "taglines",
     )
 
     def _brand_profile(self, args: dict):
@@ -145,64 +150,92 @@ class BrandStrategist(ContentBaseAgent):
             evidence += f"\n\nFOUNDER STEER: {notes}"
 
         data = self._llm_json_ctx(
-            "Define this company's brand strategy. This is a POSITIONING DECISION, not a "
-            "summary of the current site - if you only mirror the words already on the page, "
-            "you reproduce its generic framing and add nothing. A sharp position is as much "
-            "about what the company REFUSES to be as what it is.\n"
-            "1. CATEGORY: name the space this product should OWN - a category it can lead, not "
-            "the crowded one it would lazily be filed under. Then name `category_is_not`: the "
-            "adjacent categories buyers will confuse it with (e.g. automation tool, workflow "
-            "builder, chatbot, agent framework, productivity app) that it must define AGAINST. "
-            "The whole brand fails if it reads like one of those.\n"
-            "2. WORLDVIEW: the contrarian belief the company is built on - the 'the old way is "
-            "X, we believe Y' thesis. This should run through every pillar and the homepage.\n"
-            "3. AVOID_WORDS: MUST include the vocabulary of the wrong categories from "
-            "category_is_not - the words that, if a writer uses them, file the product in the "
-            "wrong box. If the category is not 'automation', then 'automation', 'workflow', "
-            "'bot' and the like belong in avoid_words, never preferred. PREFERRED_WORDS are the "
-            "language of the category it owns.\n"
-            "4. differentiators contrast a REAL competitor's approach with ours; pillars are the "
-            "3-6 themes every piece must reinforce; homepage_message leads with the category and "
-            "the worldview, not a feature. Ground it in what the product genuinely is - invent "
-            "no traction, customers or numbers.\n"
+            "Define this company's STRATEGY. This is a positioning DECISION, not a summary of "
+            "the current site - if you only mirror the words on the page you reproduce its "
+            "generic framing. A sharp position is as much what the company REFUSES to be as "
+            "what it is. You set STRATEGY only - never voice, tone or vocabulary lists, those "
+            "belong to the Brand Voice Specialist; do not emit them.\n"
+            "CATEGORY: classify the space THIS product should OWN, with a confidence and the "
+            "reasoning, and say why it is NOT each adjacent category a buyer would lazily file "
+            "it under (derive those from what the product actually does - a fintech, a coffee "
+            "brand and an AI tool have entirely different wrong boxes).\n"
+            "WORLDVIEW & NARRATIVE: the contrarian thesis ('the old way is X, we believe Y'), "
+            "and why it matters NOW (the market shift making this urgent).\n"
+            "MESSAGING HIERARCHY: the ONE primary message that leads a hero, the secondary "
+            "messages for section headers, and supporting messages for body - so a writer knows "
+            "what goes where.\n"
+            "OBJECTIONS: the real objections a buyer raises, each with the answer - so landing "
+            "pages, emails and sales all handle them the same way.\n"
+            "PROOF STRATEGY (critical): what social proof this company may HONESTLY use today "
+            "and what it may NOT. If there are no customers, testimonials and customer counts "
+            "are NOT allowed - list what IS (a founder story, the product itself, a methodology) "
+            "and a placeholder rule for the rest. List proof TYPES only - never attach a "
+            "specific number or count you cannot verify from the evidence (do not write '400+ "
+            "companies'); if a real figure is not in the evidence, the count is not allowed. "
+            "This is how writers know never to fabricate proof.\n"
+            "COMPETITORS: for each real competitor, their position vs ours and the one-line "
+            "difference, so a writer can build an honest comparison.\n"
+            "Ground everything in what the product genuinely is - invent no traction, customers "
+            "or numbers.\n"
             "Return JSON with EXACTLY these keys: {"
-            "\"company_category\": str, \"category_is_not\": [str], \"company_positioning\": str, "
-            "\"core_worldview\": str, \"mission\": str, \"vision\": str, \"purpose\": str, "
-            "\"core_beliefs\": [str], \"company_story\": str, \"brand_voice\": [str], "
-            "\"brand_personality\": [str], "
-            "\"tone_rules\": {\"website\": str, \"twitter\": str, \"linkedin\": str, \"email\": str}, "
-            "\"messaging_pillars\": [str], \"preferred_words\": [str], \"avoid_words\": [str], "
-            "\"target_audience\": [str], \"competitors\": [str], \"differentiators\": [str], "
-            "\"messaging_framework\": {\"problem\": str, \"solution\": str, \"outcome\": str}, "
+            "\"company_category\": str, "
+            "\"category_confidence\": number (0-1), \"category_reasoning\": str, "
+            "\"category_is_not\": [{\"category\": str, \"why_not\": str}], "
+            "\"company_positioning\": str, \"core_worldview\": str, "
+            "\"mission\": str, \"vision\": str, \"purpose\": str, \"core_beliefs\": [str], "
+            "\"brand_narrative\": {\"origin_story\": str, \"market_shift\": str, "
+            "\"why_now\": str, \"future_vision\": str}, "
+            "\"messaging_hierarchy\": {\"primary_message\": str, \"secondary_messages\": [str], "
+            "\"supporting_messages\": [str]}, "
+            "\"target_audience\": [str], "
+            "\"objections\": [{\"objection\": str, \"response\": str}], "
+            "\"proof_strategy\": {\"allowed_social_proof\": [str], \"not_allowed\": [str], "
+            "\"placeholder_strategy\": str}, "
+            "\"competitor_matrix\": [{\"competitor\": str, \"their_position\": str, "
+            "\"our_position\": str, \"difference\": str}], "
             "\"homepage_message\": {\"hero\": str, \"subheading\": str, \"cta\": str}, "
             "\"elevator_pitch\": str, \"taglines\": [str]}",
             evidence=evidence,
-            recall_query="brand positioning strategy",
-            max_tokens=3400,
+            recall_query="company positioning strategy",
+            max_tokens=3600,
         )
         if not data or not data.get("company_positioning"):
             return self._empty_llm("set_brand_strategy")
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
-        profile["competitors"] = list(dict.fromkeys((profile.get("competitors") or []) + competitors))
+        # Versioning + freshness, so we know when a strategy is stale (a pivot, a site change).
+        from datetime import datetime, timezone
+        prior_v = (existing.get("meta") or {}).get("strategy_version", 0) if existing else 0
+        profile["competitors"] = list(dict.fromkeys(
+            [c.get("competitor") for c in (profile.get("competitor_matrix") or []) if c.get("competitor")]
+            + competitors))
+        profile["meta"] = {
+            "strategy_version": (prior_v or 0) + 1,
+            "last_generated": datetime.now(timezone.utc).isoformat(),
+            "last_crawl_site": site or None,
+            "competitors_analysed": competitors,
+        }
         self._save_brand_profile(profile)
 
         rows = self._profile_rows(profile)
-        self._publish_table("Brand strategy", ["area", "decision"], rows)
+        self._publish_table("Company strategy", ["area", "decision"], rows)
         self._auto_save(
-            f"Brand strategy set: category '{profile.get('company_category','?')}', "
-            f"{len(profile.get('messaging_pillars') or [])} pillars, "
-            f"{len(profile.get('differentiators') or [])} differentiators vs "
-            f"{len(competitors)} competitors."
+            f"Company strategy v{profile['meta']['strategy_version']} set: category "
+            f"'{profile.get('company_category','?')}' (confidence "
+            f"{profile.get('category_confidence','?')}), "
+            f"{len(profile.get('objections') or [])} objections, "
+            f"{len(profile.get('competitor_matrix') or [])} competitors mapped."
         )
         return (
             {"success": True, "profile": profile,
-             "instruction": "Present the strategy: lead with the CATEGORY and core POSITIONING "
-                            "(the big decision), then the messaging pillars, the audience, the "
-                            "differentiators vs competitors, and the homepage message. Say this "
-                            "is now the profile every writer (SEO, content, email, social, ads) "
-                            "follows, so content will be on-strategy, not generic. Everything "
-                            "here is grounded in the real site - claim no traction it does not show."},
+             "instruction": "Present the strategy: lead with the CATEGORY (and why it is NOT the "
+                            "adjacent ones), then the worldview, the primary message, the "
+                            "audience, the objections+answers, the competitor matrix, and the "
+                            "homepage message. Flag the PROOF STRATEGY plainly - what proof is "
+                            "allowed and what is off-limits (e.g. no testimonials without real "
+                            "customers). Say this is now the strategy every writer follows, so "
+                            "content is on-strategy, not generic - and grounded, claiming no "
+                            "traction the product does not have."},
             {"type": "set_brand_strategy", "category": profile.get("company_category"),
              "pillars": len(profile.get("messaging_pillars") or []), "agent": self.ROLE},
         )
@@ -251,21 +284,32 @@ class BrandStrategist(ContentBaseAgent):
     def _profile_rows(p: dict) -> list[list]:
         def _fmt(v):
             if isinstance(v, list):
-                return "; ".join(str(x) for x in v)
+                parts = []
+                for x in v:
+                    if isinstance(x, dict):
+                        parts.append(" / ".join(str(vv) for vv in x.values() if vv))
+                    else:
+                        parts.append(str(x))
+                return "; ".join(parts)
             if isinstance(v, dict):
                 return " | ".join(f"{k}: {vv}" for k, vv in v.items())
             return str(v)
+        cat = p.get("company_category") or ""
+        if p.get("category_confidence") is not None:
+            cat += f"  (confidence {p['category_confidence']})"
+        rows = [["Category we own", cat]] if cat else []
         labels = [
-            ("company_category", "Category we own"), ("category_is_not", "NOT (define against)"),
+            ("category_is_not", "NOT (define against)"),
             ("company_positioning", "Core positioning"), ("core_worldview", "Worldview"),
-            ("mission", "Mission"), ("vision", "Vision"),
-            ("messaging_pillars", "Messaging pillars"), ("target_audience", "Target audience"),
-            ("brand_voice", "Voice"), ("preferred_words", "Always use"),
-            ("avoid_words", "Never use"), ("differentiators", "Differentiators"),
+            ("brand_narrative", "Narrative"),
+            ("messaging_hierarchy", "Messaging hierarchy"),
+            ("target_audience", "Target audience"),
+            ("objections", "Objections + answers"),
+            ("proof_strategy", "Proof strategy"),
+            ("competitor_matrix", "Competitor matrix"),
             ("homepage_message", "Homepage message"), ("elevator_pitch", "Elevator pitch"),
         ]
-        rows = []
         for key, label in labels:
             if p.get(key):
-                rows.append([label, _fmt(p[key])[:400]])
+                rows.append([label, _fmt(p[key])[:450]])
         return rows

@@ -591,41 +591,62 @@ class ContentBaseAgent(EmployeeAgent):
         p = self._recall_brand_profile()
         if not p:
             return ""
-        def _join(v, n):
-            return "; ".join(str(x) for x in v[:n]) if isinstance(v, list) else str(v)
+        def _names(v):
+            # A list that may hold strings OR {category/objection/competitor: ...} dicts.
+            out = []
+            for x in (v or []):
+                if isinstance(x, dict):
+                    out.append(x.get("category") or x.get("objection") or x.get("competitor")
+                               or " / ".join(str(z) for z in x.values() if z))
+                else:
+                    out.append(str(x))
+            return "; ".join(o for o in out if o)
         bits: list[str] = []
         if p.get("company_category"):
-            bits.append(f"LEAD with our category - we ARE: {p['company_category']}. The piece "
-                        "must position us here, not in a nearby category.")
+            bits.append(f"LEAD with our category - we ARE: {p['company_category']}. Position us "
+                        "here, never in a nearby category.")
         if p.get("category_is_not"):
-            bits.append("We are NOT (never position us as, never frame us like): "
-                        + _join(p["category_is_not"], 6))
+            bits.append("We are NOT (never frame us as one of these): " + _names(p["category_is_not"]))
         if p.get("core_worldview"):
-            bits.append(f"Our worldview to carry through: {p['core_worldview']}")
-        if p.get("company_positioning"):
+            bits.append(f"Carry our worldview: {p['core_worldview']}")
+        mh = p.get("messaging_hierarchy") or {}
+        if isinstance(mh, dict) and mh.get("primary_message"):
+            bits.append(f"Primary message (lead the hero with this): {mh['primary_message']}")
+            if mh.get("secondary_messages"):
+                bits.append("Secondary messages (for section heads): " + _names(mh["secondary_messages"]))
+        elif p.get("company_positioning"):
             bits.append(f"Positioning: {p['company_positioning']}")
-        if p.get("messaging_pillars"):
-            bits.append("Reinforce these pillars naturally: " + _join(p["messaging_pillars"], 6))
-        if p.get("differentiators"):
-            bits.append("How we differ from competitors: " + _join(p["differentiators"], 5))
-        if p.get("brand_voice"):
-            bits.append("Voice: " + _join(p["brand_voice"], 6))
-        if p.get("preferred_words"):
-            bits.append("Use the language of our category: " + _join(p["preferred_words"], 12))
-        if p.get("avoid_words"):
-            bits.append("BANNED words - using them files us in the wrong category, so do not "
-                        "use them at all: " + _join(p["avoid_words"], 14))
+        cm = p.get("competitor_matrix")
+        if cm:
+            bits.append("Vs competitors (our position | theirs | difference): "
+                        + "; ".join(f"{c.get('competitor')}: us={c.get('our_position')} vs "
+                                    f"them={c.get('their_position')}" for c in cm[:4] if isinstance(c, dict)))
+        obj = p.get("objections")
+        if obj:
+            bits.append("Answer these buyer objections the SAME way everywhere: "
+                        + "; ".join(f"\"{o.get('objection')}\" -> {o.get('response')}"
+                                    for o in obj[:4] if isinstance(o, dict)))
+        # Proof strategy is the anti-fabrication rail: it tells the writer what proof is
+        # honestly available, so no piece invents a testimonial or a customer count.
+        ps = p.get("proof_strategy") or {}
+        if isinstance(ps, dict) and (ps.get("allowed_social_proof") or ps.get("not_allowed")):
+            allow = _names(ps.get("allowed_social_proof"))
+            deny = _names(ps.get("not_allowed"))
+            line = "PROOF you may use: " + (allow or "none yet") + "."
+            if deny:
+                line += (" PROOF you must NOT use (it does not exist - never invent it): " + deny + ".")
+            if ps.get("placeholder_strategy"):
+                line += f" Where proof is needed but missing: {ps['placeholder_strategy']}."
+            bits.append(line)
         hm = p.get("homepage_message")
         if isinstance(hm, dict) and hm.get("hero"):
             bits.append(f"Anchor message: {hm.get('hero')}")
-        elif hm:
-            bits.append(f"Anchor message: {hm}")
         if not bits:
             return ""
-        return ("\n\nBRAND STRATEGY - NON-NEGOTIABLE (the strategist set this for the whole "
-                "company; it is what makes the copy OURS, not generic SaaS copy any competitor "
-                "could ship). Lead with the category, carry the worldview, and treat the banned "
-                "words as banned:\n" + "\n".join(f"- {b}" for b in bits))
+        return ("\n\nCOMPANY STRATEGY - NON-NEGOTIABLE (the strategist set this for the whole "
+                "company; it is what makes the copy OURS, not generic copy any competitor could "
+                "ship). Lead with the category, carry the worldview, handle objections, and use "
+                "ONLY the proof that is allowed:\n" + "\n".join(f"- {b}" for b in bits))
 
     def _target_words(self, arg_value=None) -> int | None:
         """The length to enforce: the tool arg if the model passed one, else whatever the
