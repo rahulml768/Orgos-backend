@@ -518,6 +518,52 @@ class EmployeeAgent:
             log.warning(f"capability pick via model failed: {e}")
             return set()
 
+    # A broad ask is one where "did you finish?" is a real question. A narrow one
+    # ("check our title tags") is answered by a single tool and needs no plan.
+    _PLAN_MIN_TOOLS = 6
+
+    def _make_plan(self, task: str, tools: list) -> list[str]:
+        """Ask the agent, once, which of ITS OWN tools this job needs - the minimum set,
+        in order. The plan is the agent's, not a hardcoded pipeline, so it adapts to the
+        task and the site. Its purpose is to make 'finished' checkable: without one, an
+        agent that stops after three of the five checks a job needed looks identical to
+        one that genuinely finished. Returns [] on any failure - a plan is a help, and
+        never a precondition for doing the work."""
+        import json as _json, re as _re
+        try:
+            listing = "\n".join(
+                f"- {t['function']['name']}: {(t['function'].get('description') or '')[:110]}"
+                for t in tools)
+            resp = llm(
+                [{"role": "system", "content":
+                    "You plan a job before doing it. Given a task and the tools you have, "
+                    "list the tools you will actually call, in order. Plan the MINIMUM that "
+                    "genuinely answers the task - do not pad it to look thorough, and do not "
+                    "include a tool whose output you would not use. But when the ask is broad "
+                    "('a full audit', 'a report with recommendations'), include every step it "
+                    "honestly needs, including the one that produces the final report."},
+                 {"role": "user", "content":
+                    f"TASK:\n{task[:600]}\n\nYOUR TOOLS:\n{listing}\n\n"
+                    'Reply with JSON only: {"plan": ["tool_name", ...]}'}],
+                None, 0.1, 400, reasoning_effort="low",
+            )
+            txt = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", txt, _re.S)
+            if not m:
+                return []
+            names = {t["function"]["name"] for t in tools}
+            plan = [str(n).strip() for n in (_json.loads(m.group(0)).get("plan") or [])]
+            return [p for p in plan if p in names][:8]
+        except Exception as e:
+            log.warning(f"tool planning failed (continuing without a plan): {e}")
+            return []
+
+    def _plan_shortfall(self) -> list[str]:
+        """Planned tools that were never called. The check that turns a plan into
+        coverage - compared against what actually ran, not what the agent says it did."""
+        called = {k.split("|", 1)[0] for k in (getattr(self, "_call_cache", None) or {})}
+        return [p for p in (getattr(self, "_plan", None) or []) if p not in called]
+
     def _scope_tools(self, all_tools: list, task: str) -> list:
         families = self._capability_families()
         if not families:
@@ -603,6 +649,9 @@ class EmployeeAgent:
         all_tools = self._tools()
         tools = all_tools
         self._open_families = set()
+        self._call_cache = {}
+        self._plan: list[str] = []
+        self._plan_nudged = False
         # How many rounds this agent gets is NOT a fixed number. The loop already ends the
         # instant the agent stops asking for tools, so the WORK sets the real budget: a
         # one-tool ask finishes in one round; an audit -> analyse -> report -> recommend
@@ -636,6 +685,12 @@ class EmployeeAgent:
         for iteration in range(max_iters):
             # Recomputed each round so open_toolkit takes effect immediately.
             tools = self._scope_tools(all_tools, task)
+            # Plan once, on the first round, and only when there is enough toolkit for
+            # 'did you finish?' to be a real question. The plan is the agent's own.
+            if iteration == 0 and not self._plan and len(tools) >= self._PLAN_MIN_TOOLS:
+                self._plan = self._make_plan(task, tools)
+                if self._plan:
+                    log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
             # Force tool use on first iteration:
             # - top-level leaf agents (no team, many tools) → must use a tool
             # - directors with a team at depth >= 1 → must delegate immediately
@@ -705,6 +760,23 @@ class EmployeeAgent:
                              else "Produce your final deliverable now. Synthesise all work done so far.")
                     messages.append({"role": "assistant", "content": ""})
                     messages.append({"role": "user", "content": nudge})
+                    continue
+                # It is about to stop. If it planned steps it never ran, say so ONCE and
+                # let it decide - finish them, or explain why they turned out unnecessary.
+                # Checked against the calls that actually happened, not its own account of
+                # them, and only once so a disagreement cannot become a loop.
+                missing = self._plan_shortfall()
+                if missing and not self._plan_nudged:
+                    self._plan_nudged = True
+                    log.info(f"Agent[{self.node.get('role')}] stopping with plan "
+                             f"shortfall: {missing}")
+                    messages.append(_msg_to_dict(msg))
+                    messages.append({"role": "user", "content":
+                        "You planned to run " + ", ".join(missing) + " and have not. "
+                        "Run what the job still needs now. If one of them turned out to be "
+                        "unnecessary, drop it and say so plainly in your answer - just do "
+                        "not leave the job short of what you said it needed without "
+                        "telling the reader."})
                     continue
                 final = text or self._final_synthesis(messages, delegations)
                 return self._result(final, actions, delegations)
@@ -1025,6 +1097,33 @@ class EmployeeAgent:
         self._emit_orch(event="activity", message=f"{agent} ({role}): {label}")
 
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
+        """Run a tool, but never run the SAME call twice in one job.
+
+        Measured: a full audit crawled the identical URL twice - 23s then 15s - because
+        after opening another capability the agent simply re-ran site_audit. That was 36%
+        of the run spent re-fetching a page it already had, and it published a duplicate
+        file alongside it. An identical (tool, arguments) pair inside one job is a repeat,
+        not a new question, so it returns the first answer. This also makes a double
+        publish or a double outbound message impossible, which is worth having on its own.
+        """
+        import json as _json
+        cache = getattr(self, "_call_cache", None)
+        if cache is None:
+            cache = self._call_cache = {}
+        try:
+            key = f"{name}|{_json.dumps(args, sort_keys=True, default=str)[:500]}"
+        except Exception:
+            key = None
+        if key and key in cache:
+            log.info(f"Agent[{self.node.get('role')}] repeat call to {name} with identical "
+                     "arguments - returning the first result instead of re-running it")
+            return cache[key]
+        result = self._dispatch_call(name, args, delegations)
+        if key:
+            cache[key] = result
+        return result
+
+    def _dispatch_call(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
         self._emit_tool_activity(name, args)
         if name == "clarify":
             return self._clarify(args)
