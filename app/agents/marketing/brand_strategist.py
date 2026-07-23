@@ -65,19 +65,23 @@ class BrandStrategist(ContentBaseAgent):
         return [
             tool(
                 "set_brand_strategy",
-                "Define the company's brand strategy and save it as the ONE profile every "
+                "Define the company's brand STRATEGY and save it as the ONE profile every "
                 "other writer reads. Crawls our own site (and any competitors given) first, "
                 "so the category and positioning come from what the product really is, not a "
-                "guess. Produces: category, core positioning, mission/vision/beliefs, ICP, "
-                "messaging pillars, brand voice & personality, per-channel tone, preferred / "
-                "avoid vocabulary, real competitor differentiation, the messaging framework, "
-                "and the homepage message. Run this BEFORE briefing content - it is what makes "
-                "the copy on-brand instead of generic. Replaces any earlier profile.",
+                "guess. Produces: the category to own, core positioning, worldview/narrative, "
+                "mission/vision/beliefs, ICP, the messaging hierarchy, objections + answers, the "
+                "proof strategy (what proof is honest to use), real competitor differentiation, "
+                "and the homepage message. (Voice, tone and vocabulary are NOT set here - those "
+                "belong to the Brand Voice Specialist.) Run this BEFORE briefing content - it is "
+                "what makes copy on-brand instead of generic. Replaces any earlier profile.",
                 {
                     "competitors": {"type": "array", "items": {"type": "string"},
                                     "description": "Optional competitor domains to position against"},
                     "notes": {"type": "string",
-                              "description": "Optional founder steer on positioning/audience"},
+                              "description": "Founder steer on positioning. If the founder states "
+                              "the category, vision or space they mean to OWN (e.g. a bigger "
+                              "framing than the current site shows), capture it here VERBATIM - it "
+                              "is authoritative and the strategy will claim it, not downgrade it."},
                 },
                 [],
             ),
