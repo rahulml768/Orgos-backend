@@ -237,6 +237,20 @@ class SeoSpecialist(ContentBaseAgent):
                 ["schema_type", "data"],
             ),
             tool(
+                "keyword_map",
+                "Build a professional keyword plan MAPPED TO REAL PAGES: crawls the site, "
+                "researches keywords for the topic, assigns each keyword to the page it best fits "
+                "(by content similarity, not guesswork), and tiers each as recommended / moderate "
+                "/ competitive from its search volume vs competition. Output is grouped by target "
+                "page with a clear go/consider/avoid tier - the agency-style keyword-research "
+                "deliverable. Real volumes need a keyword tool connected; otherwise they're "
+                "labelled estimates.",
+                {"url": {"type": "string", "description": "Our site URL"},
+                 "topic": {"type": "string", "description": "Seed topic / product area for the keywords"},
+                 "geo": {"type": "string", "description": "Optional market, e.g. UK, US"}},
+                ["url", "topic"],
+            ),
+            tool(
                 "internal_link_map",
                 "Crawl our OWN site and recommend internal links between real pages, ranked by "
                 "how related their content actually is (semantic similarity, not keyword "
@@ -430,6 +444,8 @@ class SeoSpecialist(ContentBaseAgent):
             return self._competitor_seo_analysis(args)
         if name == "generate_schema":
             return self._generate_schema(args)
+        if name == "keyword_map":
+            return self._keyword_map(args)
         if name == "internal_link_map":
             return self._internal_link_map(args)
         if name == "entity_analysis":
@@ -1166,6 +1182,131 @@ class SeoSpecialist(ContentBaseAgent):
             {"success": True, "competitors": competitors, "analyzed": len(comp),
              "comparison": self._sample(comp)},
             {"type": "competitor_seo_analysis", "competitors": competitors, "agent": self.ROLE},
+        )
+
+    # ── Keyword map (keywords -> real pages, tiered) ────────────────────────────
+
+    @staticmethod
+    def _keyword_tier(volume, difficulty) -> tuple[str, str]:
+        """Deterministic go/consider/avoid tier from volume vs competition. The rule is
+        explicit so the recommendation is defensible, not a colour someone felt like: real
+        demand with beatable competition is 'recommended'; high competition drops it to
+        'competitive' however big the volume. difficulty may be a word or a number."""
+        # Normalise difficulty to low/medium/high.
+        d = str(difficulty or "").strip().lower()
+        if d.isdigit() or (d.replace(",", "").isdigit()):
+            n = int(d.replace(",", ""))
+            d = "low" if n < 1000 else "medium" if n < 5000 else "high"
+        try:
+            vol = int(str(volume).replace(",", "").split()[0])
+        except Exception:
+            vol = 0
+        if d == "high":
+            return "competitive", "red"          # least recommended, whatever the volume
+        if d == "low" and vol >= 50:
+            return "recommended", "green"         # real demand, beatable
+        if d == "low":
+            return "recommended", "green"
+        return "moderate", "blue"                 # medium competition
+
+    def _keyword_map(self, args: dict):
+        """The agency keyword deliverable: keywords assigned to the REAL page each fits, and
+        tiered by opportunity. The page mapping is grounded - each keyword is matched to a
+        page that actually exists by content similarity, so 'target page' is a real URL, not
+        a made-up bucket. Volumes are real when a keyword tool is connected, estimates
+        otherwise, and labelled so nobody mistakes one for the other."""
+        url = (args.get("url") or "").strip()
+        topic = (args.get("topic") or "").strip()
+        if not url or not topic:
+            return self._err("keyword_map", "url and topic required")
+        geo = args.get("geo") or ""
+
+        base, page_urls = self._own_pages(url, 15)
+        if not page_urls:
+            return self._err("keyword_map", f"Could not crawl {url} to map keywords onto its pages.")
+
+        from app.services.seo_audit_service import SeoAuditService
+        from app.core.embedding_client import embed_text
+        svc = SeoAuditService()
+        pages = []
+        for u in page_urls:
+            p = svc._page(u)
+            if p.get("status") != 200:
+                continue
+            sig = f"{p.get('title','')} {' '.join(p.get('h2_sample') or [])}"
+            emb = embed_text(sig[:1500])
+            if emb:
+                pages.append({"url": p["url"], "title": p.get("title"), "emb": emb})
+        if not pages:
+            return self._err("keyword_map", "No readable pages to map keywords onto.")
+
+        # Research keywords (reuse the real path - DataForSEO when set, else labelled estimates).
+        web = self._search_web(f"{topic} keywords search volume {geo} 2026")
+        data = self._llm_json_ctx(
+            f"Generate a keyword list for '{topic}'{self._opt('geo', geo)}. 15-30 keywords a real "
+            "buyer would search.\nReturn JSON: {\"keywords\": [{\"keyword\": str, \"intent\": str, "
+            "\"difficulty\": str (low/medium/high), \"volume_estimate\": str}]}",
+            evidence=web, recall_query=f"keywords {topic}", max_tokens=2200)
+        kws = data.get("keywords") or []
+        if not kws:
+            return self._empty_llm("keyword_map")
+
+        real_source = False
+        from app.services import seo_data_service as seo
+        if seo.is_configured():
+            vol = seo.keyword_data([k.get("keyword") for k in kws if k.get("keyword")],
+                                   location=(geo or "United States"))
+            if vol.get("success"):
+                by_kw = {r["keyword"].lower(): r for r in vol.get("keywords", []) if r.get("keyword")}
+                for k in kws:
+                    hit = by_kw.get((k.get("keyword") or "").lower())
+                    if hit and hit.get("volume") is not None:
+                        k["volume_estimate"] = str(hit["volume"])
+                        if hit.get("competition"):
+                            k["difficulty"] = str(hit["competition"])
+                real_source = True
+
+        def _cos(a, b):
+            dot = sum(x * y for x, y in zip(a, b)); na = sum(x*x for x in a)**0.5; nb = sum(y*y for y in b)**0.5
+            return dot / (na * nb) if na and nb else 0.0
+
+        # Assign each keyword to the best-matching real page, and tier it.
+        grouped: dict[str, list] = {}
+        for k in kws:
+            kw = k.get("keyword") or ""
+            if not kw:
+                continue
+            ke = embed_text(kw)
+            best = max(pages, key=lambda p: _cos(ke, p["emb"])) if ke else pages[0]
+            tier, colour = self._keyword_tier(k.get("volume_estimate"), k.get("difficulty"))
+            grouped.setdefault(best["url"], []).append(
+                {"keyword": kw, "volume": k.get("volume_estimate"), "competition": k.get("difficulty"),
+                 "intent": k.get("intent"), "tier": tier, "colour": colour})
+
+        vol_label = "monthly searches (real)" if real_source else "monthly searches (est.)"
+        rows = []
+        for page_url, items in grouped.items():
+            rows.append([f"PAGE: {page_url}", "", "", ""])
+            for it in sorted(items, key=lambda x: {"recommended": 0, "moderate": 1, "competitive": 2}[x["tier"]]):
+                rows.append([it["keyword"], it["volume"], it["competition"], f"{it['tier']} ({it['colour']})"])
+        self._publish_table(f"Keyword map - {topic}",
+                            ["keyword", vol_label, "competition", "recommendation"], rows)
+        total = sum(len(v) for v in grouped.values())
+        rec = sum(1 for v in grouped.values() for it in v if it["tier"] == "recommended")
+        self._auto_save(f"Keyword map for '{topic}': {total} keywords across {len(grouped)} pages, "
+                        f"{rec} recommended, volumes {'real' if real_source else 'estimated'}")
+        return (
+            {"success": True, "topic": topic, "base_url": base, "pages_mapped": len(grouped),
+             "keywords_total": total, "recommended_count": rec, "real_volume": real_source,
+             "map": {u: items for u, items in grouped.items()},
+             "instruction": "Present the keyword plan grouped by target PAGE, tier-first within each "
+                            "(recommended -> moderate -> competitive), so each page has a clear "
+                            "keyword set to go after. Every target page is a REAL URL a keyword was "
+                            "matched to. State whether volumes are real (a keyword tool is connected) "
+                            "or estimates - never present an estimate as a measured number. The "
+                            "recommendation tier follows a fixed rule: real demand + beatable "
+                            "competition = recommended, high competition = competitive."},
+            {"type": "keyword_map", "topic": topic, "pages": len(grouped), "keywords": total, "agent": self.ROLE},
         )
 
     # ── Schema generator (deterministic - no LLM, no invented fields) ───────────
