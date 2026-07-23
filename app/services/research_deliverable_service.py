@@ -226,25 +226,115 @@ class ResearchDeliverableService:
 
     # ── Excel + standalone tables ─────────────────────────────────────────────
 
-    @staticmethod
-    def _write_xlsx(path: Path, headers: list[str], rows: list[list], sheet_title: str = "Data") -> None:
+    # Colour scheme for the auto-formatted report. The report is the CEO-facing artefact,
+    # so a table is styled like an agency deliverable, not dumped as a grid: a title bar,
+    # a filled header, section bands, and rows tinted by their own verdict.
+    _FILL = {
+        "title":  "1F3864",   # deep blue title bar
+        "header": "2E5496",   # header row
+        "section": "FFF2CC",  # section band (grouped rows)
+        "green":  "C6EFCE", "blue": "BDD7EE", "yellow": "FFEB9C", "red": "F8CBAD",
+    }
+
+    @classmethod
+    def _row_tone(cls, cells: list) -> str | None:
+        """Which verdict-colour, if any, a row carries - read from its own cells so the
+        colour reflects the data, not a guess. Checks most-urgent first. Explicit '(green)'
+        style markers win; then tier / severity / status words our tools actually emit."""
+        blob = " ".join(str(c or "").lower() for c in cells)
+        if "(red)" in blob or "(green)" in blob or "(blue)" in blob:
+            return "red" if "(red)" in blob else "green" if "(green)" in blob else "blue"
+        import re as _re
+        def has(*words):
+            return any(_re.search(r"(?<![a-z])" + w + r"(?![a-z])", blob) for w in words)
+        if has("competitive", "critical", "high", "fail", "failed", "issue", "missing",
+               "violation", "overdue", "behind", "blocked") or "not connected" in blob or "at risk" in blob:
+            return "red"
+        if has("recommended", "pass", "passed", "ok", "present", "clean", "compliant",
+               "verified", "live", "strong") or "on track" in blob:
+            return "green"
+        if has("moderate", "consider", "developing"):
+            return "blue"
+        if has("medium", "warning", "warn", "stiff", "flat", "thin", "weak") or "needs review" in blob:
+            return "yellow"
+        return None
+
+    @classmethod
+    def _write_xlsx(cls, path: Path, headers: list[str], rows: list[list], sheet_title: str = "Data") -> None:
         from openpyxl import Workbook
-        from openpyxl.styles import Font
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
         import re as _re
         wb = Workbook()
         ws = wb.active
-        # Excel forbids : \ / ? * [ ] in sheet titles and caps length at 31.
         safe = _re.sub(r"[:\\/?*\[\]]", " ", sheet_title or "Data").strip() or "Data"
         ws.title = safe[:31]
+        ncols = max(1, len(headers))
+        thin = Side(style="thin", color="D9D9D9")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        def fill(hexcolor):
+            return PatternFill("solid", fgColor=hexcolor)
+
+        # 1) Title bar across all columns.
+        ws.append([str(sheet_title or "Report")] + [""] * (ncols - 1))
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncols)
+        tc = ws.cell(row=1, column=1)
+        tc.font = Font(bold=True, size=13, color="FFFFFF")
+        tc.fill = fill(cls._FILL["title"])
+        tc.alignment = Alignment(vertical="center", horizontal="left")
+        ws.row_dimensions[1].height = 24
+
+        # 2) Header row.
         ws.append([str(h) for h in headers])
-        for cell in ws[1]:
-            cell.font = Font(bold=True)
+        for cell in ws[2]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = fill(cls._FILL["header"])
+            cell.border = border
+            cell.alignment = Alignment(vertical="center")
+
+        # 3) Data rows - section bands where only the first cell is filled, else tint by verdict.
+        used_tones = set()
         for row in rows:
-            ws.append(["" if v is None else str(v) for v in row])
-        # reasonable column widths
+            vals = ["" if v is None else str(v) for v in row]
+            ws.append(vals)
+            r = ws.max_row
+            is_section = bool(vals and vals[0].strip()) and all(not v.strip() for v in vals[1:])
+            if is_section:
+                ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=ncols)
+                c = ws.cell(row=r, column=1)
+                c.font = Font(bold=True, color="7F6000")
+                c.fill = fill(cls._FILL["section"])
+            else:
+                tone = cls._row_tone(vals)
+                for i in range(1, ncols + 1):
+                    cell = ws.cell(row=r, column=i)
+                    cell.border = border
+                    if tone:
+                        cell.fill = fill(cls._FILL[tone])
+                if tone:
+                    used_tones.add(tone)
+
+        # 4) Legend for whatever colours actually appeared - so the CEO can read them.
+        if used_tones:
+            ws.append([""] * ncols)
+            legend = {"green": "Recommended / good", "blue": "Moderate / consider",
+                      "yellow": "Needs attention", "red": "Competitive / issue"}
+            for tone in ("green", "blue", "yellow", "red"):
+                if tone in used_tones:
+                    ws.append([legend[tone]] + [""] * (ncols - 1))
+                    ws.cell(row=ws.max_row, column=1).fill = fill(cls._FILL[tone])
+
+        ws.freeze_panes = "A3"
         for col in ws.columns:
-            width = min(max((len(str(c.value or "")) for c in col), default=10) + 2, 60)
-            ws.column_dimensions[col[0].column_letter].width = width
+            letter = None
+            for c in col:
+                if getattr(c, "column_letter", None):
+                    letter = c.column_letter
+                    break
+            if not letter:
+                continue
+            width = min(max((len(str(c.value or "")) for c in col), default=10) + 2, 70)
+            ws.column_dimensions[letter].width = width
         wb.save(path)
 
     # Look-alike characters models reach for that behave differently from the plain ones.
