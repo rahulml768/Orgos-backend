@@ -172,6 +172,45 @@ class SocialMediaManager(ContentBaseAgent):
                 },
                 ["platform", "post_copy"],
             ),
+            tool(
+                "social_strategy",
+                "Decide the social strategy for a goal: which platforms to be on, the audience and "
+                "content angle for each, and the posting rhythm - matched to where this company's "
+                "buyers actually are (a B2B tool leans LinkedIn, not TikTok). A proposal for the "
+                "founder to confirm, not measured fact.",
+                {"goal": {"type": "string"}, "audience": {"type": "string"},
+                 "platforms": {"type": "array", "items": {"type": "string"}, "description": "Optional, else recommended"}},
+                ["goal"],
+            ),
+            tool(
+                "community_reply",
+                "Draft a reply to a real comment or DM, in the brand voice - answering the question "
+                "honestly, not deflecting. Paste the actual message (and any context). For a "
+                "product/feature question it says what's true, and flags anything it can't confirm "
+                "rather than promising a feature that may not exist.",
+                {"message": {"type": "string", "description": "The actual comment/DM to reply to"},
+                 "platform": {"type": "string"}, "context": {"type": "string", "description": "Optional context"}},
+                ["message"],
+            ),
+            tool(
+                "trend_analyzer",
+                "Find what's actually trending in the niche right now - from live research and any "
+                "tracked competitor movements - and suggest which trends this brand should post "
+                "about, with the angle. Grounds each suggestion in a real trend, not a guess; if "
+                "nothing relevant is trending it says so rather than inventing a bandwagon.",
+                {"niche": {"type": "string"}, "platform": {"type": "string"}},
+                ["niche"],
+            ),
+            tool(
+                "influencer_discovery",
+                "Find real influencers, creators, podcasts and communities in a niche that could "
+                "amplify the brand - via live research, with why each fits and how to approach. "
+                "Returns real, findable names, never invented handles; says when the research is "
+                "thin rather than padding the list.",
+                {"niche": {"type": "string"}, "platform": {"type": "string"},
+                 "audience": {"type": "string"}},
+                ["niche"],
+            ),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -184,9 +223,154 @@ class SocialMediaManager(ContentBaseAgent):
             "cross_post_rollout": self._cross_post_rollout,
             "social_performance_snapshot": self._social_performance_snapshot,
             "schedule_social_post": self._schedule_social_post,
+            "social_strategy": self._social_strategy,
+            "community_reply": self._community_reply,
+            "trend_analyzer": self._trend_analyzer,
+            "influencer_discovery": self._influencer_discovery,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
+
+    # ── Strategy / community / trends / influencers ─────────────────────────────
+
+    def _social_strategy(self, args: dict):
+        goal = (args.get("goal") or "").strip()
+        if not goal:
+            return self._err("social_strategy", "goal required")
+        audience = args.get("audience") or ""
+        platforms = args.get("platforms") or []
+        data = self._llm_json_ctx(
+            f"Design a social media strategy for: {goal}"
+            + (f", audience: {audience}" if audience else "")
+            + (f", platforms: {', '.join(platforms)}" if platforms else "") + ".\n"
+            "Pick platforms by where THIS audience actually is - do not spread across every "
+            "platform for its own sake. For each: the audience there, the content angle, and a "
+            "realistic posting rhythm. This is a PROPOSAL to confirm, not measured performance.\n"
+            "Return JSON: {\"platforms\": [{\"platform\": str, \"audience\": str, \"content_angle\": str, "
+            "\"cadence\": str}], \"not_recommended\": [str (platforms to skip and why)], \"rationale\": str}",
+            recall_query=f"social strategy {goal}", max_tokens=1600)
+        if not data:
+            return self._empty_llm("social_strategy")
+        plats = data.get("platforms") or []
+        rows = [[p.get("platform"), p.get("audience"), p.get("content_angle"), p.get("cadence")] for p in plats]
+        self._publish_table(f"Social strategy - {goal[:40]}",
+                            ["platform", "audience", "content angle", "cadence"], rows)
+        return (
+            {"success": True, "goal": goal, "platforms": plats,
+             "not_recommended": data.get("not_recommended"), "status": "Proposed - confirm",
+             "instruction": "Present the platform strategy as a PROPOSAL. Say which platforms to "
+                            "skip and why - focus beats spreading thin. It's a plan to confirm, not "
+                            "a measured result."},
+            {"type": "social_strategy", "goal": goal, "agent": self.ROLE},
+        )
+
+    def _community_reply(self, args: dict):
+        message = (args.get("message") or "").strip()
+        if not message:
+            return self._err("community_reply", "message (the comment/DM) required")
+        platform = args.get("platform") or "social"
+        context = args.get("context") or ""
+        data = self._llm_json_ctx(
+            f"Draft a reply to this {platform} message, in our brand voice:\n\n\"{message}\"\n"
+            + (f"\nContext: {context}\n" if context else "") +
+            "\nRules: answer the actual question, warm and human, brand-aligned. If it asks whether "
+            "we do/support something and you cannot confirm it from context or memory, do NOT "
+            "promise it - say we'll check and come back, or ask a clarifying question. Never invent "
+            "a feature, price, date or integration to sound helpful.\n"
+            "Return JSON: {\"reply\": str, \"needs_human_check\": bool, \"why\": str (if it needs a check)}",
+            recall_query=f"product features {message[:60]}", max_tokens=800)
+        if not data or not data.get("reply"):
+            return self._empty_llm("community_reply")
+        return (
+            {"success": True, "platform": platform, "reply": data.get("reply"),
+             "needs_human_check": data.get("needs_human_check"), "why": data.get("why"),
+             "instruction": "Show the drafted reply. If needs_human_check is true, flag that it "
+                            "makes a claim we couldn't verify - a human should confirm before it "
+                            "posts, especially anything about features/pricing/integrations. Reply "
+                            "is a DRAFT; posting is the human's call."},
+            {"type": "community_reply", "platform": platform, "agent": self.ROLE},
+        )
+
+    def _trend_analyzer(self, args: dict):
+        niche = (args.get("niche") or "").strip()
+        if not niche:
+            return self._err("trend_analyzer", "niche required")
+        platform = args.get("platform") or ""
+        research = self.web_research([
+            f"{niche} trending topics {platform} 2026",
+            f"{niche} viral discussion this week",
+            f"trending hashtags {niche} {platform}",
+        ])
+        # Tracked competitor movements, if any are watched.
+        import json as _json
+        signals = ""
+        try:
+            from app.repositories.watch_repository import SignalRepository
+            moved = SignalRepository().recent(self.company_id, limit=8)
+            if moved:
+                signals = "\nWATCHED MOVEMENTS: " + _json.dumps(
+                    [{"entity": s.get("entity_name"), "headline": s.get("headline")} for s in moved])
+        except Exception:
+            pass
+        data = self._llm_json_ctx(
+            f"From the research below, identify what is ACTUALLY trending in the '{niche}' niche "
+            f"right now{(' on ' + platform) if platform else ''}, and which trends THIS brand should "
+            "post about with what angle. Ground each in the research - if nothing relevant is "
+            "genuinely trending, return an empty list rather than inventing a trend.\n"
+            "Return JSON: {\"trends\": [{\"trend\": str, \"why_now\": str, \"our_angle\": str, "
+            "\"source\": str}], \"note\": str}",
+            evidence=research + signals, recall_query=f"trends {niche}", max_tokens=1600)
+        trends = (data or {}).get("trends") or []
+        if not trends:
+            return ({"success": True, "niche": niche, "trends": [],
+                     "instruction": "Nothing relevant is genuinely trending in the research right now. "
+                                    "Say so - do not invent a trend to have something to post."},
+                    {"type": "trend_analyzer", "count": 0, "agent": self.ROLE})
+        rows = [[t.get("trend"), t.get("why_now"), t.get("our_angle")] for t in trends]
+        self._publish_table(f"Trends - {niche[:40]}", ["trend", "why now", "our angle"], rows)
+        return (
+            {"success": True, "niche": niche, "trends": trends,
+             "instruction": "Present the real trends and the angle for each. Every one is grounded in "
+                            "current research - offer to draft a post on the strongest fit. Don't "
+                            "chase a trend that doesn't suit the brand just because it's hot."},
+            {"type": "trend_analyzer", "count": len(trends), "agent": self.ROLE},
+        )
+
+    def _influencer_discovery(self, args: dict):
+        niche = (args.get("niche") or "").strip()
+        if not niche:
+            return self._err("influencer_discovery", "niche required")
+        platform = args.get("platform") or ""
+        audience = args.get("audience") or ""
+        research = self.web_research([
+            f"top {niche} influencers creators {platform}",
+            f"best {niche} podcasts newsletters communities",
+            f"{niche} thought leaders {audience}",
+        ])
+        data = self._llm_json_ctx(
+            f"From the research below, list REAL influencers, creators, podcasts or communities in "
+            f"the '{niche}' niche{(' on ' + platform) if platform else ''} that could amplify this "
+            "brand. Only names that appear in the research - never invent a handle or a follower "
+            "count. For each: what they are, why they fit, and how to approach.\n"
+            "Return JSON: {\"prospects\": [{\"name\": str, \"type\": str (influencer/podcast/community), "
+            "\"why_fit\": str, \"approach\": str}], \"note\": str (say if the research was thin)}",
+            evidence=research, recall_query=f"influencers {niche}", max_tokens=1600)
+        prospects = (data or {}).get("prospects") or []
+        if not prospects:
+            return ({"success": True, "niche": niche, "prospects": [],
+                     "instruction": "The research didn't surface concrete, verifiable names. Say so "
+                                    "and suggest a manual search rather than inventing influencers."},
+                    {"type": "influencer_discovery", "count": 0, "agent": self.ROLE})
+        rows = [[p.get("name"), p.get("type"), p.get("why_fit"), p.get("approach")] for p in prospects]
+        self._publish_table(f"Influencer prospects - {niche[:40]}",
+                            ["name", "type", "why fit", "approach"], rows)
+        return (
+            {"success": True, "niche": niche, "prospects": prospects, "note": (data or {}).get("note"),
+             "instruction": "Present the prospects with why each fits and how to approach. These came "
+                            "from research - if any looks unfamiliar, say it's worth verifying before "
+                            "outreach. Never present an invented handle as real."},
+            {"type": "influencer_discovery", "count": len(prospects), "agent": self.ROLE},
+        )
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
