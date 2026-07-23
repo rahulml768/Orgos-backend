@@ -634,9 +634,9 @@ class SeoSpecialist(ContentBaseAgent):
         )
 
     def _site_audit(self, args: dict):
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("site_audit", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         focus = args.get("focus") or "both"
 
         # REAL performance data (Google PageSpeed Insights - free, no OAuth).
@@ -829,9 +829,9 @@ class SeoSpecialist(ContentBaseAgent):
         )
 
     def _technical_seo_audit(self, args: dict):
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("technical_seo_audit", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         depth = args.get("depth") or "quick"
 
         # A pass/fail checklist is a claim that each item was inspected, so this has to
@@ -1447,9 +1447,9 @@ class SeoSpecialist(ContentBaseAgent):
         content actually is. Similarity is cosine distance between page embeddings, so a
         suggestion means two pages genuinely cover related ground - not that they share a
         keyword. Both endpoints were fetched; neither is invented."""
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("internal_link_map", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         max_pages = min(int(args.get("max_pages") or 15), 25)
 
         from app.services.seo_audit_service import SeoAuditService
@@ -1533,6 +1533,22 @@ class SeoSpecialist(ContentBaseAgent):
             return (c.get("website") or c.get("url") or c.get("domain") or "").strip()
         except Exception:
             return ""
+
+    def _resolve_url(self, args: dict, key: str = "url"):
+        """The site to work on. Prefer an explicit arg; otherwise fall back to the
+        company's OWN stored website. Never let the model guess a domain from the
+        company name (that is how a live site at orgos-frontend-…vercel.app got
+        'researched' as a dead orgos.com). Returns (url, error_tuple_or_None)."""
+        supplied = (args.get(key) or "").strip()
+        if supplied:
+            return supplied, None
+        own = self._known_domain()
+        if own:
+            return own, None
+        return "", self._err(
+            "seo",
+            "No URL given and no website is set for this company. Ask the founder for their "
+            "site URL, or set the company website - do NOT guess a domain from the company name.")
 
     # ── Weekly SEO report (real stored data, no GSC required) ───────────────────
 
@@ -1653,10 +1669,12 @@ class SeoSpecialist(ContentBaseAgent):
         live page, entity gaps from fetched competitors. What genuinely needs a paid SERP
         tool (featured snippet, AI Overview presence) is labelled 'not checked', never
         filled in - a report that guesses those is worse than one that admits the limit."""
-        url = (args.get("url") or "").strip()
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         kw = (args.get("keyword") or "").strip()
-        if not url or not kw:
-            return self._err("seo_report", "url and keyword required")
+        if not kw:
+            return self._err("seo_report", "keyword required")
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
         from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
@@ -2552,9 +2570,9 @@ class SeoSpecialist(ContentBaseAgent):
     # ── E-E-A-T audit (real on-page signals) ────────────────────────────────────
 
     def _eeat_audit(self, args: dict):
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("eeat_audit", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
         from app.core.http_client import get_client
         try:
@@ -2604,9 +2622,9 @@ class SeoSpecialist(ContentBaseAgent):
     # ── AI search readiness (built to be cited by answer engines) ───────────────
 
     def _ai_search_audit(self, args: dict):
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("ai_search_audit", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         target_q = args.get("target_query") or ""
         from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
         from app.core.http_client import get_client
