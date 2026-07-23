@@ -750,6 +750,15 @@ class EmployeeAgent:
         # the call tree bounded.
         if self.depth <= 1:
             tools.append(self._consult_department_tool())
+        # Peer consult WITHIN the department. consult_department is cross-team only, and a
+        # leaf specialist has no delegate_to (that is a director's tool), so without this a
+        # writer had no way to reach the SEO specialist sitting one desk over - the two
+        # could only ever meet through the director. This lets a specialist ask a peer in
+        # its OWN team for their piece of the work (a writer asking SEO for a keyword/entity
+        # brief), when the task genuinely needs another specialty. The peer runs capped, so
+        # no loop. Given only to delegated leaf specialists (depth 1), not directors.
+        if self.depth == 1 and not self._children:
+            tools.append(self._consult_teammate_tool())
         # Generic, language-agnostic execution tools - given to any agent whose
         # persona implies coding/technical work. The shell is the universal
         # interface to every toolchain, so ONE tool covers every language and
@@ -849,6 +858,8 @@ class EmployeeAgent:
             return self._use_external_tool(args)
         if name == "consult_department":
             return self._consult_department(args)
+        if name == "consult_teammate":
+            return self._consult_teammate(args)
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled
@@ -918,6 +929,71 @@ class EmployeeAgent:
              "role_hint": {"type": "string", "description": "Preferred specialist role if known (optional)"}},
             ["department", "question"],
         )
+
+    @staticmethod
+    def _consult_teammate_tool():
+        return tool(
+            "consult_teammate",
+            "Ask a SPECIALIST ON YOUR OWN TEAM whose expertise your task needs but yours does "
+            "not cover - e.g. a writer asking the SEO specialist for the target keyword, "
+            "entities and schema for a piece before writing it, or for an SEO review after. "
+            "Give the role you need and a specific, self-contained question; they don't see "
+            "your conversation. For genuine specialist input, not work you can do yourself.",
+            {"role": {"type": "string",
+                      "description": "Teammate's role, e.g. seo_specialist, brand_voice_specialist"},
+             "question": {"type": "string", "description": "Specific, self-contained question or micro-task"}},
+            ["role", "question"],
+        )
+
+    def _consult_teammate(self, args: dict) -> tuple[dict, dict]:
+        """Bounded consult with a PEER in the same department. Mirrors consult_department
+        but stays inside the team - the path that lets same-department specialists actually
+        collaborate. The peer runs at max depth (answers only), so it can never loop back."""
+        role = (args.get("role") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        question = (args.get("question") or "").strip()
+        if not role or not question:
+            return ({"error": "role and question required"},
+                    {"type": "error", "tool": "consult_teammate"})
+        if role == (self.node.get("role") or "").lower():
+            return ({"error": "That is your own role - do it yourself."},
+                    {"type": "error", "tool": "consult_teammate"})
+        try:
+            node = self._agents.find_in_department(self._dept_id, role)
+            if not node:
+                # Name the peers that DO exist, so the model asks the right one next rather
+                # than guessing a role that isn't installed.
+                peers = sorted({(a.get("role") or "") for a in (self._agents.get_by_department(self._dept_id) or [])
+                                if a.get("role") and (a.get("role") or "").lower() != (self.node.get("role") or "").lower()})
+                return ({"error": f"No '{role}' on your team. Available teammates: {', '.join(peers) or 'none'}. "
+                                  "Ask one of them, or answer from your own expertise."},
+                        {"type": "error", "tool": "consult_teammate"})
+            self._emit_orch(
+                event="activity",
+                message=f"{self.node.get('name') or 'Agent'} → asking teammate "
+                        f"{node.get('name')} ({role.replace('_', ' ')}): \"{question[:70]}\"",
+            )
+            from app.agents.registry import agent_for
+            from app.agents.base import MAX_DELEGATION_DEPTH as _MAX
+            consulted = agent_for(self.company_id, node, depth=_MAX)
+            asked_by = self.node.get("name") or "a teammate"
+            asked_role = (self.node.get("role") or "specialist").replace("_", " ")
+            result = consulted.run(
+                f"A teammate on your own team ({asked_by}, {asked_role}) needs your specialist "
+                f"input for their work. Answer directly and concretely, using your tools where "
+                f"they help:\n\n{question}",
+                context="",
+            )
+            answer = (result.get("output") or "").strip()[:2500]
+            return (
+                {"specialist": node.get("name"), "role": node.get("role"),
+                 "answer": answer or "(no answer produced)"},
+                {"type": "teammate_consulted", "specialist": node.get("name"),
+                 "role": node.get("role"), "question": question[:100], "agent": self.node.get("role")},
+            )
+        except Exception as e:
+            log.warning(f"consult_teammate failed: {e}")
+            return ({"error": f"Consultation failed: {str(e)[:150]}. Proceed with your own expertise."},
+                    {"type": "error", "tool": "consult_teammate"})
 
     def _consult_department(self, args: dict) -> tuple[dict, dict]:
         """Run a bounded consultation with an agent from another department.
