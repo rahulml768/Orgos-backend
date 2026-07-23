@@ -479,6 +479,31 @@ class MarketingDirector(EmployeeAgent):
         except Exception:
             traffic["ga4"] = "not connected"
 
+        # SEO belongs in a marketing report as much as leads and ads - it is the SEO
+        # specialist's work, read from the SAME shared rank store they write to, so the
+        # director's report spans the whole department without having to call another
+        # agent. Empty means no keyword has been tracked yet, not "SEO is fine".
+        seo = {}
+        try:
+            from app.repositories.rank_repository import RankRepository
+            hist = RankRepository().history(self.company_id, limit=300)
+            by_kw: dict[str, list] = {}
+            for row in hist:
+                by_kw.setdefault(row.get("keyword"), []).append(row)
+            tracked = len(by_kw)
+            improved = declined = 0
+            for kw, rowset in by_kw.items():
+                rowset.sort(key=lambda r: r.get("captured_at") or "", reverse=True)
+                if len(rowset) >= 2 and rowset[0].get("position") and rowset[1].get("position"):
+                    if rowset[0]["position"] < rowset[1]["position"]:
+                        improved += 1
+                    elif rowset[0]["position"] > rowset[1]["position"]:
+                        declined += 1
+            seo = ({"keywords_tracked": tracked, "improved": improved, "declined": declined}
+                   if tracked else "no keywords tracked yet (SEO not being measured)")
+        except Exception:
+            seo = "no keywords tracked yet"
+
         best = worst = None
         if leads.get("by_source"):
             ranked = sorted(leads["by_source"].items(), key=lambda x: x[1], reverse=True)
@@ -506,21 +531,29 @@ class MarketingDirector(EmployeeAgent):
             recs.append({"priority": "high", "action": "No leads captured and no traffic data yet - "
                          "the lead form and analytics need to be live before performance can be "
                          "reported. Until then there is nothing real to measure."})
+        if isinstance(seo, dict) and seo.get("declined"):
+            recs.append({"priority": "medium", "action": f"{seo['declined']} tracked keyword(s) lost "
+                         "rank - have the SEO specialist diagnose and refresh those pages."})
+        elif not isinstance(seo, dict):
+            recs.append({"priority": "medium", "action": "No keyword rankings are being tracked - "
+                         "have the SEO specialist set up rank tracking so SEO shows in this report."})
 
         synthesis = self._synthesise(
             "Write a tight marketing report for the founder from this REAL data. State the lead "
-            "numbers and trend, name the best and worst channel, note campaign status, and be "
-            "explicit about any metric that is unavailable because a source isn't connected - never "
-            "invent traffic/revenue figures. Keep it skimmable.\n\n"
+            "numbers and trend, name the best and worst channel, note campaign status AND the SEO "
+            "ranking picture, and be explicit about any metric that is unavailable because a source "
+            "isn't connected - never invent traffic/revenue/ranking figures. Keep it skimmable.\n\n"
             f"LEADS: {json.dumps(leads)}\nCAMPAIGNS: {json.dumps(campaigns)[:800]}\n"
-            f"TRAFFIC: {json.dumps(traffic)[:600]}\nBEST/WORST channel: {best} / {worst}")
+            f"TRAFFIC: {json.dumps(traffic)[:600]}\nSEO: {json.dumps(seo)}\n"
+            f"BEST/WORST channel: {best} / {worst}")
         return (
             {"success": True, "period_days": days, "leads": leads, "campaigns": campaigns,
-             "traffic": traffic, "best_channel": best, "worst_channel": worst,
+             "traffic": traffic, "seo": seo, "best_channel": best, "worst_channel": worst,
              "recommendations": recs, "report": synthesis,
-             "instruction": "Present the report, then the recommendations (this is the point - "
-                            "action, not just numbers). Every figure is real or labelled 'not "
-                            "connected'; relay those labels, never substitute a number."},
+             "instruction": "Present the report spanning the whole department - leads, campaigns, "
+                            "traffic AND SEO - then the recommendations (this is the point: action, "
+                            "not just numbers). Every figure is real or labelled 'not connected'; "
+                            "relay those labels, never substitute a number."},
             {"type": "marketing_report", "leads": leads.get("leads_this_period"), "agent": self.ROLE},
         )
 
