@@ -244,7 +244,7 @@ class SeoSpecialist(ContentBaseAgent):
                     "location": {"type": "string"},
                     "industry": {"type": "string"},
                 },
-                ["business_name", "location"],
+                ["location"],
             ),
             tool(
                 "track_rankings",
@@ -256,7 +256,7 @@ class SeoSpecialist(ContentBaseAgent):
                     "keywords": {"type": "array", "items": {"type": "string"}},
                     "location": {"type": "string", "description": "Optional geo, e.g. 'United States'"},
                 },
-                ["domain", "keywords"],
+                ["keywords"],
             ),
             tool(
                 "link_building",
@@ -269,7 +269,7 @@ class SeoSpecialist(ContentBaseAgent):
                     "competitors": {"type": "array", "items": {"type": "string"},
                                     "description": "Optional competitor domains to mine for link sources"},
                 },
-                ["niche"],
+                [],
             ),
             tool(
                 "competitor_seo_analysis",
@@ -330,7 +330,7 @@ class SeoSpecialist(ContentBaseAgent):
                     "url": {"type": "string", "description": "Our site URL (homepage or any page)"},
                     "max_pages": {"type": "integer", "description": "How many pages to crawl (default 15)"},
                 },
-                ["url"],
+                [],
             ),
             tool(
                 "seo_report",
@@ -412,7 +412,7 @@ class SeoSpecialist(ContentBaseAgent):
                  "competitors": {"type": "array", "items": {"type": "string"},
                                  "description": "Optional competitor domains to compare coverage against"},
                  "max_pages": {"type": "integer", "description": "Pages to crawl (default 18)"}},
-                ["url"],
+                [],
             ),
             tool(
                 "content_strategy_plan",
@@ -425,7 +425,7 @@ class SeoSpecialist(ContentBaseAgent):
                  "url": {"type": "string", "description": "Our site URL"},
                  "competitors": {"type": "array", "items": {"type": "string"},
                                  "description": "Optional competitor domains"}},
-                ["topic"],
+                [],
             ),
             tool(
                 "ecommerce_seo_audit",
@@ -484,7 +484,7 @@ class SeoSpecialist(ContentBaseAgent):
                                     "description": "Optional competitor page URLs to compare coverage against"},
                     "topic": {"type": "string", "description": "Optional topic focus"},
                 },
-                ["url"],
+                [],
             ),
         ]
 
@@ -955,10 +955,13 @@ class SeoSpecialist(ContentBaseAgent):
         )
 
     def _local_seo_plan(self, args: dict):
-        biz = (args.get("business_name") or "").strip()
+        biz = (args.get("business_name") or "").strip() or (
+            self._company_record().get("name") or "").strip()
         loc = (args.get("location") or "").strip()
         if not biz or not loc:
-            return self._err("local_seo_plan", "business_name and location required")
+            return self._err("local_seo_plan",
+                             "Need the location to plan local SEO (the business name "
+                             "defaults to ours). Ask which city/area to target.")
         industry = args.get("industry") or ""
 
         web = self._search_web(f"local SEO strategy {industry} {loc} 2026")
@@ -1038,10 +1041,11 @@ class SeoSpecialist(ContentBaseAgent):
         return "same"
 
     def _track_rankings(self, args: dict):
-        domain = (args.get("domain") or "").strip()
+        domain = (args.get("domain") or "").strip() or self._known_domain()
         keywords = [k for k in (args.get("keywords") or []) if str(k).strip()][:25]
         if not domain or not keywords:
-            return self._err("track_rankings", "domain and keywords required")
+            return self._err("track_rankings",
+                             "Need the keywords to track (the domain defaults to our own site).")
         location = args.get("location") or ""
 
         from app.services.serp_rank_service import SerpRankService
@@ -1113,9 +1117,10 @@ class SeoSpecialist(ContentBaseAgent):
     # ── Link building ───────────────────────────────────────────────────────────
 
     def _link_building(self, args: dict):
-        niche = (args.get("niche") or "").strip()
+        niche = (args.get("niche") or "").strip() or self._own_topic()
         if not niche:
-            return self._err("link_building", "niche required")
+            return self._err("link_building", "No niche given and nothing on file about "
+                             "this company to infer one from.")
         domain = args.get("domain") or "our site"
         competitors = args.get("competitors") or []
 
@@ -2490,9 +2495,9 @@ class SeoSpecialist(ContentBaseAgent):
         headings are read, the set is clustered into topics, and every cluster's depth is
         how many real pages sit in it - so 'thin' means we genuinely have one page there,
         not a hunch. Competitor clusters we lack are the gaps, drawn from their real pages."""
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("topical_authority_map", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         max_pages = min(int(args.get("max_pages") or 18), 30)
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
@@ -2566,9 +2571,10 @@ class SeoSpecialist(ContentBaseAgent):
         competitors first, so a proposed page fills a hole we actually have - never a
         pillar page for a topic we already rank for. Each planned page maps to a real gap
         and a page type, so the plan is buildable, not a wish list."""
-        topic = (args.get("topic") or "").strip()
+        topic = (args.get("topic") or "").strip() or self._own_topic()
         if not topic:
-            return self._err("content_strategy_plan", "topic required")
+            return self._err("content_strategy_plan", "No topic given and nothing on file "
+                             "about this company to infer one from.")
         url = (args.get("url") or self._known_domain() or "").strip()
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
@@ -2844,9 +2850,9 @@ class SeoSpecialist(ContentBaseAgent):
         we don't. The extraction is an LLM read of FETCHED page text, not a guess about
         the topic - so the entities are grounded in what is published, and the gap is a
         real difference between real pages."""
-        url = (args.get("url") or "").strip()
-        if not url:
-            return self._err("entity_analysis", "url required")
+        url, err = self._resolve_url(args)
+        if err:
+            return err
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
         topic = args.get("topic") or ""
 
