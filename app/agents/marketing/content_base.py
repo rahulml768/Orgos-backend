@@ -632,15 +632,20 @@ class ContentBaseAgent(EmployeeAgent):
             resp = llm(
                 [{"role": "system", "content":
                     "You fact-check marketing copy against the ONLY material the writer was "
-                    "given. Return every statement in the copy that asserts a SPECIFIC FACT a "
-                    "reader would take as verified but the material does not support - a "
-                    "customer or user (named or a count), a statistic or metric, a result or "
-                    "outcome, an endorsement or 'trusted by' claim, an award, a certification, "
-                    "a market-leading or #1 claim, a named integration, a promised specific "
-                    "result. The test is simple: could the writer have known this from the "
-                    "material? If not, it was invented. Do NOT flag plain descriptions of what "
-                    "the product does or its capabilities - only claims of fact/proof/adoption "
-                    "that are checkable and unsupported. Quote each claim as it appears."},
+                    "given. Flag a statement ONLY when it cites EXTERNAL EVIDENCE the material "
+                    "does not contain - proof of the product's success in the world that a "
+                    "reader would take as verified: who uses it (a named customer, or a count / "
+                    "'trusted by X'), a measured statistic or metric, a result or outcome "
+                    "someone got, an endorsement, review or rating, an award, a certification or "
+                    "compliance, or a 'best / #1 / industry-leading' claim. Invented, these "
+                    "mislead, because they are checkable and false.\n"
+                    "Do NOT flag the product's OWN value proposition - what it does, what it "
+                    "offers, how it works, or how fast or easy it is to use ('deploy in "
+                    "minutes', 'set up in one click', 'no code needed', 'always in your "
+                    "control'). That is the writer describing the offer, which they know, not "
+                    "citing outside proof - leave it, even when it sounds bold. THE LINE: is it "
+                    "EVIDENCE FROM THE WORLD (needs a source) or a DESCRIPTION OF THE OFFER (the "
+                    "writer knows it)? Only the first is a fabrication. Quote each as it appears."},
                  {"role": "user", "content":
                     f"MATERIAL THE WRITER HAD:\n{(sources or '(nothing on file)')[:3500]}\n\n"
                     f"COPY TO CHECK:\n{text[:12000]}\n\n"

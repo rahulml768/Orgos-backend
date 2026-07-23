@@ -1271,9 +1271,10 @@ class EmployeeAgent:
             log.warning(f"director reply failed for {agent_role}: {e}")
             answer = "Use your professional judgement."
 
+        director_name = getattr(self, "_director_name", None) or "Director"
         self._emit_orch(
             event="activity",
-            message=f'Director → {agent_name}: "{answer[:80]}"',
+            message=f'{director_name} → {agent_name}: "{answer[:80]}"',
         )
         log.info(f"[clarify] {agent_role} asked: {question[:80]} | director: {answer[:80]}")
         return (
@@ -1935,6 +1936,10 @@ class EmployeeAgent:
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_director_reply_fn(subtask)
+        # The director's real identity, so the clarify activity shows THEIR name and avatar
+        # ("Taylor → Blake"), not a generic "Director" the frontend can't map to a face.
+        sub._director_name = self.node.get("name") or "Director"
+        sub._director_role = (self.node.get("role") or "director").replace("_", " ")
         out = sub.run(subtask)
         elapsed = int((time.time() - t0) * 1000)
         self._emit_orch(
