@@ -250,6 +250,18 @@ class SeoSpecialist(ContentBaseAgent):
                 ["url"],
             ),
             tool(
+                "diagnose_content",
+                "Diagnose WHY a published article is underperforming and hand back a prioritised "
+                "action plan - the content-director layer, not just a writer. Fetches our page AND "
+                "the pages beating us, compares them on real signals (length, comparison tables, "
+                "FAQ blocks, freshness, rank position), then reasons over what it actually found: "
+                "each probable cause is tied to an observed difference, and each action to a "
+                "specific gap. Use when traffic/rank drops or before a refresh.",
+                {"url": {"type": "string", "description": "The underperforming article URL"},
+                 "keyword": {"type": "string", "description": "The keyword it targets / is losing"}},
+                ["url", "keyword"],
+            ),
+            tool(
                 "content_quality_report",
                 "Score a published page or a draft on real, measured quality dimensions - grammar "
                 "(LanguageTool), readability (Flesch), originality/AI-likeness, and E-E-A-T signals "
@@ -413,6 +425,8 @@ class SeoSpecialist(ContentBaseAgent):
             return self._weekly_seo_report(args)
         if name == "ecommerce_seo_audit":
             return self._ecommerce_seo_audit(args)
+        if name == "diagnose_content":
+            return self._diagnose_content(args)
         if name == "content_quality_report":
             return self._content_quality_report(args)
         if name == "content_performance_report":
@@ -1473,6 +1487,155 @@ class SeoSpecialist(ContentBaseAgent):
                             "are not available yet rather than guessing them, and note that "
                             "verifying the property would add them."},
             {"type": "weekly_seo_report", "tracked": tracked, "agent": self.ROLE},
+        )
+
+    # ── Diagnose content (why it's underperforming + action plan) ───────────────
+
+    @staticmethod
+    def _page_signals_for_diag(html: str, page: dict) -> dict:
+        """The concrete, checkable things that decide whether a page competes - read off
+        the real HTML so the diagnosis reasons over facts, not impressions."""
+        import re as _re
+        schema = page.get("jsonld_types") or []
+        return {
+            "word_count": page.get("word_count"),
+            "h2_count": page.get("h2_count"),
+            "has_comparison_table": bool(_re.search(r"<table", html, _re.I)),
+            "has_faq_schema": "FAQPage" in schema or "QAPage" in schema,
+            "question_headings": sum(1 for h in (page.get("h2_sample") or []) if h.strip().endswith("?")),
+            "recent_year_mentioned": bool(_re.search(rf"\b{__import__('datetime').datetime.now().year}\b", html)),
+            "schema_types": schema,
+        }
+
+    def _diagnose_content(self, args: dict):
+        """Gather the real signals, THEN reason. The value is that every 'why' points to
+        something observed - our page is 800 words against a 3,000-word median, they have
+        a comparison table and we don't, they mention this year and we don't, we sit at
+        position 12. A diagnosis built on fetched facts is a director's read; one built on
+        what usually goes wrong is a horoscope."""
+        url = (args.get("url") or "").strip()
+        kw = (args.get("keyword") or "").strip()
+        if not url or not kw:
+            return self._err("diagnose_content", "url and keyword required")
+
+        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
+        from app.core.http_client import get_client
+        import re as _re, json as _json
+        svc = SeoAuditService()
+        target = url if url.lower().startswith("http") else "https://" + url
+
+        try:
+            r = get_client().get(target, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                 follow_redirects=True)
+        except Exception as e:
+            return self._err("diagnose_content", f"Could not reach {url}: {str(e)[:100]}")
+        if r.status_code != 200:
+            return self._err("diagnose_content", f"{url} returned HTTP {r.status_code}")
+        our_page = svc._page(target)
+        our_sig = self._page_signals_for_diag(r.text, our_page)
+
+        # The pages beating us - fetched and measured on the same signals, so the
+        # comparison is like-for-like.
+        web = self._search_web(kw, max_results=6)
+        comps, seen = [], set()
+        for m in _re.finditer(r"https?://[^\s\)\]\"'>]+", web or ""):
+            u = m.group(0).rstrip(".,);")
+            host = u.split("/")[2] if "://" in u else u
+            if host in seen or host in target:
+                continue
+            seen.add(host)
+            try:
+                cr = get_client().get(u, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                      follow_redirects=True)
+                if cr.status_code != 200:
+                    continue
+            except Exception:
+                continue
+            cp = svc._page(u)
+            comps.append({"url": u, **self._page_signals_for_diag(cr.text, cp),
+                          "headings": [_text(h)[:70] for h in _H2.findall(cr.text)[:12]]})
+            if len(comps) >= 4:
+                break
+
+        # Where we actually rank - GSC if a property is verified, else our tracked history.
+        rank = {}
+        try:
+            import asyncio
+            from app.services.analytics_reports_service import AnalyticsReportsService
+            rep = asyncio.run(AnalyticsReportsService().search_console_report(
+                self.company_id, days=28, dimensions=["query"], row_limit=250, site_hint=url))
+            if rep.get("resolved") and not rep.get("failure"):
+                for row in ((rep.get("data") or {}).get("rows") or []):
+                    if (row.get("query") or "").lower() == kw.lower():
+                        rank = {"position": row.get("position"), "clicks": row.get("clicks"),
+                                "impressions": row.get("impressions"), "source": "search_console"}
+                        break
+        except Exception:
+            pass
+        if not rank:
+            try:
+                from app.repositories.rank_repository import RankRepository
+                two = RankRepository().latest_two(self.company_id, kw)
+                if two:
+                    rank = {"position": two[0].get("position"),
+                            "previous": two[1].get("position") if len(two) > 1 else None,
+                            "source": "tracked_history"}
+            except Exception:
+                pass
+
+        # Deterministic gap facts - computed here, not left to the model to notice.
+        med = 0
+        if comps:
+            wcs = sorted(c["word_count"] or 0 for c in comps)
+            med = wcs[len(wcs) // 2]
+        facts = {
+            "our_word_count": our_sig["word_count"], "ranking_median_words": med,
+            "length_deficit": (med - (our_sig["word_count"] or 0)) if med else None,
+            "we_have_table": our_sig["has_comparison_table"],
+            "competitors_with_table": sum(1 for c in comps if c["has_comparison_table"]),
+            "we_have_faq": our_sig["has_faq_schema"],
+            "competitors_with_faq": sum(1 for c in comps if c["has_faq_schema"]),
+            "we_mention_current_year": our_sig["recent_year_mentioned"],
+            "competitors_mentioning_current_year": sum(1 for c in comps if c["recent_year_mentioned"]),
+            "our_rank": rank or "not tracked",
+        }
+
+        data = self._llm_json_ctx(
+            f"You are a content director diagnosing why our page for '{kw}' is underperforming. "
+            "Reason ONLY over the SIGNALS below - every probable cause must point to a specific "
+            "observed difference, and every action to a specific gap. Do not list generic SEO "
+            "advice; if a signal shows we are fine on something, do not invent a problem there.\n"
+            "Return JSON: {\"probable_causes\": [{\"cause\": str, \"evidence\": str (the signal it's "
+            "based on)}], \"action_plan\": [{\"action\": str, \"priority\": str (high/medium/low), "
+            "\"why\": str}], \"summary\": str}",
+            evidence=("MEASURED FACTS:\n" + _json.dumps(facts, indent=1)
+                      + "\n\nOUR PAGE SIGNALS:\n" + _json.dumps(our_sig, indent=1)
+                      + "\n\nCOMPETITOR PAGES:\n" + _json.dumps(comps, indent=1)[:3500]),
+            recall_query=f"diagnose {kw}",
+            max_tokens=2200,
+        )
+        causes = data.get("probable_causes") or []
+        plan = sorted(data.get("action_plan") or [],
+                      key=lambda a: {"high": 0, "medium": 1, "low": 2}.get(a.get("priority"), 3))
+        if not causes and not plan:
+            return self._empty_llm("diagnose_content")
+
+        rows = [["CAUSE", c.get("cause"), c.get("evidence")] for c in causes]
+        rows += [[f"ACTION ({a.get('priority')})", a.get("action"), a.get("why")] for a in plan]
+        self._publish_table(f"Content diagnosis - {kw}", ["type", "detail", "evidence / why"], rows)
+        self._auto_save(f"Diagnosed {url} for '{kw}': {len(causes)} causes, {len(plan)} actions")
+        return (
+            {"success": True, "url": url, "keyword": kw, "facts": facts,
+             "probable_causes": causes, "action_plan": plan, "summary": data.get("summary"),
+             "instruction": "Lead with the summary, then the probable causes (each tied to the "
+                            "signal it came from - that grounding is the whole point), then the "
+                            "prioritised action plan. This is a director's read: WHY it dropped and "
+                            "WHAT to do, in order. Every cause traces to a measured fact above; "
+                            "claim nothing the signals don't support, and offer to have the writer "
+                            "execute the top actions."},
+            {"type": "diagnose_content", "url": url, "keyword": kw,
+             "causes": len(causes), "actions": len(plan), "agent": self.ROLE},
         )
 
     # ── Content quality report (measured scores + fixes) ────────────────────────
