@@ -329,11 +329,15 @@ def render_report_html(spec: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="robots" content="noindex"/>
 <title>{title}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
 <style>
 :root{{--accent:{_ACCENT};--ink:#111318;--muted:#676879;--line:#ECECF0;--bg:#F6F6F9}}
 *{{box-sizing:border-box}}
-body{{margin:0;background:var(--bg);color:var(--ink);
-  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}}
+body{{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.6;
+  font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased}}
 .wrap{{max-width:940px;margin:0 auto;padding:32px 20px 64px}}
 .hero{{background:linear-gradient(135deg,#1b1830,#221a3d 60%,#0f0d1a);color:#fff;border-radius:20px;
   padding:30px 32px;margin-bottom:18px;position:relative;overflow:hidden}}
