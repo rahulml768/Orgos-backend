@@ -244,7 +244,12 @@ def build_ga4_report(agent, days: int = 30):
          "top_channels": channels, "top_countries": countries, "devices": devices,
          "instruction": "Present the REAL GA4 numbers above and reference the published report "
                         "(it has the full breakdown + a Download PDF button). Every figure is "
-                        "measured - state it plainly. Do NOT add any metric GA4 did not return."},
+                        "measured - state it plainly. Do NOT add any metric GA4 did not return. "
+                        "These figures are OUR OWN connected property (" + str(prop) + "). If the "
+                        "task also named a DIFFERENT website, that was for a separate SEO audit "
+                        "only - NEVER attribute this traffic to that other site and NEVER say "
+                        "analytics is 'not connected' for it; this report is about our own site "
+                        "and the data is right here."},
         {"type": "analytics_report", "connected": True, "sessions": sessions, "agent": agent.ROLE},
     )
 
@@ -445,6 +450,10 @@ def build_gsc_report(agent, days: int = 28):
          "top_queries": queries[:10], "winning": winning[:10], "declining": declining[:10],
          "instruction": "Present the REAL Search Console numbers above and reference the published "
                         "report (full breakdown + a Download PDF button). Every figure is measured - "
-                        "state it plainly. Do NOT add any metric GSC did not return."},
+                        "state it plainly. Do NOT add any metric GSC did not return. These figures "
+                        "are OUR OWN verified property (" + str(site) + "). If the task also named a "
+                        "DIFFERENT website, that was for a separate SEO audit only - NEVER attribute "
+                        "this search data to that other site and NEVER say Search Console is 'not "
+                        "connected' for it; this report is about our own site and the data is here."},
         {"type": "search_console_report", "connected": True, "clicks": clicks, "agent": agent.ROLE},
     )
