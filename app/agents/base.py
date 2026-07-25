@@ -2312,6 +2312,35 @@ class EmployeeAgent:
         except Exception:
             return "(could not produce final output)"
 
+    def _publish_report(self, title: str, spec: dict) -> dict | None:
+        """Publish a rich, styled HTML report (the agency-deliverable surface) that ANY
+        agent can produce - SEO audits, marketing reports, competitor dossiers, weekly
+        digests. `spec` is the structured report (see report_renderer). Lives on the base
+        agent so every role gets it, not only the content writers. The manifest is added
+        to this run's artifacts, so the report shows in chat and the documents shelf with
+        a one-click open (it renders as a real web page, like an agency deliverable)."""
+        if not spec or not spec.get("sections"):
+            return None
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            svc = getattr(self, "_files", None) or ResearchDeliverableService()
+            manifest = svc.write_report(
+                self.company_id,
+                agent_role=self.node.get("role") or "",
+                title=title,
+                spec=spec,
+                department_id=self._dept_id,
+            )
+            arts = getattr(self, "_artifacts", None)
+            if arts is None:
+                arts = []
+                self._artifacts = arts
+            arts.append(manifest)
+            return manifest
+        except Exception as e:
+            log.warning(f"publish_report failed: {e}")
+            return None
+
     def _result(self, output: str, actions: list, delegations: list) -> dict:
         # Single choke point for every run() exit path → tear down the sandbox
         # here so a session is never left running (stops e2b/docker billing).
@@ -2340,4 +2369,11 @@ class EmployeeAgent:
         assets = getattr(self, "_generated_assets", None)
         if assets:
             result["assets"] = list(assets)
+        # Surface any published deliverables (tables, docs, HTML reports) universally -
+        # so an agent that has no bespoke result override (director, research analyst,
+        # ads managers) still gets its reports shown. Subclasses that also set this just
+        # overwrite with the same list.
+        arts = getattr(self, "_artifacts", None)
+        if arts:
+            result["artifacts"] = list(arts)
         return result

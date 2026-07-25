@@ -445,6 +445,43 @@ class ResearchDeliverableService:
         log.info(f"Table deliverable published: {report_id} ({len(rows)} rows)")
         return manifest
 
+    def write_report(
+        self,
+        company_id: str,
+        *,
+        agent_role: str,
+        title: str,
+        spec: dict,
+        department_id: str | None = None,
+    ) -> dict:
+        """Publish a rich, styled HTML report (the agency-deliverable surface) plus its
+        raw JSON. `spec` is the structured report (see report_renderer). Every agent can
+        call this - one renderer, so every report looks like one product."""
+        from app.services.report_renderer import render_report_html
+        report_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id / report_id
+        base.mkdir(parents=True, exist_ok=True)
+
+        html_path = base / "report.html"
+        html_path.write_text(self._clean_text(render_report_html(spec)), encoding="utf-8")
+        json_path = base / "data.json"
+        json_path.write_text(
+            json.dumps({"title": title, "agent_role": agent_role,
+                        "generated_at": datetime.now(timezone.utc).isoformat(),
+                        "spec": spec}, indent=2, ensure_ascii=False),
+            encoding="utf-8")
+
+        # Only the rendered report is surfaced as a deliverable chip; data.json stays on
+        # disk (for re-rendering / debugging) but is not shown - a raw-JSON chip next to
+        # the report is just noise for the founder.
+        files = [self._file_entry(html_path, "html", "report.html")]
+        manifest = {"report_id": report_id, "title": title, "report_type": "report",
+                    "department_id": department_id, "files": files,
+                    "primary_html": "report.html"}
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        log.info(f"HTML report published: {report_id} ({title[:50]})")
+        return manifest
+
     def list_recent(self, company_id: str, limit: int = 25) -> list[dict]:
         """Deliverables already produced, newest first - title, id and date only.
 

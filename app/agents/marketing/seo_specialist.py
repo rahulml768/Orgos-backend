@@ -775,7 +775,18 @@ class SeoSpecialist(ContentBaseAgent):
         self._auto_save(f"Site audit for '{url}': {len(issues)} issues, "
                         f"perf={psi.get('performance_score') if psi_ok else 'n/a'}, "
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")
-        result = {"success": True, "url": url, "issues_count": len(rows), "issues": self._sample(issues)}
+        # Rich HTML report - the agency-style deliverable that opens as a real web page
+        # (overall score, sectioned cards, status badges, priority action plan), built
+        # from the SAME crawl + PageSpeed data. This is what makes Reese's audit read like
+        # a monday-style report, not just a table.
+        self._publish_report(
+            f"SEO Audit - {url.replace('https://', '').replace('http://', '')}",
+            self._seo_audit_spec(url, facts, psi if psi_ok else None, issues))
+        result = {"success": True, "url": url, "issues_count": len(rows), "issues": self._sample(issues),
+                  "instruction": "A full styled SEO audit REPORT was published - it opens as a web page "
+                                 "with an overall score, sectioned findings, and a priority action plan. "
+                                 "Tell the founder the report is ready and summarise the top 2-3 findings "
+                                 "here; the report carries the detail."}
         if psi_ok:
             result["pagespeed"] = {"performance_score": psi.get("performance_score"),
                                    "lcp": psi.get("lcp"), "cls": psi.get("cls"), "tbt": psi.get("tbt"),
@@ -793,6 +804,89 @@ class SeoSpecialist(ContentBaseAgent):
                 "source": "fetched live",
             }
         return (result, {"type": "site_audit", "url": url, "agent": self.ROLE})
+
+    def _seo_audit_spec(self, url: str, facts: dict, psi: dict | None, issues: list) -> dict:
+        """Turn the crawl + PageSpeed + issues into a structured report spec (see
+        report_renderer). Every value here comes from real data gathered this run."""
+        clean = url.replace("https://", "").replace("http://", "").rstrip("/")
+        sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
+        crit = sum(1 for i in issues if i.get("severity") == "critical")
+        warn = sum(1 for i in issues if i.get("severity") == "warning")
+        score = max(0, 100 - crit * 12 - warn * 4)
+        if psi and psi.get("performance_score") is not None:
+            score = round((score + psi["performance_score"]) / 2)
+
+        sections: list[dict] = []
+
+        # Performance / Core Web Vitals (real PageSpeed).
+        if psi:
+            perf = psi.get("performance_score") or 0
+            items = [
+                {"label": "PageSpeed performance (mobile)",
+                 "status": "pass" if perf >= 90 else "warning" if perf >= 50 else "issue",
+                 "detail": f"{psi.get('performance_score')}/100 - Google PageSpeed Insights (real)"},
+                {"label": "Largest Contentful Paint (LCP)", "status": "info", "detail": str(psi.get("lcp"))},
+                {"label": "Cumulative Layout Shift (CLS)", "status": "info", "detail": str(psi.get("cls"))},
+            ]
+            for o in (psi.get("top_opportunities") or [])[:4]:
+                items.append({"label": o.get("issue"), "status": "warning",
+                              "detail": f"~{o.get('savings_ms')}ms potential saving"})
+            sections.append({"heading": "Performance & Core Web Vitals", "icon": "⚡",
+                             "status": "pass" if perf >= 90 else "warning", "items": items})
+
+        # Technical foundation.
+        sm = facts.get("sitemap") or {}
+        rb = facts.get("robots") or {}
+        sections.append({"heading": "Technical foundation", "icon": "⚙️", "items": [
+            {"label": "HTTPS", "status": "pass" if url.lower().startswith("https") else "issue",
+             "detail": "Served over HTTPS" if url.lower().startswith("https") else "Not secured with HTTPS"},
+            {"label": "robots.txt", "status": "pass" if rb.get("exists") else "warning",
+             "detail": "Present and readable" if rb.get("exists") else "Not found"},
+            {"label": "XML sitemap", "status": "pass" if sm.get("reachable") else "warning",
+             "detail": f"Reachable - {sm.get('url_count')} URLs" if sm.get("reachable") else "Not reachable"},
+        ]})
+
+        # Per-page meta / headings / schema (deduped).
+        prows, seen = [], set()
+        for p in (facts.get("pages") or []):
+            if p.get("status") != 200:
+                continue
+            u = (p.get("url") or "").replace("https://", "").replace("http://", "")
+            if u in seen:
+                continue
+            seen.add(u)
+            prows.append([u, (p.get("title") or "")[:64] or "— missing —",
+                          "yes" if p.get("meta_description") else "MISSING",
+                          p.get("h2_count"), ", ".join(p.get("jsonld_types") or []) or "none"])
+        if prows:
+            sections.append({"heading": "Pages · meta · headings · schema", "icon": "\U0001f3f7️",
+                             "note": f"{len(prows)} pages crawled live",
+                             "table": {"headers": ["Page", "Title", "Meta desc", "H2s", "Schema"], "rows": prows}})
+
+        # Issues found.
+        if issues:
+            sections.append({"heading": "Issues found", "icon": "\U0001f50d", "items": [
+                {"label": i.get("issue"),
+                 "status": sev_to_status.get(i.get("severity"), "info"),
+                 "detail": " - ".join(x for x in [i.get("category"), i.get("recommendation")] if x)}
+                for i in issues[:20]]})
+
+        # Priority action plan.
+        order = {"critical": 0, "warning": 1, "info": 2}
+        plan = sorted(issues, key=lambda i: order.get(i.get("severity"), 3))[:8]
+        action_plan = [{
+            "priority": "high" if i.get("severity") == "critical" else "medium" if i.get("severity") == "warning" else "low",
+            "action": i.get("recommendation") or i.get("issue"),
+            "impact": i.get("impact"),
+        } for i in plan]
+
+        return {
+            "title": f"SEO Audit - {clean}",
+            "subtitle": f"{len(prows) or facts.get('pages_checked') or 0} pages audited",
+            "score": score, "score_label": "SEO health",
+            "sections": sections, "action_plan": action_plan,
+            "footer": "Generated by Reese, SEO Specialist · Zavorik AI",
+        }
 
     def _serp_analysis(self, args: dict):
         keyword = (args.get("keyword") or "").strip()
