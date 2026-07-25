@@ -185,10 +185,16 @@ class SeoSpecialist(ContentBaseAgent):
             ),
             tool(
                 "site_audit",
-                "Run an SEO health check: title tags, meta descriptions, page speed signals, "
-                "crawlability, indexation issues. Exports audit checklist CSV/xlsx. "
-                "To audit OUR OWN site just call this with no url - it uses the company's "
-                "stored website automatically. Never stop to ask the user for our own URL.",
+                "THE full SEO audit. This is the tool to run for any 'audit my site', 'SEO "
+                "audit', 'full audit report' or 'how healthy is our SEO' request - it crawls "
+                "the site, runs Google Lighthouse (performance, accessibility, SEO, best "
+                "practices), and checks technical setup, meta tags, headings, structured "
+                "data, image alt text, internal linking and content. It PUBLISHES A COMPLETE "
+                "STYLED REPORT (opens as a web page: overall score, scorecard, radar, Core "
+                "Web Vitals, section-by-section findings and a prioritised roadmap) plus a "
+                "spreadsheet. Do NOT ask which tool to use or which format - this is it. To "
+                "audit OUR OWN site, call it with NO url (it uses the company's stored "
+                "website automatically); never stop to ask the user for our own URL.",
                 {
                     "url": {"type": "string", "description":
                             "Page/site to audit. OMIT to audit our own website (auto-filled)."},
