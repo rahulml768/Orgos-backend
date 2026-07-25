@@ -2009,15 +2009,29 @@ class CeoAgent:
                 if not isinstance(fn_args, dict):
                     fn_args = {}
 
-                # Honour the router's classification: when the dedicated router judged this
-                # a DEPARTMENT job (action=delegate, role=null - two different specialists
-                # each own a distinct part) but the model still reached for one specialist,
-                # redirect to the department so the DIRECTOR splits the parts and combines
-                # them. A single specialist handed cross-craft work produces a botched, part-
-                # fabricated deliverable; the router is the authority on this fork.
-                if (fn_name == "delegate_to_specialist" and route_decision is not None
-                        and getattr(route_decision, "action", None) == "delegate"
+                # Honour the router's classification when the model reached for a NARROWER
+                # tool than the work needs. The dedicated router is the authority on these
+                # forks; a single specialist (or single team) handed cross-craft / cross-team
+                # work produces a botched, part-fabricated deliverable, so redirect up to the
+                # coordinator the router already chose.
+                _rd_action = getattr(route_decision, "action", None) if route_decision is not None else None
+                if _rd_action == "coordinate" and fn_name in ("delegate_to_specialist", "delegate_to_department"):
+                    # 2+ TEAMS must work together, but the model picked a single team/specialist,
+                    # which drops the other teams' parts. Route to the multi-team session instead.
+                    depts = list(getattr(route_decision, "departments", None) or [])
+                    one = getattr(route_decision, "department", None) or fn_args.get("department")
+                    if one and one not in depts:
+                        depts.append(one)
+                    if len(depts) >= 2:
+                        fn_args = {"task": fn_args.get("task") or getattr(route_decision, "task", None) or "",
+                                   "departments": depts}
+                        fn_name = "coordinate_departments"
+                        log.info("CeoAgent: router classified this as multi-team coordination - "
+                                 "redirecting single-team call to coordinate_departments")
+                elif (fn_name == "delegate_to_specialist" and _rd_action == "delegate"
                         and not getattr(route_decision, "role", None)):
+                    # DEPARTMENT job (role=null - two specialists each own a distinct part),
+                    # but the model called one specialist. Route to the director to split it.
                     dept = (getattr(route_decision, "department", None)
                             or fn_args.get("department") or "Marketing")
                     fn_args = {"department": dept,
