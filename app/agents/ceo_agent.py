@@ -2009,6 +2009,23 @@ class CeoAgent:
                 if not isinstance(fn_args, dict):
                     fn_args = {}
 
+                # Honour the router's classification: when the dedicated router judged this
+                # a DEPARTMENT job (action=delegate, role=null - two different specialists
+                # each own a distinct part) but the model still reached for one specialist,
+                # redirect to the department so the DIRECTOR splits the parts and combines
+                # them. A single specialist handed cross-craft work produces a botched, part-
+                # fabricated deliverable; the router is the authority on this fork.
+                if (fn_name == "delegate_to_specialist" and route_decision is not None
+                        and getattr(route_decision, "action", None) == "delegate"
+                        and not getattr(route_decision, "role", None)):
+                    dept = (getattr(route_decision, "department", None)
+                            or fn_args.get("department") or "Marketing")
+                    fn_args = {"department": dept,
+                               "task": fn_args.get("task") or getattr(route_decision, "task", None) or ""}
+                    fn_name = "delegate_to_department"
+                    log.info("CeoAgent: router classified this as department work (role=null) - "
+                             "redirecting specialist call to delegate_to_department")
+
                 log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
                 result, action = self._execute_verified(fn_name, fn_args)
                 actions.append(action)
