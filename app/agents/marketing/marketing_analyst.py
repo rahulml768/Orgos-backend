@@ -71,9 +71,11 @@ class MarketingAnalyst(ContentBaseAgent):
                 ("trend_analysis", "measurement_gaps"),
             ),
             "TRAFFIC": (
-                "website traffic and audience from OUR OWN Google Analytics (GA4) - real "
-                "users, sessions, pageviews and the channel breakdown for our site",
-                ("analytics_report",),
+                "the organic reports on OUR OWN site pulled live from Google - website "
+                "traffic and audience from Google Analytics (GA4: users, sessions, "
+                "pageviews, channels), and organic search from Search Console (GSC: clicks, "
+                "impressions, CTR, position, top queries and pages)",
+                ("analytics_report", "search_console_report"),
             ),
         }
 
@@ -117,6 +119,21 @@ class MarketingAnalyst(ContentBaseAgent):
                 [],
             ),
             tool(
+                "search_console_report",
+                "THE full Google Search Console organic report for OUR OWN site - total "
+                "clicks, impressions, CTR and average position, top queries and landing "
+                "pages, geography, devices, the trend and which keywords are winning vs "
+                "declining, pulled live and published as a styled report. Use this the moment "
+                "the founder asks for a Search Console / organic search / keyword performance "
+                "report - and when they ask for BOTH a Google Analytics AND a Search Console "
+                "report, run analytics_report AND this one so they get both halves. Targets "
+                "OUR verified property automatically (never ask for a URL). Returns the REAL "
+                "numbers when connected and says 'not connected' plainly when not - so RUN it "
+                "rather than asking whether GSC is set up. Invent no metric it did not return.",
+                {"days": {"type": "integer", "description": "Look-back window, default 28"}},
+                [],
+            ),
+            tool(
                 "kpi_dashboard",
                 "One snapshot of the marketing KPIs that can actually be measured right now: "
                 "leads (from the real leads table), campaign spend and ROAS (from recorded "
@@ -155,230 +172,25 @@ class MarketingAnalyst(ContentBaseAgent):
             "trend_analysis": self._trend_analysis,
             "roi_analysis": self._roi_analysis,
             "analytics_report": self._analytics_report,
+            "search_console_report": self._search_console_report,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
 
-    # ── Google Analytics (GA4) traffic report - REAL data or honest "not connected" ──
-
-    @staticmethod
-    def _ga_date(d: str) -> str:
-        """GA4 returns dates as 'YYYYMMDD' - show them human-readable."""
-        try:
-            from datetime import datetime
-            return datetime.strptime(str(d), "%Y%m%d").strftime("%d %b")
-        except Exception:
-            return str(d)
-
-    @staticmethod
-    def _n(x) -> int:
-        try:
-            return int(float(x or 0))
-        except Exception:
-            return 0
-
-    @staticmethod
-    def _dur(secs) -> str:
-        try:
-            s = int(float(secs or 0))
-        except Exception:
-            return "0s"
-        return f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
-
-    @staticmethod
-    def _rows(res: dict) -> list:
-        """Rows out of a ga4_report result, only when it actually resolved with data."""
-        if not res or not res.get("connected") or res.get("failure"):
-            return []
-        return (res.get("data") or {}).get("rows") or []
+    # ── Google Analytics (GA4) & Search Console reports - shared builders, REAL data ──
 
     def _analytics_report(self, args: dict):
-        """A full, styled Google Analytics 4 report from OUR OWN connected property -
-        executive KPIs, the sessions trend, traffic sources, top pages, geography, devices,
-        new-vs-returning and top events, every figure pulled live. Nothing is invented: if
-        GA4 isn't connected we say so, and anything GA4 does not return (revenue when there's
-        no ecommerce, MRR/ARR) is shown as 'not tracked' rather than filled with a number."""
-        import asyncio
-        days = int(args.get("days") or 30)
-        from app.services.analytics_reports_service import AnalyticsReportsService
-        svc = AnalyticsReportsService()
+        """Full live GA4 report - delegates to the shared builder so the analyst and the
+        SEO specialist produce the identical rich report. Real data or honest not-connected."""
+        from app.services.analytics_report_builder import build_ga4_report
+        return build_ga4_report(self, int(args.get("days") or 30))
 
-        async def gather():
-            calls = {
-                "totals": svc.ga4_report(self.company_id, days=days, dimensions=[],
-                    metrics=["activeUsers", "newUsers", "sessions", "screenPageViews",
-                             "engagementRate", "bounceRate", "averageSessionDuration",
-                             "conversions", "totalRevenue"]),
-                "trend": svc.ga4_report(self.company_id, days=days, dimensions=["date"],
-                    metrics=["sessions", "activeUsers"]),
-                "channels": svc.ga4_report(self.company_id, days=days,
-                    dimensions=["sessionDefaultChannelGroup"], metrics=["sessions"]),
-                "pages": svc.ga4_report(self.company_id, days=days, dimensions=["landingPage"],
-                    metrics=["sessions", "activeUsers"]),
-                "countries": svc.ga4_report(self.company_id, days=days, dimensions=["country"],
-                    metrics=["sessions"]),
-                "devices": svc.ga4_report(self.company_id, days=days,
-                    dimensions=["deviceCategory"], metrics=["sessions"]),
-                "nvr": svc.ga4_report(self.company_id, days=days, dimensions=["newVsReturning"],
-                    metrics=["activeUsers"]),
-                "events": svc.ga4_report(self.company_id, days=days, dimensions=["eventName"],
-                    metrics=["eventCount"]),
-            }
-            out = await asyncio.gather(*calls.values(), return_exceptions=True)
-            return dict(zip(calls.keys(), out))
-
-        try:
-            R = asyncio.run(gather())
-        except Exception as e:
-            return self._err("analytics_report", f"GA4 read failed: {str(e)[:120]}")
-
-        totals_res = R.get("totals")
-        if isinstance(totals_res, Exception) or not (totals_res or {}).get("connected"):
-            return (
-                {"connected": False, "provider": "google_analytics",
-                 "instruction": "Google Analytics (GA4) is NOT connected for this company. Say that "
-                                "plainly in your first line, invent NO traffic numbers, and point the "
-                                "founder to Integrations to connect Google Analytics. Do not ask for a "
-                                "URL or a date range - connection is the only blocker."},
-                {"type": "analytics_report", "connected": False, "agent": self.ROLE},
-            )
-        if totals_res.get("failure"):
-            return (
-                {"connected": True, "resolved": False, "error": totals_res.get("error"),
-                 "instruction": "GA4 is connected but the report could not resolve - relay the exact "
-                                "reason above, invent no numbers."},
-                {"type": "analytics_report", "connected": True, "resolved": False, "agent": self.ROLE},
-            )
-
-        prop = totals_res.get("property") or "our property"
-        tdata = totals_res.get("data") or {}
-        trow = (tdata.get("rows") or [{}])[0] if tdata.get("rows") else (tdata.get("totals") or {})
-
-        users = self._n(trow.get("activeUsers"))
-        new_users = self._n(trow.get("newUsers"))
-        sessions = self._n(trow.get("sessions"))
-        views = self._n(trow.get("screenPageViews"))
-        eng_rate = round(float(trow.get("engagementRate") or 0) * 100, 1)
-        bounce = round(float(trow.get("bounceRate") or 0) * 100, 1)
-        avg_dur = self._dur(trow.get("averageSessionDuration"))
-        conversions = self._n(trow.get("conversions"))
-        revenue = round(float(trow.get("totalRevenue") or 0), 2)
-        returning = max(users - new_users, 0)
-
-        if users == 0 and sessions == 0:
-            return (
-                {"connected": True, "no_data": True, "property": prop,
-                 "instruction": "GA4 IS connected but recorded no traffic in this window. State that "
-                                "honestly - connected, no traffic yet - never a fabricated number."},
-                {"type": "analytics_report", "connected": True, "rows": 0, "agent": self.ROLE},
-            )
-
-        def pie(res, dim, metric="sessions", top=8, label_fallback="Unassigned"):
-            rows = [{"label": r.get(dim) or label_fallback, "value": self._n(r.get(metric))}
-                    for r in self._rows(res)]
-            rows = [r for r in rows if r["value"] > 0]
-            rows.sort(key=lambda r: r["value"], reverse=True)
-            return rows[:top]
-
-        channels = pie(R.get("channels"), "sessionDefaultChannelGroup")
-        countries = pie(R.get("countries"), "country")
-        devices = pie(R.get("devices"), "deviceCategory")
-        nvr = pie(R.get("nvr"), "newVsReturning", metric="activeUsers", label_fallback="unknown")
-        events = pie(R.get("events"), "eventName", metric="eventCount", top=10)
-        pages = [{"label": r.get("landingPage") or "/", "s": self._n(r.get("sessions")),
-                  "u": self._n(r.get("activeUsers"))} for r in self._rows(R.get("pages"))]
-        pages = [p for p in pages if p["s"] > 0]
-        pages.sort(key=lambda p: p["s"], reverse=True)
-        pages = pages[:10]
-        trend_bars = [{"label": self._ga_date(r.get("date")), "value": self._n(r.get("sessions"))}
-                      for r in self._rows(R.get("trend"))]
-
-        summary = [
-            f"{users:,} active users ({new_users:,} new, {returning:,} returning) drove "
-            f"{sessions:,} sessions and {views:,} pageviews in the last {days} days.",
-            f"Engagement rate {eng_rate}% · bounce rate {bounce}% · avg. session {avg_dur}.",
-        ]
-        if channels:
-            summary.append(f"Top channel: {channels[0]['label']} ({channels[0]['value']:,} sessions).")
-
-        sections = [
-            {"icon": "\U0001F4CA", "heading": "Executive summary", "status": "info", "items": [
-                {"label": "Active users", "detail": f"{users:,}", "status": "info"},
-                {"label": "New users", "detail": f"{new_users:,}", "status": "info"},
-                {"label": "Sessions", "detail": f"{sessions:,}", "status": "info"},
-                {"label": "Pageviews", "detail": f"{views:,}", "status": "info"},
-                {"label": "Engagement rate", "detail": f"{eng_rate}%", "status": "info"},
-                {"label": "Bounce rate", "detail": f"{bounce}%", "status": "info"},
-                {"label": "Avg. session duration", "detail": avg_dur, "status": "info"},
-                {"label": "Conversions", "detail": f"{conversions:,}", "status": "info"},
-                {"label": "Revenue", "detail": (f"${revenue:,.2f}" if revenue else "$0 (no ecommerce tracked)"),
-                 "status": "info"},
-            ]},
-        ]
-        if trend_bars:
-            sections.append({"icon": "\U0001F4C8", "heading": f"Sessions trend - last {days} days",
-                             "chart": {"type": "bar", "data": trend_bars, "unit": ""}})
-        if channels:
-            sections.append({"icon": "\U0001F310", "heading": "Traffic sources",
-                             "chart": {"type": "pie", "data": channels},
-                             "table": {"headers": ["Channel", "Sessions"],
-                                       "rows": [[c["label"], f"{c['value']:,}"] for c in channels]}})
-        if pages:
-            sections.append({"icon": "\U0001F4C4", "heading": "Top landing pages",
-                             "table": {"headers": ["Page", "Sessions", "Users"],
-                                       "rows": [[p["label"], f"{p['s']:,}", f"{p['u']:,}"] for p in pages]}})
-        if countries:
-            sections.append({"icon": "\U0001F5FA", "heading": "Top countries",
-                             "chart": {"type": "pie", "data": countries},
-                             "table": {"headers": ["Country", "Sessions"],
-                                       "rows": [[c["label"], f"{c['value']:,}"] for c in countries]}})
-        if devices:
-            sections.append({"icon": "\U0001F4F1", "heading": "Devices",
-                             "chart": {"type": "pie", "data": devices}})
-        if nvr:
-            sections.append({"icon": "\U0001F465", "heading": "New vs returning users",
-                             "chart": {"type": "pie", "data": nvr}})
-        if events:
-            sections.append({"icon": "⚡", "heading": "Top events",
-                             "table": {"headers": ["Event", "Count"],
-                                       "rows": [[e["label"], f"{e['value']:,}"] for e in events]}})
-        sections.append({
-            "icon": "\U0001F512", "heading": "Not tracked yet", "status": "info",
-            "note": "These need a data source we haven't connected - shown honestly rather than estimated.",
-            "items": [
-                {"label": "Revenue / MRR / ARR", "status": "info",
-                 "detail": "No billing or ecommerce source connected - connect Stripe / GA4 ecommerce to populate."},
-                {"label": "Realtime, retention & cohorts", "status": "info",
-                 "detail": "Not in this snapshot - can be added from the GA4 Realtime & cohort APIs."},
-            ],
-        })
-
-        spec = {
-            "title": "Google Analytics 4 report",
-            "subtitle": f"Live GA4 · {prop} · last {days} days",
-            "stats": [
-                {"label": "Users", "value": f"{users:,}"},
-                {"label": "Sessions", "value": f"{sessions:,}"},
-                {"label": "Pageviews", "value": f"{views:,}"},
-                {"label": "Engagement", "value": f"{eng_rate}%"},
-            ],
-            "summary": summary,
-            "sections": sections,
-            "footer": "Live Google Analytics 4 data · Zavorik AI",
-        }
-        self._publish_report("Google Analytics 4 report", spec)
-
-        return (
-            {"connected": True, "property": prop, "window_days": days,
-             "totals": {"active_users": users, "new_users": new_users, "sessions": sessions,
-                        "pageviews": views, "engagement_rate_pct": eng_rate, "bounce_rate_pct": bounce,
-                        "avg_session": avg_dur, "conversions": conversions, "revenue": revenue},
-             "top_channels": channels, "top_countries": countries, "devices": devices,
-             "instruction": "Present the REAL GA4 numbers above and reference the published report "
-                            "(it has the full breakdown + a Download PDF button). Every figure is "
-                            "measured - state it plainly. Do NOT add any metric GA4 did not return."},
-            {"type": "analytics_report", "connected": True, "sessions": sessions, "agent": self.ROLE},
-        )
+    def _search_console_report(self, args: dict):
+        """Full live Google Search Console report. The analyst owns the combined organic
+        picture, so it can produce the search half too - the same shared builder the SEO
+        specialist uses, so the report is identical whoever runs it."""
+        from app.services.analytics_report_builder import build_gsc_report
+        return build_gsc_report(self, int(args.get("days") or 28))
 
     # ── KPI dashboard / trend / ROI (analyst-specific, grounded) ────────────────
 
