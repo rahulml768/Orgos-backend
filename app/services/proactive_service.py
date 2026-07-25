@@ -481,8 +481,8 @@ class ProactiveService:
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
 
     def _deliver(self, company_id: str, company: dict, digest: str,
-                 header: str = ":sunrise: *OrgOS - proactive check-in*\n\n",
-                 *, subject: str = "OrgOS - your proactive check-in") -> None:
+                 header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",
+                 *, subject: str = "Zavorik AI - your proactive check-in") -> None:
         # Slack (bot token → the team channel), if linked.
         try:
             from app.services.slack_service import notify
@@ -559,8 +559,8 @@ class ProactiveService:
         if not clean:
             return {"posted": False, "did_nothing": True}
         self._deliver(company_id, company, clean,
-                      header=":calendar_spiral: *OrgOS - Weekly Review*\n\n",
-                      subject="OrgOS - your Weekly Review")
+                      header=":calendar_spiral: *Zavorik AI - Weekly Review*\n\n",
+                      subject="Zavorik AI - your Weekly Review")
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
 

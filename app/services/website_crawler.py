@@ -37,7 +37,7 @@ COMBINED_CHARS = 9000
 )
 def _get(url: str) -> httpx.Response:
     r = get_client().get(url, timeout=15,
-                         headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-Crawler/1.0)"})
+                         headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-Crawler/1.0)"})
     if r.status_code >= 500:
         raise httpx.HTTPStatusError("site 5xx", request=r.request, response=r)
     return r

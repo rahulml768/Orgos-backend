@@ -1,7 +1,7 @@
 """
 Workspace → company resolution for inbound messaging.
 
-A chat workspace (Slack team, Teams tenant) has to map to an OrgOS company before we can
+A chat workspace (Slack team, Teams tenant) has to map to a Zavorik AI company before we can
 act on its messages. This keeps that mapping in one place so adapters and the gateway
 never hardcode it.
 

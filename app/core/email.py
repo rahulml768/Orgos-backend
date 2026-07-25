@@ -48,7 +48,7 @@ async def send_verification_email(to: str, first_name: str, verification_url: st
     from fastapi_mail import MessageSchema, MessageType
 
     message = MessageSchema(
-        subject="Verify your OrgOS account",
+        subject="Verify your Zavorik AI account",
         recipients=[to],
         template_body={"first_name": first_name, "verification_url": verification_url},
         subtype=MessageType.html,
@@ -157,7 +157,7 @@ async def send_invitation_email(
     from fastapi_mail import MessageSchema, MessageType
 
     message = MessageSchema(
-        subject=f"You're invited to join {company_name} on OrgOS",
+        subject=f"You're invited to join {company_name} on Zavorik AI",
         recipients=[to],
         template_body={
             "invited_by": invited_by,

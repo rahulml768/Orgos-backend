@@ -1,7 +1,7 @@
 """
 MessagingGateway - the platform-neutral brain.
 
-Takes a canonical InboundMessage, finds which OrgOS company it belongs to, and runs the
+Takes a canonical InboundMessage, finds which Zavorik AI company it belongs to, and runs the
 text through Alex exactly as the web chat does - so delegation, department routing, the
 no-fabrication guards, everything, are reused, not reimplemented. Because Alex can take
 longer than a chat platform's synchronous window (Slack wants a reply in 3s), it ACKs
@@ -64,12 +64,12 @@ class MessagingGateway:
             company_id = self._company_id_for_workspace(data.get("workspace_id") or "")
             if not company_id:
                 replace_via_response_url(response_url,
-                    ":warning: This workspace isn't linked to an OrgOS company.")
+                    ":warning: This workspace isn't linked to a Zavorik AI company.")
                 return
             status = "approved" if decision == "approve" else "rejected"
             from app.services.approval_service import ApprovalService
             # No RBAC gate here: the click already came from an authenticated member of the
-            # workspace this company owns. Production can map the Slack identity to an OrgOS
+            # workspace this company owns. Production can map the Slack identity to a Zavorik AI
             # user for finer control; for now the workspace boundary is the authority.
             result = ApprovalService().review_approval(
                 data.get("approval_id"), company_id, status,
@@ -81,7 +81,7 @@ class MessagingGateway:
         except Exception as e:
             log.error(f"approval decision handling failed: {e}")
             replace_via_response_url(response_url,
-                ":warning: Couldn't complete that just now - open OrgOS → Approvals to finish.")
+                ":warning: Couldn't complete that just now - open Zavorik AI → Approvals to finish.")
 
     @staticmethod
     def _decision_outcome(status: str, who: str, title: str, result: dict | None) -> str:
@@ -109,8 +109,8 @@ class MessagingGateway:
         try:
             company = self._resolve_company(msg)
             if not company:
-                msg.reply("This workspace isn't linked to an OrgOS company yet - connect "
-                          "Slack from OrgOS → Integrations first.")
+                msg.reply("This workspace isn't linked to a Zavorik AI company yet - connect "
+                          "Slack from Zavorik AI → Integrations first.")
                 return
             reply_text = self._ask_alex(company, text, msg)
             threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
@@ -182,7 +182,7 @@ class MessagingGateway:
         )
 
     def _resolve_company(self, msg: InboundMessage) -> dict | None:
-        """Map a platform workspace to an OrgOS company.
+        """Map a platform workspace to a Zavorik AI company.
 
         First an explicit stored link (platform + workspace_id → company). If none, and
         exactly one company has this platform connected, use that - the common single-

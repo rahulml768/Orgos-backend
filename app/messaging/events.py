@@ -35,7 +35,7 @@ class InboundMessage:
     An adapter fills this in from its platform's payload. `reply` is how the adapter
     sends a follow-up back (Slack response_url, Teams reply, etc.) - the gateway calls it
     without knowing how it works. `workspace_id` identifies the platform workspace so we
-    can map it to an OrgOS company.
+    can map it to a Zavorik AI company.
     """
     platform: Platform
     workspace_id: str            # Slack team_id / Teams tenant / Discord guild

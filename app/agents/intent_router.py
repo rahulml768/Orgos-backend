@@ -488,7 +488,7 @@ class IntentRouter:
             "language or spelling (e.g. a bare 'hi', 'namaste', 'hola', 'oi', 'thx', 'ok cool') "
             "- when the message carries no work request, it is chat.\n"
             "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
-            "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for OrgOS',\n"
+            "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Zavorik AI',\n"
             "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
             "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"

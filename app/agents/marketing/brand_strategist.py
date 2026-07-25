@@ -278,7 +278,7 @@ class BrandStrategist(ContentBaseAgent):
             summary = ""
             try:
                 r = get_client().get(target, timeout=15,
-                                     headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS/1.0)"},
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik/1.0)"},
                                      follow_redirects=True)
                 if r.status_code == 200:
                     summary = _text(_NONTEXT.sub(" ", r.text))[:1800]

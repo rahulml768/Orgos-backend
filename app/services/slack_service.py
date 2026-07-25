@@ -1,5 +1,5 @@
 """
-Slack notifier - outbound messages from OrgOS to a Slack channel.
+Slack notifier - outbound messages from Zavorik AI to a Slack channel.
 
 Reuses the existing Pipedream integration (the same layer that connects LinkedIn, Gmail,
 etc.), so there's no new API or cost. Every call is best-effort and fire-and-forget: if

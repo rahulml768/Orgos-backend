@@ -89,7 +89,7 @@ class ApprovalService:
                     who = f" (from {created_by})" if created_by else ""
                     notify(company_id,
                            f":hourglass_flowing_sand: *Approval needed*{who}\n{title}\n"
-                           f"Risk: {risk_level}. Open OrgOS → Approvals to review.",
+                           f"Risk: {risk_level}. Open Zavorik AI → Approvals to review.",
                            channel=SLACK_APPROVALS_CHANNEL)
             except Exception:
                 pass

@@ -443,7 +443,7 @@ FALLBACK_ACTIONS: dict[str, list[dict]] = {
         {"id": "slack-list-channels", "name": "List Channels", "description": "List workspace channels", "default_permission": "allow"},
         {"id": "slack-find-user", "name": "Find User", "description": "Look up a Slack user", "default_permission": "allow"},
     ],
-    # Cold-outreach platforms. OrgOS never sends the sequence itself - it pushes the
+    # Cold-outreach platforms. Zavorik AI never sends the sequence itself - it pushes the
     # person into a campaign and the platform handles delivery: inbox rotation, warmup,
     # throttling, bounce handling and stopping the sequence when someone replies. That
     # is a specialist job, and doing it badly burns the company's sending domain.

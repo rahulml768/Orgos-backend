@@ -50,7 +50,7 @@ async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
         return HTMLResponse(
             f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
             f"<h2>{title}</h2><p>{detail}</p>"
-            f"<p><a href='{FRONTEND_URL}/integrations'>Back to OrgOS</a></p></body></html>"
+            f"<p><a href='{FRONTEND_URL}/integrations'>Back to Zavorik AI</a></p></body></html>"
         )
 
     if error:
@@ -62,7 +62,7 @@ async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
     if not result.get("success"):
         return page("Google Ads not connected", result.get("error", "Token exchange failed."))
     return page("Google Ads connected ✅",
-                "OrgOS can now read campaign performance and pause campaigns that breach "
+                "Zavorik AI can now read campaign performance and pause campaigns that breach "
                 "your safety limits.")
 
 

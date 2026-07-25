@@ -304,7 +304,7 @@ class ContentWriter(ContentBaseAgent):
             seen.add(host)
             try:
                 r = get_client().get(u, timeout=15,
-                                     headers={"User-Agent": "Mozilla/5.0 (compatible; OrgOS-SEO/1.0)"},
+                                     headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"},
                                      follow_redirects=True)
                 if r.status_code != 200:
                     continue

@@ -1,7 +1,7 @@
 """
 Push captured leads into the company's CRM.
 
-OrgOS is where a lead is captured and where the attribution lives - which campaign,
+Zavorik AI is where a lead is captured and where the attribution lives - which campaign,
 keyword or post produced this person, and what the agents concluded. The CRM is where
 the sales team actually works, so a lead that never reaches it does not exist for them.
 

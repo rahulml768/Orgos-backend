@@ -11,7 +11,7 @@ import re
 
 from app.utils.provider_utils import is_provider_connected
 
-# Platforms that require a live OrgOS connection to publish / send / run paid ads.
+# Platforms that require a live Zavorik AI connection to publish / send / run paid ads.
 PUBLISH_PLATFORMS: dict[str, str] = {
     "linkedin": "LinkedIn organic posts",
     "twitter": "Twitter / X",

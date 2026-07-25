@@ -24,7 +24,7 @@ def get_client() -> httpx.Client:
             timeout=_DEFAULT_TIMEOUT,
             follow_redirects=True,
             limits=_LIMITS,
-            headers={"User-Agent": "OrgOS/1.0"},
+            headers={"User-Agent": "Zavorik/1.0"},
         )
     return _client
 

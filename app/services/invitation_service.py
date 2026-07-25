@@ -215,7 +215,7 @@ class InvitationService:
                 send_invitation_email(
                     to=email,
                     invited_by=inviter_name,
-                    company_name=company.get("name") or "OrgOS",
+                    company_name=company.get("name") or "Zavorik AI",
                     role=f"{role_label} - {dept_name}",
                     invite_url=invite_url,
                 ),
@@ -352,7 +352,7 @@ class InvitationService:
                 send_invitation_email(
                     to=inv["email"],
                     invited_by="Admin",
-                    company_name=company.get("name") or "OrgOS",
+                    company_name=company.get("name") or "Zavorik AI",
                     role="Department authority",
                     invite_url=invite_url,
                 ),

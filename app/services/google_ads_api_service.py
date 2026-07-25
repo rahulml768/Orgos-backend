@@ -5,7 +5,7 @@ Pipedream's prebuilt google_ads components do not exist (every call 404s), so th
 talks to the Google Ads REST API directly and lets the proxy inject the customer's
 OAuth token. Two things the proxy does NOT do for us:
 
-  - the `developer-token` header, which identifies OrgOS (not the customer) and is
+  - the `developer-token` header, which identifies Zavorik AI (not the customer) and is
     mandatory on every Google Ads call. Custom headers only reach the target when
     prefixed with `x-pd-proxy-`; sent plainly they are dropped and Google answers
     DEVELOPER_TOKEN_PARAMETER_MISSING.

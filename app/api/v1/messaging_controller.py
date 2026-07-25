@@ -1,5 +1,5 @@
 """
-Inbound messaging endpoints - a chat platform (Slack today) driving OrgOS.
+Inbound messaging endpoints - a chat platform (Slack today) driving Zavorik AI.
 
 Thin by design: verify the request via the platform adapter, hand the canonical message
 to the platform-neutral gateway, return the immediate ack. All logic lives in
@@ -82,7 +82,7 @@ async def slack_command(request: Request):
 
 @router.post("/slack/events")
 async def slack_events(request: Request):
-    """Slack Events API - DMs and @mentions, i.e. talking to OrgOS instead of commanding
+    """Slack Events API - DMs and @mentions, i.e. talking to Zavorik AI instead of commanding
     it. Slack wants a 200 within 3s and redelivers if it doesn't get one, so this route
     stays free of any work: verify, hand off, ack."""
     raw = await request.body()

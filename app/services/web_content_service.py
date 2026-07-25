@@ -45,7 +45,7 @@ _BROWSER_HEADERS = {
 # instead ask crawlers to identify themselves with contact info. When the browser UA is
 # refused, retry once as an honest, named bot - the compliant thing to do, not a trick.
 _POLITE_UA = (
-    "OrgOSResearchBot/1.0 (+https://orgos.ai/bot; research assistant fetching a "
+    "ZavorikResearchBot/1.0 (+https://zavorik.com/bot; research assistant fetching a "
     "user-requested page)"
 )
 _MAX_BYTES = 12 * 1024 * 1024      # 12 MB - refuse to slurp a huge file into memory

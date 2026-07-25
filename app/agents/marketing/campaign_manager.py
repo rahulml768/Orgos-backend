@@ -370,13 +370,13 @@ class CampaignManager(EmployeeAgent):
             self.company_id, name=objective[:80], platform=platform, objective=objective,
             budget=budget, guardrails=guardrails, department_id=self._dept_id,
             created_by=self.node.get("name"))
-        # OrgOS's auto-pause can only fire if the ad platform's API answers us. The one
+        # Zavorik AI's auto-pause can only fire if the ad platform's API answers us. The one
         # limit nobody can break is the daily cap set inside the ad account itself, so
         # say that before the money moves rather than after it has gone.
         daily_cap_note = (
             f" Also set a daily budget cap of about ₹{max(int(budget / 30), 1)} inside the "
             f"{platform.replace('_', ' ')} account itself - that limit is enforced by the ad "
-            "platform even if OrgOS cannot reach it to pause anything."
+            "platform even if Zavorik AI cannot reach it to pause anything."
         )
         return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
                  "guardrails_set": bool(guardrails),
@@ -464,7 +464,7 @@ class CampaignManager(EmployeeAgent):
                      "instruction": (
                          "Tell them plainly the campaign breached its limits and is now paused"
                          + (" on the platform - spend is stopped." if stopped else
-                            " in OrgOS, but the ad platform could NOT be stopped automatically "
+                            " in Zavorik AI, but the ad platform could NOT be stopped automatically "
                             f"({outcome.get('platform_error')}) - they must pause it in their ad "
                             "account themselves, right now. Say this first, before anything else.")
                      )},

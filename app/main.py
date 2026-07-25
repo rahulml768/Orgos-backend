@@ -144,7 +144,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="OrgOS API",
+    title="Zavorik AI API",
     version="1.0.0",
     docs_url="/api/docs",
     redoc_url="/api/redoc",
@@ -202,7 +202,7 @@ app.include_router(api_router)
 
 @app.get("/")
 def root():
-    return {"name": "OrgOS", "version": "1.0.0", "status": "running"}
+    return {"name": "Zavorik AI", "version": "1.0.0", "status": "running"}
 
 
 @app.get("/health")

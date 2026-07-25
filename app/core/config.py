@@ -37,7 +37,7 @@ REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET")
 # specialist. HTTP Basic auth. Without it, SEO work uses labelled estimates.
 DATAFORSEO_LOGIN = os.getenv("DATAFORSEO_LOGIN")
 DATAFORSEO_PASSWORD = os.getenv("DATAFORSEO_PASSWORD")
-# Slack channels OrgOS posts to. SLACK_NOTIFY_CHANNEL is the default; the rest fall back
+# Slack channels Zavorik AI posts to. SLACK_NOTIFY_CHANNEL is the default; the rest fall back
 # to it when unset, so out of the box everything lands in one channel and teams can split
 # them later (e.g. approvals → #approvals, briefings → #daily) without code changes.
 SLACK_NOTIFY_CHANNEL = os.getenv("SLACK_NOTIFY_CHANNEL", "general")
@@ -88,7 +88,7 @@ PIPEDREAM_PROJECT_ID = os.getenv("PIPEDREAM_PROJECT_ID")
 PIPEDREAM_ENVIRONMENT = os.getenv("PIPEDREAM_ENVIRONMENT", "development")
 
 # Google Ads API needs a developer token identifying THIS software, on top of each
-# customer's OAuth. One token serves every customer - it belongs to OrgOS, not to them.
+# customer's OAuth. One token serves every customer - it belongs to Zavorik AI, not to them.
 # Obtained from a Google Ads manager account → API Center. A "test access" token only
 # works against Google's test accounts; real ad accounts need Basic access.
 GOOGLE_ADS_DEVELOPER_TOKEN = (os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN") or "").strip()
@@ -115,7 +115,7 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER") or os.getenv("GMAIL_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD")
 SMTP_FROM = os.getenv("SMTP_FROM") or os.getenv("GMAIL_USER")
-SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME") or os.getenv("SENDER_NAME") or "OrgOS"
+SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME") or os.getenv("SENDER_NAME") or "Zavorik AI"
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 

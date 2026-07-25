@@ -2605,7 +2605,7 @@ class CeoAgent:
 
     # ── Integration handlers ──────────────────────────────────────────────────
 
-    # Platforms that REQUIRE an OrgOS connection to actually execute (post/send/ads).
+    # Platforms that REQUIRE a Zavorik AI connection to actually execute (post/send/ads).
     _PUBLISH_PLATFORMS = {
         "linkedin": "LinkedIn - organic posts on a profile/company page",
         "twitter": "Twitter / X - tweets",
@@ -4455,7 +4455,7 @@ class CeoAgent:
         #
         # Why: a homepage rarely states its audience or markets outright, so the
         # extractor fills those fields with whatever list it can see - we watched it
-        # write OrgOS's own department names ("Marketing, Sales, HR…") in as the target
+        # write Zavorik AI's own department names ("Marketing, Sales, HR…") in as the target
         # MARKETS. Silently planting a fact the founder never said is exactly what the
         # teams must never do, and profile fields also steer every later web search.
         # Memory is the right home for it: attributed to the site, used as grounding,

@@ -41,7 +41,7 @@ FULLTEXT_CHARS = 1500      # store this much clean article body
 )
 def _http_get(url: str) -> httpx.Response:
     from app.core.http_client import get_client
-    r = get_client().get(url, timeout=15, headers={"User-Agent": "OrgOS-NewsBot/1.0"})
+    r = get_client().get(url, timeout=15, headers={"User-Agent": "Zavorik-NewsBot/1.0"})
     if r.status_code >= 500:
         raise httpx.HTTPStatusError("feed 5xx", request=r.request, response=r)
     return r

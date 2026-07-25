@@ -1917,7 +1917,7 @@ class EmployeeAgent:
         if not provider:
             return {"error": "provider required"}, {"type": "error", "tool": "use_external_tool"}
 
-        # Availability - only providers OrgOS can actually connect/run.
+        # Availability - only providers Zavorik AI can actually connect/run.
         try:
             from app.data.integration_catalog import CONNECTOR_CATALOG
             from app.services.integration_action_service import PROVIDER_APP_PROP

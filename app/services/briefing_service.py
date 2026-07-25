@@ -58,7 +58,7 @@ class BriefingService:
             try:
                 from app.services.slack_service import notify
                 from app.core.config import SLACK_BRIEFING_CHANNEL
-                notify(company_id, f":sunrise: *Your OrgOS morning briefing*\n\n{content}",
+                notify(company_id, f":sunrise: *Your Zavorik AI morning briefing*\n\n{content}",
                        channel=SLACK_BRIEFING_CHANNEL)
             except Exception:
                 pass
