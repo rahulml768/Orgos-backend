@@ -38,15 +38,23 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             return ""
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Voice sits ON TOP of the company strategy - the way we SOUND must serve the
+        # category and worldview the strategist set, not reinvent a positioning. So the
+        # brand profile comes first, then the existing voice guide to build on.
+        parts: list[str] = []
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
         try:
             rows = self._memory.search(self.company_id, "brand voice guidelines", limit=2)
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
-                return "EXISTING VOICE GUIDE (update, don't contradict):\n" + "\n".join(f"- {c}" for c in lines)
+                parts.append("EXISTING VOICE GUIDE (update, don't contradict):\n"
+                             + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
-        return ""
+        return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
         """Group the 12 voice tools by the JOB - define the voice, apply it to copy, or

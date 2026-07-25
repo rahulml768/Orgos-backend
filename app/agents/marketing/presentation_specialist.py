@@ -150,6 +150,11 @@ class PresentationSpecialist(ContentBaseAgent):
             return True
         return super()._has_capability(cap)
 
+    def _extra_llm_context(self, recall_query: str) -> str:
+        # Decks are customer-facing, so slides lead with the company strategy - the
+        # category and worldview the deck must land, not a generic pitch template.
+        return self._brand_profile_block().strip()
+
     def _specialty_brief(self) -> str:
         return (
             "You are the Presentation Specialist - build REAL visual slide decks, not text outlines.\n"

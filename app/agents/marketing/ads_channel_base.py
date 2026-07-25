@@ -158,6 +158,12 @@ class AdsChannelAgent(EmployeeAgent):
             context_block = "CONTEXT (past learnings - build on this):\n" + "\n".join(ctx_parts[:8]) + "\n\n"
 
         enriched_evidence = context_block + evidence if evidence else context_block
+        # Ad copy - RSA headlines, Meta primary text - is pure positioning copy, so the
+        # company strategy rides along with every ads LLM call (empty when none is set).
+        # Harmless on the audit/bid paths; essential on the creative ones.
+        bp = self._brand_profile_block()
+        if bp:
+            enriched_evidence += bp
         return self.llm_json(instruction, enriched_evidence.strip(), max_tokens=max_tokens)
 
     # ── Auto-save key learnings ───────────────────────────────────────────────

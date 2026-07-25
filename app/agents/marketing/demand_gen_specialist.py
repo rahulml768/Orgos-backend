@@ -54,6 +54,12 @@ class DemandGenSpecialist(ContentBaseAgent):
             "with email, name, company_name, message, source_detail and utm."
         )
 
+    def _extra_llm_context(self, recall_query: str) -> str:
+        # Sage writes landing pages and lead magnets - both are pure conversion copy that
+        # must sell the company's positioning, not a generic offer. Inject the strategy so
+        # every capture asset leads with the category and worldview the strategist set.
+        return self._brand_profile_block().strip()
+
     def _capability_families(self) -> dict:
         """Group the 11 demand-gen tools by the JOB - build the capture assets, work the
         leads once captured, or plan the motion - open the family the task needs and keep

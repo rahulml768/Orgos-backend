@@ -137,7 +137,12 @@ class CreativeDesigner(ContentBaseAgent):
         return ", ".join(parts)
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Creative concepts, headlines and text overlays are shaped by the positioning, so
+        # the company strategy leads, then the visual identity and recent assets to reuse.
         parts: list[str] = []
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
         try:
             rows = self._memory.search(
                 self.company_id, "brand colors logo visual identity palette", limit=2)

@@ -64,7 +64,12 @@ class EmailMarketingManager(ContentBaseAgent):
         return ", ".join(parts)
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Email body and subject lines are customer-facing, so they lead with the company
+        # strategy (category + worldview), then the voice and any existing copy to reuse.
         parts: list[str] = []
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
         try:
             rows = self._memory.search(
                 self.company_id, "email sequence subject line nurture welcome", limit=2)

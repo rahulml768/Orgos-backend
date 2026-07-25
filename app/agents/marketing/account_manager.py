@@ -54,16 +54,23 @@ class AccountManager(ContentBaseAgent):
         return ""
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Expansion and renewal briefs carry messaging, so they lead with the company
+        # strategy (positioning + proof rules), then prior account context to build on.
+        parts: list[str] = []
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
         try:
             q = recall_query or "account health QBR stakeholder renewal"
             rows = self._memory.search(self.company_id, q, limit=2)
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
-                return "PRIOR ACCOUNT CONTEXT (build on this):\n" + "\n".join(f"- {c}" for c in lines)
+                parts.append("PRIOR ACCOUNT CONTEXT (build on this):\n"
+                             + "\n".join(f"- {c}" for c in lines))
         except Exception:
             pass
-        return ""
+        return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
         """Group the 9 account tools by the JOB - read where an account stands, or market

@@ -63,7 +63,13 @@ class SocialMediaManager(ContentBaseAgent):
         return ", ".join(parts)
 
     def _extra_llm_context(self, recall_query: str) -> str:
+        # Social posts and community replies are customer-facing, so they carry the company
+        # strategy (category + worldview) first, then the voice and any existing copy to
+        # adapt - the positioning is what stops a post reading like generic brand filler.
         parts: list[str] = []
+        bp = self._brand_profile_block()
+        if bp:
+            parts.append(bp.strip())
         try:
             rows = self._memory.search(
                 self.company_id, "social posts LinkedIn Instagram copy hashtags", limit=2)
