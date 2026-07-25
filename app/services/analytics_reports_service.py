@@ -140,7 +140,7 @@ class AnalyticsReportsService:
     async def search_console_report(
         self, company_id: str, *, days: int = 28,
         dimensions: list[str] | None = None, row_limit: int = 10,
-        site_hint: str | None = None,
+        site_hint: str | None = None, offset_days: int = 0,
     ) -> dict:
         import httpx
         from datetime import datetime, timezone, timedelta
@@ -151,8 +151,10 @@ class AnalyticsReportsService:
         if not account_id:
             return {"connected": False, "provider": provider}
 
-        dims = dimensions or ["query"]
-        end = datetime.now(timezone.utc).date()
+        dims = dimensions if dimensions is not None else ["query"]
+        # offset_days shifts the whole window back, so a previous period can be pulled for
+        # period-over-period comparison (winning / declining keywords).
+        end = datetime.now(timezone.utc).date() - timedelta(days=offset_days)
         start = end - timedelta(days=days)
 
         async with httpx.AsyncClient(timeout=45) as c:

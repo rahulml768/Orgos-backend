@@ -282,11 +282,22 @@ def render_report_html(spec: dict) -> str:
 
     score_html = _score_ring(int(spec["score"]), spec.get("score_label") or "Overall score") \
         if isinstance(spec.get("score"), (int, float)) else ""
-    dash = (f'<div class="dash">'
-            f'<div class="stat"><span class="n" style="color:#16A34A">{counts["pass"]}</span><span class="l">Passing</span></div>'
-            f'<div class="stat"><span class="n" style="color:#D97706">{counts["warning"]}</span><span class="l">Warnings</span></div>'
-            f'<div class="stat"><span class="n" style="color:#DC2626">{counts["issue"]}</span><span class="l">Issues</span></div>'
-            f'</div>') if any(counts.values()) else ""
+    # Hero KPI strip: explicit `stats` (e.g. an analytics report's headline numbers) win;
+    # otherwise fall back to the audit pass/warning/issue tally.
+    if spec.get("stats"):
+        cells = "".join(
+            f'<div class="stat"><span class="n">{_e(str(s.get("value")))}</span>'
+            f'<span class="l">{_e(str(s.get("label") or ""))}</span></div>'
+            for s in spec["stats"][:5])
+        dash = f'<div class="dash">{cells}</div>'
+    elif any(counts.values()):
+        dash = (f'<div class="dash">'
+                f'<div class="stat"><span class="n" style="color:#16A34A">{counts["pass"]}</span><span class="l">Passing</span></div>'
+                f'<div class="stat"><span class="n" style="color:#D97706">{counts["warning"]}</span><span class="l">Warnings</span></div>'
+                f'<div class="stat"><span class="n" style="color:#DC2626">{counts["issue"]}</span><span class="l">Issues</span></div>'
+                f'</div>')
+    else:
+        dash = ""
 
     scorecard_html = _scorecard(spec["scores"]) if spec.get("scores") else ""
     # Radar: explicit, else auto-built from the scorecard when it has >=3 metrics.
@@ -420,11 +431,17 @@ td{{padding:9px 12px;border-bottom:1px solid #F2F2F6;vertical-align:top}}tr:last
   border-radius:10px;padding:9px 12px;margin-bottom:6px}}
 .tl-text{{font-size:13px;font-weight:500}}
 .foot{{text-align:center;color:#9AA0B3;font-size:12px;margin-top:26px}}
+.dlbtn{{position:fixed;top:18px;right:18px;z-index:50;display:inline-flex;align-items:center;gap:7px;
+  background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;
+  font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(124,58,237,.38);font-family:inherit}}
+.dlbtn:hover{{background:#6D28D9}}
 @media(max-width:560px){{.headrow{{flex-direction:column;align-items:flex-start}}h1{{font-size:22px}}
-  .brow{{grid-template-columns:90px 1fr 48px}}}}
-@media print{{body{{background:#fff}}.card{{box-shadow:none;break-inside:avoid}}.copy{{display:none}}}}
+  .brow{{grid-template-columns:90px 1fr 48px}}.dlbtn{{top:auto;bottom:16px;right:16px}}}}
+@media print{{body{{background:#fff}}.card{{box-shadow:none;break-inside:avoid}}.copy{{display:none}}.dlbtn{{display:none}}}}
 </style></head>
-<body><div class="wrap">
+<body>
+<button class="dlbtn" onclick="window.print()" title="Download or save as PDF">&#8681; Download PDF</button>
+<div class="wrap">
   <div class="hero">
     <div class="brand"><span class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none">
       <path d="M5.5 6.5H18.5L5.5 17.5H18.5" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>

@@ -296,8 +296,11 @@ class EmployeeAgent:
             name = (c.get("name") or "").strip()
             desc = (c.get("description") or "").strip()
             industry = (c.get("industry") or "").strip()
+            website = (c.get("website") or c.get("url") or c.get("domain") or "").strip()
             if name:
                 parts.append(name)
+            if website:
+                parts.append(f"our website: {website}")
             if industry:
                 parts.append(f"industry: {industry}")
             if desc:
