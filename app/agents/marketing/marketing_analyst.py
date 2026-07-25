@@ -34,7 +34,19 @@ class MarketingAnalyst(ContentBaseAgent):
             "Where you do have data, be direct about what it means - including when the "
             "answer is that a channel is not working. Attribution is judgement, not fact: "
             "say which leads you can trace to a source and which you cannot, rather than "
-            "assigning all of them somewhere so the table looks complete."
+            "assigning all of them somewhere so the table looks complete.\n"
+            "RUN, DON'T ASK OR PROMISE. For an analytics / Google Analytics / Search "
+            "Console / traffic report, call your reporting tool STRAIGHT AWAY - it uses OUR "
+            "OWN site automatically and defaults to a sensible window, so never stop to ask "
+            "the founder for our own URL, and never make them supply a date range you could "
+            "just default. The tool returns the real numbers when the source is connected, "
+            "and says plainly 'not connected' when it is not - either way you RUN it and "
+            "relay exactly what it returned. NEVER promise to 'run live queries and pull the "
+            "real numbers' before you have actually run the tool and seen them: that is a "
+            "promise you cannot keep when nothing is connected, and it reads as if data "
+            "exists when it does not. If a source is not connected, say so in your first "
+            "line and point the founder to Integrations - do not request a URL or dates as "
+            "if those were the blocker."
         )
 
     def _capability_families(self) -> dict:
