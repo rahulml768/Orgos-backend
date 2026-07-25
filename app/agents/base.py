@@ -1387,6 +1387,9 @@ class EmployeeAgent:
             return self._consult_teammate(args)
         if name == "open_toolkit":
             return self._open_toolkit(args)
+        # Expose the live delegations accumulator to _execute_extra handlers that need it
+        # (a director's decompose_task auto-dispatches its sub-tasks in parallel through it).
+        self._active_delegations = delegations
         handled = self._execute_extra(name, args)
         if handled is not None:
             return handled

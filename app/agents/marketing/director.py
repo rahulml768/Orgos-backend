@@ -190,12 +190,15 @@ class MarketingDirector(EmployeeAgent):
                            "description": "The full task description to decompose"}},
                  ["task"]),
             tool("marketing_report",
-                 "Compile the marketing report for the founder from REAL data: leads (count, by "
-                 "source, trend), active campaigns and their status, plus traffic/search numbers "
-                 "when GA4/Search Console are connected. Names the best and worst channel from "
-                 "actual lead sources, and ENDS with prioritised recommendations (shift budget, "
-                 "pause a channel, scale another). Says plainly what needs a connection rather "
-                 "than inventing a figure. Use for a weekly/monthly marketing update to the CEO.",
+                 "A BROAD weekly/monthly marketing PULSE for the founder: leads (count, by source, "
+                 "trend), active campaigns and status, a glance at traffic, ending in prioritised "
+                 "recommendations. This is the director's cross-channel summary - it is NOT the "
+                 "founder's dedicated Google Analytics or Search Console report. When the founder "
+                 "asks specifically for a GA / GA4 / Search Console / analytics / traffic report, "
+                 "that is the marketing analyst's own styled deliverable (analytics_report / "
+                 "search_console_report): decompose_task and delegate it to marketing_analyst - "
+                 "never satisfy it here, and never produce a specialist's report yourself. Says "
+                 "plainly what needs a connection rather than inventing a figure.",
                  {"period_days": {"type": "integer", "description": "Look-back window, default 30"}},
                  []),
             tool("team_standup",
@@ -406,9 +409,15 @@ class MarketingDirector(EmployeeAgent):
             "    split it: content_writer drafts the copy, then social_media_manager adapts that\n"
             "    draft to the platform (hook, length, hashtags, format) and queues it.\n"
             "  - If the task mentions images, graphics, visuals or creative of any kind, one\n"
-            "    sub-task MUST go to creative_designer. Never fold visuals into a copy task.\n\n"
+            "    sub-task MUST go to creative_designer. Never fold visuals into a copy task.\n"
+            "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
+            "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
+            "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"
+            "    sub-tasks (e.g. an analytics report for our site AND an SEO audit of another\n"
+            "    site) each get depends_on null so they run in PARALLEL - never chain independent\n"
+            "    work.\n\n"
             "Return ONLY valid JSON:\n"
-            '{"sub_tasks": [{"task": "...", "role": "role_slug", "reason": "..."}], '
+            '{"sub_tasks": [{"task": "...", "role": "role_slug", "depends_on": "role_slug"|null, "reason": "..."}], '
             '"gaps": ["capability not covered by any agent"]}'
         )
 
@@ -444,12 +453,70 @@ class MarketingDirector(EmployeeAgent):
             + (f", {len(gaps)} gaps" if gaps else "")
         )
 
+        # Deterministically EXECUTE the plan instead of handing it back for the LLM to
+        # delegate one sub-task at a time. Two wins: the analyst/SEO/etc. each own their
+        # part (the director can't quietly do a specialist's report itself and skip them),
+        # and independent sub-tasks run in PARALLEL instead of one-after-another. Runs only
+        # inside the normal tool loop, where the delegations accumulator is available.
+        delegations = getattr(self, "_active_delegations", None)
+        if delegations is not None and sub_tasks:
+            ran = self._dispatch_subtasks(sub_tasks, delegations)
+            if ran:
+                results = [{"role": d.get("to"), "delivered": bool((d.get("output") or "").strip())}
+                           for d in ran]
+                return (
+                    {"task": task, "sub_tasks": sub_tasks, "gaps": gaps, "executed": True,
+                     "delegated": results,
+                     "instruction": "These sub-tasks have ALREADY been executed by the specialists "
+                                    "(independent ones ran in parallel) and their real deliverables "
+                                    "are attached. Do NOT call delegate_to or any report tool again - "
+                                    "SYNTHESISE their parts into ONE combined reply for the founder, "
+                                    "and never reproduce a specialist's report yourself."},
+                    {"type": "task_decomposed", "task": task, "sub_task_count": len(sub_tasks),
+                     "gaps": gaps, "executed": True, "agent": self.ROLE},
+                )
+
         return (
             {"task": task, "sub_tasks": sub_tasks, "gaps": gaps,
              "summary": "\n".join(summary_lines)},
             {"type": "task_decomposed", "task": task,
              "sub_task_count": len(sub_tasks), "gaps": gaps, "agent": self.ROLE},
         )
+
+    def _dispatch_subtasks(self, sub_tasks: list, delegations: list) -> list:
+        """Run the decomposed sub-tasks: independent ones (depends_on null) together in
+        PARALLEL, then any dependent ones, feeding each the output of the sub-task it waited
+        on. Returns the delegation records created (in `delegations`)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def norm(r):
+            return (r or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+        independent = [s for s in sub_tasks if not norm(s.get("depends_on"))]
+        dependent = [s for s in sub_tasks if norm(s.get("depends_on"))]
+        before = len(delegations)
+
+        def run_one(s):
+            return self._delegate({"target": s["role"], "subtask": s["task"]}, delegations)
+
+        # Wave 1 - everything with no dependency, concurrently.
+        if len(independent) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(independent), 6)) as ex:
+                list(ex.map(run_one, independent))
+        elif independent:
+            run_one(independent[0])
+
+        # Wave 2+ - dependents, after their input exists; hand them that input verbatim.
+        for s in dependent:
+            dep = norm(s.get("depends_on"))
+            prior = next((d for d in delegations if norm(d.get("to")) == dep), None)
+            task_text = s["task"]
+            if prior and (prior.get("output") or "").strip():
+                task_text += (f"\n\nInput from {prior.get('to')} to build on:\n"
+                              f"{(prior.get('output') or '')[:3000]}")
+            self._delegate({"target": s["role"], "subtask": task_text}, delegations)
+
+        return delegations[before:]
 
     # ── Director tools: report, coordinate, plan, forecast, risk ────────────────
 
