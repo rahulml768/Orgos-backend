@@ -401,6 +401,14 @@ class MarketingDirector(EmployeeAgent):
             f"Task: {task}\n\n"
             f"Available team members:\n{team_text}\n\n"
             "Rules:\n"
+            "  - Decompose ONLY the actual production work the founder asked for. Do NOT add a\n"
+            "    sub-task for combining, synthesising, packaging, formatting or 'creating a\n"
+            "    polished deliverable' from the other sub-tasks' outputs - that is YOUR job as\n"
+            "    director, done AFTER they return. Never hand a 'combine into one report/deck'\n"
+            "    step to presentation_specialist: only involve presentation_specialist when the\n"
+            "    founder EXPLICITLY asked for slides / a deck / a presentation. Two report\n"
+            "    requests plus an audit = exactly the maker of each (analyst, SEO) - no extra\n"
+            "    packager.\n"
             "  - Each sub-task must map to exactly ONE team member's role slug.\n"
             "  - Use only roles from the list above - do NOT invent new roles.\n"
             "  - If no team member can handle a sub-task, add it to 'gaps'.\n"
@@ -410,6 +418,12 @@ class MarketingDirector(EmployeeAgent):
             "    draft to the platform (hook, length, hashtags, format) and queues it.\n"
             "  - If the task mentions images, graphics, visuals or creative of any kind, one\n"
             "    sub-task MUST go to creative_designer. Never fold visuals into a copy task.\n"
+            "  - KEEP THE SITES STRAIGHT. A Google Analytics / Search Console / analytics /\n"
+            "    traffic report is ALWAYS about OUR OWN connected property - write that sub-task\n"
+            "    for 'our own site', never point it at an external URL the founder named. An\n"
+            "    external URL (e.g. a competitor or a site named for an audit) belongs ONLY to\n"
+            "    the SEO audit sub-task. Never scope the analyst's report to someone else's site,\n"
+            "    and never audit our own site unless the founder actually asked us to.\n"
             "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
             "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
             "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"
@@ -443,6 +457,20 @@ class MarketingDirector(EmployeeAgent):
         sub_tasks = plan.get("sub_tasks") or []
         gaps = plan.get("gaps") or []
         sub_tasks = _consolidate_by_role(sub_tasks)
+
+        # Deterministic backstop for the "combine into a polished deliverable" trap: a
+        # presentation/packaging step only belongs here when the founder actually asked for
+        # a deck or slides. Otherwise combining the parts is the director's OWN job, so a
+        # stray presentation_specialist sub-task is dropped rather than spawning an
+        # unasked-for packager (the Morgan-appears-from-nowhere bug).
+        tl = (task or "").lower()
+        wants_deck = any(w in tl for w in ("deck", "slide", "presentation", "ppt", "powerpoint", "pitch"))
+        if not wants_deck:
+            dropped = [s for s in sub_tasks if "presentation" in (s.get("role") or "").lower()]
+            if dropped:
+                sub_tasks = [s for s in sub_tasks if "presentation" not in (s.get("role") or "").lower()]
+                log.info(f"decompose_task: dropped {len(dropped)} presentation sub-task(s) - "
+                         "no deck was requested; director synthesises instead")
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
         if gaps:
