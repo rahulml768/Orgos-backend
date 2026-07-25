@@ -152,14 +152,28 @@ app = FastAPI(
 )
 
 # Allowed browser origins. Configure via env on the server:
-#   CORS_ORIGINS       comma-separated exact origins (default: local dev)
-#   CORS_ORIGIN_REGEX  optional regex (e.g. Vercel preview URLs)
-_cors_origins = [
-    o.strip()
-    for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
-    if o.strip()
+#   CORS_ORIGINS       comma-separated exact origins (MERGED with the defaults below)
+#   CORS_ORIGIN_REGEX  optional regex (overrides the Vercel-preview default)
+#
+# The production origins are baked in, not left only to env, so the live site keeps
+# working even if the server's CORS_ORIGINS is unset or misconfigured. Anything in the
+# env var is merged on top (deduped), never replaced.
+_DEFAULT_ORIGINS = [
+    "http://localhost:3000",
+    "https://zavorik.com",
+    "https://www.zavorik.com",
+    "https://app.zavorik.com",
 ]
-_cors_origin_regex = os.getenv("CORS_ORIGIN_REGEX") or None
+_cors_origins = list(dict.fromkeys(
+    _DEFAULT_ORIGINS
+    + [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+))
+# Default matches this project's Vercel deploy + preview URLs (e.g.
+# orgos-frontend-vbzf.vercel.app), so a new preview build never breaks the app.
+_cors_origin_regex = (
+    os.getenv("CORS_ORIGIN_REGEX")
+    or r"https://orgos-frontend-[a-z0-9-]+\.vercel\.app"
+)
 
 app.add_middleware(
     CORSMiddleware,
