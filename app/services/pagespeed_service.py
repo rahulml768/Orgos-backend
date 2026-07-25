@@ -36,7 +36,10 @@ class PageSpeedService:
         target = _normalize_url(url)
         if not target:
             return {"error": "url required"}
-        params = {"url": target, "strategy": strategy, "category": "performance"}
+        # Request all four Lighthouse categories, not just performance - so the report
+        # scorecard gets REAL Accessibility / SEO / Best-Practices scores too, not guesses.
+        params = {"url": target, "strategy": strategy,
+                  "category": ["performance", "accessibility", "best-practices", "seo"]}
         if self._key:
             params["key"] = self._key
         try:
@@ -50,8 +53,13 @@ class PageSpeedService:
 
         lh = data.get("lighthouseResult") or {}
         audits = lh.get("audits") or {}
-        perf = ((lh.get("categories") or {}).get("performance") or {}).get("score")
-        perf_score = round(perf * 100) if isinstance(perf, (int, float)) else None
+        cats = lh.get("categories") or {}
+
+        def _cat(name: str):
+            s = (cats.get(name) or {}).get("score")
+            return round(s * 100) if isinstance(s, (int, float)) else None
+
+        perf_score = _cat("performance")
 
         # Field data (real users, CrUX) if available.
         crux = (data.get("loadingExperience") or {}).get("metrics") or {}
@@ -74,6 +82,9 @@ class PageSpeedService:
             "url": target,
             "strategy": strategy,
             "performance_score": perf_score,        # 0-100
+            "accessibility_score": _cat("accessibility"),
+            "seo_score": _cat("seo"),
+            "best_practices_score": _cat("best-practices"),
             "lcp": _ms(audits, "largest-contentful-paint"),
             "fcp": _ms(audits, "first-contentful-paint"),
             "cls": _ms(audits, "cumulative-layout-shift"),

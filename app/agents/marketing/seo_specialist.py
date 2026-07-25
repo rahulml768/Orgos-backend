@@ -807,36 +807,87 @@ class SeoSpecialist(ContentBaseAgent):
 
     def _seo_audit_spec(self, url: str, facts: dict, psi: dict | None, issues: list) -> dict:
         """Turn the crawl + PageSpeed + issues into a structured report spec (see
-        report_renderer). Every value here comes from real data gathered this run."""
+        report_renderer): a multi-metric scorecard + radar, Core Web Vitals, technical +
+        on-page sections, before/after fixes, and a prioritised roadmap. Every value is
+        real data gathered this run - no invented traffic/ROI numbers."""
         clean = url.replace("https://", "").replace("http://", "").rstrip("/")
         sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
-        crit = sum(1 for i in issues if i.get("severity") == "critical")
-        warn = sum(1 for i in issues if i.get("severity") == "warning")
-        score = max(0, 100 - crit * 12 - warn * 4)
-        if psi and psi.get("performance_score") is not None:
-            score = round((score + psi["performance_score"]) / 2)
+        host = url.split("/")[2] if "://" in url else ""
+        pages, seen = [], set()
+        for p in (facts.get("pages") or []):
+            if p.get("status") == 200 and (p.get("url") or "") not in seen:
+                seen.add(p.get("url") or "")
+                pages.append(p)
+        sm = facts.get("sitemap") or {}
+        rb = facts.get("robots") or {}
+
+        # ── Canonical consistency (real): does the homepage canonical point at the host
+        #    it is actually served from? (apex vs www is the classic mismatch.) ──
+        canon_ok = True
+        for p in pages[:1]:
+            c = p.get("canonical") or ""
+            ch = c.split("/")[2] if "://" in c else ""
+            if ch and host and ch != host:
+                canon_ok = False
+
+        # ── Sub-scores (scorecard + radar) ──
+        scores: list[dict] = []
+
+        def add_score(label: str, val: Any) -> None:
+            if isinstance(val, (int, float)):
+                scores.append({"label": label, "value": int(val)})
+
+        if psi:
+            add_score("Performance", psi.get("performance_score"))
+            add_score("Accessibility", psi.get("accessibility_score"))
+            add_score("SEO (Lighthouse)", psi.get("seo_score"))
+            add_score("Best practices", psi.get("best_practices_score"))
+        tech = ((25 if url.lower().startswith("https") else 0)
+                + (25 if rb.get("exists") else 0)
+                + (25 if sm.get("reachable") else 0)
+                + (25 if canon_ok else 0))
+        add_score("Technical", tech)
+        if pages:
+            n = len(pages)
+            meta = sum(1 for p in pages if p.get("meta_description")) / n
+            titl = sum(1 for p in pages if p.get("title")) / n
+            h2 = sum(1 for p in pages if (p.get("h2_count") or 0) > 0) / n
+            add_score("On-page", round((meta * .35 + titl * .3 + h2 * .35) * 100))
+
+        overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else \
+            max(0, 100 - sum(1 for i in issues if i.get("severity") == "critical") * 12)
 
         sections: list[dict] = []
 
-        # Performance / Core Web Vitals (real PageSpeed).
-        if psi:
-            perf = psi.get("performance_score") or 0
-            items = [
-                {"label": "PageSpeed performance (mobile)",
-                 "status": "pass" if perf >= 90 else "warning" if perf >= 50 else "issue",
-                 "detail": f"{psi.get('performance_score')}/100 - Google PageSpeed Insights (real)"},
-                {"label": "Largest Contentful Paint (LCP)", "status": "info", "detail": str(psi.get("lcp"))},
-                {"label": "Cumulative Layout Shift (CLS)", "status": "info", "detail": str(psi.get("cls"))},
-            ]
-            for o in (psi.get("top_opportunities") or [])[:4]:
-                items.append({"label": o.get("issue"), "status": "warning",
-                              "detail": f"~{o.get('savings_ms')}ms potential saving"})
-            sections.append({"heading": "Performance & Core Web Vitals", "icon": "⚡",
-                             "status": "pass" if perf >= 90 else "warning", "items": items})
+        # ── Core Web Vitals (real-user field data where available) ──
+        cwv: list[dict] = []
 
-        # Technical foundation.
-        sm = facts.get("sitemap") or {}
-        rb = facts.get("robots") or {}
+        def vital(label: str, val, good: float, warn: float, unit: str) -> None:
+            if val is None:
+                return
+            try:
+                v = float(val)
+            except (TypeError, ValueError):
+                cwv.append({"label": label, "status": "info", "detail": str(val)})
+                return
+            st = "pass" if v < good else "warning" if v < warn else "issue"
+            cwv.append({"label": label, "status": st, "detail": f"{round(v, 3)}{unit}"})
+
+        if psi:
+            vital("Largest Contentful Paint (LCP)",
+                  (psi["field_lcp_ms"] / 1000) if psi.get("field_lcp_ms") else None, 2.5, 4.0, " s")
+            vital("Cumulative Layout Shift (CLS)", psi.get("field_cls"), 0.1, 0.25, "")
+            vital("Interaction to Next Paint (INP)", psi.get("field_inp_ms"), 200, 500, " ms")
+            if not cwv:  # no field data -> lab values, labelled as info
+                for lbl, key in [("LCP (lab)", "lcp"), ("CLS (lab)", "cls"), ("Total Blocking Time", "tbt")]:
+                    if psi.get(key) is not None:
+                        cwv.append({"label": lbl, "status": "info", "detail": str(psi[key])})
+        if cwv:
+            sections.append({"heading": "Core Web Vitals", "icon": "⚡",
+                             "note": "Real-user field data (Google CrUX) where available, else lab",
+                             "items": cwv})
+
+        # ── Technical foundation ──
         sections.append({"heading": "Technical foundation", "icon": "⚙️", "items": [
             {"label": "HTTPS", "status": "pass" if url.lower().startswith("https") else "issue",
              "detail": "Served over HTTPS" if url.lower().startswith("https") else "Not secured with HTTPS"},
@@ -844,46 +895,62 @@ class SeoSpecialist(ContentBaseAgent):
              "detail": "Present and readable" if rb.get("exists") else "Not found"},
             {"label": "XML sitemap", "status": "pass" if sm.get("reachable") else "warning",
              "detail": f"Reachable - {sm.get('url_count')} URLs" if sm.get("reachable") else "Not reachable"},
+            {"label": "Canonical consistency", "status": "pass" if canon_ok else "issue",
+             "detail": "Canonicals match the served host" if canon_ok else
+             "Canonical points to a different host than the page is served on (e.g. apex vs www)"},
         ]})
 
-        # Per-page meta / headings / schema (deduped).
-        prows, seen = [], set()
-        for p in (facts.get("pages") or []):
-            if p.get("status") != 200:
-                continue
+        # ── On-page: table + before/after fixes ──
+        prows, fixes = [], []
+        for p in pages:
             u = (p.get("url") or "").replace("https://", "").replace("http://", "")
-            if u in seen:
-                continue
-            seen.add(u)
-            prows.append([u, (p.get("title") or "")[:64] or "— missing —",
+            title = p.get("title") or ""
+            prows.append([u, title[:64] or "— missing —",
                           "yes" if p.get("meta_description") else "MISSING",
                           p.get("h2_count"), ", ".join(p.get("jsonld_types") or []) or "none"])
-        if prows:
-            sections.append({"heading": "Pages · meta · headings · schema", "icon": "\U0001f3f7️",
-                             "note": f"{len(prows)} pages crawled live",
-                             "table": {"headers": ["Page", "Title", "Meta desc", "H2s", "Schema"], "rows": prows}})
+            if title and len(title) > 60:
+                fixes.append({"label": f"Title too long - {u}", "status": "warning",
+                              "current": f"{title} ({len(title)} chars)",
+                              "recommended": "Trim to ≤ 60 characters so it is not cut off in search - "
+                                             "keep the brand and the page's primary keyword",
+                              "effort": "Easy", "fix_time": "~10 min"})
+            elif not p.get("meta_description"):
+                fixes.append({"label": f"Missing meta description - {u}", "status": "issue",
+                              "detail": "Add a 140-160 character description with the page's primary keyword",
+                              "effort": "Easy", "fix_time": "~10 min"})
+            elif (p.get("h2_count") or 0) == 0:
+                fixes.append({"label": f"No H2 headings - {u}", "status": "warning",
+                              "detail": "Add descriptive H2s so the page has a clear content hierarchy",
+                              "effort": "Easy", "fix_time": "~15 min"})
+        onpage = {"heading": "On-page - meta · headings · schema", "icon": "\U0001f3f7️",
+                  "note": f"{len(pages)} pages crawled live",
+                  "table": {"headers": ["Page", "Title", "Meta desc", "H2s", "Schema"], "rows": prows}}
+        if fixes:
+            onpage["items"] = fixes
+        sections.append(onpage)
 
-        # Issues found.
+        # ── Issues found ──
         if issues:
             sections.append({"heading": "Issues found", "icon": "\U0001f50d", "items": [
-                {"label": i.get("issue"),
-                 "status": sev_to_status.get(i.get("severity"), "info"),
-                 "detail": " - ".join(x for x in [i.get("category"), i.get("recommendation")] if x)}
-                for i in issues[:20]]})
+                {"label": i.get("issue"), "status": sev_to_status.get(i.get("severity"), "info"),
+                 "detail": " - ".join(x for x in [i.get("category"), i.get("recommendation")] if x),
+                 "impact": i.get("impact")} for i in issues[:20]]})
 
-        # Priority action plan.
-        order = {"critical": 0, "warning": 1, "info": 2}
-        plan = sorted(issues, key=lambda i: order.get(i.get("severity"), 3))[:8]
+        # ── Roadmap (timeline by severity) ──
+        when = {"critical": "Today", "warning": "This week", "info": "Later"}
+        plan = sorted(issues, key=lambda i: {"critical": 0, "warning": 1, "info": 2}.get(i.get("severity"), 3))[:12]
         action_plan = [{
             "priority": "high" if i.get("severity") == "critical" else "medium" if i.get("severity") == "warning" else "low",
             "action": i.get("recommendation") or i.get("issue"),
+            "when": when.get(i.get("severity"), "Later"),
             "impact": i.get("impact"),
         } for i in plan]
 
         return {
             "title": f"SEO Audit - {clean}",
-            "subtitle": f"{len(prows) or facts.get('pages_checked') or 0} pages audited",
-            "score": score, "score_label": "SEO health",
+            "subtitle": f"{len(pages)} pages audited",
+            "score": overall, "score_label": "Overall SEO health",
+            "scores": scores,
             "sections": sections, "action_plan": action_plan,
             "footer": "Generated by Reese, SEO Specialist · Zavorik AI",
         }
