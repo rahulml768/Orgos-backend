@@ -806,13 +806,18 @@ class SeoSpecialist(ContentBaseAgent):
         return (result, {"type": "site_audit", "url": url, "agent": self.ROLE})
 
     def _seo_audit_spec(self, url: str, facts: dict, psi: dict | None, issues: list) -> dict:
-        """Turn the crawl + PageSpeed + issues into a structured report spec (see
-        report_renderer): a multi-metric scorecard + radar, Core Web Vitals, technical +
-        on-page sections, before/after fixes, and a prioritised roadmap. Every value is
-        real data gathered this run - no invented traffic/ROI numbers."""
+        """Full SEO audit report spec (see report_renderer): scorecard + radar, Core Web
+        Vitals, crawl stats, technical, meta tags, headings, structured data (+pie), image
+        alt, internal linking (+bar), content, before/after fixes, all issues, and a
+        roadmap. Every value is real data from this run - no invented traffic / ROI /
+        backlink numbers; what genuinely needs an external source is listed honestly."""
+        from collections import Counter
         clean = url.replace("https://", "").replace("http://", "").rstrip("/")
-        sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
         host = url.split("/")[2] if "://" in url else ""
+
+        def short(u):
+            return (u or "").replace("https://", "").replace("http://", "")
+
         pages, seen = [], set()
         for p in (facts.get("pages") or []):
             if p.get("status") == 200 and (p.get("url") or "") not in seen:
@@ -820,9 +825,8 @@ class SeoSpecialist(ContentBaseAgent):
                 pages.append(p)
         sm = facts.get("sitemap") or {}
         rb = facts.get("robots") or {}
+        n = max(1, len(pages))
 
-        # ── Canonical consistency (real): does the homepage canonical point at the host
-        #    it is actually served from? (apex vs www is the classic mismatch.) ──
         canon_ok = True
         for p in pages[:1]:
             c = p.get("canonical") or ""
@@ -830,39 +834,46 @@ class SeoSpecialist(ContentBaseAgent):
             if ch and host and ch != host:
                 canon_ok = False
 
+        def pct(x):
+            return round(x * 100)
+
+        # AI-SEO readiness (real signals: FAQ/HowTo schema or question-style H2s).
+        ai_ready = sum(1 for p in pages
+                       if (set(p.get("jsonld_types") or []) & {"FAQPage", "HowTo", "QAPage"})
+                       or any((h or "").strip().endswith("?") for h in (p.get("h2_sample") or [])))
+        ai_score = pct(ai_ready / n) if pages else 0
+
         # ── Sub-scores (scorecard + radar) ──
         scores: list[dict] = []
 
-        def add_score(label: str, val: Any) -> None:
+        def add_score(label, val):
             if isinstance(val, (int, float)):
                 scores.append({"label": label, "value": int(val)})
 
         if psi:
             add_score("Performance", psi.get("performance_score"))
             add_score("Accessibility", psi.get("accessibility_score"))
-            add_score("SEO (Lighthouse)", psi.get("seo_score"))
+            add_score("SEO", psi.get("seo_score"))
             add_score("Best practices", psi.get("best_practices_score"))
-        tech = ((25 if url.lower().startswith("https") else 0)
-                + (25 if rb.get("exists") else 0)
-                + (25 if sm.get("reachable") else 0)
-                + (25 if canon_ok else 0))
+        tech = ((25 if url.lower().startswith("https") else 0) + (25 if rb.get("exists") else 0)
+                + (25 if sm.get("reachable") else 0) + (25 if canon_ok else 0))
         add_score("Technical", tech)
         if pages:
-            n = len(pages)
-            meta = sum(1 for p in pages if p.get("meta_description")) / n
-            titl = sum(1 for p in pages if p.get("title")) / n
-            h2 = sum(1 for p in pages if (p.get("h2_count") or 0) > 0) / n
-            add_score("On-page", round((meta * .35 + titl * .3 + h2 * .35) * 100))
-
+            meta_cov = sum(1 for p in pages if p.get("meta_description")) / n
+            title_cov = sum(1 for p in pages if p.get("title")) / n
+            h2_cov = sum(1 for p in pages if (p.get("h2_count") or 0) > 0) / n
+            add_score("On-page", pct(meta_cov * .35 + title_cov * .3 + h2_cov * .35))
+        add_score("AI SEO", ai_score)
         overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else \
             max(0, 100 - sum(1 for i in issues if i.get("severity") == "critical") * 12)
 
         sections: list[dict] = []
+        sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
 
-        # ── Core Web Vitals (real-user field data where available) ──
+        # ── Core Web Vitals ──
         cwv: list[dict] = []
 
-        def vital(label: str, val, good: float, warn: float, unit: str) -> None:
+        def vital(label, val, good, warn, unit):
             if val is None:
                 return
             try:
@@ -876,16 +887,30 @@ class SeoSpecialist(ContentBaseAgent):
         if psi:
             vital("Largest Contentful Paint (LCP)",
                   (psi["field_lcp_ms"] / 1000) if psi.get("field_lcp_ms") else None, 2.5, 4.0, " s")
-            vital("Cumulative Layout Shift (CLS)", psi.get("field_cls"), 0.1, 0.25, "")
             vital("Interaction to Next Paint (INP)", psi.get("field_inp_ms"), 200, 500, " ms")
-            if not cwv:  # no field data -> lab values, labelled as info
-                for lbl, key in [("LCP (lab)", "lcp"), ("CLS (lab)", "cls"), ("Total Blocking Time", "tbt")]:
+            vital("Cumulative Layout Shift (CLS)", psi.get("field_cls"), 0.1, 0.25, "")
+            if not cwv:
+                for lbl, key in [("LCP (lab)", "lcp"), ("First Contentful Paint (lab)", "fcp"),
+                                 ("CLS (lab)", "cls"), ("Total Blocking Time (lab)", "tbt")]:
                     if psi.get(key) is not None:
                         cwv.append({"label": lbl, "status": "info", "detail": str(psi[key])})
         if cwv:
             sections.append({"heading": "Core Web Vitals", "icon": "⚡",
-                             "note": "Real-user field data (Google CrUX) where available, else lab",
-                             "items": cwv})
+                             "note": "Real-user field data (Google CrUX) where available, else lab.", "items": cwv})
+
+        # ── Crawl statistics ──
+        dup_t = facts.get("duplicate_titles") or []
+        dup_d = facts.get("duplicate_descriptions") or []
+        sections.append({"heading": "Crawl statistics", "icon": "\U0001f578️", "items": [
+            {"label": "Pages crawled", "status": "info", "detail": str(facts.get("pages_checked") or len(pages))},
+            {"label": "Indexable (200 OK)", "status": "pass", "detail": str(len(pages))},
+            {"label": "Duplicate titles", "status": "issue" if dup_t else "pass",
+             "detail": (", ".join(dup_t)[:200] if dup_t else "None found")},
+            {"label": "Duplicate meta descriptions", "status": "issue" if dup_d else "pass",
+             "detail": (", ".join(dup_d)[:200] if dup_d else "None found")},
+            {"label": "Broken links / redirect chains / orphan pages", "status": "info",
+             "detail": "Needs a full-site crawl to map these - run a deeper crawl to enumerate them"},
+        ]})
 
         # ── Technical foundation ──
         sections.append({"heading": "Technical foundation", "icon": "⚙️", "items": [
@@ -900,58 +925,157 @@ class SeoSpecialist(ContentBaseAgent):
              "Canonical points to a different host than the page is served on (e.g. apex vs www)"},
         ]})
 
-        # ── On-page: table + before/after fixes ──
-        prows, fixes = [], []
+        # ── Meta tags ──
+        meta_rows, meta_items = [], []
         for p in pages:
-            u = (p.get("url") or "").replace("https://", "").replace("http://", "")
-            title = p.get("title") or ""
-            prows.append([u, title[:64] or "— missing —",
-                          "yes" if p.get("meta_description") else "MISSING",
-                          p.get("h2_count"), ", ".join(p.get("jsonld_types") or []) or "none"])
-            if title and len(title) > 60:
-                fixes.append({"label": f"Title too long - {u}", "status": "warning",
-                              "current": f"{title} ({len(title)} chars)",
-                              "recommended": "Trim to ≤ 60 characters so it is not cut off in search - "
-                                             "keep the brand and the page's primary keyword",
-                              "effort": "Easy", "fix_time": "~10 min"})
-            elif not p.get("meta_description"):
-                fixes.append({"label": f"Missing meta description - {u}", "status": "issue",
-                              "detail": "Add a 140-160 character description with the page's primary keyword",
-                              "effort": "Easy", "fix_time": "~10 min"})
-            elif (p.get("h2_count") or 0) == 0:
-                fixes.append({"label": f"No H2 headings - {u}", "status": "warning",
-                              "detail": "Add descriptive H2s so the page has a clear content hierarchy",
-                              "effort": "Easy", "fix_time": "~15 min"})
-        onpage = {"heading": "On-page - meta · headings · schema", "icon": "\U0001f3f7️",
-                  "note": f"{len(pages)} pages crawled live",
-                  "table": {"headers": ["Page", "Title", "Meta desc", "H2s", "Schema"], "rows": prows}}
-        if fixes:
-            onpage["items"] = fixes
-        sections.append(onpage)
+            u = short(p.get("url"))
+            tl = p.get("title_length") or 0
+            dl = p.get("meta_description_length") or 0
+            meta_rows.append([u, tl, dl,
+                              "yes" if (p.get("og_title") or p.get("og_image")) else "no",
+                              "yes" if p.get("twitter_card") else "no"])
+            if tl == 0:
+                meta_items.append({"label": f"Missing title - {u}", "status": "issue",
+                                   "detail": "Every page needs a unique <title>"})
+            elif tl > 60:
+                meta_items.append({"label": f"Title too long ({tl} chars) - {u}", "status": "warning",
+                                   "current": f"{p.get('title')} ({tl} chars)",
+                                   "recommended": "Trim to ≤ 60 chars - keep the brand + primary keyword",
+                                   "effort": "Easy", "fix_time": "~10 min"})
+            if dl == 0:
+                meta_items.append({"label": f"Missing meta description - {u}", "status": "issue",
+                                   "detail": "Add a 140-160 char description with the primary keyword",
+                                   "effort": "Easy", "fix_time": "~10 min"})
+        sec = {"heading": "Meta tags", "icon": "\U0001f3f7️",
+               "note": "Title, description, Open Graph & Twitter card, per page.",
+               "table": {"headers": ["Page", "Title len", "Meta len", "OG", "Twitter"], "rows": meta_rows}}
+        if meta_items:
+            sec["items"] = meta_items
+        sections.append(sec)
 
-        # ── Issues found ──
+        # ── Heading structure ──
+        head_rows, head_items = [], []
+        for p in pages:
+            u = short(p.get("url"))
+            h1, h2, h3 = p.get("h1_count") or 0, p.get("h2_count") or 0, p.get("h3_count") or 0
+            head_rows.append([u, h1, h2, h3])
+            if h1 != 1:
+                head_items.append({"label": f"{'No' if h1 == 0 else str(h1) + 'x'} H1 - {u}", "status": "warning",
+                                   "detail": "A page should have exactly one H1"})
+            elif h2 == 0:
+                head_items.append({"label": f"No H2 headings - {u}", "status": "warning",
+                                   "detail": "Add descriptive H2s for a clear content hierarchy",
+                                   "effort": "Easy", "fix_time": "~15 min"})
+        sec = {"heading": "Heading structure", "icon": "\U0001f520",
+               "table": {"headers": ["Page", "H1", "H2", "H3"], "rows": head_rows}}
+        if head_items:
+            sec["items"] = head_items
+        sections.append(sec)
+
+        # ── Structured data (+ pie of type distribution) ──
+        schema_counter = Counter()
+        sd_rows, sd_items = [], []
+        for p in pages:
+            u = short(p.get("url"))
+            types = p.get("jsonld_types") or []
+            for t in types:
+                schema_counter[t] += 1
+            sd_rows.append([u, ", ".join(types) or "— none —"])
+            if not types:
+                sd_items.append({"label": f"No structured data - {u}", "status": "warning",
+                                 "detail": "Add relevant schema.org JSON-LD (Organization, Article, FAQPage, Product...)"})
+        sec = {"heading": "Structured data", "icon": "\U0001f9e9",
+               "table": {"headers": ["Page", "Schema types"], "rows": sd_rows}}
+        if schema_counter:
+            sec["chart"] = {"type": "pie", "data": [{"label": k, "value": v} for k, v in schema_counter.most_common()]}
+        if sd_items:
+            sec["items"] = sd_items
+        sections.append(sec)
+
+        # ── Image alt text ──
+        img_rows, img_items = [], []
+        for p in pages:
+            u = short(p.get("url"))
+            ic, wa = p.get("img_count") or 0, p.get("img_with_alt") or 0
+            cov = pct(wa / ic) if ic else 100
+            img_rows.append([u, ic, wa, f"{cov}%"])
+            if ic and cov < 80:
+                img_items.append({"label": f"Low image alt coverage ({cov}%) - {u}",
+                                  "status": "issue" if cov < 50 else "warning",
+                                  "detail": f"{ic - wa} of {ic} images lack descriptive alt text - add it for accessibility + image SEO",
+                                  "effort": "Easy"})
+        sec = {"heading": "Image alt text", "icon": "\U0001f5bc️",
+               "note": "Descriptive alt text matters for accessibility and image search.",
+               "table": {"headers": ["Page", "Images", "With alt", "Coverage"], "rows": img_rows}}
+        if img_items:
+            sec["items"] = img_items
+        sections.append(sec)
+
+        # ── Internal linking (+ bar) ──
+        link_rows, link_bar = [], []
+        for p in pages:
+            u = short(p.get("url"))
+            il, el = p.get("internal_links") or 0, p.get("external_links") or 0
+            link_rows.append([u, il, el])
+            link_bar.append({"label": u, "value": il})
+        thin_linked = [short(p.get("url")) for p in pages if (p.get("internal_links") or 0) < 3]
+        sec = {"heading": "Internal linking", "icon": "\U0001f517",
+               "note": "Internal links spread authority and help crawlers discover pages.",
+               "table": {"headers": ["Page", "Internal links", "External links"], "rows": link_rows},
+               "chart": {"type": "bar", "data": link_bar}}
+        if thin_linked:
+            sec["items"] = [{"label": "Thinly-linked pages", "status": "warning",
+                             "detail": "Few internal links point to: " + ", ".join(thin_linked[:8])}]
+        sections.append(sec)
+
+        # ── Content depth ──
+        content_rows, content_items = [], []
+        for p in pages:
+            u = short(p.get("url"))
+            wc = p.get("word_count") or 0
+            content_rows.append([u, wc])
+            if 0 < wc < 300:
+                content_items.append({"label": f"Thin content ({wc} words) - {u}", "status": "warning",
+                                      "detail": "Expand to give real depth - buyers and search engines both reward substance"})
+        sec = {"heading": "Content depth", "icon": "\U0001f4dd",
+               "table": {"headers": ["Page", "Word count"], "rows": content_rows}}
+        if content_items:
+            sec["items"] = content_items
+        sections.append(sec)
+
+        # ── Issues found (all) ──
         if issues:
             sections.append({"heading": "Issues found", "icon": "\U0001f50d", "items": [
                 {"label": i.get("issue"), "status": sev_to_status.get(i.get("severity"), "info"),
                  "detail": " - ".join(x for x in [i.get("category"), i.get("recommendation")] if x),
-                 "impact": i.get("impact")} for i in issues[:20]]})
+                 "impact": i.get("impact")} for i in issues]})
 
-        # ── Roadmap (timeline by severity) ──
+        # ── Needs a data connection (honest - not invented) ──
+        sections.append({"heading": "Needs a data connection", "icon": "\U0001f50c",
+                         "note": "Genuinely valuable, but each needs an external source - we do not invent these.",
+                         "items": [
+            {"label": "Keyword rankings, volume, difficulty & intent", "status": "info",
+             "detail": "Connect Search Console + a keyword tool (e.g. DataForSEO) for real numbers"},
+            {"label": "Backlink profile (referring domains, toxic links)", "status": "info",
+             "detail": "Connect Ahrefs or Moz for a real backlink audit"},
+            {"label": "Page screenshots as visual proof", "status": "info",
+             "detail": "A screenshot service would place a visual next to each issue"},
+        ]})
+
+        # ── Roadmap ──
         when = {"critical": "Today", "warning": "This week", "info": "Later"}
-        plan = sorted(issues, key=lambda i: {"critical": 0, "warning": 1, "info": 2}.get(i.get("severity"), 3))[:12]
+        plan = sorted(issues, key=lambda i: {"critical": 0, "warning": 1, "info": 2}.get(i.get("severity"), 3))
         action_plan = [{
             "priority": "high" if i.get("severity") == "critical" else "medium" if i.get("severity") == "warning" else "low",
             "action": i.get("recommendation") or i.get("issue"),
-            "when": when.get(i.get("severity"), "Later"),
-            "impact": i.get("impact"),
+            "when": when.get(i.get("severity"), "Later"), "impact": i.get("impact"),
         } for i in plan]
 
         return {
             "title": f"SEO Audit - {clean}",
             "subtitle": f"{len(pages)} pages audited",
             "score": overall, "score_label": "Overall SEO health",
-            "scores": scores,
-            "sections": sections, "action_plan": action_plan,
+            "scores": scores, "sections": sections, "action_plan": action_plan,
             "footer": "Generated by Reese, SEO Specialist · Zavorik AI",
         }
 

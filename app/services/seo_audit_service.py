@@ -36,6 +36,9 @@ _CANONICAL = re.compile(r'<link\s+[^>]*rel=["\']canonical["\'][^>]*>', re.I)
 _HREF = re.compile(r'href=["\']([^"\']+)["\']', re.I)
 _H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.I | re.S)
 _H2 = re.compile(r"<h2[^>]*>(.*?)</h2>", re.I | re.S)
+_H3 = re.compile(r"<h3[^>]*>(.*?)</h3>", re.I | re.S)
+_IMG = re.compile(r"<img\b[^>]*>", re.I)
+_ALT = re.compile(r'alt=["\'][^"\']+["\']', re.I)
 # Everything that carries no reading copy. Counting words without stripping these first
 # scores a script-heavy page as long-form, which is the opposite of the truth.
 _NONTEXT = re.compile(r"<(script|style|noscript|svg|template)[^>]*>.*?</\1>", re.I | re.S)
@@ -100,6 +103,21 @@ class SeoAuditService:
         for block in _JSONLD.findall(html):
             jsonld_types += [t for t in re.findall(r'"@type"\s*:\s*"([^"]+)"', block)]
         desc = metas.get("description", "")
+        # Image alt coverage + link split (internal vs external) - the signals monday's
+        # audit reports, computed off the real HTML here so the report can show them.
+        from urllib.parse import urlparse as _urlparse
+        imgs = _IMG.findall(html)
+        img_with_alt = sum(1 for t in imgs if _ALT.search(t))
+        host = _urlparse(str(r.url)).netloc
+        internal_links = external_links = 0
+        for h in _HREF.findall(html):
+            if h.startswith(("#", "mailto:", "tel:", "javascript:")):
+                continue
+            net = _urlparse(h).netloc
+            if h.startswith("/") or not net or net == host:
+                internal_links += 1
+            elif h.startswith("http"):
+                external_links += 1
         return {
             "url": str(r.url),
             "status": r.status_code,
@@ -111,9 +129,16 @@ class SeoAuditService:
             "has_viewport": "viewport" in metas,
             "robots_meta": metas.get("robots", ""),
             "og_title": metas.get("og:title", "")[:120],
+            "og_image": bool(metas.get("og:image")),
+            "twitter_card": bool(metas.get("twitter:card")),
             "h1_count": len(_H1.findall(html)),
             "h2_count": len(_H2.findall(html)),
+            "h3_count": len(_H3.findall(html)),
             "h2_sample": [_text(h)[:70] for h in _H2.findall(html)[:8]],
+            "img_count": len(imgs),
+            "img_with_alt": img_with_alt,
+            "internal_links": internal_links,
+            "external_links": external_links,
             # Measured, not estimated. This is the number a content brief is built on
             # ("how long to beat them"), and it was previously the model's guess about a
             # page it had never opened.

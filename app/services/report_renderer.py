@@ -119,13 +119,14 @@ def _scorecard(scores: list[dict]) -> str:
 
 
 def _radar(axes: list[dict], mx: int = 100) -> str:
-    """SVG radar chart from >=3 axes (pure SVG, no libs). Reads as a professional profile."""
-    pts = [(a.get("label"), max(0, min(mx, int(a.get("value") or 0)))) for a in axes if a.get("label")]
+    """SVG radar chart from >=3 axes (pure SVG, no libs). Wide viewBox + short labels so
+    the axis captions never clip at the edges (the earlier version cut them off)."""
+    pts = [(str(a.get("label"))[:15], max(0, min(mx, int(a.get("value") or 0)))) for a in axes if a.get("label")]
     n = len(pts)
     if n < 3:
         return ""
-    cx = cy = 130
-    R = 92
+    W, H = 360, 300
+    cx, cy, R = 180, 150, 96
     rings = ""
     for f in (0.25, 0.5, 0.75, 1.0):
         poly = " ".join(f"{cx + R*f*math.cos(-math.pi/2 + i*2*math.pi/n):.1f},"
@@ -139,18 +140,47 @@ def _radar(axes: list[dict], mx: int = 100) -> str:
         spokes += f'<line x1="{cx}" y1="{cy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#EAE7F2" stroke-width="1"/>'
         vr = R * (val/mx)
         poly_pts.append(f"{cx + vr*math.cos(ang):.1f},{cy + vr*math.sin(ang):.1f}")
-        lx, ly = cx + (R+16)*math.cos(ang), cy + (R+16)*math.sin(ang)
-        anchor = "middle" if abs(math.cos(ang)) < 0.3 else ("start" if math.cos(ang) > 0 else "end")
+        lx, ly = cx + (R+14)*math.cos(ang), cy + (R+14)*math.sin(ang)
+        anchor = "middle" if abs(math.cos(ang)) < 0.35 else ("start" if math.cos(ang) > 0 else "end")
         labels += (f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" font-size="10.5" '
-                   f'fill="#676879" dominant-baseline="middle">{_e(lbl)}</text>')
+                   f'fill="#676879" dominant-baseline="middle">{_e(lbl)} '
+                   f'<tspan font-weight="700" fill="#111318">{val}</tspan></text>')
     shape = " ".join(poly_pts)
+    dots = "".join(f'<circle cx="{p.split(",")[0]}" cy="{p.split(",")[1]}" r="3" fill="{_ACCENT}"/>' for p in poly_pts)
     return f"""<section class="card"><h2>Profile</h2><div class="radar">
-      <svg width="260" height="260" viewBox="0 0 260 260">
+      <svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" style="max-width:100%">
         {rings}{spokes}
         <polygon points="{shape}" fill="{_ACCENT}22" stroke="{_ACCENT}" stroke-width="2"/>
-        {''.join(f'<circle cx="{p.split(",")[0]}" cy="{p.split(",")[1]}" r="3" fill="{_ACCENT}"/>' for p in poly_pts)}
-        {labels}
+        {dots}{labels}
       </svg></div></section>"""
+
+
+def _donut(data: list[dict]) -> str:
+    """SVG donut (pie) chart with a legend. Colours cycle a fixed palette."""
+    palette = ["#7C3AED", "#16A34A", "#2563EB", "#D97706", "#DC2626", "#0891B2", "#9333EA", "#65A30D"]
+    rows = [(d.get("label"), max(0.0, float(d.get("value") or 0))) for d in data if d.get("label")]
+    total = sum(v for _, v in rows)
+    if total <= 0:
+        return ""
+    cx = cy = 90
+    r = 66
+    circ = 2 * math.pi * r
+    off = 0.0
+    arcs = legend = ""
+    for i, (lbl, v) in enumerate(rows):
+        col = palette[i % len(palette)]
+        frac = v / total
+        seg = circ * frac
+        arcs += (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{col}" stroke-width="26" '
+                 f'stroke-dasharray="{seg:.2f} {circ - seg:.2f}" stroke-dashoffset="{-off:.2f}" '
+                 f'transform="rotate(-90 {cx} {cy})"/>')
+        off += seg
+        legend += (f'<li><span class="pdot" style="background:{col}"></span>'
+                   f'<span class="plabel">{_e(lbl)}</span><span class="pval">{_e(round(v, 2))} '
+                   f'<i>({round(frac*100)}%)</i></span></li>')
+    return (f'<div class="pie"><svg width="180" height="180" viewBox="0 0 180 180">{arcs}'
+            f'<text x="{cx}" y="{cy+5}" text-anchor="middle" font-size="18" font-weight="800" '
+            f'fill="#111318">{_e(round(total, 2))}</text></svg><ul class="plegend">{legend}</ul></div>')
 
 
 def _bar_chart(data: list[dict], unit: str = "") -> str:
@@ -280,8 +310,9 @@ def render_report_html(spec: dict) -> str:
         body = ""
         if s.get("items"):
             body += '<div class="items">' + "".join(_render_item(it) for it in s["items"]) + "</div>"
-        if s.get("chart") and s["chart"].get("data"):
-            body += _bar_chart(s["chart"]["data"], s["chart"].get("unit") or "")
+        ch = s.get("chart")
+        if ch and ch.get("data"):
+            body += _donut(ch["data"]) if ch.get("type") == "pie" else _bar_chart(ch["data"], ch.get("unit") or "")
         t = s.get("table")
         if t and t.get("headers"):
             th = "".join(f"<th>{_e(h)}</th>" for h in t["headers"])
@@ -354,6 +385,12 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0 0 12px}}.sechea
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55}}
 .chips{{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}}
 .chip{{font-size:11px;color:#475569;background:#F1F5F9;border-radius:999px;padding:3px 9px}}.chip b{{font-weight:700}}
+.pie{{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin-top:12px}}
+.plegend{{list-style:none;margin:0;padding:0;flex:1;min-width:180px}}
+.plegend li{{display:flex;align-items:center;gap:9px;font-size:12.5px;padding:3px 0}}
+.pdot{{width:10px;height:10px;border-radius:3px;flex:0 0 auto}}
+.plabel{{flex:1;min-width:0;color:#3F3F46;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.pval{{font-weight:700;color:#111318}}.pval i{{font-weight:500;color:#9AA0B3;font-style:normal}}
 .barchart{{margin-top:14px;display:flex;flex-direction:column;gap:9px}}
 .brow{{display:grid;grid-template-columns:120px 1fr 56px;align-items:center;gap:10px}}
 .blabel{{font-size:12.5px;color:#3F3F46;truncate;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}
