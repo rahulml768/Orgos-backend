@@ -2403,9 +2403,33 @@ class EmployeeAgent:
             "one sentence."})
         try:
             resp = llm(trimmed, None, GROQ_TEMPERATURE_CHAT, max_tokens=4096)
-            return (resp.choices[0].message.content or "").strip() or "(no output produced)"
-        except Exception:
-            return "(could not produce final output)"
+            text = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"_final_synthesis LLM call failed: {e}")
+            text = ""
+        # A rate limit, malformed call, or genuinely empty completion here must NEVER
+        # collapse into a placeholder like "(no output produced)" - upstream callers treat
+        # anything under ~60 chars as "nothing to show" and fall back to a generic greeting,
+        # so the founder would see 5 specialists finish real work and then get "Hey! How can
+        # I help you today?" with zero trace of it. When the synthesis genuinely failed,
+        # fall back to what actually happened: each specialist's own (already-clean) output,
+        # concatenated - a plain list beats a total loss every time.
+        if len(text) < 60 and dels:
+            combined = self._render_delegation_summary(dels)
+            if combined:
+                return combined
+        return text or "(no output produced)"
+
+    @staticmethod
+    def _render_delegation_summary(dels: list) -> str:
+        parts = []
+        for d in dels:
+            who = (d.get("name") or (d.get("to") or "").replace("_", " ").title() or "A specialist")
+            out = strip_embedded_tool_markup(d.get("output") or "").strip()
+            if not out:
+                continue
+            parts.append(f"**{who}:**\n{out[:1500]}")
+        return "\n\n".join(parts)
 
     def _publish_report(self, title: str, spec: dict) -> dict | None:
         """Publish a rich, styled HTML report (the agency-deliverable surface) that ANY
