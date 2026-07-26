@@ -78,6 +78,30 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
 # Valid routing actions.
 ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "hire", "review_approval", "chat")
 
+# A periodic data/performance report (analytics, ads, keyword, GTM, SEMrush, Meta, a
+# dashboard...) is measured OVER a time window. When the founder asks for one without saying
+# which window, Alex should ask first rather than silently defaulting. This is a deliberate,
+# deterministic clarify trigger (the router LLM would not reliably ask on its own). Point-in-
+# time work (an SEO audit crawl) has no window and is intentionally NOT matched here.
+_REPORT_NEEDS_WINDOW = re.compile(
+    r"\b(analytics|ga4|google analytics|search console|gsc|google ads|meta ads|facebook ads|"
+    r"linkedin ads|ppc report|keyword performance|keyword report|semrush|ahrefs|gtm|"
+    r"google tag manager|traffic report|performance report|metrics report|kpi report|"
+    r"dashboard report|impressions report|conversions report|analytics report)\b", re.I)
+_HAS_WINDOW = re.compile(
+    r"\b(days?|weeks?|months?|quarters?|years?|yesterday|today|ytd|q[1-4]|all[- ]time|"
+    r"jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t|tember)?|"
+    r"oct(ober)?|nov(ember)?|dec(ember)?|\d{4}|\d{1,2}[/-]\d{1,2})\b", re.I)
+
+
+def _report_needs_window(message: str) -> bool:
+    """True when the message asks for a periodic data/performance report but names NO time
+    window - so Alex asks which window first. False for point-in-time work (an audit) and for
+    any request that already states a window (e.g. 'last 30 days', 'this quarter', a date)."""
+    if not message or not _REPORT_NEEDS_WINDOW.search(message):
+        return False
+    return not _HAS_WINDOW.search(message)
+
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 ROLE_CATALOG: dict[str, str] = {
@@ -388,6 +412,15 @@ class IntentRouter:
                     reason="slides create",
                 )
 
+        # A periodic report with no stated window → ask the window first (deterministic; the
+        # LLM won't reliably do it). Flip work-actions to "chat" so Alex asks 30/90 days, 12
+        # months, or a custom range before anything runs. An audit alone won't match.
+        if decision.action in ("delegate", "coordinate", "propose_workflow") and \
+                _report_needs_window(message):
+            decision = RouteDecision(action="chat", source=decision.source,
+                                     department=decision.department,
+                                     reason="report needs a time window - Alex asks first")
+
         log.info(
             f"IntentRouter[{decision.source}] action={decision.action} "
             f"dept={decision.department} role={decision.role} - {decision.reason}"
@@ -521,6 +554,13 @@ class IntentRouter:
             "presentation_specialist. A DECK is a shareable slides file (Google Slides / PPT / pitch "
             "deck). Showing DATA as a chart INSIDE the chat is NOT a deck - that is \"chat\" with "
             "wants_visual=true (see below), handled by Alex herself, not the presentation specialist.\n"
+            "    REPORT WINDOW EXCEPTION: if the request is (or includes) a Google Analytics / "
+            "Search Console / traffic / ads REPORT and the founder did NOT state a time window "
+            "(no '30 days', 'last month', '90 days', 'this quarter', 'last year', or specific "
+            "dates), return action \"chat\" - Alex first asks which window (30 / 90 days / 12 "
+            "months) before anything runs. The moment a window IS named, it is normal delegate "
+            "work again. This holds even when the message also bundles other work (e.g. an SEO "
+            "audit): ask the window once, then everything runs.\n"
             "  • \"provision_agent\" - the user wants to instantly SPIN UP / ADD an AI agent they'll "
             "use directly (a tool-like teammate), with NO recruitment process. E.g. 'add a slides "
             "agent to Marketing', 'spin up a backend dev'. The thing to create IS an agent, there is "
