@@ -141,8 +141,9 @@ class DepartmentService:
         # distinguishes "this team was deliberately removed" from "it was never installed",
         # so a later request naming it just gets the generic re-create-it proposal, with no
         # awareness the founder took it out on purpose. Uses the same decision-memory store
-        # record_decision writes to, department_id set (nulls out on delete, per migration
-        # 056 - the decision text itself survives).
+        # record_decision writes to. No department_id here - the row is already gone by
+        # this point, and that column isn't nullable-on-insert, only nulled by the FK's
+        # ON DELETE SET NULL when a row it points to is removed AFTER the fact.
         try:
             from app.repositories.decision_repository import DecisionRepository
             DecisionRepository().record(
