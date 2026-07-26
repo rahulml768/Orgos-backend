@@ -22,6 +22,12 @@ Spec (all optional except company_name + headline):
      "fields": [{"name","label","type","required"}],  # defaults to name/email/message if omitted
   },
   "footer_note": str,
+  # Visual identity - pulled from the company's OWN live site (see brand_visuals.py),
+  # never a fixed house style. Any of these missing falls back to a neutral default,
+  # not an invented brand.
+  "accent": str,        # hex, e.g. "#2563EB" - defaults to a neutral violet when absent
+  "font_family": str,   # e.g. "Inter" - defaults to a system-safe stack when absent
+  "dark": bool,         # hero theme - defaults to LIGHT when undetermined (not assumed dark)
 }
 """
 
@@ -31,12 +37,34 @@ import html
 from datetime import datetime, timezone
 from typing import Any
 
-_ACCENT = "#7C3AED"
-_ACCENT_2 = "#22D3EE"
+_DEFAULT_ACCENT = "#5B5BD6"
+_DEFAULT_FONT = "Plus Jakarta Sans"
+_FALLBACK_STACK = '-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif'
 
 
 def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
+
+
+def _hex_rgb(h: str) -> tuple[int, int, int]:
+    h = (h or "").lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    try:
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except (ValueError, IndexError):
+        return 91, 91, 214  # _DEFAULT_ACCENT
+
+
+def _mix(hexcolor: str, with_rgb: tuple[int, int, int], amount: float) -> str:
+    """Blend `hexcolor` toward `with_rgb` by `amount` (0-1). Used to derive a lighter
+    tint/darker shade of the ONE real accent colour, instead of inventing a second one."""
+    r, g, b = _hex_rgb(hexcolor)
+    wr, wg, wb = with_rgb
+    r = round(r + (wr - r) * amount)
+    g = round(g + (wg - g) * amount)
+    b = round(b + (wb - b) * amount)
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 def _sections_html(sections: list[dict]) -> str:
@@ -163,11 +191,42 @@ def render_landing_page_html(spec: dict) -> str:
     footer_note = _e(spec.get("footer_note") or f"{company} · All rights reserved" if company else "")
     year = datetime.now(timezone.utc).year
 
+    # Visual identity comes from the site itself (brand_visuals.py) - these are only the
+    # fallback for whatever it couldn't determine, never a house style imposed on top.
+    accent = spec.get("accent") or _DEFAULT_ACCENT
+    if not (isinstance(accent, str) and accent.startswith("#") and len(accent) in (4, 7)):
+        accent = _DEFAULT_ACCENT
+    accent_dark = _mix(accent, (0, 0, 0), 0.55)          # for the dark-hero gradient
+    accent_soft = _mix(accent, (255, 255, 255), 0.86)    # eyebrow badge bg (light theme)
+    accent_hover = _mix(accent, (0, 0, 0), 0.15)
+    font_family = spec.get("font_family") or _DEFAULT_FONT
+    font_stack = f'"{_e(font_family)}",{_FALLBACK_STACK}'
+    gfont_href = (
+        f"https://fonts.googleapis.com/css2?family={_e(font_family).replace(' ', '+')}"
+        ":wght@400;500;600;700;800;900&display=swap"
+    )
+    dark = bool(spec.get("dark"))  # undetermined (None/absent) -> light, never assumed dark
+
     eyebrow_html = f'<div class="eyebrow"><span class="dot"></span>{eyebrow}</div>' if eyebrow else ""
     sections_html = _sections_html(spec.get("sections") or [])
     trust_html = _trust_html(spec.get("trust_elements") or [])
     faq_html = _faq_html(spec.get("objections") or [])
     form_html = _form_html(spec.get("form"))
+
+    if dark:
+        hero_css = f"""
+.hero{{background:radial-gradient(120% 100% at 15% 0%,{accent_dark} 0%,#171320 55%,#0b0812 100%);
+  color:#fff;padding:64px 24px 84px;text-align:center;position:relative;overflow:hidden}}
+.hero:after{{content:"";position:absolute;inset:auto 0 0 0;height:1px;
+  background:linear-gradient(90deg,transparent,{accent}80,transparent)}}
+.eyebrow{{background:{accent}29;border:1px solid {accent}66;color:#fff}}
+.hero .sub{{color:rgba(255,255,255,.68)}}"""
+    else:
+        hero_css = f"""
+.hero{{background:linear-gradient(180deg,{accent_soft} 0%,var(--bg) 100%);
+  color:var(--ink);padding:64px 24px 76px;text-align:center;position:relative;overflow:hidden}}
+.eyebrow{{background:#fff;border:1px solid var(--line);color:{accent_dark}}}
+.hero .sub{{color:var(--muted)}}"""
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/>
@@ -176,35 +235,30 @@ def render_landing_page_html(spec: dict) -> str:
 <title>{headline or company or 'Landing page'}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+<link href="{gfont_href}" rel="stylesheet"/>
 <style>
-:root{{--accent:{_ACCENT};--accent2:{_ACCENT_2};--ink:#111318;--muted:#676879;--line:#ECECF0;--bg:#FAFAFC}}
+:root{{--accent:{accent};--ink:#111318;--muted:#676879;--line:#ECECF0;--bg:#FAFAFC}}
 *{{box-sizing:border-box}}
 html{{scroll-behavior:smooth}}
 body{{margin:0;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.6;
-  font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-  -webkit-font-smoothing:antialiased}}
+  font-family:{font_stack};-webkit-font-smoothing:antialiased}}
 a{{color:inherit}}
 .nav{{max-width:1080px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;
   padding:22px 24px}}
 .nav b{{font-size:17px;font-weight:800;letter-spacing:-.3px}}
 .nav a.cta{{background:var(--accent);color:#fff;border-radius:10px;padding:9px 18px;font-size:13.5px;
   font-weight:700;text-decoration:none;white-space:nowrap}}
-.hero{{background:radial-gradient(120% 100% at 15% 0%,#241c3d 0%,#150f27 55%,#0b0812 100%);
-  color:#fff;padding:64px 24px 84px;text-align:center;position:relative;overflow:hidden}}
-.hero:after{{content:"";position:absolute;inset:auto 0 0 0;height:1px;
-  background:linear-gradient(90deg,transparent,rgba(124,58,237,.5),transparent)}}
+{hero_css}
 .hero-inner{{max-width:760px;margin:0 auto;position:relative}}
-.eyebrow{{display:inline-flex;align-items:center;gap:8px;background:rgba(124,58,237,.16);
-  border:1px solid rgba(124,58,237,.4);color:#C9B8FF;border-radius:999px;padding:6px 16px;
+.eyebrow{{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:6px 16px;
   font-size:12.5px;font-weight:700;margin-bottom:22px}}
-.eyebrow .dot{{width:6px;height:6px;border-radius:50%;background:var(--accent2)}}
+.eyebrow .dot{{width:6px;height:6px;border-radius:50%;background:var(--accent)}}
 h1{{font-size:44px;line-height:1.12;font-weight:800;letter-spacing:-1.3px;margin:0 0 18px}}
-.hero .sub{{font-size:17px;color:rgba(255,255,255,.68);max-width:560px;margin:0 auto 32px}}
+.hero .sub{{font-size:17px;max-width:560px;margin:0 auto 32px}}
 .hero-cta{{display:inline-flex;align-items:center;gap:10px;background:var(--accent);color:#fff;
   border:none;border-radius:12px;padding:15px 30px;font-size:15px;font-weight:700;cursor:pointer;
-  text-decoration:none;box-shadow:0 10px 30px rgba(124,58,237,.4)}}
-.hero-cta:hover{{background:#6D28D9}}
+  text-decoration:none;box-shadow:0 10px 30px {accent}55}}
+.hero-cta:hover{{background:{accent_hover}}}
 .block{{max-width:1080px;margin:0 auto;padding:56px 24px}}
 .block-h{{font-size:26px;font-weight:800;letter-spacing:-.6px;text-align:center;margin:0 0 34px}}
 .feats{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:20px}}
@@ -217,7 +271,7 @@ h1{{font-size:44px;line-height:1.12;font-weight:800;letter-spacing:-1.3px;margin
 .story p{{font-size:14.5px;color:var(--muted);margin:0}}
 .trust{{padding-top:8px;padding-bottom:8px}}
 .trust-row{{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}}
-.trust-chip{{font-size:12.5px;font-weight:700;color:#3F3F46;background:#F1EEFB;border-radius:999px;
+.trust-chip{{font-size:12.5px;font-weight:700;color:#3F3F46;background:{accent_soft};border-radius:999px;
   padding:8px 16px}}
 .faq{{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:10px}}
 .faq-item{{border:1px solid var(--line);border-radius:12px;padding:16px 20px;background:#fff}}
@@ -239,7 +293,7 @@ h1{{font-size:44px;line-height:1.12;font-weight:800;letter-spacing:-1.3px;margin
 .hp{{position:absolute;left:-9999px;opacity:0}}
 .submit-btn{{width:100%;background:var(--accent);color:#fff;border:none;border-radius:10px;
   padding:14px;font-size:14.5px;font-weight:700;cursor:pointer;margin-top:4px}}
-.submit-btn:hover{{background:#6D28D9}}
+.submit-btn:hover{{background:{accent_hover}}}
 .form-msg{{text-align:center;font-size:12.5px;margin-top:12px;min-height:16px}}
 .form-msg.ok{{color:#15803D;font-weight:700}}
 .form-msg.err{{color:#B91C1C;font-weight:700}}

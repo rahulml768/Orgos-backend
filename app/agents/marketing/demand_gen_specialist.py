@@ -413,6 +413,23 @@ class DemandGenSpecialist(ContentBaseAgent):
                  "instruction": instruction},
                 {"type": "landing_page_written", "agent": self.ROLE})
 
+    def _brand_visuals(self) -> dict:
+        """Real colour/font/theme signals off our OWN live site - cached per run so
+        writing several landing pages in one job doesn't refetch the same page."""
+        cached = getattr(self, "_brand_visuals_memo", None)
+        if cached is not None:
+            return cached
+        result: dict = {"accent": None, "font_family": None, "dark": None}
+        website = self._company_website()
+        if website:
+            try:
+                from app.services.brand_visuals import extract_brand_visuals
+                result = extract_brand_visuals(website)
+            except Exception as e:
+                log.warning(f"brand_visuals extraction failed: {e}")
+        self._brand_visuals_memo = result
+        return result
+
     def _landing_page_render_spec(self, spec: dict, offer: str) -> dict:
         """Map the copy LLM's JSON into the shared landing-page renderer's spec shape."""
         raw_fields = [f for f in (spec.get("form_fields") or []) if isinstance(f, str) and f.strip()]
@@ -441,6 +458,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not fields:
             fields = [{"name": "name", "label": "Name", "type": "text", "required": True},
                      {"name": "email", "label": "Email", "type": "email", "required": True}]
+        visuals = self._brand_visuals()
         return {
             "company_name": self._company_name(),
             "eyebrow": (spec.get("goal") or "").strip() or None,
@@ -450,6 +468,9 @@ class DemandGenSpecialist(ContentBaseAgent):
             "sections": spec.get("sections") or [],
             "trust_elements": spec.get("trust_elements") or [],
             "objections": spec.get("objections") or [],
+            "accent": visuals.get("accent"),
+            "font_family": visuals.get("font_family"),
+            "dark": visuals.get("dark"),
             "form": {"company_id": self.company_id, "submit_label": spec.get("cta") or "Get Started",
                      "fields": fields},
         }

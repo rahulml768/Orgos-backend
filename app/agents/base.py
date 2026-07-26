@@ -301,6 +301,13 @@ class EmployeeAgent:
         except Exception:
             return ""
 
+    def _company_website(self) -> str:
+        try:
+            c = self._agents.get_company(self.company_id) or {}
+            return (c.get("website") or c.get("url") or c.get("domain") or "").strip()
+        except Exception:
+            return ""
+
     def _company_profile_line(self) -> str:
         """One line describing WHO this company is - name, what it does, industry,
         audience - always injected into a deliverable's context.
