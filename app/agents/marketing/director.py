@@ -442,16 +442,18 @@ class MarketingDirector(EmployeeAgent):
             "    draft to the platform (hook, length, hashtags, format) and queues it.\n"
             "  - If the task mentions images, graphics, visuals or creative of any kind, one\n"
             "    sub-task MUST go to creative_designer. Never fold visuals into a copy task.\n"
-            "  - KEEP EACH SUB-TASK'S SUBJECT STRAIGHT. When a request bundles work on TWO or\n"
-            "    more different subjects, scope each sub-task to ITS OWN subject only - never let\n"
-            "    a target named for one part bleed into another. The dividing line is whose data\n"
-            "    it is: anything built from OUR OWN connected sources (analytics, search, CRM,\n"
-            "    finance, our-site metrics) is always about US, so never point it at an external\n"
-            "    URL or company the founder named for a DIFFERENT part; an external target (a\n"
-            "    competitor to analyse, a site to audit) belongs ONLY to the sub-task that acts\n"
-            "    on that external thing. Work on our own assets only when asked, and on an\n"
-            "    external one only for the part that actually named it. (Analytics-for-us +\n"
-            "    audit-of-their-site is just one instance - the rule is general.)\n"
+            "  - KEEP EACH SUB-TASK'S SUBJECT STRAIGHT. Read the subject the FOUNDER attached\n"
+            "    to EACH part and carry THAT into its sub-task - never move a target named for\n"
+            "    one part onto another, never merge two parts, never drop a subject. Example of\n"
+            "    the trap to avoid: 'a Google Analytics/Search Console report for MY website AND\n"
+            "    an SEO audit of example.com' is TWO parts with DIFFERENT subjects - the report\n"
+            "    is about OUR site (they said 'my website'), the audit is about example.com. Write\n"
+            "    the analyst's sub-task about our own site and Reese's about example.com; do NOT\n"
+            "    put example.com in the analyst's report task. Whatever site the founder tied to a\n"
+            "    part IS that part's subject; if they tied none, it defaults to our own. This is\n"
+            "    NOT a rule that reports are 'always about us' - if the founder explicitly asks for\n"
+            "    a report on a DIFFERENT site, that other site is that sub-task's subject. Just\n"
+            "    keep each part with the subject the founder actually gave it.\n"
             "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
             "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
             "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"
@@ -466,9 +468,12 @@ class MarketingDirector(EmployeeAgent):
         try:
             resp = llm(
                 [{"role": "system",
-                  "content": "You are a precise marketing director. Return only valid JSON, no markdown."},
+                  "content": "You are a precise marketing director. Decomposition is a REASONING "
+                  "task: read what the founder asked, list each distinct deliverable, and keep the "
+                  "subject the founder tied to each one - do not merge, drop, or swap subjects. "
+                  "Then return only valid JSON, no markdown."},
                  {"role": "user", "content": prompt}],
-                None, 0.1, max_tokens=600,
+                None, 0.1, max_tokens=1200, reasoning_effort="high",
             )
             raw = (resp.choices[0].message.content or "").strip()
             # Strip markdown fences if model wraps in ```json
