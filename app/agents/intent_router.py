@@ -102,6 +102,28 @@ def _report_needs_window(message: str) -> bool:
         return False
     return not _HAS_WINDOW.search(message)
 
+
+_WINDOW_ASK_SIG = re.compile(
+    r"which (date\s*range|window|time\s*period|period)|30\s*days?.{0,40}(90|12\s*months?)|"
+    r"custom (date\s*)?range", re.I)
+
+
+def _is_window_ask(text: str) -> bool:
+    """Was the previous assistant turn our report-window question?"""
+    return bool(text and _WINDOW_ASK_SIG.search(text))
+
+
+def _is_window_answer(msg: str) -> bool:
+    """Is this short message the founder answering that window question (a period, a number,
+    'custom', 'all time', dates)? Long messages are a fresh request, not an answer."""
+    m = (msg or "").strip()
+    if not m or len(m) > 60:
+        return False
+    low = m.lower()
+    if any(w in low for w in ("custom", "all time", "all-time", "ytd", "lifetime")):
+        return True
+    return bool(_HAS_WINDOW.search(low)) or bool(re.search(r"\b\d+\b", low))
+
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 ROLE_CATALOG: dict[str, str] = {
@@ -397,6 +419,25 @@ class IntentRouter:
         if shared is not None:
             self._memo[key] = shared
             return shared
+
+        # Continuation of the report-window ask: the previous assistant turn asked which
+        # window and the founder just answered it. Deterministically DELEGATE the original
+        # report request (plus the chosen window) to Marketing - do NOT re-classify a bare
+        # "30 days" as a fresh chat turn, which is exactly where Alex wanders back into "is
+        # it connected / let me research" and mislabels our analytics as the audit site's.
+        # After the window is given, Alex's only job is to hand it to the director.
+        hist = history or []
+        if hist and hist[-1].get("role") == "assistant" and \
+                _is_window_ask(hist[-1].get("content", "")) and _is_window_answer(message):
+            orig = next((h.get("content") for h in reversed(hist[:-1])
+                         if h.get("role") == "user" and h.get("content")), "")
+            marketing = self._match_department("marketing", dept_names) or "Marketing"
+            task = (f"{orig}\n\nReporting window for the report(s): {message.strip()}").strip()
+            decision = RouteDecision(action="delegate", department=marketing, role=None,
+                                     task=task, source="keyword",
+                                     reason="report window answered - delegate to department")
+            self._memo[key] = decision
+            return decision
 
         # After Zoom connects - confirm hosting only; slides are already done.
         if re.search(r"\[system:\s*zoom is now connected", message, re.I):
