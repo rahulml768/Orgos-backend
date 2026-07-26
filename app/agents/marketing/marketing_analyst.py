@@ -53,7 +53,12 @@ class MarketingAnalyst(ContentBaseAgent):
             "DIFFERENT website (for an audit, a competitor teardown, anything), that site is "
             "NOT the subject of your analytics: never relabel our numbers as its, never write "
             "'not connected for <that site>', and never estimate its traffic. It belongs to "
-            "whoever handles that other task - you report OUR site, period."
+            "whoever handles that other task - you report OUR site, period.\n"
+            "STATE THE WINDOW AND OFFER OTHERS. Don't block the founder to ask a date range - "
+            "default to a sensible one (last 30 days) and RUN. But when you deliver, say plainly "
+            "which window the numbers cover ('last 30 days') and offer the wider views in one "
+            "line - '90 days or 12 months? just say the word' - so they know they can get more "
+            "without you having stalled to ask first."
         )
 
     def _capability_families(self) -> dict:
