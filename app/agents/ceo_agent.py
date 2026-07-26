@@ -2665,7 +2665,7 @@ class CeoAgent:
         "tiktok_ads": "TikTok Ads - paid campaigns",
         "gmail": "Gmail - sending emails",
         "mailchimp": "Mailchimp - email newsletters/campaigns",
-        "wordpress": "WordPress - publishing a blog post LIVE to a site",
+        "wordpress": "WordPress - publishing a BLOG POST live to an existing site (NOT a landing page - those are built and previewed directly, no platform needed until the founder chooses to publish it themselves)",
         "slack": "Slack - sending messages",
     }
 
@@ -2719,11 +2719,17 @@ class CeoAgent:
         )
         try:
             # Small JSON classification - Groq 70b (~0.5s) first, primary as backup.
+            # max_tokens was 200 - measured this truncating mid-JSON on some phrasings
+            # (some models pad with a short preamble even when told "return ONLY
+            # JSON"), which throws the parse and silently falls through to the cruder
+            # keyword fallback below for THIS call. response_format also constrains the
+            # completion to valid JSON directly where the provider supports it.
             _kwargs = dict(
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": task[:1500]}],
                 temperature=0,
-                max_tokens=200,
+                max_tokens=400,
+                response_format={"type": "json_object"},
             )
             try:
                 resp = _llm_call(False, model=GROQ_MODEL, **_kwargs)
