@@ -431,13 +431,17 @@ class IntentRouter:
                 _is_window_ask(hist[-1].get("content", "")) and _is_window_answer(message):
             orig = next((h.get("content") for h in reversed(hist[:-1])
                          if h.get("role") == "user" and h.get("content")), "")
-            marketing = self._match_department("marketing", dept_names) or "Marketing"
-            task = (f"{orig}\n\nReporting window for the report(s): {message.strip()}").strip()
-            decision = RouteDecision(action="delegate", department=marketing, role=None,
-                                     task=task, source="keyword",
-                                     reason="report window answered - delegate to department")
-            self._memo[key] = decision
-            return decision
+            if orig:
+                # Re-route the ORIGINAL request WITH the window now filled in, through the
+                # normal pipeline - so it lands on the RIGHT team and action (a Finance
+                # report → Finance, a campaign → its workflow), not a hardcoded one. The
+                # window is now present, so it won't re-ask, and the combined text is long
+                # so it won't re-trigger this branch (no recursion loop).
+                combined = f"{orig}\n\n(Reporting window: {message.strip()})"
+                decision = self.route(combined, hist[:-1], departments=departments,
+                                      agents=agents, has_pending_approval=has_pending_approval)
+                self._memo[key] = decision
+                return decision
 
         # After Zoom connects - confirm hosting only; slides are already done.
         if re.search(r"\[system:\s*zoom is now connected", message, re.I):
@@ -471,8 +475,11 @@ class IntentRouter:
         # A periodic report with no stated window → ask the window first (deterministic; the
         # LLM won't reliably do it). Flip work-actions to "chat" so Alex asks 30/90 days, 12
         # months, or a custom range before anything runs. An audit alone won't match.
-        if decision.action in ("delegate", "coordinate", "propose_workflow") and \
-                _report_needs_window(message):
+        # Fire regardless of what the LLM chose: it sometimes returns a bare "chat" itself
+        # for a windowless report (recognising the gap but giving no steering), which left
+        # ask_report_window unset and Alex wandering. Whenever a periodic report lacks a
+        # window, force the clean ask - deterministic, so it is consistent every run.
+        if _report_needs_window(message) and not decision.ask_report_window:
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
                                      reason="report needs a time window - Alex asks first")

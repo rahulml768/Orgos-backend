@@ -1663,6 +1663,16 @@ class CeoAgent:
         if route_decision is None:
             from app.agents.intent_router import RouteDecision
             route_decision = RouteDecision(action="chat", source="keyword")
+
+        # A periodic report was asked for with no time window: reply with ONE clean question
+        # and stop. Short-circuit BEFORE the URL-research nudge and the tool loop - otherwise
+        # a pasted audit URL in the same message forces Alex to go research it (or wander into
+        # the tool loop and run out of iterations) instead of just asking the window. Fully
+        # deterministic, so there is no leaked reasoning or variance here.
+        if getattr(route_decision, "ask_report_window", False):
+            q = ("Which window would you like for the report — last 30 days, 90 days, "
+                 "12 months, or a custom date range?")
+            return self._finalize_reply(user_message, q, [])
         # A restricted context (proactive / weekly review) must not be steered into
         # delegation or workflow creation - those router-driven paths call the executor
         # directly, bypassing the safe-tool boundary. Force plain chat so the run stays a
