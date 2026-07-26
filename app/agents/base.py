@@ -2329,18 +2329,24 @@ class EmployeeAgent:
         # prompt rule has reliably stopped it. The real reports are the attached files - so the
         # hand-back is a DETERMINISTIC list of exactly what was produced (from the artefact
         # titles), and nothing else. Clean, correct, no invented data.
-        report_titles: list[str] = []
+        report_items: list[tuple[str, list]] = []
         for d in dels:
             for a in (d.get("artifacts") or []):
                 t = (a.get("title") or "").strip()
-                if t and t not in report_titles:
-                    report_titles.append(t)
-        if len(dels) >= 2 and report_titles:
-            lines = "\n".join(f"- {t}" for t in report_titles)
+                if t and not any(t == x[0] for x in report_items):
+                    report_items.append((t, a.get("summary_stats") or []))
+        if len(dels) >= 2 and report_items:
+            lines = []
+            for t, stats in report_items:
+                kpis = " · ".join(
+                    f"{s.get('label')} {s.get('value')}" for s in stats
+                    if isinstance(s, dict) and s.get("label") and s.get("value") not in (None, "")
+                )
+                lines.append(f"- **{t}**" + (f" — {kpis}" if kpis else ""))
             return (
-                "Your reports are ready — open any of them below:\n\n" + lines +
-                "\n\nEach opens as a full styled report with the real, tool-pulled data. "
-                "Want me to action any of the recommendations? Just say the word."
+                "Your reports are ready — open any of them below:\n\n" + "\n".join(lines) +
+                "\n\nThe headline numbers above are pulled straight from the tools; each report "
+                "opens as a full styled breakdown. Want me to action any of the recommendations?"
             )
 
         trimmed = []

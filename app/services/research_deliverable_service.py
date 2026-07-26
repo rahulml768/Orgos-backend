@@ -482,7 +482,11 @@ class ResearchDeliverableService:
         files = [self._file_entry(html_path, "html", fname)]
         manifest = {"report_id": report_id, "title": title, "report_type": "report",
                     "department_id": department_id, "files": files,
-                    "primary_html": fname}
+                    "primary_html": fname,
+                    # The report's headline KPIs, carried on the manifest so a hand-back can
+                    # show a REAL at-a-glance line (from the actual data) without any LLM.
+                    "summary_stats": [s for s in (spec.get("stats") or [])
+                                      if isinstance(s, dict) and s.get("label")][:5]}
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"HTML report published: {report_id} ({title[:50]})")
         return manifest
