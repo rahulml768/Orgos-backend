@@ -202,6 +202,11 @@ class RouteDecision:
     # "what's our competitor charging" from thin air rather than researching it. This flag
     # asks the real question - can she answer honestly from what she already has?
     needs_tools: bool = False
+    # A periodic report was asked for with no time window - Alex must ask which window
+    # before running anything (see nudge). Carried as its own flag so the nudge can force
+    # a clean one-line question and forbid any tool call, rather than a free "chat" turn
+    # where the model wanders (it tried to deep_research the URL and leaked its reasoning).
+    ask_report_window: bool = False
 
     @property
     def force_first_tool(self) -> bool:
@@ -211,6 +216,16 @@ class RouteDecision:
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
         (None when no steering is needed, e.g. plain chat)."""
+        if self.ask_report_window:
+            return (
+                "[SYSTEM - ASK THE REPORT WINDOW, NOTHING ELSE] The founder asked for a "
+                "periodic report but did not say over what period. Reply with ONE short, "
+                "friendly line that asks only this: which window would they like - last 30 "
+                "days, 90 days, 12 months, or a custom date range? Do NOT call any tool, do "
+                "NOT research/analyze/delegate, do NOT start the report or the audit, and do "
+                "NOT output any JSON, tool call, or your reasoning - just the single question "
+                "as plain text, then stop. Once they reply with a window, the work runs."
+            )
         if self.action == "review_approval":
             decision = self.approval_decision or "approved"
             if decision == "approved":
@@ -418,7 +433,7 @@ class IntentRouter:
         if decision.action in ("delegate", "coordinate", "propose_workflow") and \
                 _report_needs_window(message):
             decision = RouteDecision(action="chat", source=decision.source,
-                                     department=decision.department,
+                                     department=decision.department, ask_report_window=True,
                                      reason="report needs a time window - Alex asks first")
 
         log.info(
