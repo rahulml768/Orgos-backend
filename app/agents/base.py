@@ -2309,6 +2309,24 @@ class EmployeeAgent:
             if len(single) >= 80:
                 return single
 
+        # When 2+ specialists have already PUBLISHED deliverables (styled reports, an SEO
+        # audit, a deck), the director must NOT re-write them into one fresh document - that
+        # is exactly where a synthesis LLM fabricates numbers (inventing a full GA/GSC report
+        # for the audit URL). Their own summaries are grounded in what they actually produced,
+        # and their files are attached, so present each specialist's real output under a
+        # header and stop. Nothing to "write" - the artefacts already exist.
+        if len(dels) >= 2 and any(
+            (d.get("artifacts") or d.get("presentations") or d.get("assets")) for d in dels
+        ):
+            parts = []
+            for d in dels:
+                who = (d.get("name") or (d.get("to") or "").replace("_", " ") or "Specialist").strip()
+                out = strip_embedded_tool_markup(d.get("output") or "").strip()
+                if out:
+                    parts.append(f"**{who}**\n\n{out}")
+            if parts:
+                return "\n\n---\n\n".join(parts)
+
         trimmed = []
         for m in messages:
             if m.get("role") == "tool":

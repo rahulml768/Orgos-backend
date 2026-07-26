@@ -326,6 +326,24 @@ def build_gsc_report(agent, days: int = 28):
     position = round(float(trow.get("position") or 0), 1)
 
     if impressions == 0 and clicks == 0:
+        # Still publish a report so the founder gets a Search Console deliverable (not a
+        # silent "pending"), honestly showing the connected-but-no-data state.
+        agent._publish_report("Google Search Console report", {
+            "title": "Google Search Console report",
+            "subtitle": f"Live GSC · {site} · last {days} days",
+            "stats": [{"label": "Clicks", "value": "0"}, {"label": "Impressions", "value": "0"},
+                      {"label": "CTR", "value": "0%"}, {"label": "Avg position", "value": "—"}],
+            "summary": [f"Search Console is connected for {site}, but it recorded 0 impressions "
+                        f"and 0 clicks in the last {days} days.",
+                        "This is normal for a brand-new or newly-verified domain Google hasn't "
+                        "started showing in search yet - data appears over the coming days/weeks."],
+            "sections": [{"icon": "\U0001F50D", "heading": "No search activity yet", "status": "info",
+                          "items": [{"label": "Impressions", "detail": "0", "status": "info"},
+                                    {"label": "Clicks", "detail": "0", "status": "info"}],
+                          "note": "As pages get indexed and shown, clicks, impressions, CTR, "
+                                  "average position and top queries will start populating here."}],
+            "footer": "Live Google Search Console data · Zavorik AI",
+        })
         return (
             {"connected": True, "no_data": True, "site": site, "window_days": days,
              "instruction": "Search Console IS connected (site: " + str(site) + ") but recorded "
