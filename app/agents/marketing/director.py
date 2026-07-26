@@ -429,10 +429,17 @@ class MarketingDirector(EmployeeAgent):
             f"  - {t['role']} ({t['name']}): {t['capability']}" for t in team
         ) or "  - (no specialists available)"
 
+        try:
+            brand_profile_on_file = bool(self._recall_brand_profile())
+        except Exception:
+            brand_profile_on_file = False
+
         prompt = (
             "You are a marketing director. Break the task below into concrete sub-tasks, then\n"
             "assign each to the BEST available team member.\n\n"
             f"Task: {task}\n\n"
+            f"Brand profile (category/positioning/differentiation) on file for this company: "
+            f"{'YES' if brand_profile_on_file else 'NO'}.\n\n"
             f"Available team members:\n{team_text}\n\n"
             "Rules:\n"
             "  - COVER EVERY DELIVERABLE THE FOUNDER NAMED - drop nothing, merge nothing. Each\n"
@@ -471,6 +478,18 @@ class MarketingDirector(EmployeeAgent):
             "    NOT a rule that reports are 'always about us' - if the founder explicitly asks for\n"
             "    a report on a DIFFERENT site, that other site is that sub-task's subject. Just\n"
             "    keep each part with the subject the founder actually gave it.\n"
+            "  - FOUNDATIONAL BRAND WORK COMES BEFORE COPY THAT SPEAKS FOR THE COMPANY ITSELF:\n"
+            "    a landing page, the homepage, or anything presenting OUR OWN identity/positioning\n"
+            "    to an outside audience is not a copy exercise a writer can freelance - without a\n"
+            "    real strategic foundation underneath it, the writer has nothing to build on but a\n"
+            "    guess, and an invented positioning for the company itself is worse than no page at\n"
+            "    all. If the brand profile above is NO, give brand_strategist a sub-task to define\n"
+            "    it (category, positioning, differentiation) with depends_on null, and make the\n"
+            "    writer's sub-task for that SAME asset depend_on 'brand_strategist' so it writes\n"
+            "    from the real thing. If the brand profile is YES, the writer can go straight from\n"
+            "    it - no dependency needed. Routine copy that already has a frame to follow (a\n"
+            "    social caption, a follow-up email, ad variations on a live campaign) never needs\n"
+            "    this, brand profile or not.\n"
             "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
             "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
             "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"

@@ -597,6 +597,10 @@ class ContentWriter(ContentBaseAgent):
         # Pull any brief a teammate (usually Reese) left for this page and write to ALL of
         # it - length, keywords, subtopics - so the page reflects the SEO work, not a guess.
         guidance = self._guidance_block(f"{offer} {self._task}")
+        try:
+            has_brand_profile = bool(self._recall_brand_profile())
+        except Exception:
+            has_brand_profile = False
 
         data = self._llm_json_ctx(
             f"Write landing page copy for '{offer}'"
@@ -612,7 +616,18 @@ class ContentWriter(ContentBaseAgent):
             "as a generic 'get started'. A page that opens with features or 'benefits' has "
             "already conceded the positioning. Choose the sections THIS page needs to carry that "
             "arc - do not fill a fixed template.\n"
-            "Return JSON: {\"sections\": [{\"section\": str (your own short label for what this "
+            "This page speaks FOR the company named in the context above - use that exact name "
+            "and those exact real facts, never a different or invented company/product name or "
+            "category, even as a placeholder or example.\n"
+            + ("" if has_brand_profile else
+               "No brand strategist positioning is on file yet for this company, so you have real "
+               "facts (name, description, industry) but no chosen category or differentiation to "
+               "build a confident category-defining HERO on. Do NOT invent one to fill that gap - "
+               "write the page from the real facts you do have, keep the positioning claims modest "
+               "and grounded rather than declaring a category, and add one line in your reply (not "
+               "in the page copy) noting that a brand strategist pass would sharpen the positioning "
+               "once one exists.\n")
+            + "Return JSON: {\"sections\": [{\"section\": str (your own short label for what this "
             "section does in the arc), \"headline\": str, \"subheadline\": str, \"body\": str, "
             "\"cta_text\": str}]}",
             recall_query=f"landing page {offer} brand voice",
