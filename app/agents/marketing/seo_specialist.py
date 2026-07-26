@@ -2004,12 +2004,27 @@ class SeoSpecialist(ContentBaseAgent):
                     f"(derived from company name); using stored website {own!r}")
                 return own, None
             return supplied, None
+        # No URL passed to THIS tool. Before defaulting to our own site, honour the site
+        # this task was actually scoped to: a founder who said "audit example.com" did not
+        # ask us to audit our own site, and the model sometimes forgets to pass the URL to
+        # each audit tool. The task's own target wins over the company default here.
+        task_url = self._url_in_task()
+        if task_url and not (own and self._looks_like_name_guess(task_url, own)):
+            return task_url, None
         if own:
             return own, None
         return "", self._err(
             "seo",
             "No URL given and no website is set for this company. Ask the founder for their "
             "site URL, or set the company website - do NOT guess a domain from the company name.")
+
+    def _url_in_task(self) -> str:
+        """The site this task is actually about, read from the task text - so an audit the
+        founder scoped to a specific URL defaults to THAT site, not our own, even when the
+        model forgets to pass it to a particular audit tool."""
+        import re
+        m = re.search(r"https?://[^\s)\]]+", getattr(self, "_task", "") or "")
+        return m.group(0).rstrip(".,);]") if m else ""
 
     # ── Weekly SEO report (real stored data, no GSC required) ───────────────────
 
