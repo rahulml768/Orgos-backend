@@ -462,7 +462,12 @@ class ResearchDeliverableService:
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
 
-        html_path = base / "report.html"
+        # Name the file after the report itself, not a generic "report.html". Two reports
+        # produced in the same run (e.g. a Google Analytics report and a Search Console
+        # report) both landing as "report.html" read as one merged file to the founder;
+        # distinct names make them visibly separate deliverables.
+        fname = f"{_slug(title, 'report')}.html"
+        html_path = base / fname
         html_path.write_text(self._clean_text(render_report_html(spec)), encoding="utf-8")
         json_path = base / "data.json"
         json_path.write_text(
@@ -474,10 +479,10 @@ class ResearchDeliverableService:
         # Only the rendered report is surfaced as a deliverable chip; data.json stays on
         # disk (for re-rendering / debugging) but is not shown - a raw-JSON chip next to
         # the report is just noise for the founder.
-        files = [self._file_entry(html_path, "html", "report.html")]
+        files = [self._file_entry(html_path, "html", fname)]
         manifest = {"report_id": report_id, "title": title, "report_type": "report",
                     "department_id": department_id, "files": files,
-                    "primary_html": "report.html"}
+                    "primary_html": fname}
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"HTML report published: {report_id} ({title[:50]})")
         return manifest
