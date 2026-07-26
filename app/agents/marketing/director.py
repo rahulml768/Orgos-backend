@@ -21,6 +21,34 @@ class MarketingDirector(EmployeeAgent):
 
     ROLE = "marketing_director"
 
+    # decompose_task shows the LLM each team member's system_prompt to pick an owner -
+    # but that field is typically just "You are Sage, the Demand Generation Specialist.",
+    # a role label with zero information about what the role actually DOES. Measured:
+    # that gave the director nothing to go on for "landing page" beyond the words in the
+    # task itself, so it split copy/layout/SEO across Blake/Jordan/Reese instead of
+    # recognising Sage owns the whole asset end-to-end (offer, page, form, capture) - a
+    # worse, fragmented result than the one tool built for exactly this. This catalog is
+    # the same real-ownership summary already used on the marketing site - a maintained
+    # fact about each role, not a guess from the task text - and wins over the generic
+    # DB system_prompt sentence when a role has one.
+    _ROLE_OWNERSHIP = {
+        "demand_gen_specialist": "Owns the FULL landing page end-to-end - offer, copy, layout, SEO elements, and the lead-capture form together as one asset. Do not split a landing-page request across other specialists; this is the single owner for it.",
+        "content_writer": "Writes copy - blog posts, emails, ad copy, social drafts. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
+        "seo_specialist": "Owns organic search - keyword research, technical/on-page audits, content gap analysis. Not landing pages themselves.",
+        "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images. Not full landing pages (that's demand_gen_specialist) - only standalone visual assets.",
+        "marketing_analyst": "Traffic/analytics reporting - GA4, Search Console, campaign performance, funnel analysis.",
+        "social_media_manager": "Adapts content to each social platform's format and manages the posting queue.",
+        "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
+        "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",
+        "campaign_manager": "Plans and coordinates a full campaign's budget/channels - the orchestrator across ad channels, not a single asset.",
+        "email_marketing_manager": "Runs email programs - segmentation, automated flows, deliverability.",
+        "meta_ads_manager": "Paid social campaigns on Facebook/Instagram.",
+        "google_ads_manager": "Paid search/display campaigns on Google Ads.",
+        "research_analyst": "Competitor dossiers, market research, fact-checking claims before publish.",
+        "account_manager": "Manages existing customer relationships - health scoring, QBRs, renewals/expansion.",
+        "presentation_specialist": "Builds slide decks/presentations - only when a deck was explicitly asked for.",
+    }
+
     # ── Role framing ──────────────────────────────────────────────────────────
 
     # ── Dynamic team brief ────────────────────────────────────────────────────
@@ -416,7 +444,8 @@ class MarketingDirector(EmployeeAgent):
                 {
                     "role": a.get("role", ""),
                     "name": a.get("name", ""),
-                    "capability": (a.get("system_prompt") or "").split(".")[0].split("\n")[0].strip()[:120],
+                    "capability": self._ROLE_OWNERSHIP.get(a.get("role", ""))
+                        or (a.get("system_prompt") or "").split(".")[0].split("\n")[0].strip()[:120],
                 }
                 for a in agents
                 if a.get("role") and "director" not in (a.get("role") or "").lower()
