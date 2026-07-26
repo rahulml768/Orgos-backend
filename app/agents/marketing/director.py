@@ -491,6 +491,7 @@ class MarketingDirector(EmployeeAgent):
                   "Then return only valid JSON, no markdown."},
                  {"role": "user", "content": prompt}],
                 None, 0.1, max_tokens=1200, reasoning_effort="high",
+                provider_override="cerebras",
             )
             raw = (resp.choices[0].message.content or "").strip()
             # Strip markdown fences if model wraps in ```json

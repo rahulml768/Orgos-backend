@@ -151,7 +151,7 @@ def _consolidate_by_role(sub_tasks: list[dict]) -> list[dict]:
 
 def llm(messages: list, tools: list | None, temperature: float,
         max_tokens: int | None = None, *, tool_choice: str = "auto",
-        reasoning_effort: str | None = None):
+        reasoning_effort: str | None = None, provider_override: str | None = None):
     """Sync LLM call. Provider order follows LLM_PROVIDER:
       - 'groq': Groq primary, primary-provider fallback on rate-limit / malformed tool call.
       - 'deepseek': DeepSeek primary, Groq fallback.
@@ -172,6 +172,20 @@ def llm(messages: list, tools: list | None, temperature: float,
             kwargs["tool_choice"] = "auto"
         else:
             kwargs["tool_choice"] = tool_choice
+
+    # Caller forces a specific provider for THIS call (e.g. the director's decompose on
+    # Cerebras, so a capable reasoning model does the scoping even while Groq is rate-limited
+    # and would otherwise degrade the decision). Try it first; on rate-limit/billing fall
+    # through to the normal chain so the call still completes.
+    if provider_override:
+        pk = dict(kwargs)
+        pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
+        try:
+            return _llm_call(True, provider_override=provider_override, **pk)
+        except Exception as e:
+            if not (_is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e)):
+                raise
+            log.info(f"provider_override {provider_override} unavailable - normal routing")
 
     # The primary (non-Groq) provider and whether its key is configured.
     from app.core.config import QWEN_API_KEY
