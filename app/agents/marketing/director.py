@@ -8,13 +8,17 @@ director-grade tools. Persona + field still come from the DB (no hardcoding);
 this class only adds capabilities and judgement framing.
 """
 
+import difflib
 import json
+import re
 
 from app.agents.base import EmployeeAgent, tool, llm, _consolidate_by_role, GROQ_TEMPERATURE_CHAT
 from app.services.approval_service import ApprovalService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+_URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
 
 class MarketingDirector(EmployeeAgent):
@@ -430,6 +434,34 @@ class MarketingDirector(EmployeeAgent):
              "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
         )
 
+    @staticmethod
+    def _repair_urls_in_subtasks(task: str, sub_tasks: list[dict]) -> list[dict]:
+        """A URL is an exact fact, not something an LLM should ever retype from memory -
+        measured live: decompose occasionally mistypes a domain by a character
+        ("agentra.live" -> "agentna.live") when carrying it from the founder's task into
+        a sub-task's own text. Rather than trust the retyping, pull the real URL(s)
+        straight out of the founder's ORIGINAL task text and force every sub-task's URL
+        to exactly match the closest one - the sub-task's own wording around it is
+        untouched, only the URL substring itself."""
+        orig_urls = list(dict.fromkeys(_URL_RE.findall(task)))  # dedupe, keep order
+        if not orig_urls:
+            return sub_tasks
+        norm = lambda u: u.rstrip("/").lower()
+        orig_by_norm = {norm(u): u for u in orig_urls}
+        for s in sub_tasks:
+            t = s.get("task") or ""
+            found = _URL_RE.findall(t)
+            for f in found:
+                if norm(f) in orig_by_norm:
+                    continue  # already exact
+                match = difflib.get_close_matches(norm(f), orig_by_norm.keys(), n=1, cutoff=0.75)
+                correct = orig_by_norm[match[0]] if match else (orig_urls[0] if len(orig_urls) == 1 else None)
+                if correct and correct != f:
+                    log.info(f"decompose_task: repaired URL in sub-task - {f!r} -> {correct!r}")
+                    t = t.replace(f, correct)
+            s["task"] = t
+        return sub_tasks
+
     def _decompose_task(self, args: dict):
         task = (args.get("task") or "").strip()
         if not task:
@@ -556,6 +588,7 @@ class MarketingDirector(EmployeeAgent):
         sub_tasks = plan.get("sub_tasks") or []
         gaps = plan.get("gaps") or []
         sub_tasks = _consolidate_by_role(sub_tasks)
+        sub_tasks = self._repair_urls_in_subtasks(task, sub_tasks)
 
         # Deterministic backstop for the "combine into a polished deliverable" trap: a
         # presentation/packaging step only belongs here when the founder actually asked for
