@@ -2323,23 +2323,25 @@ class EmployeeAgent:
             if len(single) >= 80:
                 return single
 
-        # When 2+ specialists have already PUBLISHED deliverables (styled reports, an SEO
-        # audit, a deck), the director must NOT re-write them into one fresh document - that
-        # is exactly where a synthesis LLM fabricates numbers (inventing a full GA/GSC report
-        # for the audit URL). Their own summaries are grounded in what they actually produced,
-        # and their files are attached, so present each specialist's real output under a
-        # header and stop. Nothing to "write" - the artefacts already exist.
-        if len(dels) >= 2 and any(
-            (d.get("artifacts") or d.get("presentations") or d.get("assets")) for d in dels
-        ):
-            parts = []
-            for d in dels:
-                who = (d.get("name") or (d.get("to") or "").replace("_", " ") or "Specialist").strip()
-                out = strip_embedded_tool_markup(d.get("output") or "").strip()
-                if out:
-                    parts.append(f"**{who}**\n\n{out}")
-            if parts:
-                return "\n\n---\n\n".join(parts)
+        # When 2+ specialists have already PUBLISHED report/audit deliverables, do NOT let any
+        # LLM write the hand-back. Re-narrating reports is where the model fabricates numbers
+        # and mislabels our analytics as the audit URL ("not connected for <site>"), and no
+        # prompt rule has reliably stopped it. The real reports are the attached files - so the
+        # hand-back is a DETERMINISTIC list of exactly what was produced (from the artefact
+        # titles), and nothing else. Clean, correct, no invented data.
+        report_titles: list[str] = []
+        for d in dels:
+            for a in (d.get("artifacts") or []):
+                t = (a.get("title") or "").strip()
+                if t and t not in report_titles:
+                    report_titles.append(t)
+        if len(dels) >= 2 and report_titles:
+            lines = "\n".join(f"- {t}" for t in report_titles)
+            return (
+                "Your reports are ready — open any of them below:\n\n" + lines +
+                "\n\nEach opens as a full styled report with the real, tool-pulled data. "
+                "Want me to action any of the recommendations? Just say the word."
+            )
 
         trimmed = []
         for m in messages:
