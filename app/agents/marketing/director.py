@@ -115,6 +115,12 @@ class MarketingDirector(EmployeeAgent):
             "  connected' for, an external URL that was only named for the audit. Our real numbers\n"
             "  for our own site ARE the analytics answer - the external URL belongs solely to the\n"
             "  audit section, which stays separate.\n"
+            "  ANSWER ONLY WHAT WAS ASKED - nothing more, nothing invented. Deliver the reports the\n"
+            "  founder actually requested and no others; never manufacture an extra report or\n"
+            "  section they did not ask for, and never fabricate or 'estimate' figures for\n"
+            "  something we cannot measure just to fill a slot. If something genuinely can't be\n"
+            "  produced from real data, one honest line saying so IS the complete answer for it -\n"
+            "  not a guessed one.\n"
             "  Do not re-export your team's files under your own name. The specialist who made\n"
             "  the artefact owns it; a second copy from you just makes the founder choose."
         )

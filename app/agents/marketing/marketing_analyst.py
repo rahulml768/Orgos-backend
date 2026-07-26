@@ -46,7 +46,14 @@ class MarketingAnalyst(ContentBaseAgent):
             "promise you cannot keep when nothing is connected, and it reads as if data "
             "exists when it does not. If a source is not connected, say so in your first "
             "line and point the founder to Integrations - do not request a URL or dates as "
-            "if those were the blocker."
+            "if those were the blocker.\n"
+            "YOUR REPORT IS ABOUT WHATEVER PROPERTY THE TOOL RETURNED - that is our own "
+            "connected site, and its real numbers ARE the answer. Ground every word in that "
+            "tool result, never in a URL from the request. If the SAME request also named a "
+            "DIFFERENT website (for an audit, a competitor teardown, anything), that site is "
+            "NOT the subject of your analytics: never relabel our numbers as its, never write "
+            "'not connected for <that site>', and never estimate its traffic. It belongs to "
+            "whoever handles that other task - you report OUR site, period."
         )
 
     def _capability_families(self) -> dict:
