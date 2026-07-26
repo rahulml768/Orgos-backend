@@ -7707,6 +7707,40 @@ class CeoAgent:
         has_delegation = any(a.get("type") == "department_delegated" for a in actions)
         has_plan = any(a.get("type") == "workflow_plan" for a in actions)
         has_clarification = any(a.get("type") == "needs_clarification" for a in actions)
+
+        # A department's own hand-back is ALREADY the deterministic, artifact-grounded
+        # list (base.py _deterministic_report_handback / _render_report_list) when 2+
+        # specialists published reports - real titles, real KPIs, zero LLM involvement.
+        # Telling this Phase-2 LLM to "copy it VERBATIM" is still just an instruction,
+        # and measured live: it doesn't reliably hold - the model sometimes rewrites the
+        # whole thing as invented "raw HTML source" (```html <!DOCTYPE...) wrapped around
+        # the real numbers, which is exactly the fabrication-shaped output this was built
+        # to prevent, just one layer further out. So when the deliverable already IS that
+        # deterministic text, skip asking an LLM to reproduce it and use it directly -
+        # the same fix already applied at the specialist/director layer, one level up.
+        det_deliverable = None
+        if has_delegation and not has_clarification:
+            for a in actions:
+                if a.get("type") != "department_delegated":
+                    continue
+                d = (a.get("deliverable") or "").strip()
+                if d.startswith("Your report is ready") or d.startswith("Your reports are ready"):
+                    det_deliverable = d
+                    break
+        if det_deliverable is not None:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{det_deliverable}") if lead_in else det_deliverable
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(det_deliverable):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
+
         if has_clarification:
             clar = next(a for a in actions if a.get("type") == "needs_clarification")
             q = clar.get("question") or "What should we create?"
