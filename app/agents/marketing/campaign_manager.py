@@ -1032,7 +1032,9 @@ class CampaignManager(EmployeeAgent):
         base = super()._result(output, actions, delegations)
         if self._artifacts:
             base["artifacts"] = self._artifacts
-            names = sorted({f["name"] for a in self._artifacts for f in a.get("files", [])})
-            if names and ".xlsx" not in output:
-                base["output"] = base["output"].rstrip() + "\n\n**Files:** " + ", ".join(names)
+            titles = [a.get("title") for a in self._artifacts if a.get("title")]
+            if not any(t in output for t in titles) and ".xlsx" not in output:
+                names = sorted({f["name"] for a in self._artifacts for f in a.get("files", [])})
+                if names:
+                    base["output"] = base["output"].rstrip() + "\n\n**Files:** " + ", ".join(names)
         return base

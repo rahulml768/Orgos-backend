@@ -932,7 +932,9 @@ class EmployeeAgent:
                     log.warning(f"Agent[{self.node.get('role')}] bad tool call - writing text deliverable instead")
                     try:
                         resp = llm(messages, None, GROQ_TEMPERATURE_CHAT)
-                        final = (resp.choices[0].message.content or "").strip() or self._final_synthesis(messages, delegations)
+                        text = (resp.choices[0].message.content or "").strip()
+                        det = self._deterministic_report_handback(delegations)
+                        final = det if det is not None else (text or self._final_synthesis(messages, delegations))
                         return self._result(final, actions, delegations)
                     except Exception as e2:
                         log.error(f"Agent[{self.node.get('role')}] recovery failed: {e2}")
@@ -2318,13 +2320,33 @@ class EmployeeAgent:
             chunks = list(ex.map(one, qs))
         return "\n\n".join(c for c in chunks if c)
 
+    @staticmethod
+    def _render_report_list(report_items: list[tuple[str, list]]) -> str:
+        lines = []
+        for t, stats in report_items:
+            kpis = " · ".join(
+                f"{s.get('label')} {s.get('value')}" for s in stats
+                if isinstance(s, dict) and s.get("label") and s.get("value") not in (None, "")
+            )
+            lines.append(f"- **{t}**" + (f" — {kpis}" if kpis else ""))
+        opener = "Your report is ready" if len(report_items) == 1 else "Your reports are ready"
+        return (
+            f"{opener} — open {'it' if len(report_items) == 1 else 'any of them'} below:\n\n"
+            + "\n".join(lines) +
+            "\n\nThe headline numbers above are pulled straight from the tools; each report "
+            "opens as a full styled breakdown. Want me to action any of the recommendations?"
+        )
+
     def _deterministic_report_handback(self, delegations: list | None) -> str | None:
-        """When 2+ specialists have already PUBLISHED report/audit deliverables, do NOT let any
+        """When specialists have already PUBLISHED report/audit deliverables, do NOT let any
         LLM write the hand-back. Re-narrating reports is where the model fabricates numbers
-        and mislabels our analytics as the audit URL ("not connected for <site>"), and no
-        prompt rule has reliably stopped it. The real reports are the attached files - so the
-        hand-back is a DETERMINISTIC list of exactly what was produced (from the artefact
-        titles), and nothing else. Clean, correct, no invented data. Returns None when this
+        and mislabels our analytics as the audit URL ("not connected for <site>", "Report -
+        Agentra.live" on OUR OWN GA4 report), and no prompt rule has reliably stopped it - the
+        same risk exists whether it's a director merging 2+ specialists OR a single leaf
+        specialist (Noa, Reese, ...) describing the reports it JUST published itself. The real
+        reports are the attached files - so the hand-back is a DETERMINISTIC list of exactly
+        what was produced (from the artefact titles), and nothing else. Clean, correct, no
+        invented data, no raw links (the files already show as chips). Returns None when this
         branch doesn't apply (caller falls back to its normal text/synthesis path)."""
         dels = delegations or []
         report_items: list[tuple[str, list]] = []
@@ -2334,18 +2356,18 @@ class EmployeeAgent:
                 if t and not any(t == x[0] for x in report_items):
                     report_items.append((t, a.get("summary_stats") or []))
         if len(dels) >= 2 and report_items:
-            lines = []
-            for t, stats in report_items:
-                kpis = " · ".join(
-                    f"{s.get('label')} {s.get('value')}" for s in stats
-                    if isinstance(s, dict) and s.get("label") and s.get("value") not in (None, "")
-                )
-                lines.append(f"- **{t}**" + (f" — {kpis}" if kpis else ""))
-            return (
-                "Your reports are ready — open any of them below:\n\n" + "\n".join(lines) +
-                "\n\nThe headline numbers above are pulled straight from the tools; each report "
-                "opens as a full styled breakdown. Want me to action any of the recommendations?"
-            )
+            return self._render_report_list(report_items)
+
+        # A leaf specialist (no delegations of its own) that published report artifacts
+        # THIS turn carries the identical risk in its own free text - same fix, own artifacts.
+        if not dels:
+            own_items: list[tuple[str, list]] = []
+            for a in (getattr(self, "_artifacts", None) or []):
+                t = (a.get("title") or "").strip()
+                if t and not any(t == x[0] for x in own_items):
+                    own_items.append((t, a.get("summary_stats") or []))
+            if own_items:
+                return self._render_report_list(own_items)
         return None
 
     def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:

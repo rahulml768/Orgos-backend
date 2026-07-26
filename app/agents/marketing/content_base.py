@@ -1153,7 +1153,16 @@ class ContentBaseAgent(EmployeeAgent):
                 base["output"] = deliverable
         if self._artifacts:
             base["artifacts"] = self._artifacts
-            names = sorted({f["name"] for a in self._artifacts for f in a.get("files", [])})
-            if names and not any(n in (base.get("output") or "") for n in names):
-                base["output"] = (base.get("output") or "").rstrip() + "\n\n**Files:** " + ", ".join(names)
+            out = base.get("output") or ""
+            # The deterministic report hand-back (base.py _deterministic_report_handback)
+            # already lists every artifact by its TITLE - checking membership by raw
+            # filename here missed that and re-added a "**Files:** foo.html" line, exactly
+            # the raw-filename clutter the presentation rule forbids (files already show
+            # as chips). Check by title instead so the safety net only fires when an
+            # artifact genuinely went unmentioned.
+            titles = [a.get("title") for a in self._artifacts if a.get("title")]
+            if titles and not any(t in out for t in titles):
+                names = sorted({f["name"] for a in self._artifacts for f in a.get("files", [])})
+                if names:
+                    base["output"] = out.rstrip() + "\n\n**Files:** " + ", ".join(names)
         return base
