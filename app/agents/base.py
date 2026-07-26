@@ -1001,7 +1001,14 @@ class EmployeeAgent:
                         "telling the reader."})
                     continue
                 self._remember_workflow(task)
-                final = text or self._final_synthesis(messages, delegations)
+                # The deterministic hand-back (2+ specialists, published reports) must win
+                # over the agent's OWN free-written `text` here, not just over the fallback
+                # LLM synthesis path - `text` is exactly where re-narration/mislabeling
+                # happens, and it is non-empty on the common path, so checking it only as a
+                # tie-breaker after `text` (the old `text or self._final_synthesis(...)`)
+                # meant this branch was effectively dead code.
+                det = self._deterministic_report_handback(delegations)
+                final = det if det is not None else (text or self._final_synthesis(messages, delegations))
                 return self._result(final, actions, delegations)
 
             messages.append(_msg_to_dict(msg))
@@ -2311,24 +2318,15 @@ class EmployeeAgent:
             chunks = list(ex.map(one, qs))
         return "\n\n".join(c for c in chunks if c)
 
-    def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:
-        # A director that handed the whole task to ONE specialist should present
-        # that specialist's deliverable AS-IS - re-writing it just duplicates the
-        # work (the "director gave the same as the specialist" problem) and burns
-        # an extra LLM call. Only genuinely synthesise when 2+ specialists
-        # contributed (there's actually something to merge).
+    def _deterministic_report_handback(self, delegations: list | None) -> str | None:
+        """When 2+ specialists have already PUBLISHED report/audit deliverables, do NOT let any
+        LLM write the hand-back. Re-narrating reports is where the model fabricates numbers
+        and mislabels our analytics as the audit URL ("not connected for <site>"), and no
+        prompt rule has reliably stopped it. The real reports are the attached files - so the
+        hand-back is a DETERMINISTIC list of exactly what was produced (from the artefact
+        titles), and nothing else. Clean, correct, no invented data. Returns None when this
+        branch doesn't apply (caller falls back to its normal text/synthesis path)."""
         dels = delegations or []
-        if len(dels) == 1:
-            single = strip_embedded_tool_markup(dels[0].get("output") or "").strip()
-            if len(single) >= 80:
-                return single
-
-        # When 2+ specialists have already PUBLISHED report/audit deliverables, do NOT let any
-        # LLM write the hand-back. Re-narrating reports is where the model fabricates numbers
-        # and mislabels our analytics as the audit URL ("not connected for <site>"), and no
-        # prompt rule has reliably stopped it. The real reports are the attached files - so the
-        # hand-back is a DETERMINISTIC list of exactly what was produced (from the artefact
-        # titles), and nothing else. Clean, correct, no invented data.
         report_items: list[tuple[str, list]] = []
         for d in dels:
             for a in (d.get("artifacts") or []):
@@ -2348,6 +2346,23 @@ class EmployeeAgent:
                 "\n\nThe headline numbers above are pulled straight from the tools; each report "
                 "opens as a full styled breakdown. Want me to action any of the recommendations?"
             )
+        return None
+
+    def _final_synthesis(self, messages: list, delegations: list | None = None) -> str:
+        # A director that handed the whole task to ONE specialist should present
+        # that specialist's deliverable AS-IS - re-writing it just duplicates the
+        # work (the "director gave the same as the specialist" problem) and burns
+        # an extra LLM call. Only genuinely synthesise when 2+ specialists
+        # contributed (there's actually something to merge).
+        dels = delegations or []
+        if len(dels) == 1:
+            single = strip_embedded_tool_markup(dels[0].get("output") or "").strip()
+            if len(single) >= 80:
+                return single
+
+        det = self._deterministic_report_handback(dels)
+        if det is not None:
+            return det
 
         trimmed = []
         for m in messages:
