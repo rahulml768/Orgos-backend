@@ -122,7 +122,7 @@ class DepartmentService:
     def uninstall_department(self, company_id: str, department_id: str) -> None:
         dept = (
             supabase.table("departments")
-            .select("id")
+            .select("id,name")
             .eq("id", department_id)
             .eq("company_id", company_id)
             .maybe_single()
@@ -131,11 +131,29 @@ class DepartmentService:
         )
         if not dept:
             raise ValueError("Department not found")
+        name = dept.get("name") or "a department"
         supabase.table("departments").delete().eq("id", department_id).execute()
         # Alex caches the company snapshot (which teams exist) with a 120s TTL and
         # only busts it on his OWN mutations. Installing/uninstalling from the UI
         # bypasses him, so bust it here or he keeps seeing the old team list.
         _invalidate_alex_snapshot(company_id)
+        # The removal itself is a decision worth Alex remembering - without this, nothing
+        # distinguishes "this team was deliberately removed" from "it was never installed",
+        # so a later request naming it just gets the generic re-create-it proposal, with no
+        # awareness the founder took it out on purpose. Uses the same decision-memory store
+        # record_decision writes to, department_id set (nulls out on delete, per migration
+        # 056 - the decision text itself survives).
+        try:
+            from app.repositories.decision_repository import DecisionRepository
+            DecisionRepository().record(
+                company_id,
+                summary=f"Uninstalled the {name} department",
+                decision=f"Removed {name} and its AI employees from the org",
+                rationale="Uninstalled via the Departments page",
+                decided_by="founder",
+            )
+        except Exception:
+            pass
 
     def remove_department_tool(self, company_id: str, department_id: str, provider: str) -> None:
         (
