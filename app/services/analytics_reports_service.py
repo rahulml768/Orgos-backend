@@ -135,6 +135,89 @@ class AnalyticsReportsService:
                     "window_days": days, "property": prop_name or prop,
                     "data": self._format_ga4(rep)}
 
+    async def ga4_funnel(self, company_id: str, *, days: int = 30,
+                         steps: list[tuple[str, str]] | None = None) -> dict:
+        """A GA4 funnel from the SAME connected property - no extra API or credential, just
+        the Data API's runFunnelReport (v1alpha). Defaults to an engagement funnel built from
+        auto-collected events (session_start → page_view → user_engagement → scroll), so it
+        works without any custom event setup; pass `steps` to define a real conversion funnel
+        once the site tracks those events."""
+        import httpx
+        provider = "google_analytics"
+        if not is_provider_connected(self._integrations, company_id, provider):
+            return {"connected": False, "provider": provider}
+        account_id, eu = self._account(company_id, provider)
+        if not account_id:
+            return {"connected": False, "provider": provider}
+        steps = steps or [
+            ("Session start", "session_start"),
+            ("Viewed a page", "page_view"),
+            ("Engaged", "user_engagement"),
+            ("Scrolled", "scroll"),
+        ]
+        async with httpx.AsyncClient(timeout=45) as c:
+            try:
+                token = await self._token(c)
+            except Exception as e:
+                log.warning(f"GA4 funnel: pipedream token failed: {e}")
+                return {"connected": True, "provider": provider, "resolved": False,
+                        "failure": "error", "error": "Couldn't reach the analytics service."}
+            st, body = await self._proxy(
+                c, token, account_id, eu, "GET",
+                "https://analyticsadmin.googleapis.com/v1beta/accountSummaries")
+            if st == 403:
+                return self._scope_failure(provider, body)
+            prop, prop_name = self._first_property(body)
+            if not prop:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "no_property", "error": "No GA4 property on the connected account."}
+            pid = prop.split("/")[-1]
+            payload = {
+                "dateRanges": [{"startDate": f"{days}daysAgo", "endDate": "today"}],
+                "funnel": {"steps": [
+                    {"name": name, "filterExpression": {"funnelEventFilter": {"eventName": ev}}}
+                    for name, ev in steps
+                ]},
+            }
+            st, rep = await self._proxy(
+                c, token, account_id, eu, "POST",
+                f"https://analyticsdata.googleapis.com/v1alpha/properties/{pid}:runFunnelReport", payload)
+            if st >= 400:
+                return {"connected": True, "provider": provider, "resolved": True,
+                        "failure": "error", "reconnect_helps": st in (401, 403),
+                        "error": self._api_error(rep, "GA4 funnel")}
+            return {"connected": True, "provider": provider, "resolved": True,
+                    "window_days": days, "property": prop_name or prop,
+                    "data": self._format_funnel(rep)}
+
+    @staticmethod
+    def _format_funnel(rep: dict) -> dict:
+        table = rep.get("funnelTable") or {}
+        dim_h = [d.get("name") for d in table.get("dimensionHeaders", [])]
+        met_h = [m.get("name") for m in table.get("metricHeaders", [])]
+        steps = []
+        for r in table.get("rows", []):
+            dvals = [d.get("value") for d in r.get("dimensionValues", [])]
+            mvals = [m.get("value") for m in r.get("metricValues", [])]
+            row = {**dict(zip(dim_h, dvals)), **dict(zip(met_h, mvals))}
+            name = row.get("funnelStepName") or (dvals[0] if dvals else "")
+            try:
+                users = int(float((mvals[0] if mvals else 0) or 0))
+            except Exception:
+                users = 0
+            order = 0
+            try:
+                order = int(float(row.get("funnelStepNumber") or 0))
+            except Exception:
+                order = 0
+            steps.append({"step": name, "users": users, "_order": order})
+        # GA4 returns rows in step order, but sort defensively if a step number is present.
+        if any(s["_order"] for s in steps):
+            steps.sort(key=lambda s: s["_order"])
+        for s in steps:
+            s.pop("_order", None)
+        return {"steps": steps, "step_count": len(steps)}
+
     # ── Search Console ────────────────────────────────────────────────────────
 
     async def search_console_report(

@@ -91,6 +91,7 @@ def build_ga4_report(agent, days: int = 30):
                 metrics=["activeUsers"]),
             "events": svc.ga4_report(cid, days=days, dimensions=["eventName"],
                 metrics=["eventCount"]),
+            "funnel": svc.ga4_funnel(cid, days=days),
         }
         out = await asyncio.gather(*calls.values(), return_exceptions=True)
         return dict(zip(calls.keys(), out))
@@ -210,6 +211,21 @@ def build_ga4_report(agent, days: int = 30):
         sections.append({"icon": "⚡", "heading": "Top events",
                          "table": {"headers": ["Event", "Count"],
                                    "rows": [[e["label"], f"{e['value']:,}"] for e in events]}})
+    # Engagement funnel - from the same GA4 property (runFunnelReport), auto-collected events.
+    fres = R.get("funnel")
+    fsteps = [{"label": s.get("step"), "value": _n(s.get("users"))}
+              for s in ((fres.get("data") or {}).get("steps") or [])] \
+        if (fres and not isinstance(fres, Exception) and fres.get("connected") and not fres.get("failure")) else []
+    if fsteps and any(f["value"] > 0 for f in fsteps):
+        start = fsteps[0]["value"] or 1
+        frows = [[f["label"], f"{f['value']:,}", f"{round(f['value'] / start * 100)}%"] for f in fsteps]
+        sections.append({
+            "icon": "\U0001F53B", "heading": "Engagement funnel",
+            "note": "How users progress through the session - each step's users and % who reach it "
+                    "from the start (auto-collected events; define custom steps for a conversion funnel).",
+            "chart": {"type": "bar", "data": fsteps, "unit": ""},
+            "table": {"headers": ["Step", "Users", "% of start"], "rows": frows},
+        })
     sections.append({
         "icon": "\U0001F512", "heading": "Not tracked yet", "status": "info",
         "note": "These need a data source we haven't connected - shown honestly rather than estimated.",
