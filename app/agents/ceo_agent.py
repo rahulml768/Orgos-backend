@@ -6728,6 +6728,28 @@ class CeoAgent:
             if spec_task is not None and not spec_task.done():
                 spec_task.cancel()
 
+        # A periodic report was asked for with no time window: reply with ONE clean
+        # question and stop - same short-circuit as run() (see the comment there), and
+        # for the SAME reason: without it, a pasted audit URL in the same message goes
+        # on to set _force_first_tool via the url-research nudge below, which directly
+        # contradicts route_decision.nudge()'s "do NOT call any tool" text - the model
+        # gets both instructions in one turn and produces exactly the leaked/garbled
+        # tool-call text this was built to prevent. Fully deterministic, no LLM call.
+        if getattr(route_decision, "ask_report_window", False):
+            _drop_speculation()
+            q = ("Which window would you like for the report — last 30 days, 90 days, "
+                 "12 months, or a custom date range?")
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(q):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, q, []):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
+
         # ── Delegation steering (from the intent router) ──────────────────────
         # If the message maps to department work, inject a strong system nudge so the
         # LLM doesn't skip delegation by answering directly.
