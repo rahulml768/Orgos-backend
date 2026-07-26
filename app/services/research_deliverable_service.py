@@ -491,6 +491,42 @@ class ResearchDeliverableService:
         log.info(f"HTML report published: {report_id} ({title[:50]})")
         return manifest
 
+    def write_landing_page(
+        self,
+        company_id: str,
+        *,
+        agent_role: str,
+        title: str,
+        spec: dict,
+        department_id: str | None = None,
+    ) -> dict:
+        """Publish a real, self-contained landing-page PREVIEW - a page the founder can
+        open and judge before it goes anywhere near LandingPageRepository/approval and a
+        public URL. Same pattern as write_report: one renderer, one visual product."""
+        from app.services.landing_page_renderer import render_landing_page_html
+        page_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id / page_id
+        base.mkdir(parents=True, exist_ok=True)
+
+        fname = f"{_slug(title, 'landing-page')}.html"
+        html_path = base / fname
+        html_path.write_text(self._clean_text(render_landing_page_html(spec)), encoding="utf-8")
+        json_path = base / "data.json"
+        json_path.write_text(
+            json.dumps({"title": title, "agent_role": agent_role,
+                        "generated_at": datetime.now(timezone.utc).isoformat(),
+                        "spec": spec}, indent=2, ensure_ascii=False),
+            encoding="utf-8")
+
+        files = [self._file_entry(html_path, "html", fname)]
+        manifest = {"page_id": page_id, "report_id": page_id, "title": title,
+                    "report_type": "landing_page", "department_id": department_id,
+                    "files": files, "primary_html": fname,
+                    "summary_stats": []}
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        log.info(f"Landing page preview published: {page_id} ({title[:50]})")
+        return manifest
+
     def list_recent(self, company_id: str, limit: int = 25) -> list[dict]:
         """Deliverables already produced, newest first - title, id and date only.
 

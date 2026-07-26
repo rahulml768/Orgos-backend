@@ -292,6 +292,15 @@ class EmployeeAgent:
         # Built once, reused every LLM call this run - see _company_profile_line.
         self._profile_line_memo: str | None = None
 
+    def _company_name(self) -> str:
+        """Just the real name - for surfaces (a rendered page's <title>/nav) that need
+        the bare fact, not the fuller descriptive line _company_profile_line builds."""
+        try:
+            c = self._agents.get_company(self.company_id) or {}
+            return (c.get("name") or "").strip()
+        except Exception:
+            return ""
+
     def _company_profile_line(self) -> str:
         """One line describing WHO this company is - name, what it does, industry,
         audience - always injected into a deliverable's context.
@@ -2458,6 +2467,33 @@ class EmployeeAgent:
             return manifest
         except Exception as e:
             log.warning(f"publish_report failed: {e}")
+            return None
+
+    def _publish_landing_page_preview(self, title: str, spec: dict) -> dict | None:
+        """Publish a real, self-contained landing-page PREVIEW - a full designed page
+        (hero, benefit sections, FAQ, a working lead-capture form) the founder can open
+        and judge immediately, before LandingPageRepository/approval puts anything live
+        at a public URL. Same shape as _publish_report, different renderer."""
+        if not spec or not spec.get("headline"):
+            return None
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            svc = getattr(self, "_files", None) or ResearchDeliverableService()
+            manifest = svc.write_landing_page(
+                self.company_id,
+                agent_role=self.node.get("role") or "",
+                title=title,
+                spec=spec,
+                department_id=self._dept_id,
+            )
+            arts = getattr(self, "_artifacts", None)
+            if arts is None:
+                arts = []
+                self._artifacts = arts
+            arts.append(manifest)
+            return manifest
+        except Exception as e:
+            log.warning(f"publish_landing_page_preview failed: {e}")
             return None
 
     def _result(self, output: str, actions: list, delegations: list) -> dict:

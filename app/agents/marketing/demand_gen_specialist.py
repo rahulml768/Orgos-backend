@@ -396,11 +396,63 @@ class DemandGenSpecialist(ContentBaseAgent):
         rows = [[s.get("heading", ""), (s.get("body") or "")[:300]]
                 for s in (spec.get("sections") or []) if isinstance(s, dict)]
         self._publish_table(f"Landing page - {offer[:40]}", ["section", "copy"], rows)
+
+        preview = self._publish_landing_page_preview(
+            f"Landing page - {offer[:40]}",
+            self._landing_page_render_spec(spec, offer),
+        )
+
         self._auto_save(f"Landing page written for '{offer[:40]}': {spec.get('headline','')[:60]}")
+        instruction = ("Present the page copy. Note that the form posts to the lead "
+                       "capture endpoint so submissions become real leads.")
+        if preview:
+            instruction += (" A full designed preview of this page was also published as a "
+                            "file - point the founder to it as a real, open-able preview page, "
+                            "not just copy in chat.")
         return ({"success": True, "page": spec,
-                 "instruction": "Present the page copy. Note that the form posts to the lead "
-                                "capture endpoint so submissions become real leads."},
+                 "instruction": instruction},
                 {"type": "landing_page_written", "agent": self.ROLE})
+
+    def _landing_page_render_spec(self, spec: dict, offer: str) -> dict:
+        """Map the copy LLM's JSON into the shared landing-page renderer's spec shape."""
+        raw_fields = [f for f in (spec.get("form_fields") or []) if isinstance(f, str) and f.strip()]
+        fields = []
+        for name in (raw_fields or ["name", "email", "message"]):
+            raw = name.strip().lower()
+            label = name.strip()
+            # The capture endpoint (POST /leads/public/{id}) only reads specific keys
+            # (email, name, phone, company_name, message) - whatever label the copy LLM
+            # invented ("Phone (Optional)", "Your Company") must map to THAT key, or the
+            # field silently never reaches the lead record even though it renders fine.
+            ftype, required, key = "text", False, None
+            if "email" in raw:
+                key, ftype, required = "email", "email", True
+            elif "company" in raw:
+                key = "company_name"
+            elif "phone" in raw or raw in ("tel", "mobile"):
+                key, ftype = "phone", "tel"
+            elif raw in ("message", "comment", "comments", "notes") or "message" in raw:
+                key, ftype = "message", "textarea"
+            elif raw == "name" or "your name" in raw or "full name" in raw:
+                key, required = "name", True
+            if not key or any(f["name"] == key for f in fields):
+                continue  # unrecognised (endpoint would drop it) or already added
+            fields.append({"name": key, "label": label, "type": ftype, "required": required})
+        if not fields:
+            fields = [{"name": "name", "label": "Name", "type": "text", "required": True},
+                     {"name": "email", "label": "Email", "type": "email", "required": True}]
+        return {
+            "company_name": self._company_name(),
+            "eyebrow": (spec.get("goal") or "").strip() or None,
+            "headline": spec.get("headline") or offer,
+            "subheadline": spec.get("subhead") or "",
+            "primary_cta": spec.get("cta") or "Get Started",
+            "sections": spec.get("sections") or [],
+            "trust_elements": spec.get("trust_elements") or [],
+            "objections": spec.get("objections") or [],
+            "form": {"company_id": self.company_id, "submit_label": spec.get("cta") or "Get Started",
+                     "fields": fields},
+        }
 
     def _design_capture_form(self, args: dict):
         offer = (args.get("offer") or "").strip()
