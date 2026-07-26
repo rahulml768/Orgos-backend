@@ -313,6 +313,14 @@ def strip_embedded_tool_markup(text: str) -> str:
     cleaned = _PAREN_JSON_CALL.sub("", cleaned)
     cleaned = _TOOL_NARRATION.sub("", cleaned)
     cleaned = _strip_action_envelopes(cleaned)
+    # Kill raw HTML/report-source dumps an agent sometimes pastes into the chat text - a
+    # full ```html fenced block, a <!DOCTYPE ...></html>, or a bare <html>...</html>. The
+    # real report is a separate styled FILE (shown as a chip); dumping its source into the
+    # message is unreadable clutter and often carries hand-written, fabricated tables. This
+    # only touches the chat text, never the generated report files.
+    cleaned = re.sub(r"```+\s*html\b.*?```+", "", cleaned, flags=re.I | re.S)
+    cleaned = re.sub(r"<!DOCTYPE\s+html\b.*?</html\s*>", "", cleaned, flags=re.I | re.S)
+    cleaned = re.sub(r"<html\b[^>]*>.*?</html\s*>", "", cleaned, flags=re.I | re.S)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
