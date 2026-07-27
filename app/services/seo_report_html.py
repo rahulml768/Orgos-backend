@@ -80,6 +80,48 @@ def _metric_tone(label: str, value: str) -> tuple[str, str]:
     return ("INFO", "#64748B")
 
 
+def _code_block(code: str, label: str | None = None) -> str:
+    """Render a copy-paste code block with a working Copy button."""
+    if not code:
+        return ""
+    lab = label or "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
+    return (
+        '<div class="code-wrap">'
+        f'<div class="code-head"><span class="code-lab">{_e(lab)}</span>'
+        '<button type="button" class="copy-btn" data-copy>Copy code</button></div>'
+        f'<pre class="code">{_e(code)}</pre>'
+        '</div>'
+    )
+
+
+def _copy_script() -> str:
+    return """<script>
+document.querySelectorAll('[data-copy]').forEach(function(btn){
+  btn.addEventListener('click', function(){
+    var pre = btn.closest('.code-wrap').querySelector('pre');
+    if (!pre) return;
+    var text = pre.textContent || '';
+    function done(){ btn.textContent = 'Copied!'; btn.classList.add('copied');
+      setTimeout(function(){ btn.textContent = 'Copy code'; btn.classList.remove('copied'); }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function(){
+        var ta = document.createElement('textarea'); ta.value = text;
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy');
+        document.body.removeChild(ta); done();
+      });
+    }
+  });
+});
+document.querySelectorAll('a.toc-a[href^="#"]').forEach(function(a){
+  a.addEventListener('click', function(e){
+    var id = a.getAttribute('href'); if (!id || id === '#') return;
+    var el = document.querySelector(id); if (!el) return;
+    e.preventDefault(); el.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+});
+</script>"""
+
+
 def render_seo_monday_html(spec: dict) -> str:
     """Render executive or deep-dive SEO HTML from a seo_* report_variant spec."""
     variant = (spec.get("report_variant") or "").lower()
@@ -234,9 +276,14 @@ def _cwv_block(psi: dict | None) -> str:
 
     all_rows = lab_rows + field_rows + desk_rows
     failed = any(_metric_tone(l, v)[0] == "POOR" for l, v in all_rows)
+    needs = any(_metric_tone(l, v)[0] == "NEEDS IMPROVEMENT" for l, v in all_rows)
+    status = "FAILED" if failed else "NEEDS IMPROVEMENT" if needs else "PASSING"
+    status_col = "#DC2626" if failed else "#D97706" if needs else "#16A34A"
     note = (
         "Field and/or lab assessments show Core Web Vitals problems that can impact Google Search rankings."
         if failed else
+        "Some metrics need improvement — monitor Core Web Vitals in Search Console."
+        if needs else
         "Core Web Vitals look within acceptable ranges on available measurements."
     )
     groups = (
@@ -246,6 +293,10 @@ def _cwv_block(psi: dict | None) -> str:
     )
     return f"""
 <div class="cwv">
+  <div class="cwv-status" style="background:{status_col}18;color:{status_col};border-color:{status_col}44">
+    <span class="cwv-dot" style="background:{status_col}"></span>
+    <strong>CWV STATUS: {status}</strong>
+  </div>
   <p class="cwv-note">{_e(note)}</p>
   {groups or '<p class="muted">No CWV metrics returned.</p>'}
 </div>
@@ -259,13 +310,7 @@ def _issue_cards(issues: list[dict]) -> str:
         border = _sev_border(sev)
         fix = " → ".join(e.get("fix_steps") or []) or (e.get("recommendation") or "")
         impact = e.get("impact") or e.get("why_matters") or ""
-        code = e.get("schema_code")
-        code_html = ""
-        if code:
-            code_html = (
-                '<p class="code-lab">RECOMMENDED JSON-LD — ADD TO PAGE &lt;HEAD&gt;</p>'
-                f'<pre class="code">{_e(code)}</pre>'
-            )
+        code_html = _code_block(e.get("schema_code") or "", e.get("code_label"))
         pages = ", ".join((e.get("affected_pages") or [])[:4])
         out.append(
             f'<article class="icard" style="border-left-color:{border}">'
@@ -414,8 +459,8 @@ def _render_deep_dive(spec: dict) -> str:
     for fx in code_fixes:
         code_html += (
             f'<div class="fix-block"><h3>{_e(fx.get("title"))}</h3>'
-            f'<p class="code-lab">{_e(fx.get("label") or "")}</p>'
-            f'<pre class="code">{_e(fx.get("code") or "")}</pre></div>'
+            f'{_code_block(fx.get("code") or "", fx.get("label"))}'
+            '</div>'
         )
     code_section = f"""
 <section class="plan" id="sec-code">
@@ -511,23 +556,40 @@ def _shell(*, title: str, body: str) -> str:
 .icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
 .ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
 .ifix{{font-size:13px;margin:0 0 10px}}.iimpact{{margin:0;font-size:12px;color:#1D4ED8;font-weight:700}}
-.code-lab{{font-size:10px;letter-spacing:.08em;color:var(--muted);font-weight:800;margin:12px 0 6px}}
-.code{{background:#0F172A;color:#E2E8F0;border-radius:12px;padding:14px;overflow:auto;font-size:11px;line-height:1.45}}
+.code-lab{{font-size:10px;letter-spacing:.08em;color:var(--muted);font-weight:800}}
+.code-wrap{{margin:12px 0 10px;border:1px solid #1E293B;border-radius:12px;overflow:hidden}}
+.code-head{{display:flex;justify-content:space-between;align-items:center;gap:10px;
+  padding:8px 12px;background:#1E293B;border-bottom:1px solid #334155}}
+.code-head .code-lab{{margin:0;color:#94A3B8}}
+.copy-btn{{border:1px solid #475569;background:#0F172A;color:#E2E8F0;border-radius:8px;
+  padding:4px 10px;font-size:10px;font-weight:700;cursor:pointer;white-space:nowrap}}
+.copy-btn:hover{{background:#1E293B}}.copy-btn.copied{{background:#15803D;border-color:#15803D}}
+.code{{background:#0F172A;color:#E2E8F0;border-radius:0;padding:14px;margin:0;
+  overflow:auto;font-size:11px;line-height:1.5;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  white-space:pre-wrap;word-break:break-word}}
+.cwv-status{{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;
+  border:1px solid;font-size:11px;font-weight:800;letter-spacing:.06em;margin-bottom:12px}}
+.cwv-dot{{width:8px;height:8px;border-radius:50%;display:inline-block}}
 .tbl-wrap{{overflow:auto;margin:8px 0 14px}}
 .tbl-cap{{font-size:12px;color:var(--muted);margin:0 0 8px}}
 table{{width:100%;border-collapse:collapse;font-size:12px}}
 th,td{{border-bottom:1px solid #F1F5F9;text-align:left;padding:8px 6px;vertical-align:top}}
 th{{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em}}
-.plan{{margin:0 28px 20px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px}}
+.plan{{margin:0 28px 20px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px;scroll-margin-top:16px}}
 .plan h2{{margin:0 0 12px;font-size:16px}}
 .road-block{{margin:14px 0 18px}}.road-block h3{{margin:0 0 8px;font-size:13px}}
 .road{{margin:0;padding-left:18px}}.road li{{margin:0 0 10px;font-size:13px}}
 .road p{{margin:4px 0 0;color:var(--muted);font-size:12px}}
 .tag{{display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#FEE2E2;
   color:#B91C1C;font-size:10px;font-weight:800;text-transform:uppercase}}
-.fix-block{{margin:0 0 18px}}
+.fix-block{{margin:0 0 18px}}.fix-block h3{{margin:0 0 8px;font-size:14px}}
 .foot{{padding:24px 28px 40px;text-align:center;color:#94A3B8;font-size:12px}}
-@media(max-width:720px){{.cat-grid{{grid-template-columns:1fr}}.cat-grid>div:first-child{{border-right:0;border-bottom:1px solid #F1F5F9}}}}
+.toc-a:hover{{background:#EFF6FF;border-color:#BFDBFE;color:#1D4ED8}}
+.icard:last-child{{margin-bottom:18px}}
+.cat-card{{scroll-margin-top:16px}}
+tr:nth-child(even) td{{background:#FAFBFC}}
+@media(max-width:720px){{.cat-grid{{grid-template-columns:1fr}}.cat-grid>div:first-child{{border-right:0;border-bottom:1px solid #F1F5F9}}.code-head{{flex-direction:column;align-items:flex-start}}}}
 </style></head><body>
 {body}
+{_copy_script()}
 </body></html>"""

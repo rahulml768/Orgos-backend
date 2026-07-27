@@ -47,13 +47,32 @@ def _score_label(score: int) -> str:
     return "Critical Gap"
 
 
-def _schema_snippet_for(title: str, host: str) -> str | None:
+def _site_base(host: str) -> str:
+    base = f"https://{host}" if host and "://" not in host else (host or "https://example.com")
+    return base.rstrip("/")
+
+
+def _company_name(facts: dict | None, host: str) -> str:
+    pages = (facts or {}).get("pages") or []
+    for p in pages:
+        title = (p.get("title") or "").strip()
+        if title and len(title) <= 80:
+            return title.split("|")[0].split("-")[0].strip() or host
+    return host.split(".")[0].replace("-", " ").title() if host else "Your Company"
+
+
+def _schema_snippet_for(title: str, host: str, facts: dict | None = None) -> str | None:
     """Attach a concrete JSON-LD snippet when the finding is schema-shaped."""
     t = (title or "").lower()
-    base = f"https://{host}" if host and "://" not in host else (host or "https://example.com")
-    base = base.rstrip("/")
-    if "breadcrumb" in t:
+    base = _site_base(host)
+    contact = (facts or {}).get("contact") or {}
+    company = _company_name(facts, host)
+    phone = contact.get("phone") or "+91-00000-00000"
+    email = contact.get("email") or f"info@{host.split('/')[0] if host else 'example.com'}"
+
+    if "breadcrumb" in t or "breadcrumblist" in t:
         return (
+            '<script type="application/ld+json">\n'
             '{\n'
             '  "@context": "https://schema.org",\n'
             '  "@type": "BreadcrumbList",\n'
@@ -65,34 +84,149 @@ def _schema_snippet_for(title: str, host: str) -> str | None:
             '    {"@type": "ListItem", "position": 3, "name": "Article", '
             f'"item": "{base}/category/article/"}}\n'
             '  ]\n'
-            '}'
+            '}\n'
+            '</script>'
         )
-    if "open graph" in t or "og:" in t or "twitter card" in t:
-        return None  # meta tags, not JSON-LD
-    if "localbusiness" in t or "professional service" in t or "organization" in t or (
-        "structured data" in t and "no structured" in t
-    ):
-        schema_type = "ProfessionalService" if "local" in t or "professional" in t else "Organization"
+    if "faq" in t:
         return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            '  "@type": "FAQPage",\n'
+            '  "mainEntity": [\n'
+            '    {\n'
+            '      "@type": "Question",\n'
+            '      "name": "What services do you offer?",\n'
+            '      "acceptedAnswer": {\n'
+            '        "@type": "Answer",\n'
+            '        "text": "Replace with a concise answer from your page copy."\n'
+            '      }\n'
+            '    }\n'
+            '  ]\n'
+            '}\n'
+            '</script>'
+        )
+    if any(k in t for k in ("article", "blogposting", "blog posting", "publication date", "published")):
+        return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            '  "@type": "BlogPosting",\n'
+            f'  "headline": "{company} — Article Title",\n'
+            f'  "url": "{base}/blog/article-slug",\n'
+            '  "datePublished": "2026-01-15",\n'
+            '  "dateModified": "2026-07-01",\n'
+            '  "author": {\n'
+            '    "@type": "Organization",\n'
+            f'    "name": "{company}"\n'
+            '  },\n'
+            '  "publisher": {\n'
+            '    "@type": "Organization",\n'
+            f'    "name": "{company}",\n'
+            f'    "logo": {{"@type": "ImageObject", "url": "{base}/logo.png"}}\n'
+            '  }\n'
+            '}\n'
+            '</script>'
+        )
+    if "open graph" in t or "og:" in t or "twitter card" in t or "social meta" in t:
+        return None  # handled by _meta_snippet_for
+    if any(k in t for k in (
+        "localbusiness", "local business", "professional service", "professionalservice",
+        "organization", "structured data", "schema", "json-ld", "jsonld",
+    )):
+        schema_type = (
+            "ProfessionalService"
+            if any(k in t for k in ("local", "professional", "nap"))
+            else "Organization"
+        )
+        addr = contact.get("address") or "Your Street, Your City"
+        return (
+            '<script type="application/ld+json">\n'
             '{\n'
             '  "@context": "https://schema.org",\n'
             f'  "@type": "{schema_type}",\n'
-            '  "name": "Your Company",\n'
+            f'  "name": "{company}",\n'
             f'  "url": "{base}",\n'
             f'  "logo": "{base}/logo.png",\n'
-            '  "telephone": "+91-00000-00000",\n'
-            '  "email": "info@example.com",\n'
+            f'  "telephone": "{phone}",\n'
+            f'  "email": "{email}",\n'
             '  "address": {\n'
             '    "@type": "PostalAddress",\n'
-            '    "streetAddress": "Your Street",\n'
+            f'    "streetAddress": "{addr}",\n'
             '    "addressLocality": "Your City",\n'
             '    "addressRegion": "Your State",\n'
             '    "postalCode": "000000",\n'
             '    "addressCountry": "IN"\n'
             '  }\n'
-            '}'
+            '}\n'
+            '</script>'
         )
     return None
+
+
+def _meta_snippet_for(title: str, host: str, facts: dict | None = None) -> str | None:
+    """HTML meta tags for Open Graph / Twitter issues."""
+    t = (title or "").lower()
+    if not any(k in t for k in ("open graph", "og:", "twitter", "social meta", "social tag")):
+        return None
+    base = _site_base(host)
+    company = _company_name(facts, host)
+    pages = (facts or {}).get("pages") or []
+    page = pages[0] if pages else {}
+    og_title = page.get("og_title") or page.get("title") or company
+    og_image = page.get("og_image") or f"{base}/og-image.jpg"
+    return (
+        f'<meta property="og:title" content="{og_title}" />\n'
+        f'<meta property="og:description" content="Replace with a compelling 150–160 char summary." />\n'
+        f'<meta property="og:url" content="{base}/" />\n'
+        f'<meta property="og:image" content="{og_image}" />\n'
+        f'<meta property="og:type" content="website" />\n'
+        f'<meta name="twitter:card" content="summary_large_image" />\n'
+        f'<meta name="twitter:title" content="{og_title}" />\n'
+        f'<meta name="twitter:description" content="Replace with a compelling summary." />\n'
+        f'<meta name="twitter:image" content="{og_image}" />'
+    )
+
+
+def _performance_snippet_for(title: str, tech_stack: str | None) -> str | None:
+    t = (title or "").lower()
+    if not any(k in t for k in ("lcp", "cls", "core web vital", "cwv", "preload", "hero")):
+        return None
+    if (tech_stack or "").lower().startswith("next"):
+        return (
+            '// app/layout.tsx or page head — preload LCP hero image\n'
+            '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
+            '// Hero component\n'
+            '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
+        )
+    return (
+        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" />\n'
+        '<img src="/hero.webp" alt="Hero" width="1920" height="1080" fetchpriority="high" />'
+    )
+
+
+def _code_snippet_for(
+    title: str,
+    host: str,
+    cat_id: str,
+    facts: dict | None,
+    tech_stack: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return (code, label) for copy-paste fix blocks."""
+    meta = _meta_snippet_for(title, host, facts)
+    if meta:
+        return meta, "SOCIAL META TAGS — ADD TO PAGE <HEAD>"
+    schema = _schema_snippet_for(title, host, facts)
+    if schema:
+        return schema, "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
+    perf = _performance_snippet_for(title, tech_stack)
+    if perf:
+        return perf, "PERFORMANCE FIX — LCP / HERO"
+    if cat_id in ("schema", "local"):
+        fallback = _schema_snippet_for("Organization schema missing", host, facts)
+        if fallback:
+            return fallback, "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
+    return None, None
 
 
 def _effort_for(sev: str | None) -> str:
@@ -153,7 +287,12 @@ def build_seo_audit_bundle(
             "keyword": "SEO",
             "competitor": "SEO / Strategy",
         }.get(cat_id, "SEO")
-        schema = raw.get("schema_code") or _schema_snippet_for(title, clean)
+        schema = raw.get("schema_code")
+        code_label = raw.get("code_label")
+        if not schema:
+            schema, code_label = _code_snippet_for(
+                title, clean, cat_id, facts, facts.get("tech_stack"),
+            )
         enriched.append({
             "id": f"issue-{i + 1}",
             "title": title,
@@ -182,6 +321,7 @@ def build_seo_audit_bundle(
             "effort": _effort_for(sev),
             "affected_pages": raw.get("affected_pages") or [clean],
             "schema_code": schema,
+            "code_label": code_label,
             "owner": owner,
             "detected_by": {"name": "Reese", "role": "SEO Specialist"},
             "ready_for": owner,
@@ -210,7 +350,7 @@ def build_seo_audit_bundle(
             "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
             "Rich results and entity understanding depend on schema.",
             score_hit=8, pages=[_short(p.get("url")) for p in schema_missing[:6]],
-            schema_hint=True,
+            schema_hint=True, facts=facts,
         ))
     og_missing = [p for p in pages if not (p.get("og_title") or p.get("og_image"))]
     if og_missing and len(og_missing) >= max(1, len(pages) // 2):
@@ -219,6 +359,7 @@ def build_seo_audit_bundle(
             "Add og:title, og:description, og:image, twitter:card on key pages.",
             "Shares on LinkedIn/Facebook/WhatsApp show as bare links without OG tags.",
             score_hit=6, pages=[_short(p.get("url")) for p in og_missing[:6]],
+            facts=facts,
         ))
 
     meta_missing = [p for p in pages if not p.get("meta_description")]
@@ -314,6 +455,7 @@ def build_seo_audit_bundle(
             "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
             score_hit=4, pages=[_short(p.get("url")) for p in no_breadcrumbs[:8]],
             evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
+            facts=facts, schema_hint=True,
         ))
     article_pages = [
         p for p in pages
@@ -328,6 +470,7 @@ def build_seo_audit_bundle(
             "Readers and search engines need explicit freshness and authorship context.",
             score_hit=6, pages=[_short(p.get("url")) for p in undated_articles[:8]],
             evidence="No visible published/updated date marker was found in served article HTML.",
+            facts=facts, schema_hint=True,
         ))
     if sm.get("all_lastmods_identical") and (sm.get("url_count") or 0) > 1:
         fact_issues.append(_fact_issue(
@@ -360,7 +503,7 @@ def build_seo_audit_bundle(
             "LocalBusiness Schema — Missing or Unverified", "Local", "critical",
             "Add ProfessionalService / LocalBusiness JSON-LD on the homepage and contact page.",
             "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
-            score_hit=8, pages=[clean], schema_hint=True,
+            score_hit=8, pages=[clean], schema_hint=True, facts=facts,
         ))
     if pages and not local.get("location_in_titles"):
         fact_issues.append(_fact_issue(
@@ -384,7 +527,7 @@ def build_seo_audit_bundle(
             "BreadcrumbList schema — Missing", "Schema", "warning",
             "Add visible breadcrumbs and BreadcrumbList JSON-LD on non-homepage URLs.",
             "Breadcrumbs enable rich results and clearer site hierarchy.",
-            score_hit=4, pages=[clean], schema_hint=True,
+            score_hit=4, pages=[clean], schema_hint=True, facts=facts,
         ))
 
     titles = {(e.get("title") or "").lower() for e in enriched}
@@ -707,16 +850,18 @@ def build_seo_audit_bundle(
 def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
     *, score_hit: int, pages: list[str], schema_hint: bool = False,
-    evidence: str | None = None,
+    evidence: str | None = None, facts: dict | None = None,
 ) -> dict:
-    schema = None
+    cat_id = _normalize_issue_category(category, title)
+    host = _host(str(pages[0])) if pages else "example.com"
+    schema, code_label = None, None
     if schema_hint:
-        host = ""
-        if pages:
-            host = str(pages[0]).split("/")[0] if "://" not in str(pages[0]) else _host(pages[0])
-        schema = _schema_snippet_for(title, host or "example.com") or (
-            '{\n  "@context": "https://schema.org",\n  "@type": "Organization",\n'
-            '  "name": "Your Company",\n  "url": "https://example.com"\n}'
+        schema, code_label = _code_snippet_for(
+            title, host, cat_id, facts, (facts or {}).get("tech_stack"),
+        )
+    elif cat_id in ("schema", "local", "social"):
+        schema, code_label = _code_snippet_for(
+            title, host, cat_id, facts, (facts or {}).get("tech_stack"),
         )
     return {
         "id": f"fact-{sum(ord(c) for c in title) % 10_000}",
@@ -734,6 +879,7 @@ def _fact_issue(
         "effort": _effort_for(severity),
         "affected_pages": pages,
         "schema_code": schema,
+        "code_label": code_label,
         "detected_by": {"name": "Reese", "role": "SEO Specialist"},
         "ready_for": "Development / Engineering",
     }
@@ -1274,30 +1420,33 @@ def _build_code_fixes(enriched: list[dict], host: str, tech_stack: str | None) -
         seen.add(key)
         out.append({
             "title": e.get("title") or "Schema fix",
-            "lang": "json",
-            "label": "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>",
+            "lang": "json" if "script" in code or code.strip().startswith("{") else "html",
+            "label": e.get("code_label") or "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>",
             "code": code,
         })
     # Generic CWV snippets when performance issues exist
     if any(e.get("category_id") == "performance" for e in enriched):
-        if (tech_stack or "").lower().startswith("next"):
+        perf_key = f"perf-{tech_stack or 'generic'}"
+        if perf_key not in seen:
+            seen.add(perf_key)
+            if (tech_stack or "").lower().startswith("next"):
+                out.append({
+                    "title": "Hero image preload (Next.js) — LCP",
+                    "lang": "tsx",
+                    "label": "APP LAYOUT / HERO — LCP FIX",
+                    "code": (
+                        '// Preload LCP image in <head>\n'
+                        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
+                        '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
+                    ),
+                })
             out.append({
-                "title": "Hero image preload (Next.js) — LCP",
-                "lang": "tsx",
-                "label": "APP LAYOUT / HERO",
-                "code": (
-                    '// Preload LCP image in <head>\n'
-                    '<link rel="preload" as="image" href="/hero.webp" type="image/webp" />\n\n'
-                    '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
-                ),
+                "title": "Prevent CLS — explicit image dimensions",
+                "lang": "html",
+                "label": "IMAGES — PREVENT LAYOUT SHIFT",
+                "code": '<img src="/logo.svg" alt="Brand" width="180" height="48" />',
             })
-        out.append({
-            "title": "Prevent CLS — explicit image dimensions",
-            "lang": "html",
-            "label": "IMAGES",
-            "code": '<img src="/logo.svg" alt="Brand" width="180" height="48" />',
-        })
-    return out[:12]
+    return out[:16]
 
 
 def _executive_html_spec(preview: dict, clean: str, page_count: int) -> dict:
