@@ -59,6 +59,55 @@ def test_format_target_evidence_names_target_brand():
     assert "Agentra" in block
     assert "agentra.live" in block
     assert "Deploy AI agents" in block
+    assert "SOURCE OF TRUTH" in block
+    assert "Commercial terms" in block
+
+
+def test_brand_visuals_prefers_css_primary_over_surface_beige():
+    from app.services.brand_visuals import _pick_accent
+
+    html = '<html><head><meta name="theme-color" content="#f3ebdf"/></head></html>'
+    css = """
+    :root {
+      --primary: #ac64f7;
+      --primary-dark: #9250de;
+      --surface: #f3ebdf;
+      --muted: #d9b6c9;
+    }
+    body { background: #f3ebdf; color: #404040; }
+    .chip { color: #f3ebdf; }
+    """
+    assert _pick_accent(html, html + "\n" + css) == "#ac64f7"
+
+
+def test_foreign_site_task_skips_company_brand_context():
+    from app.agents.marketing.content_base import ContentBaseAgent
+
+    class Dummy(ContentBaseAgent):
+        ROLE = "demand_gen_specialist"
+
+        def __init__(self):
+            self._task = "Create a landing page for https://agentra.live"
+            self.company_id = "co"
+
+        def _company_website(self):
+            return "https://zavorik.com"
+
+        def _company_profile_line(self):
+            return "OUR COMPANY - Zavorik"
+
+        def _extra_llm_context(self, recall_query: str) -> str:
+            return "BRAND STRATEGY: AI Department-as-a-Service"
+
+        def llm_json(self, instruction, evidence="", max_tokens=2400):
+            self.seen_evidence = evidence
+            return {"ok": True}
+
+    agent = Dummy()
+    agent._llm_json_ctx("write page", evidence="TARGET SITE CONTENT")
+    assert "TARGET SITE CONTENT" in agent.seen_evidence
+    assert "Zavorik" not in agent.seen_evidence
+    assert "Department-as-a-Service" not in agent.seen_evidence
 
 
 def test_landing_page_render_spec_uses_target_brand():
@@ -103,6 +152,8 @@ def test_professional_renderer_outputs_full_page_structure():
                 "heading": "Work stalls between teams",
                 "body": "Explain the problem without invented metrics.",
                 "bullets": ["A concrete point", "Another grounded point"],
+                "panel_title": "Problem",
+                "panel_points": ["Lengthy cycles", "Need for specialized expertise"],
             },
             {
                 "kind": "how_it_works",
@@ -142,6 +193,9 @@ def test_professional_renderer_outputs_full_page_structure():
     assert "From request to completed work" in html
     assert "Ready to see Agentra in action?" in html
     assert "Start your trial" in html
+    assert "Lengthy cycles" in html
+    assert "panel-list" in html
+    assert "visual-lines" not in html
     assert "utm_" in html
     assert "data.utm = utm" in html
     assert "Zavorik" not in html

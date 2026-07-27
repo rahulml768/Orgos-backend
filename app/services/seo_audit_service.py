@@ -82,6 +82,34 @@ class SeoAuditService:
         facts["duplicate_titles"] = self._dupes(p.get("title") for p in ok)
         facts["duplicate_descriptions"] = self._dupes(p.get("meta_description") for p in ok)
         facts["pages_checked"] = len(facts["pages"])
+        home_html = ""
+        if ok:
+            # Re-fetch homepage body only when we need NAP / stack signals (cheap, one page).
+            try:
+                hr = get_client().get(
+                    ok[0]["url"], timeout=_TIMEOUT, headers=_UA, follow_redirects=True,
+                )
+                home_html = hr.text if hr.status_code == 200 else ""
+            except Exception:
+                home_html = ""
+        facts["tech_stack"] = self._detect_tech(home_html, ok[0] if ok else {})
+        facts["contact"] = self._detect_contact(home_html)
+        facts["local_signals"] = {
+            "has_phone": bool((facts["contact"] or {}).get("phone")),
+            "has_email": bool((facts["contact"] or {}).get("email")),
+            "has_address_hint": bool((facts["contact"] or {}).get("address_hint")),
+            "has_maps_link": bool(re.search(r"maps\.google|google\.com/maps|goo\.gl/maps", home_html or "", re.I)),
+            "has_localbusiness_schema": any(
+                "LocalBusiness" in (p.get("jsonld_types") or [])
+                or "ProfessionalService" in (p.get("jsonld_types") or [])
+                for p in ok
+            ),
+            "location_in_titles": any(
+                re.search(r"\b(india|usa|uk|mohali|delhi|mumbai|bangalore|london|new york)\b",
+                          (p.get("title") or ""), re.I)
+                for p in ok
+            ),
+        }
         return facts
 
     # ── Pieces ────────────────────────────────────────────────────────────────
@@ -201,6 +229,42 @@ class SeoAuditService:
             if v:
                 seen[v] = seen.get(v, 0) + 1
         return [v[:90] for v, n in seen.items() if n > 1]
+
+    @staticmethod
+    def _detect_tech(html: str, page: dict) -> str | None:
+        blob = f"{html or ''} {page.get('url') or ''}"
+        if "/_next/" in blob or "__NEXT_DATA__" in blob:
+            return "Next.js"
+        if "wp-content" in blob or "wordpress" in blob.lower():
+            return "WordPress"
+        if "cdn.shopify.com" in blob:
+            return "Shopify"
+        gen = re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)', html or "", re.I)
+        if gen:
+            return gen.group(1)[:60]
+        return None
+
+    @staticmethod
+    def _detect_contact(html: str) -> dict:
+        phone = None
+        email = None
+        m = re.search(r'tel:([+\d][\d\s\-()]{7,})', html or "", re.I)
+        if m:
+            phone = re.sub(r"\s+", " ", m.group(1)).strip()[:40]
+        em = re.search(r'mailto:([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})', html or "", re.I)
+        if not em:
+            em = re.search(r'([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})', html or "", re.I)
+        if em:
+            email = em.group(1)[:80]
+        # Loose address hint — street/sector/zip patterns, never invent a full NAP.
+        addr = None
+        am = re.search(
+            r'(?:address|office|hq)[^<]{0,40}([A-Za-z0-9][^<]{15,90}\d{5,6})',
+            html or "", re.I,
+        )
+        if am:
+            addr = _text(am.group(1))[:120]
+        return {"phone": phone, "email": email, "address_hint": addr}
 
     @staticmethod
     def _normalize(url: str) -> str:

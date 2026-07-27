@@ -1,10 +1,14 @@
-"""Two-level SEO audit bundle: executive + deep dive from the same crawl facts."""
+"""Two-level SEO audit bundle: honest scores + exclusive issue ownership."""
 
-from app.services.seo_report_builder import build_seo_audit_bundle
+from app.services.seo_report_builder import (
+    build_seo_audit_bundle,
+    _normalize_issue_category,
+    _dedupe_issues,
+)
 
 
-def test_executive_and_deep_dive_from_same_bundle():
-    facts = {
+def _facts():
+    return {
         "pages_checked": 2,
         "robots": {"exists": True},
         "sitemap": {"reachable": True, "url_count": 10},
@@ -30,10 +34,29 @@ def test_executive_and_deep_dive_from_same_bundle():
                 "twitter_card": "summary",
                 "canonical": "https://example.com/",
             },
+            {
+                "url": "https://example.com/thin",
+                "status": 200,
+                "title": "Thin",
+                "title_length": 4,
+                "meta_description": "Thin page",
+                "meta_description_length": 9,
+                "h1_count": 1,
+                "h2_count": 1,
+                "word_count": 120,
+                "jsonld_types": ["Organization"],
+                "og_title": "Thin",
+                "og_image": "https://example.com/og.png",
+                "twitter_card": "summary",
+                "canonical": "https://example.com/thin",
+            },
         ],
         "duplicate_titles": [],
         "duplicate_descriptions": [],
     }
+
+
+def test_executive_and_deep_dive_from_same_bundle():
     issues = [{
         "category": "Technical",
         "issue": "Slow LCP on homepage",
@@ -41,7 +64,7 @@ def test_executive_and_deep_dive_from_same_bundle():
         "recommendation": "Preload the hero image",
         "impact": "Hurts Core Web Vitals and rankings",
     }]
-    bundle = build_seo_audit_bundle("https://example.com/", facts, None, issues)
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), None, issues)
 
     assert bundle["overall"] > 0
     assert bundle["executive_preview"]["variant"] == "seo_executive"
@@ -52,6 +75,119 @@ def test_executive_and_deep_dive_from_same_bundle():
     assert bundle["executive_preview"].get("long_term_wins") is not None
     assert bundle["executive_spec"]["report_variant"] == "seo_executive"
     assert bundle["deep_dive_spec"]["report_variant"] == "seo_deep_dive"
-    assert any(s.get("heading") for s in bundle["executive_spec"]["sections"])
+    assert bundle["executive_spec"].get("preview", {}).get("variant") == "seo_executive"
+    assert bundle["deep_dive_spec"].get("preview", {}).get("variant") == "seo_deep_dive"
+    assert bundle["deep_dive_spec"].get("psi") is None
     assert len(bundle["issues"]) >= 1
     assert bundle["executive_preview"]["top_critical"]
+
+
+def test_monday_html_has_cwv_and_issue_cards():
+    from app.services.seo_report_html import render_seo_monday_html
+
+    psi = {
+        "strategy": "mobile",
+        "lcp": "4.2 s",
+        "fcp": "4.0 s",
+        "cls": "0.18",
+        "ttfb": "2.2 s",
+        "field_lcp_ms": 4200,
+        "field_cls": 18,
+        "field_inp_ms": 280,
+        "desktop": {
+            "lcp": "2.2 s",
+            "cls": "0.25",
+            "ttfb": "1.2 s",
+            "inp": "63 ms",
+        },
+    }
+    issues = [{
+        "category": "Schema",
+        "issue": "LocalBusiness Schema — Missing",
+        "severity": "critical",
+        "recommendation": "Add ProfessionalService JSON-LD",
+        "impact": "Local pack eligibility",
+    }]
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), psi, issues)
+    html = render_seo_monday_html(bundle["deep_dive_spec"])
+    assert "Core Web Vitals" in html
+    assert "icard" in html
+    assert "Fix:" in html
+    assert "Impact:" in html
+    assert "4.2" in html
+    assert "🖥️ DESKTOP" in html
+    assert "Report Sections" in html
+    assert "Code Fix Reference" in html
+    assert "Schema / Structured Data" in html or "Structured Data" in html
+    assert "Off-Page SEO" in html
+    assert "Local SEO" in html
+    assert "Keyword Targeting" in html
+    assert "vs. Competitors" in html
+    # Honest: do not invent DA numbers
+    assert "Domain Authority" in html
+    assert "Not measured" in html
+
+
+def test_overall_matches_category_average_not_inflated_lighthouse():
+    """Overall must follow Monday category scores, not raw PSI SEO/A11y chips."""
+    psi = {
+        "performance_score": 89,
+        "accessibility_score": 100,
+        "seo_score": 100,
+        "best_practices_score": 100,
+        "lcp": "2.9 s",
+        "top_opportunities": [
+            {"issue": "Unused CSS", "detail": "Remove unused rules", "savings_ms": 150},
+        ],
+    }
+    issues = [
+        {"category": "Content", "issue": "Thin content on some pages",
+         "severity": "warning", "recommendation": "Expand copy", "impact": "Depth"},
+        {"category": "Structured Data",
+         "issue": "Article pages lack BreadcrumbList schema markup",
+         "severity": "info", "recommendation": "Add JSON-LD", "impact": "Rich results"},
+        {"category": "International SEO",
+         "issue": "No hreflang annotations for targeting US, India, and Europe markets",
+         "severity": "info", "recommendation": "Add hreflang", "impact": "Intl"},
+    ]
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), psi, issues)
+    cats = {c["id"]: c for c in bundle["executive_preview"]["categories"]}
+
+    assert cats["content"]["score"] <= 60
+    assert cats["overall"]["score"] == bundle["overall"]
+    # Inflated old path averaged PSI SEO/A11y (~98). Honest path must be lower.
+    assert bundle["overall"] < 95
+    # Breadcrumb appears once under Technical, not also On-Page + AI.
+    breadcrumb_homes = [
+        cid for cid, cat in cats.items()
+        if cid != "overall"
+        and any("breadcrumb" in (i.get("title") or "").lower() for i in (cat.get("issues") or []))
+    ]
+    assert breadcrumb_homes == ["schema"]
+    # Invented multi-market hreflang dropped without locale evidence.
+    all_titles = " ".join(i["title"].lower() for i in bundle["issues"])
+    assert "india" not in all_titles
+    assert "europe" not in all_titles
+    # LCP / unused CSS owned by performance only.
+    assert any("lcp" in (i.get("title") or "").lower() for i in cats["performance"]["issues"])
+    assert not any("lcp" in (i.get("title") or "").lower() for i in cats["content"]["issues"])
+    # Monday 10-section strip present
+    monday_ids = {"technical", "onpage", "content", "schema", "social", "offpage",
+                  "performance", "local", "keyword", "competitor"}
+    assert monday_ids.issubset(set(cats.keys()))
+
+
+def test_normalize_issue_category_is_exclusive():
+    assert _normalize_issue_category("Structured Data", "BreadcrumbList schema") == "schema"
+    assert _normalize_issue_category("Content", "LCP is 2.9 seconds") == "performance"
+    assert _normalize_issue_category("AI SEO", "Missing FAQPage schema") == "schema"
+    assert _normalize_issue_category("Local", "LocalBusiness schema missing") == "local"
+
+
+def test_dedupe_collapses_repeated_lcp():
+    rows = _dedupe_issues([
+        {"title": "LCP 2.9 s", "severity": "info"},
+        {"title": "Largest Contentful Paint (LCP) is 2.9 seconds", "severity": "warning"},
+    ])
+    assert len(rows) == 1
+    assert rows[0]["severity"] == "warning"

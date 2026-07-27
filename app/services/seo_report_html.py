@@ -1,0 +1,474 @@
+"""
+Monday.com-style SEO audit HTML — the file the founder opens via “Open Report”.
+
+Chat only shows a short summary; this renderer is the full colorful deliverable:
+10-section deep dive, score ring, category pills, CWV cards, issue cards with Fix +
+Impact (+ JSON-LD), checklists/tables, tiered roadmap, and code-fix appendix.
+"""
+
+from __future__ import annotations
+
+import html
+from typing import Any
+
+
+def _e(v: Any) -> str:
+    return html.escape("" if v is None else str(v))
+
+
+def _score_color(v: int) -> str:
+    if v >= 90:
+        return "#16A34A"
+    if v >= 75:
+        return "#CA8A04"
+    if v >= 60:
+        return "#D97706"
+    if v >= 40:
+        return "#EA580C"
+    return "#DC2626"
+
+
+def _sev_border(sev: str) -> str:
+    s = (sev or "").lower()
+    if s == "critical":
+        return "#DC2626"
+    if s == "warning":
+        return "#D97706"
+    return "#64748B"
+
+
+def _metric_tone(label: str, value: str) -> tuple[str, str]:
+    """Return (status_label, color) from a PSI string like '2.9 s' or '0.18'."""
+    import re
+
+    lab = (label or "").upper()
+    raw = (value or "").strip().lower().replace(",", "")
+    m = re.search(r"([\d.]+)", raw)
+    if not m:
+        return ("INFO", "#64748B")
+    n = float(m.group(1))
+    if "LCP" in lab or "FCP" in lab or "TTFB" in lab:
+        if "FCP" in lab:
+            if n <= 1.8:
+                return ("GOOD", "#16A34A")
+            if n <= 3.0:
+                return ("NEEDS IMPROVEMENT", "#D97706")
+            return ("POOR", "#DC2626")
+        if "TTFB" in lab:
+            if n <= 0.8:
+                return ("GOOD", "#16A34A")
+            if n <= 1.8:
+                return ("NEEDS IMPROVEMENT", "#D97706")
+            return ("POOR", "#DC2626")
+        if n <= 2.5:
+            return ("GOOD", "#16A34A")
+        if n <= 4.0:
+            return ("NEEDS IMPROVEMENT", "#D97706")
+        return ("POOR", "#DC2626")
+    if "CLS" in lab:
+        if n <= 0.1:
+            return ("GOOD", "#16A34A")
+        if n <= 0.25:
+            return ("NEEDS IMPROVEMENT", "#D97706")
+        return ("POOR", "#DC2626")
+    if "INP" in lab or "TBT" in lab:
+        if n <= 200:
+            return ("GOOD", "#16A34A")
+        if n <= 500:
+            return ("NEEDS IMPROVEMENT", "#D97706")
+        return ("POOR", "#DC2626")
+    return ("INFO", "#64748B")
+
+
+def render_seo_monday_html(spec: dict) -> str:
+    """Render executive or deep-dive SEO HTML from a seo_* report_variant spec."""
+    variant = (spec.get("report_variant") or "").lower()
+    if variant == "seo_deep_dive":
+        return _render_deep_dive(spec)
+    return _render_executive(spec)
+
+
+def _pills(cats: list) -> str:
+    return "".join(
+        f'<div class="pill" style="border-color:{_score_color(int(c.get("score") or 0))}33">'
+        f'<div class="pill-score" style="color:{_score_color(int(c.get("score") or 0))}">{int(c.get("score") or 0)}</div>'
+        f'<div class="pill-name">{_e(c.get("name"))}</div>'
+        f'<div class="pill-status" style="color:{_score_color(int(c.get("score") or 0))}">{_e(c.get("status"))}</div>'
+        f"</div>"
+        for c in cats
+    )
+
+
+def _render_executive(spec: dict) -> str:
+    preview = spec.get("preview") or spec
+    clean = _e((preview.get("meta") or {}).get("host") or preview.get("title") or "SEO Audit")
+    overall = int(preview.get("overall") or spec.get("score") or 0)
+    col = _score_color(overall)
+    cats = [c for c in (preview.get("categories") or []) if c.get("id") != "overall"]
+    meta = preview.get("meta") or {}
+    counts = preview.get("counts") or {}
+
+    boxes = [
+        ("Key Strengths", "#15803D", "#F0FDF4", "#BBF7D0", preview.get("strengths") or []),
+        ("Critical Gaps", "#B91C1C", "#FEF2F2", "#FECACA", preview.get("gaps") or []),
+        ("Quick Wins", "#B45309", "#FFFBEB", "#FDE68A",
+         [q.get("title") if isinstance(q, dict) else q for q in (preview.get("quick_wins") or [])]),
+        ("Long-Term Wins", "#1D4ED8", "#EFF6FF", "#BFDBFE", preview.get("long_term_wins") or []),
+    ]
+    box_html = "".join(
+        f'<div class="ebox" style="background:{bg};border-color:{bd}">'
+        f'<div class="ebox-t" style="color:{fg}">{_e(title)}</div><ul>'
+        + "".join(f"<li>{_e(i)}</li>" for i in (items or ["—"]))
+        + "</ul></div>"
+        for title, fg, bg, bd, items in boxes
+    )
+
+    return _shell(
+        title=f"SEO Executive — {clean}",
+        body=f"""
+{_hero(preview, meta, counts, clean)}
+<section class="score-row">
+  <div class="ring" style="--c:{col}"><div class="ring-n">{overall}</div><div class="ring-d">/ 100</div></div>
+  <div class="score-copy">
+    <h2 style="color:{col}">{_e(preview.get("overall_label") or "")} · Grade {_e(preview.get("grade") or "")}</h2>
+    <p>{_e(preview.get("summary_blurb") or "")}</p>
+  </div>
+</section>
+<section class="pills">{_pills(cats)}</section>
+<section class="eboxes">{box_html}</section>
+<footer class="foot">Executive Report · Detected by Reese · SEO Specialist</footer>
+""",
+    )
+
+
+def _hero(preview: dict, meta: dict, counts: dict, clean: str) -> str:
+    return f"""
+<header class="hero">
+  <p class="eyebrow">🔍 SEO Audit Report</p>
+  <h1>{_e(preview.get("title") or f"{clean} — Deep-Dive SEO Audit")}</h1>
+  <p class="sub">{_e(preview.get("subtitle") or "")}</p>
+  <div class="meta-bar">
+    <div><span>Domain Audited</span><b>{_e(meta.get("host") or clean)}</b></div>
+    <div><span>Audit Date</span><b>{_e(meta.get("audit_date") or "")}</b></div>
+    <div><span>Sitemap Size</span><b>{_e(meta.get("sitemap_urls") or meta.get("pages_audited") or "—")} URLs</b></div>
+    <div><span>Pages Crawled</span><b>{_e(meta.get("pages_audited") or "—")}</b></div>
+    <div><span>Tech Stack</span><b>{_e(meta.get("tech_stack") or "Unverified")}</b></div>
+    <div><span>Issues</span><b>{_e(counts.get("critical", 0))} critical · {_e(counts.get("warnings", 0))} warnings</b></div>
+  </div>
+</header>
+"""
+
+
+def _cwv_block(psi: dict | None) -> str:
+    if not psi or psi.get("error"):
+        return (
+            '<div class="cwv"><p class="muted">PageSpeed data was not available for this run.</p></div>'
+        )
+
+    def rows_from(src: dict, labs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        out = []
+        for lab, key in labs:
+            if src.get(key) is not None:
+                out.append((lab, str(src.get(key))))
+        return out
+
+    lab_rows = rows_from(psi, (("LCP", "lcp"), ("FCP", "fcp"), ("CLS", "cls"), ("TBT", "tbt"), ("TTFB", "ttfb")))
+    field_rows: list[tuple[str, str]] = []
+    if psi.get("field_lcp_ms") is not None:
+        field_rows.append(("LCP", f"{round(float(psi['field_lcp_ms']) / 1000, 1)}s"))
+    if psi.get("field_inp_ms") is not None:
+        field_rows.append(("INP", f"{int(psi['field_inp_ms'])}ms"))
+    if psi.get("field_cls") is not None:
+        cls_v = float(psi["field_cls"])
+        if cls_v > 1:
+            cls_v = cls_v / 100
+        field_rows.append(("CLS", f"{cls_v:.2f}"))
+
+    desk = psi.get("desktop") if isinstance(psi.get("desktop"), dict) else None
+    desk_rows = rows_from(desk or {}, (("LCP", "lcp"), ("INP", "inp"), ("CLS", "cls"), ("TTFB", "ttfb"), ("FCP", "fcp")))
+
+    def cards(rows: list[tuple[str, str]], title: str) -> str:
+        if not rows:
+            return ""
+        cells = ""
+        for lab, val in rows:
+            status, color = _metric_tone(lab, val)
+            cells += (
+                f'<div class="mcard"><div class="mdot" style="background:{color}"></div>'
+                f'<div class="mlab">{_e(lab)}</div><div class="mval">{_e(val)}</div>'
+                f'<div class="mst" style="color:{color}">{status}</div></div>'
+            )
+        return f'<div class="mgroup"><h3>{_e(title)}</h3><div class="mrow">{cells}</div></div>'
+
+    all_rows = lab_rows + field_rows + desk_rows
+    failed = any(_metric_tone(l, v)[0] == "POOR" for l, v in all_rows)
+    note = (
+        "Field and/or lab assessments show Core Web Vitals problems that can impact Google Search rankings."
+        if failed else
+        "Core Web Vitals look within acceptable ranges on available measurements."
+    )
+    groups = (
+        cards(field_rows, "📱 MOBILE — Real-World CrUX")
+        + cards(lab_rows, "📱 MOBILE — Lab (Lighthouse)")
+        + cards(desk_rows, "🖥️ DESKTOP")
+    )
+    return f"""
+<div class="cwv">
+  <p class="cwv-note">{_e(note)}</p>
+  {groups or '<p class="muted">No CWV metrics returned.</p>'}
+</div>
+"""
+
+
+def _issue_cards(issues: list[dict]) -> str:
+    out = []
+    for e in issues or []:
+        sev = (e.get("severity") or "info").lower()
+        border = _sev_border(sev)
+        fix = " → ".join(e.get("fix_steps") or []) or (e.get("recommendation") or "")
+        impact = e.get("impact") or e.get("why_matters") or ""
+        code = e.get("schema_code")
+        code_html = ""
+        if code:
+            code_html = (
+                '<p class="code-lab">RECOMMENDED JSON-LD — ADD TO PAGE &lt;HEAD&gt;</p>'
+                f'<pre class="code">{_e(code)}</pre>'
+            )
+        pages = ", ".join((e.get("affected_pages") or [])[:4])
+        out.append(
+            f'<article class="icard" style="border-left-color:{border}">'
+            f'<div class="icard-h"><h3>{_e(e.get("title"))}</h3>'
+            f'<span class="sev" style="background:{border}">{sev.upper()}</span></div>'
+            f'<p class="ibody">{_e(e.get("why_matters") or e.get("evidence") or "")}</p>'
+            f'<p class="imeta">{_e(e.get("category") or "")}'
+            f'{" · " + _e(e.get("priority")) if e.get("priority") else ""}'
+            f'{" · Owner: " + _e(e.get("owner") or e.get("ready_for") or "")}'
+            f'{" · " + _e(pages) if pages else ""}</p>'
+            f'<p class="ifix"><b>Fix:</b> {_e(fix)}</p>'
+            f'{code_html}'
+            f'<p class="iimpact">☑ Impact: {_e(impact)}</p>'
+            f"</article>"
+        )
+    return "".join(out) or '<p class="muted" style="padding:0 20px 16px">No issues flagged in this section.</p>'
+
+
+def _table(headers: list[str], rows: list[list[Any]], caption: str = "") -> str:
+    if not rows:
+        return ""
+    head = "".join(f"<th>{_e(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{_e(c)}</td>" for c in row) + "</tr>" for row in rows
+    )
+    cap = f'<p class="tbl-cap">{_e(caption)}</p>' if caption else ""
+    return f'{cap}<div class="tbl-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def _render_deep_dive(spec: dict) -> str:
+    preview = spec.get("preview") or spec
+    clean = (preview.get("meta") or {}).get("host") or "site"
+    overall = int(preview.get("overall") or 0)
+    col = _score_color(overall)
+    cats = [c for c in (preview.get("categories") or []) if c.get("id") != "overall"]
+    meta = preview.get("meta") or {}
+    counts = preview.get("counts") or {}
+    psi = spec.get("psi") or preview.get("psi")
+    issues = preview.get("issues") or spec.get("issues") or []
+    tables = preview.get("tables") or {}
+    roadmap = preview.get("roadmap") or {}
+    code_fixes = preview.get("code_fixes") or []
+
+    by_cat: dict[str, list] = {}
+    for e in issues:
+        key = e.get("category_id") or e.get("category") or "SEO"
+        by_cat.setdefault(str(key), []).append(e)
+
+    toc = "".join(
+        f'<a class="toc-a" href="#sec-{_e(c.get("id"))}">'
+        f'{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</a>'
+        for c in cats
+    )
+    toc += '<a class="toc-a" href="#sec-plan">🚀 Action Plan</a><a class="toc-a" href="#sec-code">💻 Code Fixes</a>'
+
+    def section_table(cid: str) -> str:
+        if cid == "technical":
+            rows = [[r.get("check"), r.get("status"), r.get("detail")]
+                    for r in (tables.get("technical_checklist") or [])]
+            return _table(["Technical Check", "Status", "Detail"], rows)
+        if cid == "onpage":
+            rows = [[r.get("page"), r.get("title"), r.get("h1_count"), r.get("meta"), r.get("issues")]
+                    for r in (tables.get("onpage_table") or [])]
+            return _table(["Page", "Title Tag", "H1", "Meta Desc", "Issues"], rows)
+        if cid == "schema":
+            rows = [[r.get("type"), r.get("page"), r.get("status"), r.get("priority")]
+                    for r in (tables.get("schema_table") or [])]
+            return _table(["Schema Type", "Page", "Status", "Priority"], rows)
+        if cid == "social":
+            rows = [[r.get("page"), r.get("og_title"), r.get("og_image"), r.get("twitter")]
+                    for r in (tables.get("social_table") or [])]
+            return _table(["Page", "og:title", "og:image", "twitter:card"], rows)
+        if cid == "offpage":
+            rows = [[r.get("signal"), r.get("status"), r.get("detail")]
+                    for r in (tables.get("offpage_table") or [])]
+            return _table(["Signal", "Status", "Detail"], rows)
+        if cid == "local":
+            rows = [[r.get("signal"), r.get("status"), r.get("notes")]
+                    for r in (tables.get("local_table") or [])]
+            return _table(["Local SEO Signal", "Status", "Notes"], rows)
+        if cid == "keyword":
+            rows = [[r.get("page"), r.get("title_signal"), r.get("location_modifier"), r.get("action")]
+                    for r in (tables.get("keyword_table") or [])]
+            return _table(["Page", "Title Signal", "Location Modifier", "Recommended Action"], rows)
+        if cid == "competitor":
+            rows = [[r.get("signal"), r.get("us"), r.get("benchmark")]
+                    for r in (tables.get("competitor_table") or [])]
+            return _table(["SEO Signal", "This Site", "Best-Practice Benchmark"], rows,
+                          caption="Compared to crawlable SEO hygiene — not invented competitor DA scores.")
+        return ""
+
+    cat_blocks = ""
+    for c in cats:
+        cid = c.get("id") or ""
+        owned = by_cat.get(cid) or []
+        sc = int(c.get("score") or 0)
+        cwv = _cwv_block(psi) if cid == "technical" else ""
+        cat_blocks += f"""
+<section class="cat-card" id="sec-{_e(cid)}">
+  <div class="cat-head">
+    <h2>{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</h2>
+    <span class="badge" style="background:{_score_color(sc)}22;color:{_score_color(sc)}">SCORE: {sc}/100</span>
+  </div>
+  {f'<div class="cat-head" style="border:0"><h3 style="margin:0;font-size:14px">⚡ Core Web Vitals</h3></div>{cwv}' if cwv else ""}
+  <div style="padding:4px 20px 8px">{section_table(cid)}</div>
+  {_issue_cards(owned)}
+</section>
+"""
+
+    def roadmap_block(title: str, items: list) -> str:
+        if not items:
+            return ""
+        lis = "".join(
+            f"<li><b>{_e(i.get('action'))}</b>"
+            f"<span class='tag'>{_e(i.get('severity') or i.get('priority'))}</span>"
+            f"<p>{_e(i.get('impact') or '')} · {_e(i.get('owner') or '')} · {_e(i.get('effort') or '')}</p></li>"
+            for i in items
+        )
+        return f'<div class="road-block"><h3>{_e(title)}</h3><ol class="road">{lis}</ol></div>'
+
+    plan_html = f"""
+<section class="plan" id="sec-plan">
+  <h2>🚀 Prioritized Action Plan</h2>
+  {roadmap_block("⚡ Quick Wins — Do This Week (0–14 Days)", roadmap.get("quick") or [])}
+  {roadmap_block("📅 Medium Term — 30–90 Days", roadmap.get("medium") or [])}
+  {roadmap_block("🏁 Longer Term — 90+ Days", roadmap.get("long") or [])}
+</section>
+"""
+
+    code_html = ""
+    for fx in code_fixes:
+        code_html += (
+            f'<div class="fix-block"><h3>{_e(fx.get("title"))}</h3>'
+            f'<p class="code-lab">{_e(fx.get("label") or "")}</p>'
+            f'<pre class="code">{_e(fx.get("code") or "")}</pre></div>'
+        )
+    code_section = f"""
+<section class="plan" id="sec-code">
+  <h2>💻 Code Fix Reference</h2>
+  {code_html or '<p class="muted">No copy-paste snippets for this run.</p>'}
+</section>
+"""
+
+    return _shell(
+        title=f"{clean} — Deep-Dive SEO Audit",
+        body=f"""
+{_hero(preview, meta, counts, clean)}
+<section class="score-row">
+  <div class="ring" style="--c:{col}"><div class="ring-n">{overall}</div><div class="ring-d">/ 100</div></div>
+  <div class="score-copy">
+    <h2 style="color:{col}">{_e(preview.get("overall_label") or f"Overall SEO Health: {overall}/100")}</h2>
+    <p>{_e(preview.get("summary_blurb") or "")}</p>
+  </div>
+</section>
+<section class="pills">{_pills(cats)}</section>
+<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
+{cat_blocks}
+{plan_html}
+{code_section}
+<footer class="foot">Deep Dive · Detected by Reese · SEO Specialist · Evidence from live crawl + PageSpeed where available · Off-page DA/backlinks omitted unless a link tool is connected</footer>
+""",
+    )
+
+
+def _shell(*, title: str, body: str) -> str:
+    return f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>{_e(title)}</title>
+<style>
+:root{{--ink:#0F172A;--muted:#64748B;--line:#E5E7EB;--bg:#F3F4F6}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);
+  font-family:Inter,Segoe UI,system-ui,sans-serif;line-height:1.5}}
+.hero{{background:#0B1F3A;color:#fff;padding:36px 28px 28px}}
+.eyebrow{{font-size:11px;letter-spacing:.14em;text-transform:uppercase;opacity:.55;margin:0 0 8px;font-weight:700}}
+.hero h1{{margin:0;font-size:28px;letter-spacing:-.4px}}
+.sub{{margin:8px 0 0;opacity:.72;font-size:14px}}
+.meta-bar{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:14px;
+  margin-top:22px;padding-top:18px;border-top:1px solid rgba(255,255,255,.12)}}
+.meta-bar span{{display:block;font-size:10px;opacity:.5;text-transform:uppercase;letter-spacing:.08em}}
+.meta-bar b{{font-size:13px;font-weight:700}}
+.score-row{{display:flex;gap:28px;align-items:center;padding:28px;background:#fff;
+  border-bottom:1px solid var(--line);flex-wrap:wrap}}
+.ring{{width:120px;height:120px;border-radius:50%;border:10px solid var(--c);
+  display:grid;place-content:center;background:#fff;flex:0 0 auto}}
+.ring-n{{font-size:34px;font-weight:900;line-height:1;text-align:center}}
+.ring-d{{font-size:12px;color:var(--muted);text-align:center}}
+.score-copy{{flex:1;min-width:240px}}.score-copy h2{{margin:0 0 8px;font-size:22px}}
+.score-copy p{{margin:0;color:#475569;font-size:14px}}
+.pills{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:20px 28px}}
+.pill{{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;text-align:center}}
+.pill-score{{font-size:24px;font-weight:900}}.pill-name{{font-size:11px;font-weight:700;margin-top:4px}}
+.pill-status{{font-size:10px;font-weight:700;margin-top:2px}}
+.eboxes{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;padding:0 28px 24px}}
+.ebox{{border:1px solid;border-radius:14px;padding:14px}}.ebox-t{{font-size:12px;font-weight:800;margin-bottom:8px}}
+.ebox ul{{margin:0;padding-left:16px;font-size:12px;color:#334155}}
+.toc{{margin:0 28px 16px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px 18px}}
+.toc h3{{margin:0 0 10px;font-size:14px}}.toc-row{{display:flex;flex-wrap:wrap;gap:8px}}
+.toc-a{{display:inline-block;padding:6px 10px;border-radius:999px;background:#F8FAFC;border:1px solid var(--line);
+  font-size:11px;font-weight:700;color:var(--ink);text-decoration:none}}
+.cat-card{{margin:16px 28px;background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden}}
+.cat-head{{display:flex;justify-content:space-between;gap:12px;align-items:center;
+  padding:16px 20px;border-bottom:1px solid #F1F5F9}}
+.cat-head h2{{margin:0;font-size:17px}}
+.badge{{border-radius:999px;padding:5px 10px;font-size:11px;font-weight:800}}
+.muted{{color:#94A3B8;font-size:13px}}
+.cwv{{padding:8px 20px 18px}}.cwv-note{{font-size:13px;color:#475569;margin:0 0 14px}}
+.mgroup{{margin-bottom:14px}}.mgroup h3{{margin:0 0 8px;font-size:12px;letter-spacing:.06em}}
+.mrow{{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}}
+.mcard{{background:#F8FAFC;border:1px solid var(--line);border-radius:12px;padding:12px;position:relative}}
+.mdot{{width:8px;height:8px;border-radius:50%;position:absolute;top:12px;right:12px}}
+.mlab{{font-size:11px;color:var(--muted);font-weight:700}}.mval{{font-size:22px;font-weight:900;margin:4px 0}}
+.mst{{font-size:10px;font-weight:800;letter-spacing:.04em}}
+.icard{{margin:14px 20px;background:#FAFBFC;border:1px solid var(--line);border-left:5px solid #DC2626;
+  border-radius:14px;padding:16px 18px}}
+.icard-h{{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}}
+.icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
+.ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
+.ifix{{font-size:13px;margin:0 0 10px}}.iimpact{{margin:0;font-size:12px;color:#1D4ED8;font-weight:700}}
+.code-lab{{font-size:10px;letter-spacing:.08em;color:var(--muted);font-weight:800;margin:12px 0 6px}}
+.code{{background:#0F172A;color:#E2E8F0;border-radius:12px;padding:14px;overflow:auto;font-size:11px;line-height:1.45}}
+.tbl-wrap{{overflow:auto;margin:8px 0 14px}}
+.tbl-cap{{font-size:12px;color:var(--muted);margin:0 0 8px}}
+table{{width:100%;border-collapse:collapse;font-size:12px}}
+th,td{{border-bottom:1px solid #F1F5F9;text-align:left;padding:8px 6px;vertical-align:top}}
+th{{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em}}
+.plan{{margin:0 28px 20px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 20px}}
+.plan h2{{margin:0 0 12px;font-size:16px}}
+.road-block{{margin:14px 0 18px}}.road-block h3{{margin:0 0 8px;font-size:13px}}
+.road{{margin:0;padding-left:18px}}.road li{{margin:0 0 10px;font-size:13px}}
+.road p{{margin:4px 0 0;color:var(--muted);font-size:12px}}
+.tag{{display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#FEE2E2;
+  color:#B91C1C;font-size:10px;font-weight:800;text-transform:uppercase}}
+.fix-block{{margin:0 0 18px}}
+.foot{{padding:24px 28px 40px;text-align:center;color:#94A3B8;font-size:12px}}
+</style></head><body>
+{body}
+</body></html>"""

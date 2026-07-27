@@ -39,21 +39,16 @@ class DemandGenSpecialist(ContentBaseAgent):
             f"yours. Leads captured so far: {captured or 'none yet'}"
             + (f" ({counts})" if counts else "")
             + ".\n"
-            "Every asset you design exists to earn an email address honestly:\n"
-            "- A LEAD MAGNET must be worth the address on its own. A gated blog post is "
-            "not - if it would be fine to read for free, gating it just costs you trust.\n"
-            "- A LANDING PAGE promises one thing and asks for one thing. Two offers on a "
-            "page means neither converts.\n"
-            "- A FORM asks for the fewest fields that let sales act. Every extra field is "
-            "people who close the tab; ask for a phone number only when someone will call.\n"
-            "- When the user asks for a page FOR a specific website, pass that URL as "
-            "target_website on write_landing_page. The page must match THAT site's brand "
-            "(name, colours, messaging) — crawl it, do not default to our stored company "
-            "profile when the user named a different site.\n"
-            "NEVER invent conversion rates, traffic figures or benchmark numbers for this "
-            "company. If you have no measured rate, say what you'd test and why - a named "
-            "hypothesis is useful, a made-up 'typical 3.2%' is a lie the founder may budget "
-            "against.\n"
+            "Principles that govern every capture asset:\n"
+            "- Source of truth: when the task names a website, that site's brand, "
+            "vocabulary, visuals, and stated offer beat our stored company strategy. "
+            "Never apply a different company's positioning to it.\n"
+            "- One promise, one ask: a landing page sells one offer and asks for one "
+            "thing. A lead magnet must be worth an email by itself.\n"
+            "- Evidence-bound commercial claims: trial length, 'free', pricing, "
+            "guarantees, testimonials, and metrics only when the site evidence or the "
+            "user's explicit offer states them. Inventing a 14-day trial is a lie.\n"
+            "- Forms earn every field: ask for the fewest fields sales needs to act.\n"
             "Capture endpoint for any form you design: POST /api/v1/leads/public/{company_id} "
             "with email, name, company_name, message, source_detail and utm."
         )
@@ -529,30 +524,21 @@ class DemandGenSpecialist(ContentBaseAgent):
         ]
         if target_ctx.get("url"):
             evidence_parts.append(format_target_evidence(target_ctx))
-            if for_external_site:
-                evidence_parts.append(
-                    f"IMPORTANT: This page is for {target_ctx.get('brand_name') or target_url}, "
-                    f"NOT for {self._company_name() or 'our stored company profile'}. "
-                    "Use the target site's name in all copy and the preview header."
-                )
 
         spec = self._llm_json_ctx(
-            "First AUDIT the inspected website, then design a complete, professional conversion "
-            "page from that evidence. This is not an email capture snippet or a generic three-card "
-            "template. Build a real page narrative: focused hero, credibility/proof (only when "
-            "present in evidence), problem/context, differentiated value, how it works, use cases "
-            "or outcomes, objection handling, final CTA, and a goal-appropriate form. Use 5-8 "
-            "substantive sections. Preserve the site's visual direction and vocabulary while "
-            "improving hierarchy and conversion clarity. NEVER invent testimonials, customer "
-            "names, metrics, integrations, certifications, product capabilities, or trial terms. "
-            "If proof is absent, use factual product/process assurances from the site or omit the "
-            "proof strip—never fabricate social proof.\n"
+            "Audit the inspected website, then design a complete conversion page from that "
+            "evidence. Use a real narrative (hero, problem, differentiated value, how it works, "
+            "use cases/outcomes, objections, final CTA, form) with 5-8 substantive sections. "
+            "Each section needs a heading, body, and concrete bullets that carry meaning — "
+            "never empty placeholder content. Ground vocabulary and commercial terms in the "
+            "site evidence / explicit offer only.\n"
             "Return JSON exactly shaped as: "
             '{"site_audit":{"positioning":"","audience":"","primary_offer":"","current_cta":"",'
             '"visual_direction":"","strengths":[""],"conversion_gaps":[""],"pages_reviewed":[""]},'
             '"eyebrow":"","headline":"","subhead":"","cta":"","secondary_cta":"",'
             '"sections":[{"kind":"problem|value|how_it_works|use_cases|outcomes|comparison",'
-            '"eyebrow":"","heading":"","body":"","bullets":[""]}],'
+            '"eyebrow":"","heading":"","body":"","bullets":[""],"panel_title":"",'
+            '"panel_points":[""]}],'
             '"trust_elements":[""],'
             '"objections":[{"objection":"","answer":""}],'
             '"final_cta":{"heading":"","body":"","cta":""},'

@@ -351,6 +351,26 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
+    def _task_targets_foreign_site(self) -> bool:
+        """True when the job names a website that is not our stored company site.
+
+        Principle: brand strategy belongs to the brand the page is FOR. If the founder
+        pointed at another live site, our account profile / DaaS positioning is the wrong
+        source of truth and must not contaminate the deliverable.
+        """
+        try:
+            from app.services.landing_page_target import extract_url_from_text, hosts_match
+
+            task_url = extract_url_from_text(getattr(self, "_task", "") or "")
+            if not task_url:
+                return False
+            own = (self._company_website() or "").strip()
+            if not own:
+                return True
+            return not hosts_match(task_url, own)
+        except Exception:
+            return False
+
     def _llm_json_ctx(self, instruction: str, evidence: str = "",
                       *, max_tokens: int = 2400, recall_query: str = "",
                       include_company_context: bool = True) -> dict:
@@ -360,7 +380,14 @@ class ContentBaseAgent(EmployeeAgent):
         different website/brand. In that case, injecting our account profile, brand
         strategy, or company memory would contaminate the deliverable with the wrong
         company. The caller must provide the target site's evidence instead.
+
+        When the task itself names a foreign website, company context is skipped by
+        default even if the caller forgot — otherwise capture-form / CTA tools silently
+        re-inject our strategy while the landing page was meant for someone else.
         """
+        if include_company_context and self._task_targets_foreign_site():
+            include_company_context = False
+
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
 

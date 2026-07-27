@@ -95,6 +95,23 @@ def _sections_html(sections: list[dict]) -> str:
         )
         kind = _slug(section.get("kind") or "value")
         number = f"{i + 1:02d}"
+        # Side panel must carry real meaning from the section — empty decorative lines
+        # look broken. Prefer explicit panel points, then bullets, then a body excerpt.
+        panel_title = (
+            section.get("panel_title")
+            or section.get("eyebrow")
+            or section.get("kind")
+            or "Key points"
+        )
+        panel_points = [p for p in (section.get("panel_points") or []) if p]
+        if not panel_points:
+            panel_points = bullets[:4]
+        if not panel_points and section.get("body"):
+            panel_points = [str(section.get("body")).strip()[:140]]
+        panel_items = "".join(
+            f'<li><span class="panel-dot"></span><span>{_e(p)}</span></li>'
+            for p in panel_points
+        ) or f'<li><span class="panel-dot"></span><span>{_e(section.get("heading"))}</span></li>'
         rows.append(
             f'<section class="content-section {"reverse" if i % 2 else ""}" '
             f'id="{_slug(section.get("heading"))}">'
@@ -103,8 +120,8 @@ def _sections_html(sections: list[dict]) -> str:
             f'<p>{_e(section.get("body"))}</p>{bullet_html}</div>'
             f'<div class="section-visual kind-{kind}">'
             f'<span class="visual-number">{number}</span>'
-            f'<span class="visual-label">{_e(section.get("kind") or "Built for conversion")}</span>'
-            '<div class="visual-lines"><i></i><i></i><i></i></div>'
+            f'<span class="visual-label">{_e(panel_title)}</span>'
+            f'<ul class="panel-list">{panel_items}</ul>'
             '</div></section>'
         )
     return '<main class="content-wrap">' + "".join(rows) + "</main>"
@@ -366,9 +383,11 @@ h1{{font-size:44px;line-height:1.12;font-weight:800;letter-spacing:-1.3px;margin
 .visual-number{{position:absolute;top:26px;left:30px;color:var(--action);font-size:54px;
   line-height:1;font-weight:900;letter-spacing:-4px;opacity:.28}}
 .visual-label{{font-size:13px;font-weight:800;text-transform:capitalize;margin-bottom:18px}}
-.visual-lines{{display:grid;gap:10px}}.visual-lines i{{display:block;height:11px;border-radius:20px;
-  background:#fff;border:1px solid var(--line)}}.visual-lines i:nth-child(2){{width:78%}}
-.visual-lines i:nth-child(3){{width:56%}}
+.panel-list{{list-style:none;padding:0;margin:0;display:grid;gap:12px;position:relative;z-index:1}}
+.panel-list li{{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;line-height:1.45;
+  color:#3f4250;background:rgba(255,255,255,.78);border:1px solid var(--line);border-radius:12px;
+  padding:10px 12px}}
+.panel-dot{{flex:0 0 8px;height:8px;margin-top:5px;border-radius:50%;background:var(--action)}}
 .trust{{padding-top:8px;padding-bottom:8px}}
 .trust-row{{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}}
 .trust-chip{{font-size:12.5px;font-weight:700;color:#3F3F46;background:{accent_soft};border-radius:999px;

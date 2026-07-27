@@ -212,28 +212,33 @@ def resolve_target_website(*, explicit: str = "", task: str = "", company_websit
 
 
 def format_target_evidence(ctx: dict) -> str:
-    """Evidence block for the copy LLM when building for an external / named site."""
+    """Evidence block for the copy LLM when building for an external / named site.
+
+    Principles, not keyword scripts: the inspected site is the source of truth for
+    brand, vocabulary, and commercial terms. Anything absent from evidence or the
+    user's explicit offer must not be invented.
+    """
     url = ctx.get("url") or ""
     brand = ctx.get("brand_name") or ""
     content = (ctx.get("site_content") or "").strip()
+    visuals = ctx.get("visuals") or {}
     lines = [
-        f"LANDING PAGE IS FOR: {brand or url}",
-        f"Target website: {url}",
+        f"SOURCE OF TRUTH: {brand or url} at {url}",
         f"Pages inspected: {', '.join(ctx.get('source_pages') or []) or url}",
         f"Audit coverage: {ctx.get('audit_coverage') or 'unavailable'}",
-        "Before writing, audit the inspected site's current positioning, audience, "
-        "offer, information architecture, proof, CTA pattern, and visual identity.",
-        "Write every headline, CTA, and proof point for THIS brand and site only.",
-        "Do NOT use a different company name from context unless it matches this target site.",
+        f"Detected visuals: accent={visuals.get('accent')}, "
+        f"font={visuals.get('font_family')}, dark={visuals.get('dark')}",
+        "Build from this site's positioning, audience, offer, and vocabulary.",
+        "Commercial terms (free trial length, pricing, guarantees, bonuses) may appear "
+        "only when present in the site evidence or the user's explicit offer argument.",
     ]
     if content:
-        lines.append("Content scraped from the live site (ground copy in this — do not invent facts):")
+        lines.append("Inspected site evidence:")
         lines.append(content)
         if ctx.get("audit_coverage") == "limited_html_shell":
             lines.append(
-                "LIMITATION: this is a JavaScript-rendered site and only its HTML-shell "
-                "metadata was readable. Do not claim the full rendered site was audited; "
-                "ground the page in these facts plus the user's stated offer."
+                "Coverage is limited to HTML-shell metadata because the site is "
+                "JavaScript-rendered. Stay within these facts and the user's offer."
             )
     elif ctx.get("scrape_error"):
         lines.append(

@@ -748,14 +748,23 @@ class SeoSpecialist(ContentBaseAgent):
 
         # REAL performance data (Google PageSpeed Insights - free, no OAuth).
         from app.services.pagespeed_service import PageSpeedService
-        psi = PageSpeedService().analyze(url, strategy="mobile")
+        psi = PageSpeedService().analyze_both(url)
         psi_ok = "error" not in psi
         psi_evidence = ""
         if psi_ok:
+            desk = psi.get("desktop") or {}
             psi_evidence = (
                 f"\n\nREAL PAGESPEED DATA (mobile): performance={psi.get('performance_score')}/100, "
                 f"LCP={psi.get('lcp')}, CLS={psi.get('cls')}, TBT={psi.get('tbt')}, "
-                f"FCP={psi.get('fcp')}. Top opportunities: "
+                f"FCP={psi.get('fcp')}, TTFB={psi.get('ttfb')}."
+            )
+            if desk:
+                psi_evidence += (
+                    f" DESKTOP: LCP={desk.get('lcp')}, CLS={desk.get('cls')}, "
+                    f"TTFB={desk.get('ttfb')}, INP={desk.get('inp')}."
+                )
+            psi_evidence += (
+                " Top opportunities: "
                 + "; ".join(f"{o['issue']} (~{o['savings_ms']}ms)" for o in psi.get("top_opportunities", [])[:4])
                 + "\nGround your audit in THESE measured numbers, don't guess speed."
             )
@@ -783,7 +792,15 @@ class SeoSpecialist(ContentBaseAgent):
             f"SEO site audit for '{url}' (focus: {focus}).\n"
             "Return JSON: {\"issues\": [{\"category\": str, \"issue\": str, "
             "\"severity\": str (critical/warning/info), \"recommendation\": str, "
-            "\"impact\": str}]}",
+            "\"impact\": str}]}\n"
+            "Principles:\n"
+            "- Only report findings visible in the crawled facts / PageSpeed evidence below.\n"
+            "- Do NOT restate PageSpeed opportunities already listed in REAL PAGESPEED DATA "
+            "(those are attached programmatically).\n"
+            "- Do NOT invent international markets, competitor DR/DA, backlink counts, "
+            "search volumes, review scores, or 'typical' savings milliseconds.\n"
+            "- Put each issue in ONE category: Technical, On-Page, Content, Schema, Social, "
+            "Off-Page, Performance/UX, Local, Keyword, or Competitor.",
             evidence=web + psi_evidence + crawl_evidence,
             recall_query=f"site audit {url}",
         )
@@ -793,13 +810,6 @@ class SeoSpecialist(ContentBaseAgent):
 
         rows = [[i.get("category"), i.get("issue"), i.get("severity"),
                  i.get("recommendation"), i.get("impact")] for i in issues]
-        if psi_ok:
-            rows = [
-                ["Performance", f"PageSpeed score {psi.get('performance_score')}/100",
-                 "critical" if (psi.get("performance_score") or 100) < 50 else "warning",
-                 "Improve Core Web Vitals (see opportunities)", f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}"],
-            ] + [["Performance", o["issue"], "warning", o["detail"], f"~{o['savings_ms']}ms saving"]
-                 for o in psi.get("top_opportunities", [])[:4]] + rows
         self._publish_table(f"Site audit - {url}",
                             ["category", "issue", "severity", "recommendation", "impact"], rows)
         self._auto_save(f"Site audit for '{url}': {len(issues)} issues, "

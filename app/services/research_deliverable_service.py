@@ -475,7 +475,13 @@ class ResearchDeliverableService:
         # distinct names make them visibly separate deliverables.
         fname = f"{_slug(title, 'report')}.html"
         html_path = base / fname
-        html_path.write_text(self._clean_text(render_report_html(spec)), encoding="utf-8")
+        variant = (spec.get("report_variant") or (extra or {}).get("report_variant") or "")
+        if str(variant).startswith("seo_"):
+            from app.services.seo_report_html import render_seo_monday_html
+            html_body = render_seo_monday_html(spec)
+        else:
+            html_body = render_report_html(spec)
+        html_path.write_text(self._clean_text(html_body), encoding="utf-8")
         json_path = base / "data.json"
         payload = {"title": title, "agent_role": agent_role,
                    "generated_at": datetime.now(timezone.utc).isoformat(),
