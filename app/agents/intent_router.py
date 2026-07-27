@@ -130,7 +130,7 @@ ROLE_CATALOG: dict[str, str] = {
     "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
     "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings",
     "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
-    "demand_gen_specialist": "landing pages / homepages / lead-capture pages end-to-end (offer, copy, layout, form, publish) - NEVER a carousel mock or slide deck",
+    "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
     "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
     "social_manager": "scheduling / publishing a post to social platforms",
     "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",

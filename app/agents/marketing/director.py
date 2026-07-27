@@ -32,11 +32,11 @@ class MarketingDirector(EmployeeAgent):
     # fact about each role, not a guess from the task text - and wins over the generic
     # DB system_prompt sentence when a role has one.
     _ROLE_OWNERSHIP = {
-        "demand_gen_specialist": "Owns the FULL landing page end-to-end - offer, copy, layout, SEO elements, and the lead-capture form together as one asset. Do not split a landing-page request across other specialists; this is the single owner for it.",
+        "demand_gen_specialist": "Owns conversion and demand generation: the FULL landing page end-to-end (offer, copy, layout, SEO elements, form), offer/CTA/form optimization, A/B test planning, visitor-to-lead funnel drop-offs, and attribution of captured leads to sources. Do not split a landing-page request across other specialists; this is the single owner for it.",
         "content_writer": "Writes copy - blog posts, emails, ad copy, social drafts. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
         "seo_specialist": "Owns organic search - keyword research, technical/on-page audits, content gap analysis. Not landing pages themselves.",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images. Not full landing pages (that's demand_gen_specialist) - only standalone visual assets.",
-        "marketing_analyst": "Traffic/analytics reporting - GA4, Search Console, campaign performance, funnel analysis.",
+        "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
         "social_media_manager": "Adapts content to each social platform's format and manages the posting queue.",
         "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
         "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",

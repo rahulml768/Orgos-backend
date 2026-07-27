@@ -33,7 +33,7 @@ _BODY_BG_RE = re.compile(
 
 _GENERIC_FONTS = {
     "sans-serif", "serif", "monospace", "system-ui", "-apple-system",
-    "blinkmacsystemfont", "segoe", "roboto", "helvetica", "arial", "inherit",
+    "blinkmacsystemfont", "segoe", "roboto", "helvetica", "arial", "inherit", "var",
 }
 _MAX_STYLESHEETS = 2
 _FETCH_TIMEOUT = 6
@@ -114,7 +114,9 @@ def extract_brand_visuals(url: str) -> dict:
             result["accent"] = max(counts, key=counts.get)
 
     # Font: an explicit Google Fonts include is a direct, reliable signal.
-    m = _GFONT_LINK_RE.search(html)
+    # Bundled SPAs commonly import the real font from their CSS rather than linking it
+    # in the HTML shell, so inspect the combined HTML + same-origin stylesheet text.
+    m = _GFONT_LINK_RE.search(combined)
     if m:
         result["font_family"] = m.group(1).replace("+", " ")
     else:

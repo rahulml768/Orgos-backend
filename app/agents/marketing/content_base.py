@@ -352,26 +352,35 @@ class ContentBaseAgent(EmployeeAgent):
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
     def _llm_json_ctx(self, instruction: str, evidence: str = "",
-                      *, max_tokens: int = 2400, recall_query: str = "") -> dict:
+                      *, max_tokens: int = 2400, recall_query: str = "",
+                      include_company_context: bool = True) -> dict:
+        """Call the writing model with grounded context.
+
+        `include_company_context=False` is for work explicitly commissioned for a
+        different website/brand. In that case, injecting our account profile, brand
+        strategy, or company memory would contaminate the deliverable with the wrong
+        company. The caller must provide the target site's evidence instead.
+        """
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
 
         # Who we are, always first - so the model builds for THIS company, not a
         # generic one, even when memory is thin. See _company_profile_line.
-        profile = self._company_profile_line()
-        if profile:
-            ctx_parts.append(profile)
+        if include_company_context:
+            profile = self._company_profile_line()
+            if profile:
+                ctx_parts.append(profile)
 
-        try:
-            company = self._memory.search(self.company_id, query, limit=2)
-            for r in (company or []):
-                c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                if c:
-                    ctx_parts.append(f"[company] {c}")
-        except Exception:
-            pass
+            try:
+                company = self._memory.search(self.company_id, query, limit=2)
+                for r in (company or []):
+                    c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+                    if c:
+                        ctx_parts.append(f"[company] {c}")
+            except Exception:
+                pass
 
-        if recall_query:
+        if recall_query and include_company_context:
             try:
                 mem_rows = self._memory.search(self.company_id, recall_query, limit=3)
                 dept = self._memory.get_department_memory(self.company_id, self._dept_id, 2)
@@ -384,9 +393,10 @@ class ContentBaseAgent(EmployeeAgent):
             except Exception:
                 pass
 
-        extra_ctx = self._extra_llm_context(recall_query)
-        if extra_ctx:
-            ctx_parts.insert(0, extra_ctx)
+        if include_company_context:
+            extra_ctx = self._extra_llm_context(recall_query)
+            if extra_ctx:
+                ctx_parts.insert(0, extra_ctx)
 
         context_block = ""
         if ctx_parts:
