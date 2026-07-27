@@ -2457,7 +2457,13 @@ class EmployeeAgent:
         agent so every role gets it, not only the content writers. The manifest is added
         to this run's artifacts, so the report shows in chat and the documents shelf with
         a one-click open (it renders as a real web page, like an agency deliverable)."""
-        if not spec or not spec.get("sections"):
+        if not spec:
+            return None
+        # Classic reports use `sections`; Monday-style SEO reports use `report_variant` +
+        # `preview` (no sections). Rejecting those silently left only the xlsx table chip.
+        variant = str(spec.get("report_variant") or (extra or {}).get("report_variant") or "")
+        is_seo = variant.startswith("seo_") or bool(spec.get("preview"))
+        if not is_seo and not spec.get("sections"):
             return None
         try:
             from app.services.research_deliverable_service import ResearchDeliverableService

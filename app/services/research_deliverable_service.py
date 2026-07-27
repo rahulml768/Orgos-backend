@@ -501,6 +501,11 @@ class ResearchDeliverableService:
         # disk (for re-rendering / debugging) but is not shown - a raw-JSON chip next to
         # the report is just noise for the founder.
         files = [self._file_entry(html_path, "html", fname)]
+        if extra:
+            for f in files:
+                for k in ("report_variant", "seo_preview", "deep_dive_available"):
+                    if k in extra:
+                        f[k] = extra[k]
         manifest = {"report_id": report_id, "title": title, "report_type": "report",
                     "department_id": department_id, "files": files,
                     "primary_html": fname,

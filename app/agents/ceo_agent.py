@@ -6504,8 +6504,13 @@ class CeoAgent:
         if any(
             a.get("deep_dive_available")
             or a.get("report_variant") == "seo_executive"
-            or any(f.get("deep_dive_available") or f.get("report_variant") == "seo_executive"
-                   for f in (a.get("files") or []))
+            or a.get("type") == "site_audit"
+            or any(
+                f.get("deep_dive_available")
+                or f.get("report_variant") == "seo_executive"
+                or (f.get("seo_preview") or {}).get("variant") == "seo_executive"
+                for f in (a.get("files") or [])
+            )
             for a in actions
         ):
             return [
