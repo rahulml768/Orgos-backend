@@ -122,6 +122,36 @@ def _render_executive(spec: dict) -> str:
         + "</ul></div>"
         for title, fg, bg, bd, items in boxes
     )
+    toc = "".join(
+        f'<a class="toc-a" href="#exec-{_e(c.get("id"))}">'
+        f'{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</a>'
+        for c in cats
+    )
+    category_html = ""
+    for c in cats:
+        sc = int(c.get("score") or 0)
+        verified = "".join(
+            f'<li><span class="ok">✓</span><div><b>{_e(p.get("title"))}</b>'
+            f'<p>{_e(p.get("detail") or "")}</p></div></li>'
+            for p in (c.get("present") or [])
+        ) or '<li class="muted">No positive signal verified in this crawl.</li>'
+        findings = "".join(
+            f'<li><span class="warn">!</span><div><b>{_e(i.get("title"))}</b>'
+            f'<p>{_e(i.get("detail") or "")}</p></div></li>'
+            for i in (c.get("issues") or [])
+        ) or '<li class="muted">No issue detected in the sampled evidence.</li>'
+        category_html += f"""
+<section class="cat-card" id="exec-{_e(c.get("id"))}">
+  <div class="cat-head">
+    <h2>{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</h2>
+    <span class="badge" style="background:{_score_color(sc)}22;color:{_score_color(sc)}">SCORE: {sc}/100</span>
+  </div>
+  <div class="cat-grid">
+    <div><h3 class="verified-h">✓ What was verified</h3><ul class="summary-list">{verified}</ul></div>
+    <div><h3 class="findings-h">⚠ Findings</h3><ul class="summary-list">{findings}</ul></div>
+  </div>
+</section>
+"""
 
     return _shell(
         title=f"SEO Executive — {clean}",
@@ -136,6 +166,8 @@ def _render_executive(spec: dict) -> str:
 </section>
 <section class="pills">{_pills(cats)}</section>
 <section class="eboxes">{box_html}</section>
+<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
+{category_html}
 <footer class="foot">Executive Report · Detected by Reese · SEO Specialist</footer>
 """,
     )
@@ -295,7 +327,7 @@ def _render_deep_dive(spec: dict) -> str:
                     for r in (tables.get("technical_checklist") or [])]
             return _table(["Technical Check", "Status", "Detail"], rows)
         if cid == "onpage":
-            rows = [[r.get("page"), r.get("title"), r.get("h1_count"), r.get("meta"), r.get("issues")]
+            rows = [[r.get("page"), r.get("title"), r.get("h1"), r.get("meta"), r.get("issues")]
                     for r in (tables.get("onpage_table") or [])]
             return _table(["Page", "Title Tag", "H1", "Meta Desc", "Issues"], rows)
         if cid == "schema":
@@ -325,6 +357,20 @@ def _render_deep_dive(spec: dict) -> str:
                           caption="Compared to crawlable SEO hygiene — not invented competitor DA scores.")
         return ""
 
+    def present_block(category: dict) -> str:
+        rows = category.get("present") or []
+        if not rows:
+            return ""
+        items = "".join(
+            f'<li><span class="ok">✓</span><div><b>{_e(r.get("title"))}</b>'
+            f'<p>{_e(r.get("detail") or "")}</p></div></li>'
+            for r in rows
+        )
+        return (
+            '<div class="present"><h3>✓ What was verified</h3>'
+            f'<ul class="present-list">{items}</ul></div>'
+        )
+
     cat_blocks = ""
     for c in cats:
         cid = c.get("id") or ""
@@ -339,6 +385,7 @@ def _render_deep_dive(spec: dict) -> str:
   </div>
   {f'<div class="cat-head" style="border:0"><h3 style="margin:0;font-size:14px">⚡ Core Web Vitals</h3></div>{cwv}' if cwv else ""}
   <div style="padding:4px 20px 8px">{section_table(cid)}</div>
+  {present_block(c)}
   {_issue_cards(owned)}
 </section>
 """
@@ -440,6 +487,17 @@ def _shell(*, title: str, body: str) -> str:
 .cat-head h2{{margin:0;font-size:17px}}
 .badge{{border-radius:999px;padding:5px 10px;font-size:11px;font-weight:800}}
 .muted{{color:#94A3B8;font-size:13px}}
+.present{{margin:6px 20px 14px;padding:14px;border-radius:12px;background:#F0FDF4;border:1px solid #BBF7D0}}
+.present h3{{margin:0 0 9px;color:#15803D;font-size:12px}}
+.present-list{{list-style:none;margin:0;padding:0;display:grid;gap:8px}}
+.present-list li{{display:flex;gap:9px;font-size:12px}}.present-list b{{display:block}}
+.present-list p{{margin:1px 0 0;color:#64748B}}.ok{{color:#15803D;font-weight:900}}
+.cat-grid{{display:grid;grid-template-columns:1fr 1fr}}
+.cat-grid>div{{padding:16px 20px}}.cat-grid>div:first-child{{border-right:1px solid #F1F5F9}}
+.verified-h,.findings-h{{font-size:12px;margin:0 0 10px}}.verified-h{{color:#15803D}}.findings-h{{color:#B45309}}
+.summary-list{{list-style:none;margin:0;padding:0;display:grid;gap:10px}}
+.summary-list li{{display:flex;gap:9px;font-size:12px}}.summary-list b{{display:block}}
+.summary-list p{{margin:2px 0 0;color:#64748B}}.warn{{color:#B45309;font-weight:900}}
 .cwv{{padding:8px 20px 18px}}.cwv-note{{font-size:13px;color:#475569;margin:0 0 14px}}
 .mgroup{{margin-bottom:14px}}.mgroup h3{{margin:0 0 8px;font-size:12px;letter-spacing:.06em}}
 .mrow{{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}}
@@ -469,6 +527,7 @@ th{{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.0
   color:#B91C1C;font-size:10px;font-weight:800;text-transform:uppercase}}
 .fix-block{{margin:0 0 18px}}
 .foot{{padding:24px 28px 40px;text-align:center;color:#94A3B8;font-size:12px}}
+@media(max-width:720px){{.cat-grid{{grid-template-columns:1fr}}.cat-grid>div:first-child{{border-right:0;border-bottom:1px solid #F1F5F9}}}}
 </style></head><body>
 {body}
 </body></html>"""

@@ -20,24 +20,54 @@ class SeoSpecialist(ContentBaseAgent):
 
     ROLE = "seo_specialist"
 
+    @staticmethod
+    def _audit_turn_mode(task: str) -> str | None:
+        """Keep the two report levels as two user-controlled turns.
+
+        A broad audit request means the executive audit only. The implementation/deep
+        report is a second turn and must be explicitly requested; "full SEO audit" does
+        not grant permission to run every audit-shaped tool in Reese's toolkit.
+        """
+        text = re.sub(r"\s+", " ", (task or "").lower()).strip()
+        if any(p in text for p in (
+            "deep dive", "deep-dive", "show the deep", "implementation detail",
+            "full implementation report",
+        )):
+            return "deep"
+        narrow = any(p in text for p in (
+            "technical seo audit", "e-e-a-t audit", "eeat audit",
+            "ai search audit", "ecommerce seo audit", "e-commerce seo audit",
+        ))
+        if not narrow and "audit" in text and any(p in text for p in (
+            "seo", "site", "website", "url",
+        )):
+            return "executive"
+        return None
+
+    def _scope_tools(self, all_tools: list, task: str) -> list:
+        mode = self._audit_turn_mode(task)
+        if mode:
+            wanted = "site_audit" if mode == "executive" else "seo_audit_deep_dive"
+            # One report level per turn. This also prevents the planner from turning a
+            # single audit into technical + EEAT + AI + GSC + content-performance runs.
+            return [t for t in all_tools if t["function"]["name"] == wanted]
+        return super()._scope_tools(all_tools, task)
+
+    def _force_tool_on_delegate(self) -> bool:
+        return bool(self._audit_turn_mode(getattr(self, "_task", "")))
+
     def _specialty_brief(self) -> str:
         # `provider_connected` means a TOKEN EXISTS. It does not mean we have data.
         #
-        # Nothing in this agent fetches from Search Console or Semrush - no SEO tool here
-        # calls IntegrationActionService, so not one real search volume ever reaches the
-        # model. This used to branch on `connected` and tell it "use its actual search
-        # volumes", which handed it permission to invent volumes and present them as real
-        # GSC figures. Connecting Search Console made the output LESS honest than leaving
-        # it disconnected: it swapped a labelled estimate for a confident fabrication, on
-        # a path the fabrication gate doesn't cover.
-        #
-        # Until a fetch tool lands, there is only one honest rule. When one does, gate it
-        # on data actually RETURNED this turn - never on a connection flag.
+        # Search Console data is valid only when the dedicated tool returned a verified
+        # property matching the requested domain in this turn. A workspace connection by
+        # itself is not data, and must never leak the company's own property into a
+        # third-party website audit.
         data_rule = (
             "You do NOT have real search volumes, keyword difficulty, or ranking "
-            "positions. Even if Search Console or Semrush shows as connected in this "
-            "workspace, no tool here can query them yet - a connection is not data, and "
-            "you must never treat it as if it were. Your keyword strategy, clustering, "
+            "positions unless a dedicated tool returned those values THIS TURN for a "
+            "verified property matching the requested domain. A connection is not data. "
+            "Your keyword strategy, clustering, "
             "intent mapping, on-page and technical advice are genuinely valuable WITHOUT "
             "those numbers - lead with that. When you do estimate volume or difficulty, "
             "every such figure must be openly marked an ESTIMATE (e.g. a column header "
@@ -808,10 +838,9 @@ class SeoSpecialist(ContentBaseAgent):
         if not issues and not psi_ok:
             return self._empty_llm("site_audit")
 
-        rows = [[i.get("category"), i.get("issue"), i.get("severity"),
-                 i.get("recommendation"), i.get("impact")] for i in issues]
-        self._publish_table(f"Site audit - {url}",
-                            ["category", "issue", "severity", "recommendation", "impact"], rows)
+        # The styled HTML is the audit deliverable. Do not also publish a raw XLSX:
+        # it creates a second file chip and makes the founder choose between two
+        # representations of the same report.
         self._auto_save(f"Site audit for '{url}': {len(issues)} issues, "
                         f"perf={psi.get('performance_score') if psi_ok else 'n/a'}, "
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")

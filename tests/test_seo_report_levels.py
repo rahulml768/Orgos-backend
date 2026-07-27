@@ -80,6 +80,11 @@ def test_executive_and_deep_dive_from_same_bundle():
     assert bundle["deep_dive_spec"].get("psi") is None
     assert len(bundle["issues"]) >= 1
     assert bundle["executive_preview"]["top_critical"]
+    from app.services.seo_report_html import render_seo_monday_html
+    executive_html = render_seo_monday_html(bundle["executive_spec"])
+    assert "Report Sections" in executive_html
+    assert "What was verified" in executive_html
+    assert "Findings" in executive_html
 
 
 def test_monday_html_has_cwv_and_issue_cards():
@@ -191,3 +196,61 @@ def test_dedupe_collapses_repeated_lcp():
     ])
     assert len(rows) == 1
     assert rows[0]["severity"] == "warning"
+
+
+def test_audit_turns_do_not_auto_publish_deep_dive():
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    assert SeoSpecialist._audit_turn_mode(
+        "Create a full SEO audit report for https://example.com"
+    ) == "executive"
+    assert SeoSpecialist._audit_turn_mode(
+        "Yes, show the Deep Dive report"
+    ) == "deep"
+    assert SeoSpecialist._audit_turn_mode(
+        "Run a technical SEO audit"
+    ) is None
+
+
+def test_gsc_site_hint_never_falls_back_to_unrelated_property():
+    from app.services.analytics_reports_service import AnalyticsReportsService
+
+    body = {
+        "siteEntry": [
+            {"siteUrl": "sc-domain:zavorik.com", "permissionLevel": "siteOwner"},
+            {"siteUrl": "https://example.com/", "permissionLevel": "siteFullUser"},
+        ]
+    }
+    assert AnalyticsReportsService._pick_site(body, "https://example.com/page") == "https://example.com/"
+    assert AnalyticsReportsService._pick_site(body, "https://nucleoanalytics.com/") is None
+    assert AnalyticsReportsService._pick_site(body, None) == "sc-domain:zavorik.com"
+
+
+def test_fact_issues_make_deep_dive_evidence_rich():
+    facts = _facts()
+    facts["sitemap"].update({
+        "all_lastmods_identical": True,
+        "lastmod_count": 10,
+        "lastmod_unique_count": 1,
+    })
+    facts["pages"][0].update({
+        "meta_description": "",
+        "meta_description_length": 0,
+        "img_count": 4,
+        "img_with_alt": 1,
+        "has_breadcrumb": False,
+        "h1_text": "Example",
+    })
+    facts["pages"][1].update({
+        "has_breadcrumb": False,
+        "h1_text": "Thin",
+    })
+
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    titles = " ".join(i["title"].lower() for i in bundle["issues"])
+
+    assert "meta descriptions missing" in titles
+    assert "images missing" in titles
+    assert "thin content" in titles
+    assert "lastmod" in titles
+    assert len(bundle["issues"]) >= 7

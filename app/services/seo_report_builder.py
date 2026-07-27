@@ -221,6 +221,136 @@ def build_seo_audit_bundle(
             score_hit=6, pages=[_short(p.get("url")) for p in og_missing[:6]],
         ))
 
+    meta_missing = [p for p in pages if not p.get("meta_description")]
+    if meta_missing:
+        fact_issues.append(_fact_issue(
+            f"Meta descriptions missing on {len(meta_missing)} of {len(pages)} crawled pages",
+            "On-Page", "critical" if len(meta_missing) >= max(2, len(pages) // 2) else "warning",
+            "Write a unique, intent-matched meta description for every affected page.",
+            "Missing descriptions leave search snippets to Google's automatic extraction.",
+            score_hit=6, pages=[_short(p.get("url")) for p in meta_missing[:8]],
+            evidence=f"Live HTML crawl: {len(meta_missing)}/{len(pages)} pages had no meta description.",
+        ))
+    h1_bad = [p for p in pages if (p.get("h1_count") or 0) != 1]
+    if h1_bad:
+        fact_issues.append(_fact_issue(
+            f"H1 structure invalid on {len(h1_bad)} crawled pages", "On-Page", "warning",
+            "Use one descriptive H1 per page and move subordinate headings to H2/H3.",
+            "A missing or repeated H1 weakens the page's primary topic signal.",
+            score_hit=4, pages=[_short(p.get("url")) for p in h1_bad[:8]],
+            evidence="Live HTML H1 counts: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('h1_count') or 0}" for p in h1_bad[:6]
+            ),
+        ))
+    bad_titles = [
+        p for p in pages
+        if p.get("title") and not 30 <= int(p.get("title_length") or 0) <= 65
+    ]
+    if bad_titles:
+        fact_issues.append(_fact_issue(
+            f"Title length outside 30–65 characters on {len(bad_titles)} pages",
+            "On-Page", "warning",
+            "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
+            "Very short titles waste relevance space; long titles are likely to truncate.",
+            score_hit=4, pages=[_short(p.get("url")) for p in bad_titles[:8]],
+            evidence="Measured title lengths: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('title_length')}" for p in bad_titles[:6]
+            ),
+        ))
+    alt_gaps = [
+        p for p in pages if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0)
+    ]
+    if alt_gaps:
+        missing_alt_total = sum(
+            (p.get("img_count") or 0) - (p.get("img_with_alt") or 0) for p in alt_gaps
+        )
+        fact_issues.append(_fact_issue(
+            f"{missing_alt_total} images missing descriptive alt text", "On-Page", "warning",
+            "Add concise, contextual alt text to meaningful images; keep decorative images empty.",
+            "Image accessibility and image-search context depend on accurate alt attributes.",
+            score_hit=4, pages=[_short(p.get("url")) for p in alt_gaps[:8]],
+            evidence=f"Live HTML crawl counted {missing_alt_total} images without non-empty alt text.",
+        ))
+    duplicate_alts = sorted({
+        value for p in pages for value in (p.get("duplicate_alt_values") or [])
+    })
+    if duplicate_alts:
+        fact_issues.append(_fact_issue(
+            "Repeated generic image alt text detected", "On-Page", "warning",
+            "Generate image alt text from each image's actual subject or linked content.",
+            "Repeated generic labels provide little accessibility or search context.",
+            score_hit=4, pages=[_short(p.get("url")) for p in pages[:8]],
+            evidence="Repeated alt values include: " + ", ".join(duplicate_alts[:6]),
+        ))
+    thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < 300]
+    if thin_pages:
+        fact_issues.append(_fact_issue(
+            f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
+            "Expand pages only where search intent needs more explanation, proof, FAQs, or examples.",
+            "Pages with little substantive copy may not fully satisfy their target intent.",
+            score_hit=4, pages=[_short(p.get("url")) for p in thin_pages[:8]],
+            evidence="Measured word counts: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('word_count')}" for p in thin_pages[:6]
+            ),
+        ))
+    deep_heading_pages = [
+        p for p in pages if (p.get("h5_count") or 0) + (p.get("h6_count") or 0) >= 8
+    ]
+    if deep_heading_pages:
+        fact_issues.append(_fact_issue(
+            "Excessive H5/H6 heading depth on key pages", "On-Page", "warning",
+            "Simplify the hierarchy to H1 → H2 → H3; use styled text for minor labels.",
+            "Overly deep heading levels obscure the document's semantic structure.",
+            score_hit=4, pages=[_short(p.get("url")) for p in deep_heading_pages[:8]],
+            evidence="Affected pages contain 8+ combined H5/H6 elements in served HTML.",
+        ))
+    non_home = [p for p in pages if _short(p.get("url")).rstrip("/") != clean]
+    no_breadcrumbs = [p for p in non_home if not p.get("has_breadcrumb")]
+    if no_breadcrumbs and len(no_breadcrumbs) >= max(1, len(non_home) // 2):
+        fact_issues.append(_fact_issue(
+            f"Breadcrumb navigation absent on {len(no_breadcrumbs)} sampled inner pages",
+            "On-Page", "warning",
+            "Add visible breadcrumbs to inner pages and mirror them with BreadcrumbList JSON-LD.",
+            "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
+            score_hit=4, pages=[_short(p.get("url")) for p in no_breadcrumbs[:8]],
+            evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
+        ))
+    article_pages = [
+        p for p in pages
+        if any(part in (p.get("url") or "").lower() for part in ("/blog", "/article", "/news", "/insight"))
+    ]
+    undated_articles = [p for p in article_pages if not p.get("has_visible_date")]
+    if undated_articles:
+        fact_issues.append(_fact_issue(
+            f"Visible publication/update dates missing on {len(undated_articles)} sampled articles",
+            "Content", "critical",
+            "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
+            "Readers and search engines need explicit freshness and authorship context.",
+            score_hit=6, pages=[_short(p.get("url")) for p in undated_articles[:8]],
+            evidence="No visible published/updated date marker was found in served article HTML.",
+        ))
+    if sm.get("all_lastmods_identical") and (sm.get("url_count") or 0) > 1:
+        fact_issues.append(_fact_issue(
+            f"All {sm.get('url_count')} sitemap lastmod values are identical",
+            "Technical", "warning",
+            "Emit each URL's actual content modification date from the CMS or source record.",
+            "Identical generated timestamps cannot help crawlers prioritize genuinely changed pages.",
+            score_hit=4, pages=[_short(sm.get("url"))],
+            evidence=f"Sitemap parser found one unique lastmod across {sm.get('url_count')} URLs.",
+        ))
+    for duplicate, label in (
+        (facts.get("duplicate_titles") or [], "title tags"),
+        (facts.get("duplicate_descriptions") or [], "meta descriptions"),
+    ):
+        if duplicate:
+            fact_issues.append(_fact_issue(
+                f"Duplicate {label} found across sampled pages", "On-Page", "warning",
+                f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
+                f"Duplicate {label} make similar URLs harder to distinguish in search.",
+                score_hit=4, pages=[clean],
+                evidence="Duplicate values: " + "; ".join(duplicate[:5]),
+            ))
+
     local = facts.get("local_signals") or {}
     contact = facts.get("contact") or {}
     if (local.get("has_phone") or local.get("has_address_hint") or contact.get("phone")) and not local.get(
@@ -267,6 +397,10 @@ def build_seo_audit_bundle(
     enriched = _dedupe_issues(enriched)
     for idx, e in enumerate(enriched):
         e["id"] = f"issue-{idx + 1}"
+        if "breadcrumb" in (e.get("title") or "").lower():
+            # Navigation + BreadcrumbList are one remediation; keep one owner/card.
+            e["category_id"] = "schema"
+            e["category"] = "Schema"
         if not e.get("category_id"):
             e["category_id"] = _normalize_issue_category(e.get("category"), e.get("title") or "")
 
@@ -464,10 +598,9 @@ def build_seo_audit_bundle(
 
     executive_preview = {
         "variant": "seo_executive",
-        "title": f"{clean} — Deep-Dive SEO Audit",
+        "title": f"SEO Executive Report — {clean}",
         "subtitle": (
-            "Comprehensive 10-Section Analysis · Technical · On-Page · Content · Schema · "
-            "Off-Page · UX · Local · Keywords · Competitors"
+            "10-section summary · verified strengths · priority findings · quick wins"
         ),
         "overall": overall,
         "overall_label": _score_label(overall),
@@ -574,6 +707,7 @@ def build_seo_audit_bundle(
 def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
     *, score_hit: int, pages: list[str], schema_hint: bool = False,
+    evidence: str | None = None,
 ) -> dict:
     schema = None
     if schema_hint:
@@ -595,7 +729,7 @@ def _fact_issue(
         "recommendation": recommendation,
         "impact": why,
         "why_matters": why,
-        "evidence": "Confirmed from live crawl facts in this audit run.",
+        "evidence": evidence or "Confirmed from live crawl facts in this audit run.",
         "fix_steps": [recommendation],
         "effort": _effort_for(severity),
         "affected_pages": pages,
@@ -646,12 +780,12 @@ def _normalize_issue_category(raw_category: str | None, title: str) -> str:
         return "keyword"
     if has("competitor", "vs.", "competitive gap", "competitive advantage"):
         return "competitor"
-    if has("thin content", "word count", "duplicate content", "cannibal",
-           "author", "byline", "blog post", "publication date", "citation", "pillar"):
-        return "content"
     if has("title tag", "meta description", "h1", "heading hierarchy", "alt text",
            "alt attribute", "on-page", "on page"):
         return "onpage"
+    if has("thin content", "word count", "duplicate content", "cannibal",
+           "author", "byline", "blog post", "publication date", "citation", "pillar"):
+        return "content"
     if has("faqpage", "howto", "structured data", "schema", "json-ld", "jsonld",
            "breadcrumblist", "organization schema", "article schema", "blogposting"):
         return "schema"
@@ -981,7 +1115,7 @@ def _build_deep_dive_tables(
         onpage_table.append({
             "page": _short(p.get("url")),
             "title": (p.get("title") or "")[:70],
-            "h1_count": p.get("h1_count"),
+            "h1": (p.get("h1_text") or f"Count: {p.get('h1_count') or 0}")[:70],
             "meta": "Yes" if p.get("meta_description") else "Missing",
             "issues": "; ".join(issues) or "—",
         })
