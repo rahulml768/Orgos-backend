@@ -2447,7 +2447,10 @@ class EmployeeAgent:
             parts.append(f"**{who}:**\n{out[:1500]}")
         return "\n\n".join(parts)
 
-    def _publish_report(self, title: str, spec: dict) -> dict | None:
+    def _publish_report(self, title: str, spec: dict, *,
+                        extra: dict | None = None,
+                        sidecar: dict | None = None,
+                        report_id: str | None = None) -> dict | None:
         """Publish a rich, styled HTML report (the agency-deliverable surface) that ANY
         agent can produce - SEO audits, marketing reports, competitor dossiers, weekly
         digests. `spec` is the structured report (see report_renderer). Lives on the base
@@ -2465,6 +2468,9 @@ class EmployeeAgent:
                 title=title,
                 spec=spec,
                 department_id=self._dept_id,
+                report_id=report_id,
+                extra=extra,
+                sidecar=sidecar,
             )
             arts = getattr(self, "_artifacts", None)
             if arts is None:

@@ -127,12 +127,13 @@ def _is_window_answer(msg: str) -> bool:
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 ROLE_CATALOG: dict[str, str] = {
-    "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content",
+    "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
     "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings",
     "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
-    "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested)",
+    "demand_gen_specialist": "landing pages / homepages / lead-capture pages end-to-end (offer, copy, layout, form, publish) - NEVER a carousel mock or slide deck",
+    "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
     "social_manager": "scheduling / publishing a post to social platforms",
-    "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy)",
+    "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
 }
 # ^ Fallback only. Live routing uses DB agent nodes - see _roles_from_agents().
 
@@ -142,21 +143,25 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
     (they coordinate; they're never a direct delegate target). Falls back to
     ROLE_CATALOG when the agent list is empty or yields nothing usable.
 
-    Prefer the agent's `field` (its concrete specialty, e.g. 'Prospecting, lead
-    research & qualification') - the system_prompt's first line is just an intro
-    ('You are Jordan, the Sales Development Rep') and tells the router NOTHING
-    about what the role actually does, which made it mis-route tasks (an ICP went
-    to the 'analyst' by name association instead of the SDR who builds ICPs)."""
+    Prefer maintained craft-ownership facts (ROLE_CATALOG) over a thin DB intro
+    line ('You are Sage, the Demand Generation Specialist') - the intro tells the
+    router nothing about what the role actually OWNS, which is how a landing page
+    gets handed to a designer who makes carousel mocks. Same idea as the marketing
+    director's role-ownership catalog: route by craft ownership, not by name."""
     roles: dict[str, str] = {}
     for node in agents:
         role = (node.get("role") or "").strip().lower()
         if not role or "director" in role:
             continue
-        field = (node.get("field") or "").strip()
-        if not field:
-            raw = (node.get("system_prompt") or node.get("name") or "").strip()
-            field = raw.split(".")[0].split("\n")[0].strip()
-        desc = field[:140] if field else role.replace("_", " ")
+        ownership = ROLE_CATALOG.get(role, "").strip()
+        if ownership:
+            desc = ownership
+        else:
+            field = (node.get("field") or "").strip()
+            if not field:
+                raw = (node.get("system_prompt") or node.get("name") or "").strip()
+                field = raw.split(".")[0].split("\n")[0].strip()
+            desc = field[:140] if field else role.replace("_", " ")
         # Lead with the person's NAME. Founders delegate to people, not role slugs
         # ("Blake se blog likhwa do") - without the roster the router cannot tell that
         # an owner was named at all, reads the ask as ownerless, and stops to ask the
@@ -617,6 +622,13 @@ class IntentRouter:
             "presentation_specialist. A DECK is a shareable slides file (Google Slides / PPT / pitch "
             "deck). Showing DATA as a chart INSIDE the chat is NOT a deck - that is \"chat\" with "
             "wants_visual=true (see below), handled by Alex herself, not the presentation specialist.\n"
+            "    LANDING PAGE / HOMEPAGE: when the founder asks for a landing page, homepage, "
+            "squeeze page, sales page, or lead-capture page for a site/URL, set role to "
+            "demand_gen_specialist (Sage). That specialist owns the FULL page end-to-end. Do NOT "
+            "route to creative_designer (that makes image/carousel mocks, not pages), do NOT route "
+            "to presentation_specialist (that makes slide decks), and do NOT invent a carousel or "
+            "deck as a stand-in for the page. A landing page is a real web page with offer, copy, "
+            "layout and a capture form - not a visual mock.\n"
             "    REPORT WINDOW EXCEPTION: if the request is (or includes) a Google Analytics / "
             "Search Console / traffic / ads REPORT and the founder did NOT state a time window "
             "(no '30 days', 'last month', '90 days', 'this quarter', 'last year', or specific "

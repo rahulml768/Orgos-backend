@@ -453,12 +453,19 @@ class ResearchDeliverableService:
         title: str,
         spec: dict,
         department_id: str | None = None,
+        report_id: str | None = None,
+        extra: dict | None = None,
+        sidecar: dict | None = None,
     ) -> dict:
         """Publish a rich, styled HTML report (the agency-deliverable surface) plus its
         raw JSON. `spec` is the structured report (see report_renderer). Every agent can
-        call this - one renderer, so every report looks like one product."""
+        call this - one renderer, so every report looks like one product.
+
+        `extra` keys are merged onto the manifest (e.g. seo_preview, report_variant).
+        `sidecar` is written as sidecar.json for follow-up tools (e.g. deep dive payload).
+        Pass `report_id` to publish a second HTML into an existing audit folder."""
         from app.services.report_renderer import render_report_html
-        report_id = str(uuid.uuid4())
+        report_id = report_id or str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
 
@@ -470,11 +477,19 @@ class ResearchDeliverableService:
         html_path = base / fname
         html_path.write_text(self._clean_text(render_report_html(spec)), encoding="utf-8")
         json_path = base / "data.json"
+        payload = {"title": title, "agent_role": agent_role,
+                   "generated_at": datetime.now(timezone.utc).isoformat(),
+                   "spec": spec}
+        if extra:
+            payload["extra"] = {k: v for k, v in extra.items()
+                                if k in ("report_variant", "seo_preview", "deep_dive_available")}
         json_path.write_text(
-            json.dumps({"title": title, "agent_role": agent_role,
-                        "generated_at": datetime.now(timezone.utc).isoformat(),
-                        "spec": spec}, indent=2, ensure_ascii=False),
+            json.dumps(payload, indent=2, ensure_ascii=False),
             encoding="utf-8")
+
+        if sidecar:
+            (base / "sidecar.json").write_text(
+                json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
 
         # Only the rendered report is surfaced as a deliverable chip; data.json stays on
         # disk (for re-rendering / debugging) but is not shown - a raw-JSON chip next to
@@ -487,10 +502,50 @@ class ResearchDeliverableService:
                     # show a REAL at-a-glance line (from the actual data) without any LLM.
                     "summary_stats": [s for s in (spec.get("stats") or [])
                                       if isinstance(s, dict) and s.get("label")][:5]}
-        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        if extra:
+            manifest.update(extra)
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
         log.info(f"HTML report published: {report_id} ({title[:50]})")
         return manifest
 
+    def read_sidecar(self, company_id: str, report_id: str) -> dict | None:
+        """Load sidecar.json for a previously published report (e.g. SEO deep-dive payload)."""
+        path = _STORAGE_ROOT / company_id / report_id / "sidecar.json"
+        if not path.is_file():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            log.warning(f"read_sidecar failed: {e}")
+            return None
+
+    def find_latest_seo_sidecar(self, company_id: str, url_hint: str | None = None) -> dict | None:
+        """Find the most recent SEO audit sidecar for this company (optionally matching a URL)."""
+        root = _STORAGE_ROOT / company_id
+        if not root.is_dir():
+            return None
+        candidates: list[tuple[float, dict]] = []
+        hint = (url_hint or "").lower().replace("https://", "").replace("http://", "").rstrip("/")
+        for d in root.iterdir():
+            if not d.is_dir():
+                continue
+            side = d / "sidecar.json"
+            if not side.is_file():
+                continue
+            try:
+                data = json.loads(side.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if data.get("kind") != "seo_audit":
+                continue
+            host = (data.get("url") or "").lower().replace("https://", "").replace("http://", "").rstrip("/")
+            if hint and hint not in host and host not in hint:
+                continue
+            candidates.append((side.stat().st_mtime, {**data, "report_id": d.name}))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
     def write_landing_page(
         self,
         company_id: str,
