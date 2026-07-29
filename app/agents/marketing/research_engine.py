@@ -393,6 +393,25 @@ class ResearchEngine:
             isinstance(data.get(fname), list) and data.get(fname)
             for fname in schema_fields
         )
+        # ...but "has content" is not the same as "has findings". When every search fails
+        # (provider quota/outage), the model doesn't return empty lists - it politely FILLS
+        # every section with placeholder findings that say "no source found in provided
+        # evidence", each citing nothing. Live: a dossier rendered "8 Findings / 0 Sources
+        # Cited", eight sections deep, every one of them an admission it found nothing. That
+        # reads as a real report at a glance and is worse than an obvious failure. So a
+        # report where evidence was empty AND not one finding anywhere cites a source is a
+        # failed run, whatever the model padded it with - collapse it to the honest message.
+        if has_any_list_content and not evidence:
+            cited = 0
+            for fname in schema_fields:
+                for item in (data.get(fname) or []):
+                    if isinstance(item, dict):
+                        cited += len(item.get("sources") or [])
+            if cited == 0:
+                has_any_list_content = False
+                for fname in schema_fields:
+                    if isinstance(data.get(fname), list):
+                        data[fname] = []
         if not has_any_list_content and "findings" in schema_fields:
             if evidence:
                 note = (
