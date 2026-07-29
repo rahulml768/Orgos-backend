@@ -89,6 +89,8 @@ class PageSpeedService:
             "fcp": _ms(audits, "first-contentful-paint"),
             "cls": _ms(audits, "cumulative-layout-shift"),
             "tbt": _ms(audits, "total-blocking-time"),
+            "ttfb": _ms(audits, "server-response-time"),
+            "inp": _ms(audits, "interaction-to-next-paint"),
             "speed_index": _ms(audits, "speed-index"),
             "field_lcp_ms": crux_ms("LARGEST_CONTENTFUL_PAINT_MS"),
             "field_cls": crux_ms("CUMULATIVE_LAYOUT_SHIFT_SCORE"),
@@ -96,3 +98,27 @@ class PageSpeedService:
             "top_opportunities": opportunities[:6],
             "keyless": not bool(self._key),
         }
+
+    def analyze_both(self, url: str) -> dict:
+        """Mobile + desktop PSI. Desktop nested under `desktop` — never fabricated."""
+        mobile = self.analyze(url, strategy="mobile")
+        if mobile.get("error"):
+            return mobile
+        desktop = self.analyze(url, strategy="desktop")
+        if not desktop.get("error"):
+            mobile["desktop"] = {
+                "strategy": "desktop",
+                "performance_score": desktop.get("performance_score"),
+                "lcp": desktop.get("lcp"),
+                "fcp": desktop.get("fcp"),
+                "cls": desktop.get("cls"),
+                "tbt": desktop.get("tbt"),
+                "ttfb": desktop.get("ttfb"),
+                "inp": desktop.get("inp") or (
+                    f"{int(desktop['field_inp_ms'])} ms" if desktop.get("field_inp_ms") else None
+                ),
+                "field_lcp_ms": desktop.get("field_lcp_ms"),
+                "field_cls": desktop.get("field_cls"),
+                "field_inp_ms": desktop.get("field_inp_ms"),
+            }
+        return mobile

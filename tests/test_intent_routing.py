@@ -1,0 +1,151 @@
+"""Routing must follow intent and the live roster, not a tool's name or a guessed team.
+
+Both halves come from one request - "Create a competitor dossier on Ahrefs":
+
+1. It was answered with "which date range?" because "ahrefs" sat in a vendor regex meaning
+   "periodic report". The window nudge forbids every tool, so the research never ran.
+   Classification now belongs to the router LLM (ask_report_window).
+2. It was then handed to an "HR & People research analyst" that does not exist, because the
+   LLM picks role and department independently and nothing checked they belong together.
+"""
+
+import app.agents.intent_router as ir
+from app.agents.intent_router import IntentRouter, RouteDecision
+
+DEPTS = [{"name": "Marketing"}]
+
+
+def _route(monkeypatch, message, llm_decision):
+    """Route `message` with the router LLM stubbed to return `llm_decision`."""
+    router = IntentRouter()
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: llm_decision)
+    # The cross-request cache is module-level and would leak decisions between tests.
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    return router.route(message, [], departments=DEPTS)
+
+
+def test_competitor_research_on_a_tool_vendor_is_not_a_windowed_report(monkeypatch):
+    """The reported bug: naming Ahrefs must not hijack the turn into a date-range question."""
+    delegated = RouteDecision(action="delegate", department="Marketing",
+                              role="research_analyst", task="competitor dossier on Ahrefs",
+                              source="llm", reason="research")
+    decision = _route(monkeypatch, "Create a competitor dossier on Ahrefs.", delegated)
+
+    assert decision.ask_report_window is False
+    assert decision.action == "delegate"
+    assert decision.nudge() is None or "window" not in decision.nudge().lower()
+
+
+def test_windowless_report_flips_the_turn_to_a_single_question(monkeypatch):
+    """When the LLM says a window is missing, work must not start in the same turn."""
+    delegated = RouteDecision(action="delegate", department="Marketing",
+                              role="marketing_analyst", task="analytics report",
+                              source="llm", reason="analytics",
+                              ask_report_window=True)
+    decision = _route(monkeypatch, "Send me the analytics report.", delegated)
+
+    assert decision.ask_report_window is True
+    # Flipped to chat so the nudge can ask, rather than delegating the report immediately.
+    assert decision.action == "chat"
+    assert "window" in decision.nudge().lower()
+
+
+def test_window_flag_leaves_an_already_chat_turn_alone(monkeypatch):
+    chat = RouteDecision(action="chat", source="llm", reason="analytics",
+                         ask_report_window=True)
+    decision = _route(monkeypatch, "How's our traffic doing?", chat)
+
+    assert decision.action == "chat"
+    assert decision.ask_report_window is True
+
+
+def test_router_no_longer_classifies_the_window_by_vendor_name():
+    """Guard against a vendor/keyword list creeping back in as the trigger."""
+    assert not hasattr(ir, "_report_needs_window")
+    assert not hasattr(ir, "_REPORT_NEEDS_WINDOW")
+
+
+# ── role ↔ department consistency ───────────────────────────────────────────────
+# The LLM picks a role and a department independently. "Create a competitor dossier on
+# Ahrefs" was routed to an "HR & People research analyst" that does not exist, so the
+# delegation failed and the founder was asked to create the agent instead.
+
+ROSTER = [
+    {"role": "research_analyst", "name": "Morgan", "departments": {"name": "Marketing"}},
+    {"role": "content_writer", "name": "Blake", "departments": {"name": "Marketing"}},
+    {"role": "recruiter", "name": "Robin", "departments": {"name": "HR & People"}},
+]
+TWO_DEPTS = [{"name": "Marketing"}, {"name": "HR & People"}]
+
+
+def _route_with_roster(monkeypatch, message, llm_decision, roster=ROSTER):
+    router = IntentRouter()
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: llm_decision)
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    return router.route(message, [], departments=TWO_DEPTS, agents=roster)
+
+
+def test_role_is_rerouted_to_the_department_that_actually_staffs_it(monkeypatch):
+    misrouted = RouteDecision(action="delegate", department="HR & People",
+                              role="research_analyst", task="competitor dossier on Ahrefs",
+                              source="llm", reason="research")
+    decision = _route_with_roster(monkeypatch, "Create a competitor dossier on Ahrefs.", misrouted)
+
+    assert decision.department == "Marketing"
+    assert decision.role == "research_analyst"
+    assert decision.action == "delegate"
+
+
+def test_correct_department_is_left_alone(monkeypatch):
+    ok = RouteDecision(action="delegate", department="Marketing", role="research_analyst",
+                       task="dossier", source="llm", reason="research")
+    assert _route_with_roster(monkeypatch, "Dossier on Ahrefs.", ok).department == "Marketing"
+
+
+def test_role_staffed_by_two_teams_keeps_the_llm_choice(monkeypatch):
+    """With a real choice available, the LLM's pick stands - we only fix impossible ones."""
+    roster = ROSTER + [
+        {"role": "research_analyst", "name": "Noa", "departments": {"name": "HR & People"}},
+    ]
+    picked = RouteDecision(action="delegate", department="HR & People",
+                           role="research_analyst", task="dossier", source="llm",
+                           reason="research")
+    decision = _route_with_roster(monkeypatch, "Dossier on someone.", picked, roster=roster)
+    assert decision.department == "HR & People"
+
+
+def test_unknown_role_is_not_rerouted(monkeypatch):
+    """A role the roster has never heard of gives us nothing to correct towards."""
+    unknown = RouteDecision(action="delegate", department="HR & People",
+                            role="mystery_specialist", task="something", source="llm",
+                            reason="x")
+    assert _route_with_roster(monkeypatch, "Do something.", unknown).department == "HR & People"
+
+
+def test_every_agent_role_has_a_catalog_entry():
+    """A role missing from ROLE_CATALOG routes on its DB intro line alone, which says
+    nothing about what it owns - that gap is what sent a competitor dossier to HR."""
+    import pathlib
+    import re
+
+    roles = set()
+    for path in pathlib.Path("app/agents").rglob("*.py"):
+        for m in re.finditer(r'^\s*ROLE = "(\w+)"', path.read_text(encoding="utf-8"), re.M):
+            roles.add(m.group(1))
+    # Directors coordinate rather than receive work; the external adapter is not a craft.
+    routable = {r for r in roles if "director" not in r and r != "external_agent"}
+
+    missing = sorted(routable - set(ir.ROLE_CATALOG))
+    assert not missing, f"ROLE_CATALOG is missing an ownership line for: {missing}"
+
+
+def test_roles_table_describes_what_a_role_owns():
+    """The live roster must pick up the catalog's craft description, not the intro line."""
+    table = ir._roles_from_agents([
+        {"role": "research_analyst", "name": "Morgan",
+         "system_prompt": "You are Morgan, the Research Analyst."},
+    ])
+    assert "Morgan" in table["research_analyst"]
+    assert "competitor dossier" in table["research_analyst"].lower()

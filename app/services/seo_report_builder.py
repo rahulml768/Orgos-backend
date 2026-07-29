@@ -1,0 +1,1637 @@
+"""
+Two-level SEO audit models: Executive (founder, 30–60s) + Deep Dive (implementation).
+
+Built from the SAME crawl + PageSpeed + issue list as the classic audit - no invented
+traffic/ROI. The split is presentation: decide fast, then dig in on demand.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urlparse
+
+
+def _host(url: str) -> str:
+    try:
+        return urlparse(url).netloc or url.replace("https://", "").replace("http://", "").split("/")[0]
+    except Exception:
+        return url
+
+
+def _short(u: str | None) -> str:
+    return (u or "").replace("https://", "").replace("http://", "")
+
+
+def _pct(x: float) -> int:
+    return round(x * 100)
+
+
+def _sev_status(sev: str | None) -> str:
+    return {"critical": "issue", "warning": "warning", "info": "info"}.get(
+        (sev or "").lower(), "info"
+    )
+
+
+def _score_label(score: int) -> str:
+    if score >= 90:
+        return "Excellent"
+    if score >= 75:
+        return "Good"
+    if score >= 60:
+        return "Needs Work"
+    if score >= 40:
+        return "Developing"
+    return "Critical Gap"
+
+
+def _site_base(host: str) -> str:
+    base = f"https://{host}" if host and "://" not in host else (host or "https://example.com")
+    return base.rstrip("/")
+
+
+def _company_name(facts: dict | None, host: str) -> str:
+    pages = (facts or {}).get("pages") or []
+    for p in pages:
+        title = (p.get("title") or "").strip()
+        if title and len(title) <= 80:
+            return title.split("|")[0].split("-")[0].strip() or host
+    return host.split(".")[0].replace("-", " ").title() if host else "Your Company"
+
+
+def _schema_snippet_for(title: str, host: str, facts: dict | None = None) -> str | None:
+    """Attach a concrete JSON-LD snippet when the finding is schema-shaped."""
+    t = (title or "").lower()
+    base = _site_base(host)
+    contact = (facts or {}).get("contact") or {}
+    company = _company_name(facts, host)
+    phone = contact.get("phone") or "+91-00000-00000"
+    email = contact.get("email") or f"info@{host.split('/')[0] if host else 'example.com'}"
+
+    if "breadcrumb" in t or "breadcrumblist" in t:
+        return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            '  "@type": "BreadcrumbList",\n'
+            '  "itemListElement": [\n'
+            '    {"@type": "ListItem", "position": 1, "name": "Home", '
+            f'"item": "{base}/"}},\n'
+            '    {"@type": "ListItem", "position": 2, "name": "Category", '
+            f'"item": "{base}/category/"}},\n'
+            '    {"@type": "ListItem", "position": 3, "name": "Article", '
+            f'"item": "{base}/category/article/"}}\n'
+            '  ]\n'
+            '}\n'
+            '</script>'
+        )
+    if "faq" in t:
+        return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            '  "@type": "FAQPage",\n'
+            '  "mainEntity": [\n'
+            '    {\n'
+            '      "@type": "Question",\n'
+            '      "name": "What services do you offer?",\n'
+            '      "acceptedAnswer": {\n'
+            '        "@type": "Answer",\n'
+            '        "text": "Replace with a concise answer from your page copy."\n'
+            '      }\n'
+            '    }\n'
+            '  ]\n'
+            '}\n'
+            '</script>'
+        )
+    if any(k in t for k in ("article", "blogposting", "blog posting", "publication date", "published")):
+        return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            '  "@type": "BlogPosting",\n'
+            f'  "headline": "{company} — Article Title",\n'
+            f'  "url": "{base}/blog/article-slug",\n'
+            '  "datePublished": "2026-01-15",\n'
+            '  "dateModified": "2026-07-01",\n'
+            '  "author": {\n'
+            '    "@type": "Organization",\n'
+            f'    "name": "{company}"\n'
+            '  },\n'
+            '  "publisher": {\n'
+            '    "@type": "Organization",\n'
+            f'    "name": "{company}",\n'
+            f'    "logo": {{"@type": "ImageObject", "url": "{base}/logo.png"}}\n'
+            '  }\n'
+            '}\n'
+            '</script>'
+        )
+    if "open graph" in t or "og:" in t or "twitter card" in t or "social meta" in t:
+        return None  # handled by _meta_snippet_for
+    if any(k in t for k in (
+        "localbusiness", "local business", "professional service", "professionalservice",
+        "organization", "structured data", "schema", "json-ld", "jsonld",
+    )):
+        schema_type = (
+            "ProfessionalService"
+            if any(k in t for k in ("local", "professional", "nap"))
+            else "Organization"
+        )
+        addr = contact.get("address") or "Your Street, Your City"
+        return (
+            '<script type="application/ld+json">\n'
+            '{\n'
+            '  "@context": "https://schema.org",\n'
+            f'  "@type": "{schema_type}",\n'
+            f'  "name": "{company}",\n'
+            f'  "url": "{base}",\n'
+            f'  "logo": "{base}/logo.png",\n'
+            f'  "telephone": "{phone}",\n'
+            f'  "email": "{email}",\n'
+            '  "address": {\n'
+            '    "@type": "PostalAddress",\n'
+            f'    "streetAddress": "{addr}",\n'
+            '    "addressLocality": "Your City",\n'
+            '    "addressRegion": "Your State",\n'
+            '    "postalCode": "000000",\n'
+            '    "addressCountry": "IN"\n'
+            '  }\n'
+            '}\n'
+            '</script>'
+        )
+    return None
+
+
+def _meta_snippet_for(title: str, host: str, facts: dict | None = None) -> str | None:
+    """HTML meta tags for Open Graph / Twitter issues."""
+    t = (title or "").lower()
+    if not any(k in t for k in ("open graph", "og:", "twitter", "social meta", "social tag")):
+        return None
+    base = _site_base(host)
+    company = _company_name(facts, host)
+    pages = (facts or {}).get("pages") or []
+    page = pages[0] if pages else {}
+    og_title = page.get("og_title") or page.get("title") or company
+    og_image = page.get("og_image") or f"{base}/og-image.jpg"
+    return (
+        f'<meta property="og:title" content="{og_title}" />\n'
+        f'<meta property="og:description" content="Replace with a compelling 150–160 char summary." />\n'
+        f'<meta property="og:url" content="{base}/" />\n'
+        f'<meta property="og:image" content="{og_image}" />\n'
+        f'<meta property="og:type" content="website" />\n'
+        f'<meta name="twitter:card" content="summary_large_image" />\n'
+        f'<meta name="twitter:title" content="{og_title}" />\n'
+        f'<meta name="twitter:description" content="Replace with a compelling summary." />\n'
+        f'<meta name="twitter:image" content="{og_image}" />'
+    )
+
+
+def _performance_snippet_for(title: str, tech_stack: str | None) -> str | None:
+    t = (title or "").lower()
+    if not any(k in t for k in ("lcp", "cls", "core web vital", "cwv", "preload", "hero")):
+        return None
+    if (tech_stack or "").lower().startswith("next"):
+        return (
+            '// app/layout.tsx or page head — preload LCP hero image\n'
+            '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
+            '// Hero component\n'
+            '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
+        )
+    return (
+        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" />\n'
+        '<img src="/hero.webp" alt="Hero" width="1920" height="1080" fetchpriority="high" />'
+    )
+
+
+def _code_snippet_for(
+    title: str,
+    host: str,
+    cat_id: str,
+    facts: dict | None,
+    tech_stack: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return (code, label) for copy-paste fix blocks."""
+    meta = _meta_snippet_for(title, host, facts)
+    if meta:
+        return meta, "SOCIAL META TAGS — ADD TO PAGE <HEAD>"
+    schema = _schema_snippet_for(title, host, facts)
+    if schema:
+        return schema, "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
+    perf = _performance_snippet_for(title, tech_stack)
+    if perf:
+        return perf, "PERFORMANCE FIX — LCP / HERO"
+    if cat_id in ("schema", "local"):
+        fallback = _schema_snippet_for("Organization schema missing", host, facts)
+        if fallback:
+            return fallback, "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
+    return None, None
+
+
+def _effort_for(sev: str | None) -> str:
+    return {"critical": "Low–Medium", "warning": "Medium", "info": "Low"}.get(
+        (sev or "").lower(), "Medium"
+    )
+
+
+def build_seo_audit_bundle(
+    url: str,
+    facts: dict,
+    psi: dict | None,
+    issues: list[dict],
+) -> dict[str, Any]:
+    """Return {scores, overall, pages, executive_preview, executive_spec, deep_dive_preview, deep_dive_spec}."""
+    clean = _short(url).rstrip("/")
+    host = _host(url)
+    pages, seen = [], set()
+    for p in facts.get("pages") or []:
+        if p.get("status") == 200 and (p.get("url") or "") not in seen:
+            seen.add(p.get("url") or "")
+            pages.append(p)
+    sm = facts.get("sitemap") or {}
+    rb = facts.get("robots") or {}
+    n = max(1, len(pages))
+
+    canon_ok = True
+    for p in pages[:1]:
+        c = p.get("canonical") or ""
+        ch = c.split("/")[2] if "://" in c else ""
+        if ch and host and ch != host:
+            canon_ok = False
+
+    # Merge measured PSI opportunities with LLM findings, then normalize/dedupe.
+    raw_issues = list(issues or []) + _psi_issue_rows(psi)
+    enriched: list[dict] = []
+    for i, raw in enumerate(raw_issues):
+        sev = (raw.get("severity") or "info").lower()
+        title = raw.get("issue") or raw.get("title") or "Issue"
+        # Drop invented international targeting unless the crawl shows multi-locale signals.
+        if _looks_like_invented_intl(title):
+            multi = any(p.get("hreflang") for p in pages) or bool(facts.get("hreflang_found"))
+            # Without evidence the site targets multiple locales, skip the claim.
+            if not multi:
+                continue
+        cat_id = _normalize_issue_category(raw.get("category"), title)
+        score_hit = {"critical": 8, "warning": 4, "info": 1}.get(sev, 2)
+        priority = {"critical": "P1", "warning": "P2", "info": "P3"}.get(sev, "P3")
+        owner = {
+            "technical": "Engineering",
+            "onpage": "Content / SEO",
+            "content": "Content",
+            "schema": "Engineering / SEO",
+            "performance": "Engineering",
+            "social": "Marketing / Engineering",
+            "offpage": "SEO / PR",
+            "local": "SEO / Local",
+            "keyword": "SEO",
+            "competitor": "SEO / Strategy",
+        }.get(cat_id, "SEO")
+        schema = raw.get("schema_code")
+        code_label = raw.get("code_label")
+        if not schema:
+            schema, code_label = _code_snippet_for(
+                title, clean, cat_id, facts, facts.get("tech_stack"),
+            )
+        enriched.append({
+            "id": f"issue-{i + 1}",
+            "title": title,
+            "category": {
+                "technical": "Technical", "onpage": "On-Page", "content": "Content",
+                "schema": "Schema", "performance": "UX", "social": "Social",
+                "offpage": "Off-Page", "local": "Local", "keyword": "Keyword",
+                "competitor": "Competitors",
+            }.get(cat_id, "SEO"),
+            "category_id": cat_id,
+            "severity": sev,
+            "priority": priority,
+            "status": _sev_status(sev),
+            "score_impact": score_hit,
+            "recommendation": raw.get("recommendation") or "",
+            "impact": raw.get("impact") or "",
+            "why_matters": raw.get("impact")
+            or raw.get("recommendation")
+            or "Affects how search engines understand and rank this site.",
+            "evidence": raw.get("evidence")
+            or f"Observed during live crawl of {clean} ({len(pages)} pages).",
+            "fix_steps": raw.get("fix_steps")
+            or ([raw.get("recommendation")] if raw.get("recommendation") else [
+                "Review and remediate based on crawl evidence."
+            ]),
+            "effort": _effort_for(sev),
+            "affected_pages": raw.get("affected_pages") or [clean],
+            "schema_code": schema,
+            "code_label": code_label,
+            "owner": owner,
+            "detected_by": {"name": "Reese", "role": "SEO Specialist"},
+            "ready_for": owner,
+        })
+
+    # Fact-derived issues that LLM may have missed (honest crawl signals)
+    fact_issues: list[dict] = []
+    if not rb.get("exists"):
+        fact_issues.append(_fact_issue(
+            "robots.txt missing or inaccessible", "Technical", "critical",
+            "Ensure /robots.txt is reachable and includes a Sitemap: directive.",
+            "Googlebot may not know what to crawl or block.",
+            score_hit=8, pages=[clean],
+        ))
+    if not sm.get("reachable"):
+        fact_issues.append(_fact_issue(
+            "XML sitemap not reachable", "Technical", "critical",
+            "Publish a valid sitemap.xml and reference it from robots.txt.",
+            "Discovery of deep pages is slower without a sitemap.",
+            score_hit=8, pages=[clean],
+        ))
+    schema_missing = [p for p in pages if not (p.get("jsonld_types") or [])]
+    if schema_missing and len(schema_missing) == len(pages):
+        fact_issues.append(_fact_issue(
+            "No structured data / schema markup detected", "Schema", "critical",
+            "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
+            "Rich results and entity understanding depend on schema.",
+            score_hit=8, pages=[_short(p.get("url")) for p in schema_missing[:6]],
+            schema_hint=True, facts=facts,
+        ))
+    og_missing = [p for p in pages if not (p.get("og_title") or p.get("og_image"))]
+    if og_missing and len(og_missing) >= max(1, len(pages) // 2):
+        fact_issues.append(_fact_issue(
+            "Open Graph / social meta tags incomplete", "Social", "critical",
+            "Add og:title, og:description, og:image, twitter:card on key pages.",
+            "Shares on LinkedIn/Facebook/WhatsApp show as bare links without OG tags.",
+            score_hit=6, pages=[_short(p.get("url")) for p in og_missing[:6]],
+            facts=facts,
+        ))
+
+    meta_missing = [p for p in pages if not p.get("meta_description")]
+    if meta_missing:
+        fact_issues.append(_fact_issue(
+            f"Meta descriptions missing on {len(meta_missing)} of {len(pages)} crawled pages",
+            "On-Page", "critical" if len(meta_missing) >= max(2, len(pages) // 2) else "warning",
+            "Write a unique, intent-matched meta description for every affected page.",
+            "Missing descriptions leave search snippets to Google's automatic extraction.",
+            score_hit=6, pages=[_short(p.get("url")) for p in meta_missing[:8]],
+            evidence=f"Live HTML crawl: {len(meta_missing)}/{len(pages)} pages had no meta description.",
+        ))
+    h1_bad = [p for p in pages if (p.get("h1_count") or 0) != 1]
+    if h1_bad:
+        fact_issues.append(_fact_issue(
+            f"H1 structure invalid on {len(h1_bad)} crawled pages", "On-Page", "warning",
+            "Use one descriptive H1 per page and move subordinate headings to H2/H3.",
+            "A missing or repeated H1 weakens the page's primary topic signal.",
+            score_hit=4, pages=[_short(p.get("url")) for p in h1_bad[:8]],
+            evidence="Live HTML H1 counts: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('h1_count') or 0}" for p in h1_bad[:6]
+            ),
+        ))
+    bad_titles = [
+        p for p in pages
+        if p.get("title") and not 30 <= int(p.get("title_length") or 0) <= 65
+    ]
+    if bad_titles:
+        fact_issues.append(_fact_issue(
+            f"Title length outside 30–65 characters on {len(bad_titles)} pages",
+            "On-Page", "warning",
+            "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
+            "Very short titles waste relevance space; long titles are likely to truncate.",
+            score_hit=4, pages=[_short(p.get("url")) for p in bad_titles[:8]],
+            evidence="Measured title lengths: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('title_length')}" for p in bad_titles[:6]
+            ),
+        ))
+    alt_gaps = [
+        p for p in pages if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0)
+    ]
+    if alt_gaps:
+        missing_alt_total = sum(
+            (p.get("img_count") or 0) - (p.get("img_with_alt") or 0) for p in alt_gaps
+        )
+        fact_issues.append(_fact_issue(
+            f"{missing_alt_total} images missing descriptive alt text", "On-Page", "warning",
+            "Add concise, contextual alt text to meaningful images; keep decorative images empty.",
+            "Image accessibility and image-search context depend on accurate alt attributes.",
+            score_hit=4, pages=[_short(p.get("url")) for p in alt_gaps[:8]],
+            evidence=f"Live HTML crawl counted {missing_alt_total} images without non-empty alt text.",
+        ))
+    duplicate_alts = sorted({
+        value for p in pages for value in (p.get("duplicate_alt_values") or [])
+    })
+    if duplicate_alts:
+        fact_issues.append(_fact_issue(
+            "Repeated generic image alt text detected", "On-Page", "warning",
+            "Generate image alt text from each image's actual subject or linked content.",
+            "Repeated generic labels provide little accessibility or search context.",
+            score_hit=4, pages=[_short(p.get("url")) for p in pages[:8]],
+            evidence="Repeated alt values include: " + ", ".join(duplicate_alts[:6]),
+        ))
+    thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < 300]
+    if thin_pages:
+        fact_issues.append(_fact_issue(
+            f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
+            "Expand pages only where search intent needs more explanation, proof, FAQs, or examples.",
+            "Pages with little substantive copy may not fully satisfy their target intent.",
+            score_hit=4, pages=[_short(p.get("url")) for p in thin_pages[:8]],
+            evidence="Measured word counts: " + ", ".join(
+                f"{_short(p.get('url'))}={p.get('word_count')}" for p in thin_pages[:6]
+            ),
+        ))
+    deep_heading_pages = [
+        p for p in pages if (p.get("h5_count") or 0) + (p.get("h6_count") or 0) >= 8
+    ]
+    if deep_heading_pages:
+        fact_issues.append(_fact_issue(
+            "Excessive H5/H6 heading depth on key pages", "On-Page", "warning",
+            "Simplify the hierarchy to H1 → H2 → H3; use styled text for minor labels.",
+            "Overly deep heading levels obscure the document's semantic structure.",
+            score_hit=4, pages=[_short(p.get("url")) for p in deep_heading_pages[:8]],
+            evidence="Affected pages contain 8+ combined H5/H6 elements in served HTML.",
+        ))
+    non_home = [p for p in pages if _short(p.get("url")).rstrip("/") != clean]
+    no_breadcrumbs = [p for p in non_home if not p.get("has_breadcrumb")]
+    if no_breadcrumbs and len(no_breadcrumbs) >= max(1, len(non_home) // 2):
+        fact_issues.append(_fact_issue(
+            f"Breadcrumb navigation absent on {len(no_breadcrumbs)} sampled inner pages",
+            "On-Page", "warning",
+            "Add visible breadcrumbs to inner pages and mirror them with BreadcrumbList JSON-LD.",
+            "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
+            score_hit=4, pages=[_short(p.get("url")) for p in no_breadcrumbs[:8]],
+            evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
+            facts=facts, schema_hint=True,
+        ))
+    article_pages = [
+        p for p in pages
+        if any(part in (p.get("url") or "").lower() for part in ("/blog", "/article", "/news", "/insight"))
+    ]
+    undated_articles = [p for p in article_pages if not p.get("has_visible_date")]
+    if undated_articles:
+        fact_issues.append(_fact_issue(
+            f"Visible publication/update dates missing on {len(undated_articles)} sampled articles",
+            "Content", "critical",
+            "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
+            "Readers and search engines need explicit freshness and authorship context.",
+            score_hit=6, pages=[_short(p.get("url")) for p in undated_articles[:8]],
+            evidence="No visible published/updated date marker was found in served article HTML.",
+            facts=facts, schema_hint=True,
+        ))
+    if sm.get("all_lastmods_identical") and (sm.get("url_count") or 0) > 1:
+        fact_issues.append(_fact_issue(
+            f"All {sm.get('url_count')} sitemap lastmod values are identical",
+            "Technical", "warning",
+            "Emit each URL's actual content modification date from the CMS or source record.",
+            "Identical generated timestamps cannot help crawlers prioritize genuinely changed pages.",
+            score_hit=4, pages=[_short(sm.get("url"))],
+            evidence=f"Sitemap parser found one unique lastmod across {sm.get('url_count')} URLs.",
+        ))
+    for duplicate, label in (
+        (facts.get("duplicate_titles") or [], "title tags"),
+        (facts.get("duplicate_descriptions") or [], "meta descriptions"),
+    ):
+        if duplicate:
+            fact_issues.append(_fact_issue(
+                f"Duplicate {label} found across sampled pages", "On-Page", "warning",
+                f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
+                f"Duplicate {label} make similar URLs harder to distinguish in search.",
+                score_hit=4, pages=[clean],
+                evidence="Duplicate values: " + "; ".join(duplicate[:5]),
+            ))
+
+    local = facts.get("local_signals") or {}
+    contact = facts.get("contact") or {}
+    if (local.get("has_phone") or local.get("has_address_hint") or contact.get("phone")) and not local.get(
+        "has_localbusiness_schema"
+    ):
+        fact_issues.append(_fact_issue(
+            "LocalBusiness Schema — Missing or Unverified", "Local", "critical",
+            "Add ProfessionalService / LocalBusiness JSON-LD on the homepage and contact page.",
+            "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
+            score_hit=8, pages=[clean], schema_hint=True, facts=facts,
+        ))
+    if pages and not local.get("location_in_titles"):
+        fact_issues.append(_fact_issue(
+            "Missing location modifiers in page titles", "Keyword", "warning",
+            "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
+            "Location-qualified queries need on-page title signals.",
+            score_hit=4, pages=[clean],
+        ))
+    # Off-page / competitor honesty markers — never invent DA or review counts.
+    fact_issues.append(_fact_issue(
+        "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",
+        "Connect Ahrefs, Moz, or similar for referring domains and domain authority.",
+        "This audit covers crawl + PageSpeed only; link equity was not queried.",
+        score_hit=1, pages=[clean],
+    ))
+    types_all = set()
+    for p in pages:
+        types_all |= set(p.get("jsonld_types") or [])
+    if "BreadcrumbList" not in types_all:
+        fact_issues.append(_fact_issue(
+            "BreadcrumbList schema — Missing", "Schema", "warning",
+            "Add visible breadcrumbs and BreadcrumbList JSON-LD on non-homepage URLs.",
+            "Breadcrumbs enable rich results and clearer site hierarchy.",
+            score_hit=4, pages=[clean], schema_hint=True, facts=facts,
+        ))
+
+    titles = {(e.get("title") or "").lower() for e in enriched}
+    for fi in fact_issues:
+        fi["category_id"] = _normalize_issue_category(fi.get("category"), fi.get("title") or "")
+        key = (fi.get("title") or "").lower()
+        if not any(key[:28] in t or t[:28] in key for t in titles if t):
+            enriched.append(fi)
+
+    enriched = _dedupe_issues(enriched)
+    for idx, e in enumerate(enriched):
+        e["id"] = f"issue-{idx + 1}"
+        if "breadcrumb" in (e.get("title") or "").lower():
+            # Navigation + BreadcrumbList are one remediation; keep one owner/card.
+            e["category_id"] = "schema"
+            e["category"] = "Schema"
+        if not e.get("category_id"):
+            e["category_id"] = _normalize_issue_category(e.get("category"), e.get("title") or "")
+
+    # Category bases from crawl facts — then penalties from owned issues.
+    tech_base = (
+        (25 if url.lower().startswith("https") else 0)
+        + (25 if rb.get("exists") else 0)
+        + (25 if sm.get("reachable") else 0)
+        + (25 if canon_ok else 0)
+    )
+    if pages:
+        meta_cov = sum(1 for p in pages if p.get("meta_description")) / n
+        title_cov = sum(1 for p in pages if p.get("title")) / n
+        h1_ok = sum(1 for p in pages if (p.get("h1_count") or 0) == 1) / n
+        onpage_base = _pct(meta_cov * 0.4 + title_cov * 0.35 + h1_ok * 0.25)
+    else:
+        onpage_base = 40
+    words = [p.get("word_count") or 0 for p in pages]
+    avg_w = round(sum(words) / n) if pages else 0
+    content_base = 82 if avg_w >= 800 else 70 if avg_w >= 400 else 55 if avg_w >= 250 else 40
+    if any(0 < w < 300 for w in words):
+        content_base = min(content_base, 62)
+
+    types_union = set()
+    for p in pages:
+        types_union |= set(p.get("jsonld_types") or [])
+    schema_hits = sum(1 for t in (
+        "Organization", "LocalBusiness", "ProfessionalService", "WebSite",
+        "Article", "BlogPosting", "FAQPage", "BreadcrumbList",
+    ) if t in types_union)
+    schema_base = min(100, 20 + schema_hits * 12) if pages else 30
+    if not types_union:
+        schema_base = 25
+
+    perf_base = int(psi.get("performance_score")) if psi and isinstance(
+        psi.get("performance_score"), (int, float)
+    ) else None
+    og_ok = sum(1 for p in pages if p.get("og_title") or p.get("og_image"))
+    tw_ok = sum(1 for p in pages if p.get("twitter_card"))
+    social_base = _pct(((og_ok / n) * 0.6 + (tw_ok / n) * 0.4)) if pages else 35
+
+    # Off-page: crawl can only prove outbound links exist — never invent DA.
+    ext = sum(p.get("external_links") or 0 for p in pages)
+    offpage_base = 55 if ext >= 3 else 48 if ext >= 1 else 42
+
+    local = facts.get("local_signals") or {}
+    local_base = (
+        (20 if local.get("has_phone") else 0)
+        + (15 if local.get("has_email") else 0)
+        + (20 if local.get("has_address_hint") else 0)
+        + (15 if local.get("has_maps_link") else 0)
+        + (30 if local.get("has_localbusiness_schema") else 0)
+    )
+    if local_base == 0:
+        local_base = 40  # unknown / not a local business signal set
+
+    loc_titles = 1 if local.get("location_in_titles") else 0
+    keyword_base = 45 + loc_titles * 20 + (10 if avg_w >= 400 else 0)
+
+    # Competitor section scores our readiness vs best-practice checklist (no fake rivals).
+    bp_checks = [
+        bool(pages and all(p.get("title") for p in pages)),
+        bool(types_union),
+        bool(og_ok),
+        bool(local.get("location_in_titles")),
+        bool(perf_base is None or perf_base >= 75),
+        "BreadcrumbList" in types_union,
+    ]
+    competitor_base = _pct(sum(1 for c in bp_checks if c) / max(1, len(bp_checks)))
+
+    by_cat = {
+        "technical": [e for e in enriched if e.get("category_id") == "technical"],
+        "onpage": [e for e in enriched if e.get("category_id") == "onpage"],
+        "content": [e for e in enriched if e.get("category_id") == "content"],
+        "schema": [e for e in enriched if e.get("category_id") == "schema"],
+        "social": [e for e in enriched if e.get("category_id") == "social"],
+        "offpage": [e for e in enriched if e.get("category_id") == "offpage"],
+        "performance": [e for e in enriched if e.get("category_id") == "performance"],
+        "local": [e for e in enriched if e.get("category_id") == "local"],
+        "keyword": [e for e in enriched if e.get("category_id") == "keyword"],
+        "competitor": [e for e in enriched if e.get("category_id") == "competitor"],
+    }
+    tech_score = _apply_penalties(tech_base, by_cat["technical"])
+    onpage_score = _apply_penalties(onpage_base, by_cat["onpage"])
+    content_score = _apply_penalties(content_base, by_cat["content"])
+    if any(0 < w < 300 for w in words):
+        content_score = min(content_score, 60)
+    schema_score = _apply_penalties(schema_base, by_cat["schema"])
+    social_score = _apply_penalties(social_base, by_cat["social"])
+    offpage_score = _apply_penalties(offpage_base, by_cat["offpage"])
+    perf_score = (
+        _apply_penalties(perf_base, by_cat["performance"]) if perf_base is not None else None
+    )
+    local_score = _apply_penalties(local_base, by_cat["local"])
+    keyword_score = _apply_penalties(keyword_base, by_cat["keyword"])
+    competitor_score = _apply_penalties(competitor_base, by_cat["competitor"])
+
+    scores: list[dict] = []
+
+    def add_score(label: str, val: Any) -> None:
+        if isinstance(val, (int, float)):
+            scores.append({"label": label, "value": int(val), "status": _score_label(int(val))})
+
+    add_score("Technical SEO", tech_score)
+    add_score("On-Page SEO", onpage_score)
+    add_score("Content SEO", content_score)
+    add_score("Schema / Structured Data", schema_score)
+    add_score("Open Graph / Social", social_score)
+    add_score("Off-Page SEO", offpage_score)
+    if perf_score is not None:
+        add_score("User Experience", perf_score)
+    else:
+        add_score("User Experience", 50)
+        perf_score = 50
+    add_score("Local SEO", local_score)
+    add_score("Keyword Targeting", keyword_score)
+    add_score("vs. Competitors", competitor_score)
+
+    # Overall = average of Monday category scores (not inflated Lighthouse SEO/A11y chips).
+    overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else 0
+
+    critical = [e for e in enriched if e.get("severity") == "critical"]
+    warnings = [e for e in enriched if e.get("severity") == "warning"]
+    infos = [e for e in enriched if e.get("severity") == "info"]
+
+    quick_wins = sorted(
+        [e for e in enriched if (e.get("effort") or "").startswith("Low")],
+        key=lambda e: {"critical": 0, "warning": 1, "info": 2}.get(e.get("severity"), 3),
+    )[:5]
+    if len(quick_wins) < 5:
+        for e in enriched:
+            if e not in quick_wins:
+                quick_wins.append(e)
+            if len(quick_wins) >= 5:
+                break
+
+    top_critical = critical[:5] or warnings[:5]
+    strengths = _strengths(url, rb, sm, pages, psi)
+    gaps = [e["title"] for e in critical[:7]]
+    if not gaps:
+        gaps = [e["title"] for e in warnings[:5]]
+    long_term = [
+        e["title"] for e in enriched
+        if e.get("severity") in ("critical", "warning") and e not in quick_wins
+    ][:6]
+    if not long_term and enriched:
+        long_term = [e["title"] for e in enriched if e.get("severity") == "warning"][:4]
+
+    categories = _build_categories(
+        url=url, pages=pages, rb=rb, sm=sm, psi=psi, canon_ok=canon_ok,
+        enriched=enriched, avg_w=avg_w, n=n, facts=facts,
+        scores_map={
+            "technical": tech_score,
+            "onpage": onpage_score,
+            "content": content_score,
+            "schema": schema_score,
+            "social": social_score,
+            "offpage": offpage_score,
+            "performance": perf_score,
+            "local": local_score,
+            "keyword": keyword_score,
+            "competitor": competitor_score,
+        },
+    )
+    # Keep the header overall identical to the category-strip overall chip.
+    overall = next(
+        (c["score"] for c in categories if c.get("id") == "overall"),
+        overall,
+    )
+
+    summary_blurb = (
+        f"{clean} was audited live across {len(pages)} page(s). "
+        f"Overall SEO health is {overall}/100 ({_score_label(overall)}). "
+        f"{len(critical)} critical and {len(warnings)} warning issues need attention."
+    )
+
+    generated_at = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    meta = {
+        "url": url,
+        "host": clean,
+        "pages_audited": len(pages),
+        "audit_date": generated_at,
+        "sitemap_urls": sm.get("url_count"),
+        "tech_stack": facts.get("tech_stack"),
+        "industry": facts.get("industry"),  # only if caller supplies — never invent
+        "platform_hint": facts.get("tech_stack"),
+    }
+
+    tables = _build_deep_dive_tables(
+        url=url, pages=pages, rb=rb, sm=sm, psi=psi, canon_ok=canon_ok,
+        facts=facts, enriched=enriched,
+    )
+    roadmap = _build_roadmap(enriched)
+    code_fixes = _build_code_fixes(enriched, clean, facts.get("tech_stack"))
+
+    executive_preview = {
+        "variant": "seo_executive",
+        "title": f"SEO Executive Report — {clean}",
+        "subtitle": (
+            "10-section summary · verified strengths · priority findings · quick wins"
+        ),
+        "overall": overall,
+        "overall_label": _score_label(overall),
+        "grade": ("A" if overall >= 90 else "B" if overall >= 75 else "C"
+                  if overall >= 60 else "D" if overall >= 40 else "F"),
+        "scores": scores,
+        "categories": categories,
+        "summary_blurb": summary_blurb,
+        "counts": {
+            "critical": len(critical),
+            "warnings": len(warnings),
+            "info": len(infos),
+            "total": len(enriched),
+        },
+        "top_critical": [
+            {"id": e["id"], "title": e["title"], "category": e["category"],
+             "score_impact": e["score_impact"], "effort": e["effort"],
+             "severity": e.get("severity")}
+            for e in top_critical
+        ],
+        "quick_wins": [
+            {"id": e["id"], "title": e["title"], "category": e["category"],
+             "effort": e["effort"], "score_impact": e["score_impact"],
+             "severity": e.get("severity")}
+            for e in quick_wins
+        ],
+        "long_term_wins": long_term,
+        "strengths": strengths,
+        "gaps": gaps,
+        "meta": meta,
+        "team": {
+            "detected_by": {"name": "Reese", "role": "SEO Specialist"},
+        },
+        "deep_dive_available": True,
+    }
+
+    deep_dive_preview = {
+        "variant": "seo_deep_dive",
+        "title": f"{clean} — Deep-Dive SEO Audit",
+        "subtitle": (
+            "Comprehensive 10-Section Analysis · Technical · On-Page · Content · Schema · "
+            "Off-Page · UX · Local · Keywords · Competitors"
+        ),
+        "overall": overall,
+        "overall_label": f"Overall SEO Health: {_score_label(overall)}",
+        "summary_blurb": summary_blurb,
+        "scores": scores,
+        "categories": categories,
+        "issues": enriched,
+        "action_plan": roadmap["flat"],
+        "roadmap": roadmap,
+        "tables": tables,
+        "code_fixes": code_fixes,
+        "counts": {
+            "critical": len(critical),
+            "warnings": len(warnings),
+            "info": len(infos),
+            "total": len(enriched),
+        },
+        "meta": meta,
+        "team": executive_preview["team"],
+    }
+
+    executive_spec = {
+        "report_variant": "seo_executive",
+        "preview": executive_preview,
+        "title": executive_preview["title"],
+        "score": overall,
+        "stats": [
+            {"label": "Overall", "value": f"{overall}/100"},
+            {"label": "Critical", "value": str(len(critical))},
+            {"label": "Warnings", "value": str(len(warnings))},
+            {"label": "Pages", "value": str(len(pages))},
+        ],
+    }
+    deep_dive_spec = {
+        "report_variant": "seo_deep_dive",
+        "preview": deep_dive_preview,
+        "psi": psi,
+        "issues": enriched,
+        "title": deep_dive_preview["title"],
+        "score": overall,
+        "stats": [
+            {"label": "Overall", "value": f"{overall}/100"},
+            {"label": "Issues", "value": str(len(enriched))},
+            {"label": "Critical", "value": str(len(critical))},
+            {"label": "Pages", "value": str(len(pages))},
+        ],
+    }
+
+    return {
+        "overall": overall,
+        "scores": scores,
+        "pages": pages,
+        "issues": enriched,
+        "executive_preview": executive_preview,
+        "deep_dive_preview": deep_dive_preview,
+        "executive_spec": executive_spec,
+        "deep_dive_spec": deep_dive_spec,
+        "meta": meta,
+    }
+
+
+def _fact_issue(
+    title: str, category: str, severity: str, recommendation: str, why: str,
+    *, score_hit: int, pages: list[str], schema_hint: bool = False,
+    evidence: str | None = None, facts: dict | None = None,
+) -> dict:
+    cat_id = _normalize_issue_category(category, title)
+    host = _host(str(pages[0])) if pages else "example.com"
+    schema, code_label = None, None
+    if schema_hint:
+        schema, code_label = _code_snippet_for(
+            title, host, cat_id, facts, (facts or {}).get("tech_stack"),
+        )
+    elif cat_id in ("schema", "local", "social"):
+        schema, code_label = _code_snippet_for(
+            title, host, cat_id, facts, (facts or {}).get("tech_stack"),
+        )
+    return {
+        "id": f"fact-{sum(ord(c) for c in title) % 10_000}",
+        "title": title,
+        "category": category,
+        "category_id": _normalize_issue_category(category, title),
+        "severity": severity,
+        "status": _sev_status(severity),
+        "score_impact": score_hit,
+        "recommendation": recommendation,
+        "impact": why,
+        "why_matters": why,
+        "evidence": evidence or "Confirmed from live crawl facts in this audit run.",
+        "fix_steps": [recommendation],
+        "effort": _effort_for(severity),
+        "affected_pages": pages,
+        "schema_code": schema,
+        "code_label": code_label,
+        "detected_by": {"name": "Reese", "role": "SEO Specialist"},
+        "ready_for": "Development / Engineering",
+    }
+
+
+def _strengths(url: str, rb: dict, sm: dict, pages: list, psi: dict | None) -> list[str]:
+    out = []
+    if url.lower().startswith("https"):
+        out.append("HTTPS enabled")
+    if sm.get("reachable"):
+        out.append(f"XML sitemap reachable ({sm.get('url_count') or '?'} URLs)")
+    if rb.get("exists"):
+        out.append("robots.txt present")
+    if pages and all(p.get("title") for p in pages):
+        out.append("Unique title tags on crawled pages")
+    if psi and (psi.get("accessibility_score") or 0) >= 90:
+        out.append("Strong accessibility score")
+    if psi and (psi.get("seo_score") or 0) >= 90:
+        out.append("Strong Lighthouse SEO score")
+    return out[:7]
+
+
+def _normalize_issue_category(raw_category: str | None, title: str) -> str:
+    """Map an issue to exactly ONE Monday 10-section category."""
+    blob = f"{raw_category or ''} {title or ''}".lower()
+
+    def has(*keys: str) -> bool:
+        return any(k in blob for k in keys)
+
+    if has("lcp", "cls", "cwv", "core web vital", "pagespeed", "unused css",
+           "unused javascript", "unused js", "performance score", "tbt", "fcp", "ttfb",
+           "largest contentful", "bounce", "page load"):
+        return "performance"
+    if has("open graph", "og:", "twitter card", "twitter:", "social meta", "og image"):
+        return "social"
+    if has("backlink", "domain authority", "referring domain", "off-page", "off page",
+           "guest post", "trustpilot", "clutch", "editorial list"):
+        return "offpage"
+    if has("google business", "gbp", "localbusiness", "local seo", "nap ", "nap consistency",
+           "location page", "maps ranking", "local pack"):
+        return "local"
+    if has("keyword gap", "target keyword", "location modifier", "search volume",
+           "keyword targeting", "missing keyword"):
+        return "keyword"
+    if has("competitor", "vs.", "competitive gap", "competitive advantage"):
+        return "competitor"
+    if has("title tag", "meta description", "h1", "heading hierarchy", "alt text",
+           "alt attribute", "on-page", "on page"):
+        return "onpage"
+    if has("thin content", "word count", "duplicate content", "cannibal",
+           "author", "byline", "blog post", "publication date", "citation", "pillar"):
+        return "content"
+    if has("faqpage", "howto", "structured data", "schema", "json-ld", "jsonld",
+           "breadcrumblist", "organization schema", "article schema", "blogposting"):
+        return "schema"
+    if has("breadcrumb navigation", "breadcrumb"):
+        # Visible nav → on-page; schema-only wording already caught above.
+        return "onpage" if "schema" not in blob and "json" not in blob else "schema"
+    if has("faqpage", "howto", "ai search", "ai-seo", "ai seo", "answer engine", "aeo", "geo optimization"):
+        return "keyword"
+    if has("robots", "sitemap", "canonical", "hreflang", "crawl", "https", "technical",
+           "redirect", "404"):
+        return "technical"
+    rc = (raw_category or "").lower()
+    for key, label in (
+        ("performance", "performance"), ("ux", "performance"), ("user experience", "performance"),
+        ("social", "social"), ("content", "content"), ("on-page", "onpage"), ("on page", "onpage"),
+        ("schema", "schema"), ("structured", "schema"),
+        ("off-page", "offpage"), ("off page", "offpage"),
+        ("local", "local"), ("keyword", "keyword"), ("competitor", "competitor"),
+        ("ai", "keyword"), ("technical", "technical"),
+    ):
+        if key in rc:
+            return label
+    return "technical"
+
+
+def _dedupe_issues(issues: list[dict]) -> list[dict]:
+    """Keep the strongest severity when the same finding is repeated."""
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    best: dict[str, dict] = {}
+    order: list[str] = []
+    for issue in issues:
+        title = re.sub(r"\s+", " ", (issue.get("title") or "").strip().lower())
+        # Collapse near-duplicates: "LCP is 2.9s" vs "Largest Contentful Paint (LCP) is 2.9…"
+        key = title
+        for prefix in ("largest contentful paint (lcp)", "lcp"):
+            if prefix in key:
+                key = "lcp"
+                break
+        if "unused css" in key:
+            key = "unused css"
+        if "unused javascript" in key or "unused js" in key:
+            key = "unused javascript"
+        if "breadcrumb" in key:
+            key = "breadcrumb schema"
+        if "hreflang" in key:
+            key = "hreflang"
+        if "thin content" in key:
+            key = "thin content"
+        prev = best.get(key)
+        if not prev:
+            best[key] = issue
+            order.append(key)
+            continue
+        if rank.get((issue.get("severity") or "info").lower(), 3) < rank.get(
+            (prev.get("severity") or "info").lower(), 3
+        ):
+            best[key] = issue
+    return [best[k] for k in order]
+
+
+def _penalty(severity: str | None) -> int:
+    return {"critical": 14, "warning": 7, "info": 3}.get((severity or "").lower(), 4)
+
+
+def _apply_penalties(base: int, issues: list[dict]) -> int:
+    score = base
+    for issue in issues:
+        score -= _penalty(issue.get("severity"))
+    return max(0, min(100, score))
+
+
+def _issues_for_id(enriched: list[dict], cat_id: str) -> list[dict]:
+    out = []
+    for e in enriched:
+        if e.get("category_id") != cat_id:
+            continue
+        out.append({
+            "title": e["title"],
+            "detail": e.get("why_matters") or e.get("recommendation") or "",
+            "severity": e.get("severity") or "warning",
+        })
+    return out[:8]
+
+
+def _looks_like_invented_intl(title: str) -> bool:
+    t = (title or "").lower()
+    return "hreflang" in t and any(
+        m in t for m in ("us,", "india", "europe", "uk,", "canada", "australia")
+    )
+
+
+def _psi_issue_rows(psi: dict | None) -> list[dict]:
+    """Turn measured PageSpeed opportunities into typed issues — not LLM restatements."""
+    if not psi:
+        return []
+    rows: list[dict] = []
+    perf = psi.get("performance_score")
+    if isinstance(perf, (int, float)) and perf < 90:
+        sev = "critical" if perf < 50 else "warning"
+        rows.append({
+            "category": "Performance",
+            "issue": f"Lighthouse performance score {int(perf)}/100 (mobile)",
+            "severity": sev,
+            "recommendation": "Improve Core Web Vitals using the opportunities below.",
+            "impact": f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}, TBT {psi.get('tbt')}",
+            "evidence": "Google PageSpeed Insights (mobile lab).",
+        })
+    lcp = str(psi.get("lcp") or "")
+    m = re.search(r"([\d.]+)\s*s", lcp, re.I)
+    if m:
+        seconds = float(m.group(1))
+        if seconds >= 2.5:
+            rows.append({
+                "category": "Performance",
+                "issue": f"Largest Contentful Paint (LCP) is {seconds}s (target ≤2.5s)",
+                "severity": "critical" if seconds >= 4 else "warning",
+                "recommendation": "Preload the LCP image, reduce TTFB, and defer non-critical JS/CSS.",
+                "impact": "Core Web Vitals are a ranking and engagement factor.",
+                "evidence": f"PageSpeed Insights reported LCP={lcp}.",
+            })
+    for opp in (psi.get("top_opportunities") or [])[:5]:
+        title = (opp.get("issue") or "").strip()
+        if not title:
+            continue
+        savings = opp.get("savings_ms")
+        detail = opp.get("detail") or ""
+        rows.append({
+            "category": "Performance",
+            "issue": title,
+            "severity": "warning",
+            "recommendation": detail or "Address this PageSpeed opportunity.",
+            "impact": f"~{savings}ms potential saving" if savings else "Page-speed opportunity",
+            "evidence": "Google PageSpeed Insights opportunity list.",
+        })
+    return rows
+
+
+
+def _build_categories(
+    *,
+    url: str,
+    pages: list,
+    rb: dict,
+    sm: dict,
+    psi: dict | None,
+    canon_ok: bool,
+    enriched: list[dict],
+    avg_w: int,
+    n: int,
+    scores_map: dict[str, int | None],
+    facts: dict | None = None,
+) -> list[dict]:
+    """Monday 10-section category cards: score + What's Present + Issues Found."""
+    facts = facts or {}
+    local = facts.get("local_signals") or {}
+    cats: list[dict] = []
+
+    def add(cid: str, name: str, icon: str, index: int, present: list, score_key: str | None = None):
+        sc = int(scores_map.get(score_key or cid) or 0)
+        cats.append({
+            "id": cid, "name": name, "icon": icon, "index": index,
+            "score": sc, "status": _score_label(sc),
+            "present": present, "issues": _issues_for_id(enriched, cid),
+        })
+
+    tech_present = []
+    if url.lower().startswith("https"):
+        tech_present.append({"title": "HTTPS Enabled",
+                             "detail": "Site runs on HTTPS. No plain-HTTP primary URL."})
+    if sm.get("reachable"):
+        tech_present.append({"title": "XML Sitemap Exists",
+                             "detail": f"Sitemap reachable with {sm.get('url_count') or '?'} URLs."})
+    if rb.get("exists"):
+        tech_present.append({"title": "robots.txt Present",
+                             "detail": "robots.txt is reachable and readable."})
+    if canon_ok:
+        tech_present.append({"title": "Canonical Host Consistent",
+                             "detail": "Canonical tags match the served host on checked pages."})
+    add("technical", "Technical SEO", "⚙️", 1, tech_present)
+
+    on_present = []
+    if pages and all(p.get("title") for p in pages):
+        on_present.append({"title": "Title Tags Present",
+                           "detail": "Every crawled page has a <title> tag."})
+    if pages and sum(1 for p in pages if p.get("meta_description")) == len(pages):
+        on_present.append({"title": "Meta Descriptions Present",
+                           "detail": "Meta descriptions found on crawled pages."})
+    if pages and all((p.get("h1_count") or 0) == 1 for p in pages):
+        on_present.append({"title": "Single H1 Per Page",
+                           "detail": "Each crawled page has exactly one H1."})
+    add("onpage", "On-Page SEO", "📄", 2, on_present)
+
+    content_present = []
+    if avg_w >= 300:
+        content_present.append({"title": "Solid Content Depth",
+                                "detail": f"Average ~{avg_w} words across crawled pages."})
+    if pages:
+        content_present.append({"title": "Pages Indexed in Crawl",
+                                "detail": f"{len(pages)} live page(s) returned 200 OK."})
+    add("content", "Content SEO", "✍️", 3, content_present)
+
+    types_union: set[str] = set()
+    for p in pages:
+        types_union |= set(p.get("jsonld_types") or [])
+    schema_present = [{"title": f"{t} detected", "detail": "Found in JSON-LD on crawled pages."}
+                      for t in sorted(types_union)[:6]]
+    add("schema", "Schema / Structured Data", "🧩", 4, schema_present)
+
+    social_present = []
+    og_ok = sum(1 for p in pages if p.get("og_title") or p.get("og_image"))
+    tw_ok = sum(1 for p in pages if p.get("twitter_card"))
+    if og_ok == len(pages) and pages:
+        social_present.append({"title": "Open Graph Tags Present",
+                               "detail": "OG tags found on crawled pages."})
+    if tw_ok == len(pages) and pages:
+        social_present.append({"title": "Twitter Card Tags Present",
+                               "detail": "twitter:card found on crawled pages."})
+    add("social", "Open Graph & Social", "📣", 5, social_present)
+
+    off_present = []
+    ext = sum(p.get("external_links") or 0 for p in pages)
+    if ext:
+        off_present.append({"title": "Outbound links present",
+                            "detail": f"{ext} external link(s) observed in crawl (not a DA measure)."})
+    off_present.append({"title": "Link-equity audit pending",
+                        "detail": "DA / referring domains require Ahrefs/Moz — not measured here."})
+    add("offpage", "Off-Page SEO", "🔗", 6, off_present)
+
+    perf = scores_map.get("performance")
+    perf_present = []
+    if isinstance(perf, int) and perf >= 75:
+        perf_present.append({"title": "Solid Performance Score",
+                             "detail": f"Lighthouse performance {perf}/100 (mobile)."})
+    elif psi and psi.get("lcp"):
+        perf_present.append({"title": "PageSpeed data available",
+                             "detail": f"Mobile LCP {psi.get('lcp')} · CLS {psi.get('cls')}."})
+    add("performance", "User Experience", "🖥️", 7, perf_present)
+
+    local_present = []
+    if local.get("has_phone"):
+        local_present.append({"title": "Phone on website", "detail": "Clickable tel: or phone pattern found."})
+    if local.get("has_email"):
+        local_present.append({"title": "Email on website", "detail": "Contact email detected."})
+    if local.get("has_address_hint"):
+        local_present.append({"title": "Address hint present", "detail": "Address-like text detected on homepage."})
+    if local.get("has_maps_link"):
+        local_present.append({"title": "Google Maps link", "detail": "Maps URL found on homepage."})
+    if local.get("has_localbusiness_schema"):
+        local_present.append({"title": "LocalBusiness schema", "detail": "LocalBusiness/ProfessionalService JSON-LD found."})
+    add("local", "Local SEO", "📍", 8, local_present)
+
+    kw_present = []
+    if local.get("location_in_titles"):
+        kw_present.append({"title": "Location modifiers in titles",
+                           "detail": "Geo terms detected in at least one crawled title."})
+    else:
+        kw_present.append({"title": "Title keyword review needed",
+                           "detail": "No clear geo modifiers in crawled titles."})
+    add("keyword", "Keyword Targeting", "🔑", 9, kw_present)
+
+    comp_present = [
+        {"title": "Best-practice readiness scored",
+         "detail": "Compared against crawlable SEO hygiene — not invented competitor DA."},
+    ]
+    add("competitor", "vs. Competitors", "⚔️", 10, comp_present)
+
+    overall = round(sum(c["score"] for c in cats) / len(cats)) if cats else 0
+    cats.append({
+        "id": "overall", "name": "Overall Score", "icon": "📊", "index": 11,
+        "score": overall, "status": _score_label(overall),
+        "present": [], "issues": [],
+    })
+    return cats
+
+
+def _build_deep_dive_tables(
+    *,
+    url: str,
+    pages: list,
+    rb: dict,
+    sm: dict,
+    psi: dict | None,
+    canon_ok: bool,
+    facts: dict,
+    enriched: list[dict],
+) -> dict:
+    local = facts.get("local_signals") or {}
+    types_union: set[str] = set()
+    for p in pages:
+        types_union |= set(p.get("jsonld_types") or [])
+
+    def status_row(check: str, status: str, detail: str) -> dict:
+        return {"check": check, "status": status, "detail": detail}
+
+    technical_checklist = [
+        status_row("HTTPS", "Pass" if url.lower().startswith("https") else "Fail",
+                   "Full HTTPS" if url.lower().startswith("https") else "Not on HTTPS"),
+        status_row("Sitemap.xml",
+                   "Pass" if sm.get("reachable") else "Fail",
+                   f"{sm.get('url_count') or 0} URLs" if sm.get("reachable") else "Not reachable"),
+        status_row("robots.txt",
+                   "Pass" if rb.get("exists") else "Fail",
+                   "Reachable" if rb.get("exists") else "Missing or inaccessible"),
+        status_row("Canonical Tags",
+                   "Pass" if canon_ok else "Warning",
+                   "Host matches" if canon_ok else "Canonical host mismatch on homepage"),
+        status_row("Mobile CWV (lab)",
+                   "Pass" if psi and _metric_ok(psi.get("lcp"), "lcp") else (
+                       "Fail" if psi and psi.get("lcp") else "Unverified"),
+                   f"LCP {psi.get('lcp')}" if psi else "No PageSpeed data"),
+        status_row("Desktop CWV (lab)",
+                   "Pass" if (psi or {}).get("desktop") and _metric_ok(
+                       ((psi or {}).get("desktop") or {}).get("lcp"), "lcp") else (
+                       "Fail" if (psi or {}).get("desktop") else "Unverified"),
+                   ((psi or {}).get("desktop") or {}).get("lcp") or "Desktop PSI not fetched"),
+    ]
+
+    onpage_table = []
+    for p in pages[:12]:
+        issues = []
+        if not p.get("meta_description"):
+            issues.append("Missing meta description")
+        if (p.get("h1_count") or 0) != 1:
+            issues.append(f"H1 count={p.get('h1_count')}")
+        if (p.get("title_length") or 0) < 20:
+            issues.append("Short title")
+        onpage_table.append({
+            "page": _short(p.get("url")),
+            "title": (p.get("title") or "")[:70],
+            "h1": (p.get("h1_text") or f"Count: {p.get('h1_count') or 0}")[:70],
+            "meta": "Yes" if p.get("meta_description") else "Missing",
+            "issues": "; ".join(issues) or "—",
+        })
+
+    wanted_schema = [
+        ("Organization", "Homepage"),
+        ("LocalBusiness", "Homepage / Contact"),
+        ("WebSite", "Homepage"),
+        ("Article", "Blog / articles"),
+        ("FAQPage", "FAQ / service pages"),
+        ("BreadcrumbList", "Non-homepage URLs"),
+    ]
+    schema_table = []
+    for stype, where in wanted_schema:
+        present = stype in types_union or (
+            stype == "LocalBusiness" and "ProfessionalService" in types_union
+        )
+        schema_table.append({
+            "type": stype,
+            "page": where,
+            "status": "Present" if present else "Missing / Unverified",
+            "priority": "Critical" if stype in ("Organization", "LocalBusiness") else "High",
+        })
+
+    social_table = []
+    for p in pages[:8]:
+        social_table.append({
+            "page": _short(p.get("url")),
+            "og_title": "Yes" if p.get("og_title") else "Missing",
+            "og_image": "Yes" if p.get("og_image") else "Missing",
+            "twitter": "Yes" if p.get("twitter_card") else "Missing",
+        })
+
+    offpage_table = [
+        {"signal": "External links (crawl)", "status": str(sum(p.get("external_links") or 0 for p in pages)),
+         "detail": "Observed outbound links — not referring-domain count"},
+        {"signal": "Domain Authority", "status": "Not measured",
+         "detail": "Requires Ahrefs/Moz — intentionally omitted"},
+        {"signal": "Referring domains", "status": "Not measured",
+         "detail": "Requires a backlink tool"},
+    ]
+
+    local_table = [
+        {"signal": "Phone on website", "status": "Present" if local.get("has_phone") else "Missing",
+         "notes": (facts.get("contact") or {}).get("phone") or "—"},
+        {"signal": "Email on website", "status": "Present" if local.get("has_email") else "Missing",
+         "notes": (facts.get("contact") or {}).get("email") or "—"},
+        {"signal": "Address hint", "status": "Present" if local.get("has_address_hint") else "Missing",
+         "notes": (facts.get("contact") or {}).get("address_hint") or "—"},
+        {"signal": "Maps link", "status": "Present" if local.get("has_maps_link") else "Missing", "notes": "—"},
+        {"signal": "LocalBusiness schema",
+         "status": "Present" if local.get("has_localbusiness_schema") else "Missing",
+         "notes": "Critical for Local Pack"},
+        {"signal": "Location in titles",
+         "status": "Present" if local.get("location_in_titles") else "Missing",
+         "notes": "Geo modifiers in crawled titles"},
+    ]
+
+    keyword_table = []
+    for p in pages[:10]:
+        title = p.get("title") or ""
+        has_geo = bool(re.search(
+            r"\b(india|usa|uk|mohali|delhi|mumbai|bangalore|london|new york)\b", title, re.I,
+        ))
+        keyword_table.append({
+            "page": _short(p.get("url")),
+            "title_signal": title[:60] or "—",
+            "location_modifier": "Yes" if has_geo else "No",
+            "action": "—" if has_geo else "Add geo/service keyword to title where relevant",
+        })
+
+    og_ok = sum(1 for p in pages if p.get("og_title") or p.get("og_image"))
+
+    competitor_table = [
+        {"signal": "HTTPS + crawlable sitemap", "us": "Yes" if sm.get("reachable") and url.lower().startswith("https") else "Partial",
+         "benchmark": "Expected"},
+        {"signal": "Structured data present", "us": "Yes" if types_union else "No", "benchmark": "Expected"},
+        {"signal": "Open Graph coverage", "us": "Yes" if og_ok == len(pages) and pages else "Partial/No",
+         "benchmark": "Expected"},
+        {"signal": "Location modifiers in titles", "us": "Yes" if local.get("location_in_titles") else "No",
+         "benchmark": "Expected for local/geo queries"},
+        {"signal": "Mobile CWV passing", "us": "Yes" if psi and _metric_ok(psi.get("lcp"), "lcp") else "No / Unknown",
+         "benchmark": "LCP ≤ 2.5s"},
+        {"signal": "BreadcrumbList schema", "us": "Yes" if "BreadcrumbList" in types_union else "No",
+         "benchmark": "Expected"},
+    ]
+
+    return {
+        "technical_checklist": technical_checklist,
+        "onpage_table": onpage_table,
+        "schema_table": schema_table,
+        "social_table": social_table,
+        "offpage_table": offpage_table,
+        "local_table": local_table,
+        "keyword_table": keyword_table,
+        "competitor_table": competitor_table,
+    }
+
+
+def _metric_ok(value: Any, kind: str) -> bool:
+    if value is None:
+        return False
+    m = re.search(r"([\d.]+)", str(value))
+    if not m:
+        return False
+    n = float(m.group(1))
+    if kind == "lcp":
+        return n <= 2.5
+    if kind == "cls":
+        return n <= 0.1
+    return False
+
+
+def _build_roadmap(enriched: list[dict]) -> dict:
+    sorted_issues = sorted(
+        enriched,
+        key=lambda x: (
+            {"P1": 0, "P2": 1, "P3": 2}.get(x.get("priority") or "P3", 3),
+            {"critical": 0, "warning": 1, "info": 2}.get(x.get("severity") or "info", 3),
+        ),
+    )
+    flat = [{
+        "priority": e.get("priority") or "P3",
+        "category": e.get("category"),
+        "action": e.get("title"),
+        "effort": e.get("effort"),
+        "owner": e.get("owner") or e.get("ready_for"),
+        "impact": e.get("impact") or f"+{e.get('score_impact', 0)} potential",
+        "severity": e.get("severity"),
+        "horizon": (
+            "quick" if e.get("priority") == "P1" and (e.get("effort") or "").startswith("Low")
+            else "medium" if e.get("priority") in ("P1", "P2")
+            else "long"
+        ),
+    } for e in sorted_issues]
+
+    return {
+        "flat": flat,
+        "quick": [f for f in flat if f["horizon"] == "quick"][:10] or flat[:5],
+        "medium": [f for f in flat if f["horizon"] == "medium"][:10],
+        "long": [f for f in flat if f["horizon"] == "long"][:10],
+    }
+
+
+def _build_code_fixes(enriched: list[dict], host: str, tech_stack: str | None) -> list[dict]:
+    """Appendix of copy-paste snippets from schema_code + common CWV fixes."""
+    out: list[dict] = []
+    seen = set()
+    for e in enriched:
+        code = e.get("schema_code")
+        if not code:
+            continue
+        key = code[:80]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "title": e.get("title") or "Schema fix",
+            "lang": "json" if "script" in code or code.strip().startswith("{") else "html",
+            "label": e.get("code_label") or "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>",
+            "code": code,
+        })
+    # Generic CWV snippets when performance issues exist
+    if any(e.get("category_id") == "performance" for e in enriched):
+        perf_key = f"perf-{tech_stack or 'generic'}"
+        if perf_key not in seen:
+            seen.add(perf_key)
+            if (tech_stack or "").lower().startswith("next"):
+                out.append({
+                    "title": "Hero image preload (Next.js) — LCP",
+                    "lang": "tsx",
+                    "label": "APP LAYOUT / HERO — LCP FIX",
+                    "code": (
+                        '// Preload LCP image in <head>\n'
+                        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
+                        '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
+                    ),
+                })
+            out.append({
+                "title": "Prevent CLS — explicit image dimensions",
+                "lang": "html",
+                "label": "IMAGES — PREVENT LAYOUT SHIFT",
+                "code": '<img src="/logo.svg" alt="Brand" width="180" height="48" />',
+            })
+    return out[:16]
+
+
+def _executive_html_spec(preview: dict, clean: str, page_count: int) -> dict:
+    """Monday-style executive HTML for download."""
+    scores = [{"label": s["label"], "value": s["value"]} for s in preview.get("scores") or []]
+    sections: list[dict] = [
+        {
+            "heading": "Executive Summary",
+            "icon": "📊",
+            "note": preview.get("summary_blurb") or "",
+            "items": [
+                {"label": "Key Strengths", "status": "pass",
+                 "detail": " · ".join(preview.get("strengths") or []) or "—"},
+                {"label": "Critical Gaps", "status": "issue",
+                 "detail": " · ".join(preview.get("gaps") or []) or "—"},
+                {"label": "Quick Wins (This Week)", "status": "warning",
+                 "detail": " · ".join(i.get("title", "") for i in (preview.get("quick_wins") or [])) or "—"},
+                {"label": "Long-Term Wins", "status": "info",
+                 "detail": " · ".join(preview.get("long_term_wins") or []) or "—"},
+            ],
+        },
+    ]
+    for cat in preview.get("categories") or []:
+        if cat.get("id") == "overall":
+            continue
+        items = []
+        for p in cat.get("present") or []:
+            items.append({"label": p.get("title"), "status": "pass", "detail": p.get("detail") or ""})
+        for iss in cat.get("issues") or []:
+            sev = (iss.get("severity") or "warning").lower()
+            st = "issue" if sev == "critical" else "warning" if sev == "warning" else "info"
+            items.append({"label": iss.get("title"), "status": st, "detail": iss.get("detail") or ""})
+        sections.append({
+            "heading": f"{cat.get('index', '')}. {cat.get('name')} — Score {cat.get('score')}/100",
+            "icon": cat.get("icon") or "📄",
+            "note": cat.get("status") or "",
+            "items": items or [{"label": "No findings in this category", "status": "info", "detail": ""}],
+        })
+
+    counts = preview.get("counts") or {}
+    action_plan = [
+        {
+            "priority": "high",
+            "action": i["title"],
+            "when": "This week",
+            "impact": f"+{i.get('score_impact')} potential",
+        }
+        for i in (preview.get("top_critical") or [])[:5]
+    ]
+    return {
+        "title": f"SEO Executive Report — {clean}",
+        "subtitle": f"{page_count} pages · {counts.get('critical', 0)} critical · "
+                    f"{counts.get('warnings', 0)} warnings · founder glance",
+        "score": preview.get("overall"),
+        "score_label": "Overall SEO health",
+        "scores": scores,
+        "summary": [
+            f"Grade {preview.get('grade')} — {preview.get('overall_label')}",
+            preview.get("summary_blurb") or "",
+            "Ask for the Deep Dive report for evidence and step-by-step fixes.",
+        ],
+        "stats": [
+            {"label": "Overall", "value": f"{preview.get('overall')}/100"},
+            {"label": "Critical", "value": str(counts.get("critical", 0))},
+            {"label": "Warnings", "value": str(counts.get("warnings", 0))},
+            {"label": "Pages", "value": str(page_count)},
+        ],
+        "sections": sections,
+        "action_plan": action_plan,
+        "footer": "Executive Report · Detected by Reese (SEO Specialist) · Zavorik AI",
+        "report_variant": "seo_executive",
+    }
+
+
+def _deep_dive_html_spec(
+    url: str, clean: str, host: str, facts: dict, pages: list, psi: dict | None,
+    issues: list[dict], scores: list[dict], overall: int, rb: dict, sm: dict, canon_ok: bool,
+) -> dict:
+    """Full implementation report — expandable-equivalent HTML for download."""
+    n = max(1, len(pages))
+    sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
+    sections: list[dict] = []
+
+    # CWV
+    cwv: list[dict] = []
+    if psi:
+        for lbl, key in [
+            ("LCP (lab)", "lcp"), ("FCP (lab)", "fcp"), ("CLS (lab)", "cls"), ("TBT (lab)", "tbt"),
+        ]:
+            if psi.get(key) is not None:
+                cwv.append({"label": lbl, "status": "info", "detail": str(psi[key])})
+        if psi.get("field_lcp_ms"):
+            v = psi["field_lcp_ms"] / 1000
+            st = "pass" if v < 2.5 else "warning" if v < 4 else "issue"
+            cwv.insert(0, {"label": "Largest Contentful Paint (LCP)", "status": st,
+                           "detail": f"{round(v, 3)} s"})
+    if cwv:
+        sections.append({"heading": "Core Web Vitals", "icon": "⚡",
+                         "note": "Real-user field data where available, else lab.", "items": cwv})
+
+    sections.append({"heading": "Technical foundation", "icon": "⚙️", "items": [
+        {"label": "HTTPS", "status": "pass" if url.lower().startswith("https") else "issue",
+         "detail": "Served over HTTPS" if url.lower().startswith("https") else "Not secured"},
+        {"label": "robots.txt", "status": "pass" if rb.get("exists") else "warning",
+         "detail": "Present and readable" if rb.get("exists") else "Not found"},
+        {"label": "XML sitemap", "status": "pass" if sm.get("reachable") else "warning",
+         "detail": f"Reachable - {sm.get('url_count')} URLs" if sm.get("reachable") else "Not reachable"},
+        {"label": "Canonical consistency", "status": "pass" if canon_ok else "issue",
+         "detail": "Canonicals match host" if canon_ok else "Canonical host mismatch"},
+    ]})
+
+    # Per-issue deep cards
+    for e in issues:
+        item: dict[str, Any] = {
+            "label": e["title"],
+            "status": sev_to_status.get(e.get("severity"), "info"),
+            "detail": (
+                f"{e.get('category')} · Severity: {e.get('severity')} · "
+                f"Score impact: −{e.get('score_impact')} · "
+                f"Affected: {', '.join((e.get('affected_pages') or [])[:4])}\n"
+                f"Why: {e.get('why_matters')}\n"
+                f"Evidence: {e.get('evidence')}\n"
+                f"Fix: {' → '.join(e.get('fix_steps') or [])}\n"
+                f"Detected by {e.get('detected_by', {}).get('name')}"
+                + (f" · Ready for {e.get('ready_for')}" if e.get("ready_for") else "")
+            ),
+            "impact": e.get("impact"),
+            "effort": e.get("effort"),
+        }
+        if e.get("schema_code"):
+            item["code"] = e["schema_code"]
+            item["code_lang"] = "json"
+            item["recommended"] = "Paste into a <script type=\"application/ld+json\"> block"
+        sections.append({
+            "heading": e["title"][:80],
+            "icon": "🔍",
+            "status": item["status"],
+            "note": f"{e.get('category')} · −{e.get('score_impact')} potential",
+            "items": [item],
+        })
+
+    # Meta table (compact)
+    meta_rows = []
+    for p in pages:
+        u = _short(p.get("url"))
+        meta_rows.append([
+            u, p.get("title_length") or 0, p.get("meta_description_length") or 0,
+            "yes" if (p.get("og_title") or p.get("og_image")) else "no",
+            "yes" if p.get("twitter_card") else "no",
+        ])
+    if meta_rows:
+        sections.append({
+            "heading": "Meta tags by page", "icon": "🏷️",
+            "table": {"headers": ["Page", "Title len", "Meta len", "OG", "Twitter"], "rows": meta_rows},
+        })
+
+    schema_counter: Counter = Counter()
+    for p in pages:
+        for t in p.get("jsonld_types") or []:
+            schema_counter[t] += 1
+    if schema_counter:
+        sections.append({
+            "heading": "Structured data", "icon": "🧩",
+            "chart": {"type": "pie", "data": [{"label": k, "value": v}
+                                              for k, v in schema_counter.most_common()]},
+        })
+
+    when = {"critical": "Today", "warning": "This week", "info": "Later"}
+    plan = sorted(issues, key=lambda i: {"critical": 0, "warning": 1, "info": 2}.get(i.get("severity"), 3))
+    action_plan = [{
+        "priority": "high" if i.get("severity") == "critical" else
+                    "medium" if i.get("severity") == "warning" else "low",
+        "action": i.get("recommendation") or i.get("title"),
+        "when": when.get(i.get("severity"), "Later"),
+        "impact": i.get("impact"),
+    } for i in plan]
+
+    return {
+        "title": f"SEO Deep Dive — {clean}",
+        "subtitle": f"{len(pages)} pages · {len(issues)} issues · implementation guide",
+        "score": overall,
+        "score_label": "Overall SEO health",
+        "scores": [{"label": s["label"], "value": s["value"]} for s in scores],
+        "sections": sections,
+        "action_plan": action_plan,
+        "footer": "Deep Dive · Detected by Reese (SEO Specialist) · Zavorik AI",
+        "report_variant": "seo_deep_dive",
+    }

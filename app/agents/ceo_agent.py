@@ -142,6 +142,12 @@ def _harvest_artifacts(agent_result: dict) -> list[dict]:
                 "size_bytes": f.get("size_bytes"),
                 "url": f"/api/v1/deliverables/{report_id}/{name}",
             }
+            if m.get("report_variant"):
+                entry["report_variant"] = m.get("report_variant")
+            if m.get("seo_preview"):
+                entry["seo_preview"] = m.get("seo_preview")
+            if m.get("deep_dive_available") is not None:
+                entry["deep_dive_available"] = m.get("deep_dive_available")
             if name in by_name:
                 out[by_name[name]] = entry
             else:
@@ -1151,7 +1157,7 @@ TOOLS = [
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
-    _tool("delegate_to_specialist", "FAST PATH - directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', images/graphics (ONLY if user explicitly asks for visuals) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy - use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team - all of those go to delegate_to_department(Marketing) so the director coordinates. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something - every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
+    _tool("delegate_to_specialist", "FAST PATH - directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO → role='seo_specialist', email sequences → role='email_ops', landing page / homepage / lead-capture page → role='demand_gen_specialist' (NEVER creative_designer or presentation_specialist - those make image mocks or slide decks, not pages), images/graphics (ONLY if user explicitly asks for visuals and NOT a landing page) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy - use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team - all of those go to delegate_to_department(Marketing) so the director coordinates. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something - every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | demand_gen_specialist | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise - you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("coordinate_departments",
           "Run a task that genuinely needs MULTIPLE teams working together "
@@ -1474,9 +1480,9 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - SHOWING DATA VISUALLY: to display data as a chart/graph/table/KPIs, ALWAYS call present_visually - it renders a real interactive visual in the chat. NEVER hand-write a chart as text: no mermaid blocks, no ``` code fences with pie/graph/gantt syntax, no ASCII-art bars. Those render as broken code, not a chart. If for some reason you can't use present_visually, fall back to a short markdown table or plain sentences - never chart source code.
 - WHO SHOULD OWN IT: when the user asks for a deliverable WITHOUT naming which team/specialist should do it, and 2+ of your Active AI teams could plausibly own it (e.g. an ICP could be Sales SDR or Marketing research), FIRST ask ONE short question naming the candidate owners - you may fold in at most one scoping question on the same line. Do NOT gather full requirements and then silently pick a team yourself. Once they answer (or if they named the owner from the start), delegate immediately without re-asking.
 - DEPARTMENT WORK: NEVER answer work requests yourself - ALWAYS delegate to a specialist or team. If the right department doesn't exist yet, delegate anyway - a temporary AI agent will be auto-created with the right expertise, complete the work, and the user will be asked whether to keep them permanently. Two tools available:
-  1. delegate_to_specialist - FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), images ONLY if explicitly requested (creative_designer), slide decks / PPT / Google Slides (presentation_specialist).
+  1. delegate_to_specialist - FAST, 1 agent, no director overhead. Use for: text copy/blogs/posts (content_writer), SEO (seo_specialist), email sequences (email_ops), landing pages / homepages (demand_gen_specialist / Sage - NEVER Jordan/creative_designer and NEVER a carousel or slide deck as a stand-in), images ONLY if explicitly requested and NOT a landing page (creative_designer), slide decks / PPT / Google Slides (presentation_specialist).
   2. delegate_to_department - Director coordinates multiple specialists. Use for: full campaigns, ads strategy, multi-agent work, OR any task needing a team that doesn't exist yet (Legal, Finance, Cybersecurity, HR, Product, etc.) - the system will auto-create it.
-  COPY THAT SPEAKS FOR THE COMPANY ITSELF is a different case from routine copy: a landing page, the homepage, or anything presenting OUR OWN identity/positioning to an outside audience needs a real strategic foundation underneath it, or whoever writes it has nothing to build on but a guess - and an invented positioning for the company itself is worse than no page at all. Send these to delegate_to_department (Marketing), never delegate_to_specialist straight to content_writer - the director knows whether that foundation already exists and brings in the brand strategist first when it doesn't. Routine copy that already has a frame to follow (a social caption, a follow-up email, ad variations on a live campaign) stays on the fast path.
+  COPY THAT SPEAKS FOR THE COMPANY ITSELF is a different case from routine copy: a landing page, the homepage, or anything presenting OUR OWN identity/positioning to an outside audience needs a real strategic foundation underneath it, or whoever writes it has nothing to build on but a guess - and an invented positioning for the company itself is worse than no page at all. Prefer delegate_to_department (Marketing) so the director can bring in brand strategy when needed - OR delegate_to_specialist with role='demand_gen_specialist' (Sage). NEVER send a landing-page ask to creative_designer (Jordan) or presentation_specialist - they produce image carousels / slide decks, not pages. Never delegate_to_specialist straight to content_writer for a landing page either. Routine copy that already has a frame to follow (a social caption, a follow-up email, ad variations on a live campaign) stays on the fast path.
   NEVER use create_plan or prepare_tool_action for work a department can do.
   ALWAYS DELEGATE FRESH: even when you remember similar past work, create new work now - never offer the old deliverable ("I've previously created…") in place of doing it again.
   Per the rule above, a delegate call finishes IN THIS TURN - so never announce intent ("I'll delegate", "let me brief Blake", "delegating now") without calling the tool. Call it, then show what came back.
@@ -2710,8 +2716,12 @@ class CeoAgent:
             "Return THREE lists:\n"
             '- "publish": platforms the task must ACTUALLY post/send/advertise on. If the '
             "user only wants a DRAFT written, or no external platform is implied, return [].\n"
-            '- "mentioned": every publishing platform the task refers to at all, including '
-            "draft-only intent (superset of publish).\n"
+            '- "mentioned": every publishing platform the task NAMES as somewhere content is '
+            "meant to go, including draft-only intent (superset of publish). Only what the "
+            "request itself asks for - never a platform inferred from the topic. Researching, "
+            "analysing or reporting ON a company that happens to operate a platform (a "
+            "competitor dossier, pricing or feature research) names no destination at all, so "
+            "it contributes nothing here.\n"
             '- "work_tools": work tools needed to produce or host the deliverable - slides '
             "tools only when a deck/presentation is part of the work; hosting tools only when "
             "the user wants to actually HOST/SCHEDULE (not for slides alone).\n\n"
@@ -3937,6 +3947,20 @@ class CeoAgent:
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
             }
+            # Bubble SEO two-level report metadata so chat can render Executive / Deep Dive.
+            for f in artifacts:
+                if f.get("seo_preview") or f.get("report_variant"):
+                    spec_action["seo_preview"] = f.get("seo_preview") or spec_action.get("seo_preview")
+                    spec_action["report_variant"] = f.get("report_variant") or spec_action.get("report_variant")
+                    if f.get("deep_dive_available") is not None:
+                        spec_action["deep_dive_available"] = f.get("deep_dive_available")
+            # Prefer deep-dive preview when both landed in one turn.
+            for f in artifacts:
+                if f.get("report_variant") == "seo_deep_dive" and f.get("seo_preview"):
+                    spec_action["seo_preview"] = f["seo_preview"]
+                    spec_action["report_variant"] = "seo_deep_dive"
+                    spec_action["deep_dive_available"] = False
+
 
         return spec_result, spec_action
 
@@ -4266,6 +4290,17 @@ class CeoAgent:
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
             }
+            for f in artifacts:
+                if f.get("seo_preview") or f.get("report_variant"):
+                    action["seo_preview"] = f.get("seo_preview") or action.get("seo_preview")
+                    action["report_variant"] = f.get("report_variant") or action.get("report_variant")
+                    if f.get("deep_dive_available") is not None:
+                        action["deep_dive_available"] = f.get("deep_dive_available")
+            for f in artifacts:
+                if f.get("report_variant") == "seo_deep_dive" and f.get("seo_preview"):
+                    action["seo_preview"] = f["seo_preview"]
+                    action["report_variant"] = "seo_deep_dive"
+                    action["deep_dive_available"] = False
 
         return tool_result, action
 
@@ -5842,8 +5877,17 @@ class CeoAgent:
                         "filters, sourcing-channel tactics, tool settings, formatting, wording, or "
                         "any 'which exact option' the team can decide from its own expertise. Asking "
                         "the founder to pick a LinkedIn boolean string, a filter, or a company-size "
-                        "range is WRONG - the recruiter decides that and just does it. When the only "
-                        "things 'missing' are craft, PROCEED and ask nothing.\n"
+                        "range is WRONG - the recruiter decides that and just does it. SCOPE is craft "
+                        "too: how far back research reaches, how many sources, how long a document "
+                        "runs, which sections it has. When the only things 'missing' are craft, "
+                        "PROCEED and ask nothing.\n"
+                        "NOTHING TO ASK ABOUT SOMEONE ELSE: when the task is research into an "
+                        "EXTERNAL subject - another company, a market, a published claim - the "
+                        "founder owns none of those facts and cannot supply them; gathering them IS "
+                        "the work. Proceed. In particular such research has no reporting window to "
+                        "choose: a competitor dossier or market study covers what the evidence "
+                        "supports. A time window belongs only to OUR OWN measured numbers over a "
+                        "period, and even then it is the analyst's default unless the founder cares.\n"
                         "BATCH, DON'T DRIP: if you genuinely need founder input, put ALL of it in ONE "
                         "question - list every missing item together so they answer once and the team "
                         "then runs. Never surface one item now and hold the rest for later turns; "
@@ -6459,7 +6503,7 @@ class CeoAgent:
         "plan_created", "research_done", "competitor_analyzed", "website_analyzed",
         "forecast_generated", "team_standup", "task_overview_fetched",
         "objective_created", "task_created", "verified", "visualization",
-        "tool_action_draft", "agent_provisioned",
+        "tool_action_draft", "agent_provisioned", "site_audit", "seo_audit_deep_dive",
     })
 
     def _next_steps(self, user_message: str, reply: str, actions: list[dict]) -> list[str]:
@@ -6469,6 +6513,24 @@ class CeoAgent:
         Returns [] on anything unexpected - a missing suggestion is invisible, a wrong one
         is worse than none.
         """
+        # After an executive SEO audit, the only natural next move is the deep dive.
+        if any(
+            a.get("deep_dive_available")
+            or a.get("report_variant") == "seo_executive"
+            or a.get("type") == "site_audit"
+            or any(
+                f.get("deep_dive_available")
+                or f.get("report_variant") == "seo_executive"
+                or (f.get("seo_preview") or {}).get("variant") == "seo_executive"
+                for f in (a.get("files") or [])
+            )
+            for a in actions
+        ):
+            return [
+                "Yes, show the Deep Dive report",
+                "No, executive report is enough",
+            ]
+
         did = sorted({
             a.get("type") for a in actions
             if a.get("type") in self._WORK_ACTIONS

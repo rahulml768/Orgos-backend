@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -53,12 +54,124 @@ _PRIORITY = {
     "medium": ("#D97706", "#FFFBEB"),
     "low":    ("#475569", "#F1F5F9"),
 }
+# confidence -> (label, dot colour, soft bg, text colour) - a research claim's trust level.
+_CONFIDENCE = {
+    "high":   ("High confidence",   "#16A34A", "#F0FDF4", "#15803D"),
+    "medium": ("Medium confidence", "#D97706", "#FFFBEB", "#B45309"),
+    "low":    ("Low confidence",    "#DC2626", "#FEF2F2", "#B91C1C"),
+}
+# a source's origin relative to the subject - shown on every clickable source pill.
+_ORIGIN = {
+    "official":    ("Official",    "#2563EB"),
+    "third_party": ("Third-party", "#475569"),
+    "inferred":    ("Inferred",    "#9333EA"),
+}
 _ACCENT = "#7C3AED"
 _TIMELINE_ORDER = ["Today", "Tomorrow", "This week", "Next week", "Later"]
+
+# Shared CSS for the "sourced claim" primitives (_render_item, badges, source pills,
+# conflict callouts, tables) - used by both render_report_html (audit/scorecard style)
+# and render_dossier_html (narrative/magazine style), so a claim looks identical
+# wherever it's rendered. No Python interpolation inside - safe to drop into either
+# renderer's <style> block as-is; relies on each renderer defining --accent/--line/--muted.
+_ITEM_CSS = """
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap}
+.badge .dot{width:6px;height:6px;border-radius:50%}
+.ibadges{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto}
+.sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.srclink{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;color:#334155;
+  background:#F1F5F9;border:1px solid var(--line);border-radius:999px;padding:4px 10px 4px 8px;
+  text-decoration:none;max-width:100%}
+.srclink:hover{background:#E2E8F0}
+.srclink-plain{cursor:default;opacity:.75}
+.srclink i{font-style:normal;color:#9AA0B3;font-weight:600;margin-left:2px}
+.odot{width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+.inote{font-size:12.5px;color:var(--muted);margin-top:8px;line-height:1.5}
+.inote b{color:#3F3F46;font-weight:700}
+.conflict{margin-top:10px;border:1px solid #FDE68A;background:#FFFBEB;border-radius:10px;padding:10px 12px}
+.conflict-h{font-size:11.5px;font-weight:800;color:#B45309;text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px}
+.conflict-note{font-size:12.5px;color:#78350F;margin-bottom:6px}
+.items{display:flex;flex-direction:column;gap:2px;margin-top:12px}
+.item{display:flex;align-items:flex-start;gap:11px;padding:11px 10px;border-radius:10px}
+.item:hover{background:#FAFAFC}
+.idot{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:0 0 auto}
+.itxt{flex:1;min-width:0}.ilabel{font-weight:600;font-size:13.5px}
+.idetail{color:var(--muted);font-size:12.5px;margin-top:2px}
+.ba{display:flex;align-items:stretch;gap:10px;margin:10px 0 4px}
+.ba-col{flex:1;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-width:0}
+.ba-cur{background:#FEF2F2}.ba-rec{background:#F0FDF4}
+.ba-h{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#9AA0B3;margin-bottom:3px}
+.ba-v{font-size:12.5px;word-break:break-word}.ba-arrow{align-self:center;color:#C4C4CC;font-size:18px}
+.codewrap{margin:10px 0 4px;border:1px solid #2A2A3A;border-radius:10px;overflow:hidden}
+.codebar{display:flex;justify-content:space-between;align-items:center;background:#1E1E2E;color:#9AA0B3;
+  font-size:11px;padding:6px 10px}
+.copy{background:#33334A;color:#fff;border:none;border-radius:6px;padding:3px 10px;font-size:11px;cursor:pointer}
+.copy:hover{background:var(--accent)}
+.code{margin:0;background:#16161F;color:#E4E4EC;padding:12px 14px;overflow-x:auto;font-size:12px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{font-size:11px;color:#475569;background:#F1F5F9;border-radius:999px;padding:3px 9px}.chip b{font-weight:700}
+.tablewrap{overflow-x:auto;margin-top:12px;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th{background:#F7F7FB;text-align:left;padding:9px 12px;font-weight:700;color:#3F3F46;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid #F2F2F6;vertical-align:top}tr:last-child td{border-bottom:none}
+.sum{margin:0;padding-left:18px}.sum li{margin:5px 0;color:#3F3F46}
+"""
 
 
 def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
+
+
+def _safe_url(u: Any) -> str | None:
+    """Only http(s) URLs become live links - a hallucinated javascript:/data: URL from
+    model output must never reach an href."""
+    if not isinstance(u, str):
+        return None
+    u = u.strip()
+    return u if u.startswith("http://") or u.startswith("https://") else None
+
+
+def _confidence_badge(level: str | None) -> str:
+    row = _CONFIDENCE.get((level or "").lower().strip())
+    if not row:
+        return ""
+    label, dot, bg, fg = row
+    return (f'<span class="badge" style="background:{bg};color:{fg}">'
+            f'<span class="dot" style="background:{dot}"></span>{_e(label)}</span>')
+
+
+def _source_pill(s: dict) -> str:
+    label = _e(s.get("label") or s.get("url") or "Source")
+    origin_label, dot = _ORIGIN.get((s.get("origin") or "third_party").lower().strip(), _ORIGIN["third_party"])
+    body = f'<span class="odot" style="background:{dot}"></span>{label}<i>{_e(origin_label)}</i>'
+    url = _safe_url(s.get("url"))
+    if url:
+        return f'<a class="srclink" href="{_e(url)}" target="_blank" rel="noopener noreferrer">{body}</a>'
+    return f'<span class="srclink srclink-plain">{body}</span>'
+
+
+def _source_links(sources: list | None) -> str:
+    pills = "".join(_source_pill(s) for s in (sources or []) if isinstance(s, dict) and (s.get("label") or s.get("url")))
+    return f'<div class="sources">{pills}</div>' if pills else ""
+
+
+def _note_block(label: str, text: Any) -> str:
+    if not text:
+        return ""
+    return f'<div class="inote"><b>{_e(label)}:</b> {_e(text)}</div>'
+
+
+def _conflict_block(conflicts: list | None, note: Any) -> str:
+    conflicts = [c for c in (conflicts or []) if isinstance(c, dict) and (c.get("label") or c.get("url"))]
+    if not conflicts and not note:
+        return ""
+    head = "Conflicting source" + ("s" if len(conflicts) > 1 else "")
+    note_html = f'<div class="conflict-note">{_e(note)}</div>' if note else ""
+    pills = "".join(_source_pill(c) for c in conflicts)
+    pills_html = f'<div class="sources">{pills}</div>' if pills else ""
+    return (f'<div class="conflict"><div class="conflict-h">&#9888; {_e(head)}</div>'
+            f'{note_html}{pills_html}</div>')
 
 
 def _status(v: str | None) -> tuple:
@@ -230,10 +343,19 @@ def _render_item(it: dict) -> str:
     if it.get("code"):
         extra += _code_block(it["code"], it.get("code_lang") or "")
     extra += _est_chips(it)
+    sources = it.get("sources") or ([it["source"]] if it.get("source") else [])
+    extra += _source_links(sources)
+    extra += _note_block("Why we believe this", it.get("why"))
+    extra += _note_block("So what", it.get("implication"))
+    extra += _conflict_block(it.get("conflicts"), it.get("conflict_note"))
     detail = f'<div class="idetail">{_e(it.get("detail"))}</div>' if it.get("detail") else ""
-    badge = _badge(it.get("status")) if it.get("status") else ""
+    badge_parts = [b for b in (
+        _badge(it.get("status")) if it.get("status") else "",
+        _confidence_badge(it.get("confidence")),
+    ) if b]
+    badges = f'<div class="ibadges">{"".join(badge_parts)}</div>' if badge_parts else ""
     return (f'<div class="item"><span class="idot" style="background:{dot}"></span>'
-            f'<div class="itxt"><div class="ilabel">{_e(it.get("label"))}</div>{detail}{extra}</div>{badge}</div>')
+            f'<div class="itxt"><div class="ilabel">{_e(it.get("label"))}</div>{detail}{extra}</div>{badges}</div>')
 
 
 def _timeline(actions: list[dict]) -> str:
@@ -369,7 +491,6 @@ h1{{font-size:26px;font-weight:800;letter-spacing:-.6px;margin:0 0 4px;position:
 .sechead{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}}
 h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0 0 12px}}.sechead h2{{margin:0}}
 .note{{color:var(--muted);font-size:13px;margin:6px 0 14px}}
-.sum{{margin:0;padding-left:18px}}.sum li{{margin:5px 0;color:#3F3F46}}
 .scorecard{{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}}
 .scard{{border:1px solid var(--line);border-radius:12px;padding:13px 15px;background:#FCFCFE}}
 .scard-top{{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px}}
@@ -378,28 +499,7 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0 0 12px}}.sechea
 .sbar{{height:7px;background:#EEF0F3;border-radius:99px;overflow:hidden}}
 .sbar-fill{{height:100%;border-radius:99px}}
 .radar{{display:flex;justify-content:center;padding:6px 0}}
-.badge{{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap}}
-.badge .dot{{width:6px;height:6px;border-radius:50%}}
-.items{{display:flex;flex-direction:column;gap:2px;margin-top:12px}}
-.item{{display:flex;align-items:flex-start;gap:11px;padding:11px 10px;border-radius:10px}}
-.item:hover{{background:#FAFAFC}}
-.idot{{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:0 0 auto}}
-.itxt{{flex:1;min-width:0}}.ilabel{{font-weight:600;font-size:13.5px}}
-.idetail{{color:var(--muted);font-size:12.5px;margin-top:2px}}
-.ba{{display:flex;align-items:stretch;gap:10px;margin:10px 0 4px}}
-.ba-col{{flex:1;border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-width:0}}
-.ba-cur{{background:#FEF2F2}}.ba-rec{{background:#F0FDF4}}
-.ba-h{{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#9AA0B3;margin-bottom:3px}}
-.ba-v{{font-size:12.5px;word-break:break-word}}.ba-arrow{{align-self:center;color:#C4C4CC;font-size:18px}}
-.codewrap{{margin:10px 0 4px;border:1px solid #2A2A3A;border-radius:10px;overflow:hidden}}
-.codebar{{display:flex;justify-content:space-between;align-items:center;background:#1E1E2E;color:#9AA0B3;
-  font-size:11px;padding:6px 10px}}
-.copy{{background:#33334A;color:#fff;border:none;border-radius:6px;padding:3px 10px;font-size:11px;cursor:pointer}}
-.copy:hover{{background:var(--accent)}}
-.code{{margin:0;background:#16161F;color:#E4E4EC;padding:12px 14px;overflow-x:auto;font-size:12px;
-  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55}}
-.chips{{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}}
-.chip{{font-size:11px;color:#475569;background:#F1F5F9;border-radius:999px;padding:3px 9px}}.chip b{{font-weight:700}}
+{_ITEM_CSS}
 .pie{{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin-top:12px}}
 .plegend{{list-style:none;margin:0;padding:0;flex:1;min-width:180px}}
 .plegend li{{display:flex;align-items:center;gap:9px;font-size:12.5px;padding:3px 0}}
@@ -412,10 +512,6 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0 0 12px}}.sechea
 .btrack{{height:9px;background:#EEF0F3;border-radius:99px;overflow:hidden}}
 .bfill{{height:100%;background:linear-gradient(90deg,{_ACCENT},#A78BFA);border-radius:99px}}
 .bval{{font-size:12px;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}}
-.tablewrap{{overflow-x:auto;margin-top:12px;border:1px solid var(--line);border-radius:12px}}
-table{{border-collapse:collapse;width:100%;font-size:12.5px}}
-th{{background:#F7F7FB;text-align:left;padding:9px 12px;font-weight:700;color:#3F3F46;border-bottom:1px solid var(--line);white-space:nowrap}}
-td{{padding:9px 12px;border-bottom:1px solid #F2F2F6;vertical-align:top}}tr:last-child td{{border-bottom:none}}
 .plan{{display:flex;flex-direction:column;gap:8px;margin-top:12px}}
 .action{{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#FCFCFE}}
 .anum{{width:22px;height:22px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px;font-weight:800;
@@ -458,6 +554,186 @@ td{{padding:9px 12px;border-bottom:1px solid #F2F2F6;vertical-align:top}}tr:last
   {''.join(sec_html)}
   {plan_html}
   <div class="foot">{footer} · {ts}</div>
+</div>
+<script>function zcopy(b){{try{{var c=b.parentElement.nextElementSibling.innerText;
+navigator.clipboard.writeText(c);b.textContent='Copied';setTimeout(function(){{b.textContent='Copy'}},1400);}}catch(e){{}}}}</script>
+</body></html>
+"""
+
+
+# ── Dossier renderer: colourful, magazine-style, for research deliverables ──────
+#
+# render_report_html above is a scorecard/checklist (an audit passes or fails a
+# check). A competitor dossier, research brief, claim check or comparison is a
+# narrative of sourced claims - a different content shape, so it gets its own
+# denser, more colourful layout: a numbered section nav, a bold stat strip on the
+# hero, and every section colour-coded (accent) rather than status-coded. It reuses
+# every sourcing primitive above (_render_item, badges, source pills, conflicts)
+# so a claim looks identical wherever it appears.
+
+# accent -> (line colour, soft bg, text colour) - one per section "kind"
+_ACCENTS = {
+    "violet": ("#7C3AED", "#F5F3FF", "#6D28D9"),
+    "amber":  ("#D97706", "#FFFBEB", "#B45309"),
+    "green":  ("#16A34A", "#F0FDF4", "#15803D"),
+    "red":    ("#DC2626", "#FEF2F2", "#B91C1C"),
+    "blue":   ("#2563EB", "#EFF6FF", "#1D4ED8"),
+    "slate":  ("#475569", "#F1F5F9", "#334155"),
+    "teal":   ("#0D9488", "#F0FDFA", "#0F766E"),
+}
+
+
+def _slug_id(text: str, fallback: str = "section") -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[:50] or fallback
+
+
+def _tag_pill(text: str, accent: str) -> str:
+    col, bg, fg = _ACCENTS.get(accent, _ACCENTS["slate"])
+    return f'<span class="dtag" style="background:{bg};color:{fg};border-color:{col}66">{_e(text)}</span>'
+
+
+def _dossier_hero(spec: dict) -> str:
+    badge = _e(spec.get("badge") or "Research Report")
+    title = _e(spec.get("title") or "Report")
+    subtitle = _e(spec.get("subtitle") or "")
+    ts = datetime.now(timezone.utc).strftime("%d %b %Y")
+    stats = [s for s in (spec.get("stats") or []) if s.get("label")]
+    stat_html = "".join(
+        f'<div class="dstat"><span class="dval">{_e(s.get("value"))}</span>'
+        f'<span class="dlbl">{_e(s.get("label"))}</span></div>' for s in stats
+    )
+    stats_row = f'<div class="dstats">{stat_html}</div>' if stat_html else ""
+    return (
+        '<div class="dhero"><div class="dherobg"></div><div class="dherobg2"></div>'
+        f'<div class="dbadge">{badge}</div>'
+        f'<h1>{title}</h1>'
+        f'<div class="dsub">{subtitle}{" &middot; " if subtitle else ""}{ts}</div>'
+        f'{stats_row}</div>'
+    )
+
+
+def _dossier_nav(sections: list[dict]) -> str:
+    if len(sections) < 2:
+        return ""
+    links = "".join(
+        f'<a href="#{_slug_id(s.get("heading"), f"section-{i}")}">'
+        f'<span class="navnum">{i:02d}</span>{_e(s.get("heading") or "")}</a>'
+        for i, s in enumerate(sections, 1)
+    )
+    return f'<nav class="dnav">{links}</nav>'
+
+
+def _dossier_section(s: dict, idx: int) -> str:
+    heading = s.get("heading") or f"Section {idx}"
+    sid = _slug_id(heading, f"section-{idx}")
+    col, bg, fg = _ACCENTS.get(s.get("accent") or "violet", _ACCENTS["violet"])
+    icon = _e(s.get("icon") or "")
+    note = f'<p class="note">{_e(s["note"])}</p>' if s.get("note") else ""
+    badge = _badge(s.get("status")) if s.get("status") else ""
+    body = ""
+    if s.get("tags"):
+        body += '<div class="dtags">' + "".join(_tag_pill(t, s.get("accent") or "violet") for t in s["tags"]) + '</div>'
+    if s.get("items"):
+        body += '<div class="items">' + "".join(_render_item(it) for it in s["items"]) + "</div>"
+    t = s.get("table")
+    if t and t.get("headers"):
+        th = "".join(f"<th>{_e(h)}</th>" for h in t["headers"])
+        trs = "".join("<tr>" + "".join(f"<td>{_e(c)}</td>" for c in r) + "</tr>" for r in (t.get("rows") or []))
+        body += f'<div class="tablewrap"><table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table></div>'
+    return (
+        f'<section class="dcard" id="{sid}" style="border-left-color:{col}">'
+        f'<div class="sechead"><div class="dsechead-l"><span class="dicon" style="background:{bg};color:{fg}">{icon}</span>'
+        f'<h2>{_e(heading)}</h2></div>{badge}</div>{note}{body}</section>'
+    )
+
+
+def render_dossier_html(spec: dict) -> str:
+    title = _e(spec.get("title") or "Report")
+    sections = spec.get("sections") or []
+
+    summary_html = ""
+    if spec.get("summary"):
+        lis = "".join(f"<li>{_e(b)}</li>" for b in spec["summary"])
+        col, bg, fg = _ACCENTS["violet"]
+        summary_html = (f'<section class="dcard" style="border-left-color:{col}">'
+                         f'<div class="sechead"><div class="dsechead-l">'
+                         f'<span class="dicon" style="background:{bg};color:{fg}">&#128221;</span>'
+                         f'<h2>Summary</h2></div></div><ul class="sum">{lis}</ul></section>')
+
+    nav_html = _dossier_nav(sections)
+    sections_html = "".join(_dossier_section(s, i) for i, s in enumerate(sections, 1))
+    footer = _e(spec.get("footer") or "Generated by Zavorik AI")
+    ts = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex"/>
+<title>{title}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+<style>
+:root{{--accent:{_ACCENT};--gold:#FBBF24;--ink:#111318;--muted:#676879;--line:#ECECF0;--bg:#F7F6FB}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.6;
+  font-family:"Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased}}
+.dwrap{{max-width:1000px;margin:0 auto;padding:32px 20px 64px}}
+.dhero{{background:linear-gradient(135deg,#1c1233 0%,#3b1876 35%,#7c2ed6 70%,#c026d3 100%);
+  color:#fff;border-radius:22px;padding:36px 36px 30px;margin-bottom:18px;position:relative;overflow:hidden;
+  box-shadow:0 20px 40px -12px rgba(88,28,135,.35)}}
+.dherobg{{content:"";position:absolute;top:-60%;right:-8%;width:480px;height:480px;border-radius:50%;
+  background:radial-gradient(circle,rgba(251,191,36,.20),transparent 65%)}}
+.dherobg2{{content:"";position:absolute;bottom:-70%;left:-6%;width:420px;height:420px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.10),transparent 65%)}}
+.dbadge{{display:inline-block;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);
+  color:#fff;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;
+  padding:5px 13px;border-radius:20px;margin-bottom:16px;position:relative}}
+.dhero h1{{font-size:32px;font-weight:800;letter-spacing:-.6px;margin:0 0 6px;position:relative}}
+.dsub{{color:rgba(255,255,255,.68);font-size:13.5px;position:relative}}
+.dstats{{display:flex;gap:28px;flex-wrap:wrap;margin-top:24px;position:relative}}
+.dstat{{display:flex;flex-direction:column}}
+.dstat .dval{{font-size:26px;font-weight:800;line-height:1;color:var(--gold)}}
+.dstat .dlbl{{font-size:11px;color:rgba(255,255,255,.62);text-transform:uppercase;letter-spacing:.8px;margin-top:4px}}
+.dnav{{display:flex;gap:4px;overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:14px;
+  padding:6px;margin-bottom:18px;position:sticky;top:12px;z-index:10;box-shadow:0 1px 2px rgba(16,24,40,.04)}}
+.dnav a{{display:flex;align-items:center;gap:7px;color:#3F3F46;text-decoration:none;font-size:12.5px;
+  font-weight:700;padding:8px 14px;white-space:nowrap;border-radius:9px;transition:background .15s}}
+.dnav a:hover{{background:var(--bg)}}
+.navnum{{font-size:10.5px;font-weight:800;color:#fff;background:var(--accent);border-radius:6px;
+  padding:2px 6px;letter-spacing:.3px}}
+.dcard{{background:#fff;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:16px;
+  padding:22px 26px;margin-bottom:16px;box-shadow:0 1px 2px rgba(16,24,40,.04)}}
+.sechead{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}}
+.dsechead-l{{display:flex;align-items:center;gap:12px}}
+.dicon{{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+  font-size:16px;flex-shrink:0}}
+h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0}}
+.note{{color:var(--muted);font-size:13px;margin:10px 0 4px}}
+.dtags{{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}}
+.dtag{{display:inline-flex;align-items:center;font-size:12px;font-weight:700;padding:6px 13px;
+  border-radius:20px;border:1px solid}}
+{_ITEM_CSS}
+.foot{{text-align:center;color:#9AA0B3;font-size:12px;margin-top:26px}}
+.dlbtn{{position:fixed;top:18px;right:18px;z-index:50;display:inline-flex;align-items:center;gap:7px;
+  background:var(--accent);color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;
+  font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(124,58,237,.38);font-family:inherit}}
+.dlbtn:hover{{background:#6D28D9}}
+@media(max-width:560px){{.dhero h1{{font-size:24px}}.dstats{{gap:18px}}.dlbtn{{top:auto;bottom:16px;right:16px}}
+  .dnav{{position:static}}}}
+@media print{{body{{background:#fff}}.dcard{{box-shadow:none;break-inside:avoid}}.copy{{display:none}}
+  .dlbtn{{display:none}}.dnav{{position:static}}}}
+</style></head>
+<body>
+<button class="dlbtn" onclick="window.print()" title="Download or save as PDF">&#8681; Download PDF</button>
+<div class="dwrap">
+  {_dossier_hero(spec)}
+  {nav_html}
+  {summary_html}
+  {sections_html}
+  <div class="foot">{footer} &middot; {ts}</div>
 </div>
 <script>function zcopy(b){{try{{var c=b.parentElement.nextElementSibling.innerText;
 navigator.clipboard.writeText(c);b.textContent='Copied';setTimeout(function(){{b.textContent='Copy'}},1400);}}catch(e){{}}}}</script>

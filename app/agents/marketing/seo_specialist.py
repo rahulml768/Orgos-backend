@@ -20,24 +20,54 @@ class SeoSpecialist(ContentBaseAgent):
 
     ROLE = "seo_specialist"
 
+    @staticmethod
+    def _audit_turn_mode(task: str) -> str | None:
+        """Keep the two report levels as two user-controlled turns.
+
+        A broad audit request means the executive audit only. The implementation/deep
+        report is a second turn and must be explicitly requested; "full SEO audit" does
+        not grant permission to run every audit-shaped tool in Reese's toolkit.
+        """
+        text = re.sub(r"\s+", " ", (task or "").lower()).strip()
+        if any(p in text for p in (
+            "deep dive", "deep-dive", "show the deep", "implementation detail",
+            "full implementation report",
+        )):
+            return "deep"
+        narrow = any(p in text for p in (
+            "technical seo audit", "e-e-a-t audit", "eeat audit",
+            "ai search audit", "ecommerce seo audit", "e-commerce seo audit",
+        ))
+        if not narrow and "audit" in text and any(p in text for p in (
+            "seo", "site", "website", "url",
+        )):
+            return "executive"
+        return None
+
+    def _scope_tools(self, all_tools: list, task: str) -> list:
+        mode = self._audit_turn_mode(task)
+        if mode:
+            wanted = "site_audit" if mode == "executive" else "seo_audit_deep_dive"
+            # One report level per turn. This also prevents the planner from turning a
+            # single audit into technical + EEAT + AI + GSC + content-performance runs.
+            return [t for t in all_tools if t["function"]["name"] == wanted]
+        return super()._scope_tools(all_tools, task)
+
+    def _force_tool_on_delegate(self) -> bool:
+        return bool(self._audit_turn_mode(getattr(self, "_task", "")))
+
     def _specialty_brief(self) -> str:
         # `provider_connected` means a TOKEN EXISTS. It does not mean we have data.
         #
-        # Nothing in this agent fetches from Search Console or Semrush - no SEO tool here
-        # calls IntegrationActionService, so not one real search volume ever reaches the
-        # model. This used to branch on `connected` and tell it "use its actual search
-        # volumes", which handed it permission to invent volumes and present them as real
-        # GSC figures. Connecting Search Console made the output LESS honest than leaving
-        # it disconnected: it swapped a labelled estimate for a confident fabrication, on
-        # a path the fabrication gate doesn't cover.
-        #
-        # Until a fetch tool lands, there is only one honest rule. When one does, gate it
-        # on data actually RETURNED this turn - never on a connection flag.
+        # Search Console data is valid only when the dedicated tool returned a verified
+        # property matching the requested domain in this turn. A workspace connection by
+        # itself is not data, and must never leak the company's own property into a
+        # third-party website audit.
         data_rule = (
             "You do NOT have real search volumes, keyword difficulty, or ranking "
-            "positions. Even if Search Console or Semrush shows as connected in this "
-            "workspace, no tool here can query them yet - a connection is not data, and "
-            "you must never treat it as if it were. Your keyword strategy, clustering, "
+            "positions unless a dedicated tool returned those values THIS TURN for a "
+            "verified property matching the requested domain. A connection is not data. "
+            "Your keyword strategy, clustering, "
             "intent mapping, on-page and technical advice are genuinely valuable WITHOUT "
             "those numbers - lead with that. When you do estimate volume or difficulty, "
             "every such figure must be openly marked an ESTIMATE (e.g. a column header "
@@ -109,7 +139,7 @@ class SeoSpecialist(ContentBaseAgent):
             "AUDIT": (
                 "the health of a site or page we can fetch - what it actually serves "
                 "right now, its technical setup, trust and citability signals",
-                ("site_audit", "technical_seo_audit", "eeat_audit", "ai_search_audit",
+                ("site_audit", "seo_audit_deep_dive", "technical_seo_audit", "eeat_audit", "ai_search_audit",
                  "ecommerce_seo_audit"),
             ),
             # A tool may sit in more than one family - the families are a map of jobs, and
@@ -200,20 +230,29 @@ class SeoSpecialist(ContentBaseAgent):
             ),
             tool(
                 "site_audit",
-                "THE full SEO audit. This is the tool to run for any 'audit my site', 'SEO "
-                "audit', 'full audit report' or 'how healthy is our SEO' request - it crawls "
-                "the site, runs Google Lighthouse (performance, accessibility, SEO, best "
-                "practices), and checks technical setup, meta tags, headings, structured "
-                "data, image alt text, internal linking and content. It PUBLISHES A COMPLETE "
-                "STYLED REPORT (opens as a web page: overall score, scorecard, radar, Core "
-                "Web Vitals, section-by-section findings and a prioritised roadmap) plus a "
-                "spreadsheet. Do NOT ask which tool to use or which format - this is it. To "
-                "audit OUR OWN site, call it with NO url (it uses the company's stored "
-                "website automatically); never stop to ask the user for our own URL.",
+                "THE full SEO audit - starts with an EXECUTIVE report (founder glance: overall "
+                "score, category scores, top critical issues, quick wins). Crawl + Google "
+                "Lighthouse + technical/on-page checks. Do NOT dump the deep dive yet - after "
+                "the executive report, ask if they want the Deep Dive (evidence, schema "
+                "snippets, fix steps). To audit OUR OWN site, call with NO url. "
+                "Use seo_audit_deep_dive when they say yes to the deep dive.",
                 {
                     "url": {"type": "string", "description":
                             "Page/site to audit. OMIT to audit our own website (auto-filled)."},
                     "focus": {"type": "string", "description": "e.g. technical, on-page, both"},
+                },
+                [],
+            ),
+            tool(
+                "seo_audit_deep_dive",
+                "Publish the Deep Dive SEO report for a site that was JUST audited with "
+                "site_audit. Use when the founder asks for deep dive / full analysis / "
+                "implementation details / 'yes' after the executive report. Reuses the saved "
+                "crawl - does NOT re-crawl. Pass url if known, else the latest audit for "
+                "this company is used.",
+                {
+                    "url": {"type": "string", "description": "Site URL from the executive audit (optional)"},
+                    "report_id": {"type": "string", "description": "Executive report_id if known (optional)"},
                 },
                 [],
             ),
@@ -518,6 +557,8 @@ class SeoSpecialist(ContentBaseAgent):
             return self._content_gap_analysis(args)
         if name == "site_audit":
             return self._site_audit(args)
+        if name == "seo_audit_deep_dive":
+            return self._seo_audit_deep_dive(args)
         if name == "serp_analysis":
             return self._serp_analysis(args)
         if name == "content_brief_seo":
@@ -737,22 +778,27 @@ class SeoSpecialist(ContentBaseAgent):
 
         # REAL performance data (Google PageSpeed Insights - free, no OAuth).
         from app.services.pagespeed_service import PageSpeedService
-        psi = PageSpeedService().analyze(url, strategy="mobile")
+        psi = PageSpeedService().analyze_both(url)
         psi_ok = "error" not in psi
         psi_evidence = ""
         if psi_ok:
+            desk = psi.get("desktop") or {}
             psi_evidence = (
                 f"\n\nREAL PAGESPEED DATA (mobile): performance={psi.get('performance_score')}/100, "
                 f"LCP={psi.get('lcp')}, CLS={psi.get('cls')}, TBT={psi.get('tbt')}, "
-                f"FCP={psi.get('fcp')}. Top opportunities: "
+                f"FCP={psi.get('fcp')}, TTFB={psi.get('ttfb')}."
+            )
+            if desk:
+                psi_evidence += (
+                    f" DESKTOP: LCP={desk.get('lcp')}, CLS={desk.get('cls')}, "
+                    f"TTFB={desk.get('ttfb')}, INP={desk.get('inp')}."
+                )
+            psi_evidence += (
+                " Top opportunities: "
                 + "; ".join(f"{o['issue']} (~{o['savings_ms']}ms)" for o in psi.get("top_opportunities", [])[:4])
                 + "\nGround your audit in THESE measured numbers, don't guess speed."
             )
 
-        # What the site actually serves. Without this the audit was a web search that
-        # returns nothing for an unindexed site, plus a model asked to list SEO issues -
-        # so it listed the ones sites usually have. A new deployment was told it had no
-        # sitemap and no structured data while serving both.
         from app.services.seo_audit_service import SeoAuditService
         import json as _json
         try:
@@ -776,7 +822,15 @@ class SeoSpecialist(ContentBaseAgent):
             f"SEO site audit for '{url}' (focus: {focus}).\n"
             "Return JSON: {\"issues\": [{\"category\": str, \"issue\": str, "
             "\"severity\": str (critical/warning/info), \"recommendation\": str, "
-            "\"impact\": str}]}",
+            "\"impact\": str}]}\n"
+            "Principles:\n"
+            "- Only report findings visible in the crawled facts / PageSpeed evidence below.\n"
+            "- Do NOT restate PageSpeed opportunities already listed in REAL PAGESPEED DATA "
+            "(those are attached programmatically).\n"
+            "- Do NOT invent international markets, competitor DR/DA, backlink counts, "
+            "search volumes, review scores, or 'typical' savings milliseconds.\n"
+            "- Put each issue in ONE category: Technical, On-Page, Content, Schema, Social, "
+            "Off-Page, Performance/UX, Local, Keyword, or Competitor.",
             evidence=web + psi_evidence + crawl_evidence,
             recall_query=f"site audit {url}",
         )
@@ -784,39 +838,61 @@ class SeoSpecialist(ContentBaseAgent):
         if not issues and not psi_ok:
             return self._empty_llm("site_audit")
 
-        rows = [[i.get("category"), i.get("issue"), i.get("severity"),
-                 i.get("recommendation"), i.get("impact")] for i in issues]
-        # Prepend the measured Core Web Vitals as concrete audit rows.
-        if psi_ok:
-            rows = [
-                ["Performance", f"PageSpeed score {psi.get('performance_score')}/100",
-                 "critical" if (psi.get("performance_score") or 100) < 50 else "warning",
-                 "Improve Core Web Vitals (see opportunities)", f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}"],
-            ] + [["Performance", o["issue"], "warning", o["detail"], f"~{o['savings_ms']}ms saving"]
-                 for o in psi.get("top_opportunities", [])[:4]] + rows
-        self._publish_table(f"Site audit - {url}", ["category", "issue", "severity", "recommendation", "impact"], rows)
+        # The styled HTML is the audit deliverable. Do not also publish a raw XLSX:
+        # it creates a second file chip and makes the founder choose between two
+        # representations of the same report.
         self._auto_save(f"Site audit for '{url}': {len(issues)} issues, "
                         f"perf={psi.get('performance_score') if psi_ok else 'n/a'}, "
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")
-        # Rich HTML report - the agency-style deliverable that opens as a real web page
-        # (overall score, sectioned cards, status badges, priority action plan), built
-        # from the SAME crawl + PageSpeed data. This is what makes Reese's audit read like
-        # a monday-style report, not just a table.
-        self._publish_report(
-            f"SEO Audit - {url.replace('https://', '').replace('http://', '')}",
-            self._seo_audit_spec(url, facts, psi if psi_ok else None, issues))
-        result = {"success": True, "url": url, "issues_count": len(rows), "issues": self._sample(issues),
-                  "instruction": "A full styled SEO audit REPORT was published - it opens as a web page "
-                                 "with an overall score, sectioned findings, and a priority action plan. "
-                                 "Tell the founder the report is ready and summarise the top 2-3 findings "
-                                 "here; the report carries the detail."}
+
+        # Two-level reporting: Executive first; Deep Dive saved for on-demand publish.
+        from app.services.seo_report_builder import build_seo_audit_bundle
+        bundle = build_seo_audit_bundle(url, facts if not facts.get("error") else {},
+                                        psi if psi_ok else None, issues)
+        host = url.replace("https://", "").replace("http://", "").rstrip("/")
+        exec_preview = bundle["executive_preview"]
+        manifest = self._publish_report(
+            f"SEO Executive Report - {host}",
+            bundle["executive_spec"],
+            extra={
+                "report_variant": "seo_executive",
+                "seo_preview": exec_preview,
+                "deep_dive_available": True,
+            },
+            sidecar={
+                "kind": "seo_audit",
+                "url": url,
+                "deep_dive_spec": bundle["deep_dive_spec"],
+                "deep_dive_preview": bundle["deep_dive_preview"],
+                "executive_preview": exec_preview,
+            },
+        )
+        report_id = (manifest or {}).get("report_id")
+
+        result = {
+            "success": True,
+            "url": url,
+            "report_level": "executive",
+            "overall_score": bundle["overall"],
+            "issues_count": len(bundle["issues"]),
+            "critical_count": exec_preview["counts"]["critical"],
+            "report_id": report_id,
+            "issues": self._sample(issues),
+            "instruction": (
+                "An EXECUTIVE SEO report was published (scorecard + top issues + quick wins) - "
+                "this is Report 1 for the founder. Summarise overall score and the top 2-3 "
+                "findings in 3-5 short lines. Then ASK clearly: "
+                "'Want the Deep Dive report? It has evidence, schema snippets, and step-by-step "
+                "fixes for each issue.' "
+                "Do NOT publish or narrate the full deep dive unless they say yes - then call "
+                "seo_audit_deep_dive (pass report_id "
+                f"'{report_id}' if available)."
+            ),
+        }
         if psi_ok:
             result["pagespeed"] = {"performance_score": psi.get("performance_score"),
                                    "lcp": psi.get("lcp"), "cls": psi.get("cls"), "tbt": psi.get("tbt"),
                                    "source": "Google PageSpeed Insights (real)"}
-        # Hand back what was actually inspected, so the reply can say how far the audit
-        # reached. An audit that silently covered one page reads the same as one that
-        # covered the whole site, and the reader has no way to tell them apart.
         if not facts.get("error"):
             sm = facts.get("sitemap") or {}
             result["crawled"] = {
@@ -826,281 +902,80 @@ class SeoSpecialist(ContentBaseAgent):
                 "sitemap_urls": sm.get("url_count"),
                 "source": "fetched live",
             }
-        return (result, {"type": "site_audit", "url": url, "agent": self.ROLE})
+        return (result, {
+            "type": "site_audit",
+            "url": url,
+            "agent": self.ROLE,
+            "report_variant": "seo_executive",
+            "report_id": report_id,
+            "seo_preview": exec_preview,
+            "deep_dive_available": True,
+        })
+
+    def _seo_audit_deep_dive(self, args: dict):
+        """Publish Report 2 (Deep Dive) from the sidecar saved by site_audit."""
+        from app.services.research_deliverable_service import ResearchDeliverableService
+        svc = getattr(self, "_files", None) or ResearchDeliverableService()
+        report_id = (args.get("report_id") or "").strip() or None
+        url_hint = (args.get("url") or "").strip() or None
+        if not url_hint:
+            try:
+                url_hint, _ = self._resolve_url(args)
+            except Exception:
+                url_hint = None
+
+        sidecar = None
+        if report_id:
+            sidecar = svc.read_sidecar(self.company_id, report_id)
+            if sidecar:
+                sidecar = {**sidecar, "report_id": report_id}
+        if not sidecar:
+            sidecar = svc.find_latest_seo_sidecar(self.company_id, url_hint)
+
+        if not sidecar or not sidecar.get("deep_dive_spec"):
+            return self._err(
+                "seo_audit_deep_dive",
+                "No executive SEO audit found to expand. Run site_audit first, then ask for the deep dive.",
+            )
+
+        url = sidecar.get("url") or url_hint or "site"
+        host = url.replace("https://", "").replace("http://", "").rstrip("/")
+        parent_id = sidecar.get("report_id")
+        preview = sidecar.get("deep_dive_preview") or {}
+        manifest = self._publish_report(
+            f"SEO Deep Dive - {host}",
+            sidecar["deep_dive_spec"],
+            report_id=parent_id,  # same folder as executive when possible
+            extra={
+                "report_variant": "seo_deep_dive",
+                "seo_preview": preview,
+                "deep_dive_available": False,
+            },
+        )
+        return ({
+            "success": True,
+            "url": url,
+            "report_level": "deep_dive",
+            "report_id": (manifest or {}).get("report_id") or parent_id,
+            "issues_count": len(preview.get("issues") or []),
+            "instruction": (
+                "Deep Dive SEO report published - expandable issue detail with evidence, "
+                "recommended fixes, and schema snippets where relevant. Point the founder "
+                "at the report; summarise 1-2 highest-impact fixes only."
+            ),
+        }, {
+            "type": "seo_audit_deep_dive",
+            "url": url,
+            "agent": self.ROLE,
+            "report_variant": "seo_deep_dive",
+            "report_id": (manifest or {}).get("report_id") or parent_id,
+            "seo_preview": preview,
+        })
 
     def _seo_audit_spec(self, url: str, facts: dict, psi: dict | None, issues: list) -> dict:
-        """Full SEO audit report spec (see report_renderer): scorecard + radar, Core Web
-        Vitals, crawl stats, technical, meta tags, headings, structured data (+pie), image
-        alt, internal linking (+bar), content, before/after fixes, all issues, and a
-        roadmap. Every value is real data from this run - no invented traffic / ROI /
-        backlink numbers; what genuinely needs an external source is listed honestly."""
-        from collections import Counter
-        clean = url.replace("https://", "").replace("http://", "").rstrip("/")
-        host = url.split("/")[2] if "://" in url else ""
-
-        def short(u):
-            return (u or "").replace("https://", "").replace("http://", "")
-
-        pages, seen = [], set()
-        for p in (facts.get("pages") or []):
-            if p.get("status") == 200 and (p.get("url") or "") not in seen:
-                seen.add(p.get("url") or "")
-                pages.append(p)
-        sm = facts.get("sitemap") or {}
-        rb = facts.get("robots") or {}
-        n = max(1, len(pages))
-
-        canon_ok = True
-        for p in pages[:1]:
-            c = p.get("canonical") or ""
-            ch = c.split("/")[2] if "://" in c else ""
-            if ch and host and ch != host:
-                canon_ok = False
-
-        def pct(x):
-            return round(x * 100)
-
-        # AI-SEO readiness (real signals: FAQ/HowTo schema or question-style H2s).
-        ai_ready = sum(1 for p in pages
-                       if (set(p.get("jsonld_types") or []) & {"FAQPage", "HowTo", "QAPage"})
-                       or any((h or "").strip().endswith("?") for h in (p.get("h2_sample") or [])))
-        ai_score = pct(ai_ready / n) if pages else 0
-
-        # ── Sub-scores (scorecard + radar) ──
-        scores: list[dict] = []
-
-        def add_score(label, val):
-            if isinstance(val, (int, float)):
-                scores.append({"label": label, "value": int(val)})
-
-        if psi:
-            add_score("Performance", psi.get("performance_score"))
-            add_score("Accessibility", psi.get("accessibility_score"))
-            add_score("SEO", psi.get("seo_score"))
-            add_score("Best practices", psi.get("best_practices_score"))
-        tech = ((25 if url.lower().startswith("https") else 0) + (25 if rb.get("exists") else 0)
-                + (25 if sm.get("reachable") else 0) + (25 if canon_ok else 0))
-        add_score("Technical", tech)
-        if pages:
-            meta_cov = sum(1 for p in pages if p.get("meta_description")) / n
-            title_cov = sum(1 for p in pages if p.get("title")) / n
-            h2_cov = sum(1 for p in pages if (p.get("h2_count") or 0) > 0) / n
-            add_score("On-page", pct(meta_cov * .35 + title_cov * .3 + h2_cov * .35))
-        add_score("AI SEO", ai_score)
-        overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else \
-            max(0, 100 - sum(1 for i in issues if i.get("severity") == "critical") * 12)
-
-        sections: list[dict] = []
-        sev_to_status = {"critical": "issue", "warning": "warning", "info": "info"}
-
-        # ── Core Web Vitals ──
-        cwv: list[dict] = []
-
-        def vital(label, val, good, warn, unit):
-            if val is None:
-                return
-            try:
-                v = float(val)
-            except (TypeError, ValueError):
-                cwv.append({"label": label, "status": "info", "detail": str(val)})
-                return
-            st = "pass" if v < good else "warning" if v < warn else "issue"
-            cwv.append({"label": label, "status": st, "detail": f"{round(v, 3)}{unit}"})
-
-        if psi:
-            vital("Largest Contentful Paint (LCP)",
-                  (psi["field_lcp_ms"] / 1000) if psi.get("field_lcp_ms") else None, 2.5, 4.0, " s")
-            vital("Interaction to Next Paint (INP)", psi.get("field_inp_ms"), 200, 500, " ms")
-            vital("Cumulative Layout Shift (CLS)", psi.get("field_cls"), 0.1, 0.25, "")
-            if not cwv:
-                for lbl, key in [("LCP (lab)", "lcp"), ("First Contentful Paint (lab)", "fcp"),
-                                 ("CLS (lab)", "cls"), ("Total Blocking Time (lab)", "tbt")]:
-                    if psi.get(key) is not None:
-                        cwv.append({"label": lbl, "status": "info", "detail": str(psi[key])})
-        if cwv:
-            sections.append({"heading": "Core Web Vitals", "icon": "⚡",
-                             "note": "Real-user field data (Google CrUX) where available, else lab.", "items": cwv})
-
-        # ── Crawl statistics ──
-        dup_t = facts.get("duplicate_titles") or []
-        dup_d = facts.get("duplicate_descriptions") or []
-        sections.append({"heading": "Crawl statistics", "icon": "\U0001f578️", "items": [
-            {"label": "Pages crawled", "status": "info", "detail": str(facts.get("pages_checked") or len(pages))},
-            {"label": "Indexable (200 OK)", "status": "pass", "detail": str(len(pages))},
-            {"label": "Duplicate titles", "status": "issue" if dup_t else "pass",
-             "detail": (", ".join(dup_t)[:200] if dup_t else "None found")},
-            {"label": "Duplicate meta descriptions", "status": "issue" if dup_d else "pass",
-             "detail": (", ".join(dup_d)[:200] if dup_d else "None found")},
-            {"label": "Broken links / redirect chains / orphan pages", "status": "info",
-             "detail": "Needs a full-site crawl to map these - run a deeper crawl to enumerate them"},
-        ]})
-
-        # ── Technical foundation ──
-        sections.append({"heading": "Technical foundation", "icon": "⚙️", "items": [
-            {"label": "HTTPS", "status": "pass" if url.lower().startswith("https") else "issue",
-             "detail": "Served over HTTPS" if url.lower().startswith("https") else "Not secured with HTTPS"},
-            {"label": "robots.txt", "status": "pass" if rb.get("exists") else "warning",
-             "detail": "Present and readable" if rb.get("exists") else "Not found"},
-            {"label": "XML sitemap", "status": "pass" if sm.get("reachable") else "warning",
-             "detail": f"Reachable - {sm.get('url_count')} URLs" if sm.get("reachable") else "Not reachable"},
-            {"label": "Canonical consistency", "status": "pass" if canon_ok else "issue",
-             "detail": "Canonicals match the served host" if canon_ok else
-             "Canonical points to a different host than the page is served on (e.g. apex vs www)"},
-        ]})
-
-        # ── Meta tags ──
-        meta_rows, meta_items = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            tl = p.get("title_length") or 0
-            dl = p.get("meta_description_length") or 0
-            meta_rows.append([u, tl, dl,
-                              "yes" if (p.get("og_title") or p.get("og_image")) else "no",
-                              "yes" if p.get("twitter_card") else "no"])
-            if tl == 0:
-                meta_items.append({"label": f"Missing title - {u}", "status": "issue",
-                                   "detail": "Every page needs a unique <title>"})
-            elif tl > 60:
-                meta_items.append({"label": f"Title too long ({tl} chars) - {u}", "status": "warning",
-                                   "current": f"{p.get('title')} ({tl} chars)",
-                                   "recommended": "Trim to ≤ 60 chars - keep the brand + primary keyword",
-                                   "effort": "Easy", "fix_time": "~10 min"})
-            if dl == 0:
-                meta_items.append({"label": f"Missing meta description - {u}", "status": "issue",
-                                   "detail": "Add a 140-160 char description with the primary keyword",
-                                   "effort": "Easy", "fix_time": "~10 min"})
-        sec = {"heading": "Meta tags", "icon": "\U0001f3f7️",
-               "note": "Title, description, Open Graph & Twitter card, per page.",
-               "table": {"headers": ["Page", "Title len", "Meta len", "OG", "Twitter"], "rows": meta_rows}}
-        if meta_items:
-            sec["items"] = meta_items
-        sections.append(sec)
-
-        # ── Heading structure ──
-        head_rows, head_items = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            h1, h2, h3 = p.get("h1_count") or 0, p.get("h2_count") or 0, p.get("h3_count") or 0
-            head_rows.append([u, h1, h2, h3])
-            if h1 != 1:
-                head_items.append({"label": f"{'No' if h1 == 0 else str(h1) + 'x'} H1 - {u}", "status": "warning",
-                                   "detail": "A page should have exactly one H1"})
-            elif h2 == 0:
-                head_items.append({"label": f"No H2 headings - {u}", "status": "warning",
-                                   "detail": "Add descriptive H2s for a clear content hierarchy",
-                                   "effort": "Easy", "fix_time": "~15 min"})
-        sec = {"heading": "Heading structure", "icon": "\U0001f520",
-               "table": {"headers": ["Page", "H1", "H2", "H3"], "rows": head_rows}}
-        if head_items:
-            sec["items"] = head_items
-        sections.append(sec)
-
-        # ── Structured data (+ pie of type distribution) ──
-        schema_counter = Counter()
-        sd_rows, sd_items = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            types = p.get("jsonld_types") or []
-            for t in types:
-                schema_counter[t] += 1
-            sd_rows.append([u, ", ".join(types) or "— none —"])
-            if not types:
-                sd_items.append({"label": f"No structured data - {u}", "status": "warning",
-                                 "detail": "Add relevant schema.org JSON-LD (Organization, Article, FAQPage, Product...)"})
-        sec = {"heading": "Structured data", "icon": "\U0001f9e9",
-               "table": {"headers": ["Page", "Schema types"], "rows": sd_rows}}
-        if schema_counter:
-            sec["chart"] = {"type": "pie", "data": [{"label": k, "value": v} for k, v in schema_counter.most_common()]}
-        if sd_items:
-            sec["items"] = sd_items
-        sections.append(sec)
-
-        # ── Image alt text ──
-        img_rows, img_items = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            ic, wa = p.get("img_count") or 0, p.get("img_with_alt") or 0
-            cov = pct(wa / ic) if ic else 100
-            img_rows.append([u, ic, wa, f"{cov}%"])
-            if ic and cov < 80:
-                img_items.append({"label": f"Low image alt coverage ({cov}%) - {u}",
-                                  "status": "issue" if cov < 50 else "warning",
-                                  "detail": f"{ic - wa} of {ic} images lack descriptive alt text - add it for accessibility + image SEO",
-                                  "effort": "Easy"})
-        sec = {"heading": "Image alt text", "icon": "\U0001f5bc️",
-               "note": "Descriptive alt text matters for accessibility and image search.",
-               "table": {"headers": ["Page", "Images", "With alt", "Coverage"], "rows": img_rows}}
-        if img_items:
-            sec["items"] = img_items
-        sections.append(sec)
-
-        # ── Internal linking (+ bar) ──
-        link_rows, link_bar = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            il, el = p.get("internal_links") or 0, p.get("external_links") or 0
-            link_rows.append([u, il, el])
-            link_bar.append({"label": u, "value": il})
-        thin_linked = [short(p.get("url")) for p in pages if (p.get("internal_links") or 0) < 3]
-        sec = {"heading": "Internal linking", "icon": "\U0001f517",
-               "note": "Internal links spread authority and help crawlers discover pages.",
-               "table": {"headers": ["Page", "Internal links", "External links"], "rows": link_rows},
-               "chart": {"type": "bar", "data": link_bar}}
-        if thin_linked:
-            sec["items"] = [{"label": "Thinly-linked pages", "status": "warning",
-                             "detail": "Few internal links point to: " + ", ".join(thin_linked[:8])}]
-        sections.append(sec)
-
-        # ── Content depth ──
-        content_rows, content_items = [], []
-        for p in pages:
-            u = short(p.get("url"))
-            wc = p.get("word_count") or 0
-            content_rows.append([u, wc])
-            if 0 < wc < 300:
-                content_items.append({"label": f"Thin content ({wc} words) - {u}", "status": "warning",
-                                      "detail": "Expand to give real depth - buyers and search engines both reward substance"})
-        sec = {"heading": "Content depth", "icon": "\U0001f4dd",
-               "table": {"headers": ["Page", "Word count"], "rows": content_rows}}
-        if content_items:
-            sec["items"] = content_items
-        sections.append(sec)
-
-        # ── Issues found (all) ──
-        if issues:
-            sections.append({"heading": "Issues found", "icon": "\U0001f50d", "items": [
-                {"label": i.get("issue"), "status": sev_to_status.get(i.get("severity"), "info"),
-                 "detail": " - ".join(x for x in [i.get("category"), i.get("recommendation")] if x),
-                 "impact": i.get("impact")} for i in issues]})
-
-        # ── Needs a data connection (honest - not invented) ──
-        sections.append({"heading": "Needs a data connection", "icon": "\U0001f50c",
-                         "note": "Genuinely valuable, but each needs an external source - we do not invent these.",
-                         "items": [
-            {"label": "Keyword rankings, volume, difficulty & intent", "status": "info",
-             "detail": "Connect Search Console + a keyword tool (e.g. DataForSEO) for real numbers"},
-            {"label": "Backlink profile (referring domains, toxic links)", "status": "info",
-             "detail": "Connect Ahrefs or Moz for a real backlink audit"},
-            {"label": "Page screenshots as visual proof", "status": "info",
-             "detail": "A screenshot service would place a visual next to each issue"},
-        ]})
-
-        # ── Roadmap ──
-        when = {"critical": "Today", "warning": "This week", "info": "Later"}
-        plan = sorted(issues, key=lambda i: {"critical": 0, "warning": 1, "info": 2}.get(i.get("severity"), 3))
-        action_plan = [{
-            "priority": "high" if i.get("severity") == "critical" else "medium" if i.get("severity") == "warning" else "low",
-            "action": i.get("recommendation") or i.get("issue"),
-            "when": when.get(i.get("severity"), "Later"), "impact": i.get("impact"),
-        } for i in plan]
-
-        return {
-            "title": f"SEO Audit - {clean}",
-            "subtitle": f"{len(pages)} pages audited",
-            "score": overall, "score_label": "Overall SEO health",
-            "scores": scores, "sections": sections, "action_plan": action_plan,
-            "footer": "Generated by Reese, SEO Specialist · Zavorik AI",
-        }
+        """Compat wrapper - full deep-dive HTML spec (used by older callers/tests)."""
+        from app.services.seo_report_builder import build_seo_audit_bundle
+        return build_seo_audit_bundle(url, facts or {}, psi, issues or [])["deep_dive_spec"]
 
     def _serp_analysis(self, args: dict):
         keyword = (args.get("keyword") or "").strip()

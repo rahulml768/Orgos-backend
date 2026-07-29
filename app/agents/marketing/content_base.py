@@ -351,27 +351,63 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
+    def _task_targets_foreign_site(self) -> bool:
+        """True when the job names a website that is not our stored company site.
+
+        Principle: brand strategy belongs to the brand the page is FOR. If the founder
+        pointed at another live site, our account profile / DaaS positioning is the wrong
+        source of truth and must not contaminate the deliverable.
+        """
+        try:
+            from app.services.landing_page_target import extract_url_from_text, hosts_match
+
+            task_url = extract_url_from_text(getattr(self, "_task", "") or "")
+            if not task_url:
+                return False
+            own = (self._company_website() or "").strip()
+            if not own:
+                return True
+            return not hosts_match(task_url, own)
+        except Exception:
+            return False
+
     def _llm_json_ctx(self, instruction: str, evidence: str = "",
-                      *, max_tokens: int = 2400, recall_query: str = "") -> dict:
+                      *, max_tokens: int = 2400, recall_query: str = "",
+                      include_company_context: bool = True) -> dict:
+        """Call the writing model with grounded context.
+
+        `include_company_context=False` is for work explicitly commissioned for a
+        different website/brand. In that case, injecting our account profile, brand
+        strategy, or company memory would contaminate the deliverable with the wrong
+        company. The caller must provide the target site's evidence instead.
+
+        When the task itself names a foreign website, company context is skipped by
+        default even if the caller forgot — otherwise capture-form / CTA tools silently
+        re-inject our strategy while the landing page was meant for someone else.
+        """
+        if include_company_context and self._task_targets_foreign_site():
+            include_company_context = False
+
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
 
         # Who we are, always first - so the model builds for THIS company, not a
         # generic one, even when memory is thin. See _company_profile_line.
-        profile = self._company_profile_line()
-        if profile:
-            ctx_parts.append(profile)
+        if include_company_context:
+            profile = self._company_profile_line()
+            if profile:
+                ctx_parts.append(profile)
 
-        try:
-            company = self._memory.search(self.company_id, query, limit=2)
-            for r in (company or []):
-                c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
-                if c:
-                    ctx_parts.append(f"[company] {c}")
-        except Exception:
-            pass
+            try:
+                company = self._memory.search(self.company_id, query, limit=2)
+                for r in (company or []):
+                    c = (r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+                    if c:
+                        ctx_parts.append(f"[company] {c}")
+            except Exception:
+                pass
 
-        if recall_query:
+        if recall_query and include_company_context:
             try:
                 mem_rows = self._memory.search(self.company_id, recall_query, limit=3)
                 dept = self._memory.get_department_memory(self.company_id, self._dept_id, 2)
@@ -384,9 +420,10 @@ class ContentBaseAgent(EmployeeAgent):
             except Exception:
                 pass
 
-        extra_ctx = self._extra_llm_context(recall_query)
-        if extra_ctx:
-            ctx_parts.insert(0, extra_ctx)
+        if include_company_context:
+            extra_ctx = self._extra_llm_context(recall_query)
+            if extra_ctx:
+                ctx_parts.insert(0, extra_ctx)
 
         context_block = ""
         if ctx_parts:

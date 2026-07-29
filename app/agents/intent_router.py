@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.agents.ceo_agent import _llm_call, _default_use_gemini, GROQ_MODEL
 from app.agents.brief_checks import vague_visual_request
@@ -78,29 +78,18 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
 # Valid routing actions.
 ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "hire", "review_approval", "chat")
 
-# A periodic data/performance report (analytics, ads, keyword, GTM, SEMrush, Meta, a
-# dashboard...) is measured OVER a time window. When the founder asks for one without saying
-# which window, Alex should ask first rather than silently defaulting. This is a deliberate,
-# deterministic clarify trigger (the router LLM would not reliably ask on its own). Point-in-
-# time work (an SEO audit crawl) has no window and is intentionally NOT matched here.
-_REPORT_NEEDS_WINDOW = re.compile(
-    r"\b(analytics|ga4|google analytics|search console|gsc|google ads|meta ads|facebook ads|"
-    r"linkedin ads|ppc report|keyword performance|keyword report|semrush|ahrefs|gtm|"
-    r"google tag manager|traffic report|performance report|metrics report|kpi report|"
-    r"dashboard report|impressions report|conversions report|analytics report)\b", re.I)
+# A periodic data/performance report (analytics, ads, a dashboard...) is measured OVER a time
+# window, so Alex asks which window before running one. WHICH requests those are is judged by
+# the router LLM, which returns ask_report_window - deliberately NOT by matching tool names
+# here. A name like "Ahrefs" is both a source we pull our own numbers from and a company a
+# founder researches as a competitor, so a vendor list turned "create a competitor dossier on
+# Ahrefs" into "which date range?" - and because the window nudge forbids every tool, the
+# research never ran at all. Only the reply FORMAT is still matched below: a closed grammar of
+# dates and periods, not a vocabulary of the domain.
 _HAS_WINDOW = re.compile(
     r"\b(days?|weeks?|months?|quarters?|years?|yesterday|today|ytd|q[1-4]|all[- ]time|"
     r"jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t|tember)?|"
     r"oct(ober)?|nov(ember)?|dec(ember)?|\d{4}|\d{1,2}[/-]\d{1,2})\b", re.I)
-
-
-def _report_needs_window(message: str) -> bool:
-    """True when the message asks for a periodic data/performance report but names NO time
-    window - so Alex asks which window first. False for point-in-time work (an audit) and for
-    any request that already states a window (e.g. 'last 30 days', 'this quarter', a date)."""
-    if not message or not _REPORT_NEEDS_WINDOW.search(message):
-        return False
-    return not _HAS_WINDOW.search(message)
 
 
 _WINDOW_ASK_SIG = re.compile(
@@ -127,14 +116,43 @@ def _is_window_answer(msg: str) -> bool:
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 ROLE_CATALOG: dict[str, str] = {
-    "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content",
-    "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings",
+    # ── Marketing ──
+    "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
+    "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings, site audits",
+    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy",
+    "marketing_analyst": "OUR OWN performance numbers over a period - Google Analytics, Search Console, traffic and channel reports. NOT research about other companies (that is research_analyst)",
+    "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
+    "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
+    "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
+    "brand_strategist": "brand STRATEGY - category, positioning, differentiation; the brand profile other work is built on. NOT the wording itself (that is brand_voice_specialist)",
+    "brand_voice_specialist": "how the company SOUNDS - tone, vocabulary, personality and messaging guidelines that writers follow",
+    "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
+    "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
+    "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
+    "social_media_manager": "organic social - platform adaptation, posting calendars, scheduling and publishing posts",
+    "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, keywords, ad copy, performance",
+    "meta_ads_manager": "paid ads on Meta / Facebook / Instagram - campaign setup, budgets, audiences, creative, performance",
+    # ── Sales ──
+    "sales_development_rep": "top of funnel - finding and QUALIFYING prospects, ideal customer profiles, researched prospect lists",
+    "outreach_specialist": "turning qualified leads into conversations - cold email sequences, LinkedIn outreach, follow-up cadences",
+    "account_executive": "the deal from first call to signature - discovery plans, demo scripts, proposals, objection handling, closing",
+    "sales_analyst": "sales numbers - pipeline health, forecasts, win/loss patterns, quota and rep performance",
+    # ── HR & People ──
+    "talent_acquisition_specialist": "sourcing candidates and owning the ATS - requisitions, candidate imports, pipelines",
+    "screening_specialist": "screening candidates against the role spec - scoring, then advancing or rejecting them",
+    "interview_specialist": "interviewing - interview loops, scorecards, evaluating candidates on real work",
+    "people_ops_specialist": "offers and deployment - making the offer and getting a hire live",
+    "onboarding_specialist": "onboarding a deployed hire - first-week ramp plan and their first real task",
+    # Legacy slugs still stored on older companies' agent rows; workflows/validator.py maps
+    # them onto the canonical roles above. Kept so those rows still describe a craft.
     "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
-    "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested)",
     "social_manager": "scheduling / publishing a post to social platforms",
-    "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy)",
 }
-# ^ Fallback only. Live routing uses DB agent nodes - see _roles_from_agents().
+# ^ Used TWO ways: as the whole roles table when a company has no agent rows, and - more
+# often - as the preferred DESCRIPTION for a live role in _roles_from_agents(). A role
+# missing here still routes, but only carries its DB intro line ("You are Morgan, the
+# Research Analyst"), which says nothing about what it owns. That gap is why a competitor
+# dossier was offered to HR: research_analyst had no entry, so nothing tied it to Marketing.
 
 
 def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
@@ -142,21 +160,25 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
     (they coordinate; they're never a direct delegate target). Falls back to
     ROLE_CATALOG when the agent list is empty or yields nothing usable.
 
-    Prefer the agent's `field` (its concrete specialty, e.g. 'Prospecting, lead
-    research & qualification') - the system_prompt's first line is just an intro
-    ('You are Jordan, the Sales Development Rep') and tells the router NOTHING
-    about what the role actually does, which made it mis-route tasks (an ICP went
-    to the 'analyst' by name association instead of the SDR who builds ICPs)."""
+    Prefer maintained craft-ownership facts (ROLE_CATALOG) over a thin DB intro
+    line ('You are Sage, the Demand Generation Specialist') - the intro tells the
+    router nothing about what the role actually OWNS, which is how a landing page
+    gets handed to a designer who makes carousel mocks. Same idea as the marketing
+    director's role-ownership catalog: route by craft ownership, not by name."""
     roles: dict[str, str] = {}
     for node in agents:
         role = (node.get("role") or "").strip().lower()
         if not role or "director" in role:
             continue
-        field = (node.get("field") or "").strip()
-        if not field:
-            raw = (node.get("system_prompt") or node.get("name") or "").strip()
-            field = raw.split(".")[0].split("\n")[0].strip()
-        desc = field[:140] if field else role.replace("_", " ")
+        ownership = ROLE_CATALOG.get(role, "").strip()
+        if ownership:
+            desc = ownership
+        else:
+            field = (node.get("field") or "").strip()
+            if not field:
+                raw = (node.get("system_prompt") or node.get("name") or "").strip()
+                field = raw.split(".")[0].split("\n")[0].strip()
+            desc = field[:140] if field else role.replace("_", " ")
         # Lead with the person's NAME. Founders delegate to people, not role slugs
         # ("Blake se blog likhwa do") - without the roster the router cannot tell that
         # an owner was named at all, reads the ask as ownerless, and stops to ask the
@@ -164,6 +186,25 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
         name = (node.get("name") or "").strip()
         roles[role] = f"{name} - {desc}" if name else desc
     return roles if roles else ROLE_CATALOG
+
+
+def _role_departments(agents: list[dict]) -> dict[str, set[str]]:
+    """role slug → the department names that actually staff it, from the live roster.
+
+    _roles_from_agents above flattens the roster to role→capability and drops which team
+    each role sits in, so the router LLM picks a role and a department independently and
+    nothing checks the two belong together. That is how "create a competitor dossier on
+    Ahrefs" was handed to an "HR & People research analyst" who does not exist, leaving the
+    founder asked to create one instead of getting the dossier."""
+    out: dict[str, set[str]] = {}
+    for node in agents or []:
+        role = (node.get("role") or "").strip().lower()
+        if not role or "director" in role:
+            continue
+        dept = ((node.get("departments") or {}).get("name") or "").strip()
+        if dept:
+            out.setdefault(role, set()).add(dept)
+    return out
 
 # ── Keyword-fallback vocabulary (used ONLY when the LLM call fails) ──────────────
 # Tiny English ack list - used ONLY in the LLM-down keyword fallback (_route_keyword),
@@ -454,8 +495,10 @@ class IntentRouter:
         # list can't cover that and mis-routes everything it misses. The router LLM
         # (fast on Groq) classifies greetings/small-talk as "chat" itself; the tiny
         # keyword list survives only in the LLM-down fallback below.
+        role_homes = _role_departments(agents or [])
         decision = self._route_llm(message, history or [], dept_names, roles_table,
-                                   has_pending_approval=has_pending_approval)
+                                   has_pending_approval=has_pending_approval,
+                                   role_homes=role_homes)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
 
@@ -472,14 +515,30 @@ class IntentRouter:
                     reason="slides create",
                 )
 
-        # A periodic report with no stated window → ask the window first (deterministic; the
-        # LLM won't reliably do it). Flip work-actions to "chat" so Alex asks 30/90 days, 12
-        # months, or a custom range before anything runs. An audit alone won't match.
-        # Fire regardless of what the LLM chose: it sometimes returns a bare "chat" itself
-        # for a windowless report (recognising the gap but giving no steering), which left
-        # ask_report_window unset and Alex wandering. Whenever a periodic report lacks a
-        # window, force the clean ask - deterministic, so it is consistent every run.
-        if _report_needs_window(message) and not decision.ask_report_window:
+        # The LLM chooses the role and the department independently, so it can name a real
+        # specialist inside a team that never staffed that role - the delegation then fails and
+        # Alex asks the founder to create the missing agent. Correct it from the live roster:
+        # when exactly one team actually has this role, that team owns the work. Left alone
+        # when several teams staff the role (the LLM's pick is then a real choice) or when the
+        # roster doesn't know the role at all.
+        if decision.action == "delegate" and decision.role and decision.department:
+            homes = role_homes.get(decision.role.strip().lower()) or set()
+            chosen = decision.department.strip().lower()
+            if homes and chosen not in {h.lower() for h in homes} and len(homes) == 1:
+                corrected = next(iter(homes))
+                log.info(
+                    f"IntentRouter: role '{decision.role}' is not staffed in "
+                    f"'{decision.department}' - routing to '{corrected}' instead"
+                )
+                decision = replace(decision, department=corrected,
+                                   reason=f"{decision.reason}; role lives in {corrected}"[:160])
+
+        # A periodic report with no stated window → ask the window first. WHICH requests need
+        # one is the router LLM's judgement (ask_report_window); enforced here is only the
+        # consequence: the turn becomes plain "chat" so the nudge can ask that single question
+        # before any work runs. Without this a delegate/workflow action would start the report
+        # in the same turn it asked what period to cover.
+        if decision.ask_report_window and decision.action != "chat":
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
                                      reason="report needs a time window - Alex asks first")
@@ -512,6 +571,7 @@ class IntentRouter:
         self, message: str, history: list[dict], dept_names: list[str],
         roles_table: dict[str, str] | None = None,
         has_pending_approval: bool = False,
+        role_homes: dict[str, set[str]] | None = None,
     ) -> RouteDecision | None:
         """One small LLM call that maps intent → a structured decision. Robust to typos,
         slang, Hinglish and paraphrase. Returns None on any failure so route() falls back."""
@@ -565,13 +625,23 @@ class IntentRouter:
             if has_pending_approval else ""
         )
 
-        roles = "\n".join(f"  - {r}: {d}" for r, d in (roles_table or ROLE_CATALOG).items())
+        # Name the TEAM each role sits on. The departments and the roles used to be two
+        # disconnected lists, so the model had to guess which team owned a role it was given
+        # - and sent a competitor dossier to an "HR & People research analyst" that does not
+        # exist. The roster already knows; showing it removes the guess.
+        homes = role_homes or {}
+        roles = "\n".join(
+            f"  - {r} [{', '.join(sorted(homes[r]))}]: {d}" if homes.get(r) else f"  - {r}: {d}"
+            for r, d in (roles_table or ROLE_CATALOG).items()
+        )
         system = (
             "You are the routing brain for Alex, a company's Chief of Staff. Read the user's "
             "LATEST message (and recent context) and decide ONE action. Understand intent even "
             "with typos, abbreviations, slang, Hinglish or other languages.\n\n"
             f"Installed AI teams (departments): {', '.join(dept_names) or 'none installed yet'}\n"
-            f"Specialist roles you can route to:\n{roles}\n"
+            f"Specialist roles you can route to (the team that staffs each one is in "
+            f"[brackets] - when you delegate to a role, \"department\" MUST be its bracketed "
+            f"team, never a team you think the topic belongs to):\n{roles}\n"
             f"{no_teams_block}{has_teams_block}\n"
             "Choose exactly one action:\n"
             "  • \"chat\" - ADVICE / STRATEGY / QUESTIONS - user is NOT asking you to execute yet:\n"
@@ -617,13 +687,25 @@ class IntentRouter:
             "presentation_specialist. A DECK is a shareable slides file (Google Slides / PPT / pitch "
             "deck). Showing DATA as a chart INSIDE the chat is NOT a deck - that is \"chat\" with "
             "wants_visual=true (see below), handled by Alex herself, not the presentation specialist.\n"
-            "    REPORT WINDOW EXCEPTION: if the request is (or includes) a Google Analytics / "
-            "Search Console / traffic / ads REPORT and the founder did NOT state a time window "
-            "(no '30 days', 'last month', '90 days', 'this quarter', 'last year', or specific "
-            "dates), return action \"chat\" - Alex first asks which window (30 / 90 days / 12 "
-            "months) before anything runs. The moment a window IS named, it is normal delegate "
-            "work again. This holds even when the message also bundles other work (e.g. an SEO "
-            "audit): ask the window once, then everything runs.\n"
+            "    LANDING PAGE / HOMEPAGE: when the founder asks for a landing page, homepage, "
+            "squeeze page, sales page, or lead-capture page for a site/URL, set role to "
+            "demand_gen_specialist (Sage). That specialist owns the FULL page end-to-end. Do NOT "
+            "route to creative_designer (that makes image/carousel mocks, not pages), do NOT route "
+            "to presentation_specialist (that makes slide decks), and do NOT invent a carousel or "
+            "deck as a stand-in for the page. A landing page is a real web page with offer, copy, "
+            "layout and a capture form - not a visual mock.\n"
+            "    REPORT WINDOW EXCEPTION: set \"ask_report_window\" true when the request is (or "
+            "includes) a report of OUR OWN measured numbers over a period - analytics, Search "
+            "Console, traffic, ads, keyword performance, a dashboard - and the founder did NOT "
+            "state a window (no '30 days', 'last month', '90 days', 'this quarter', 'last year', "
+            "or specific dates). Alex then asks which window before anything runs. The moment a "
+            "window IS named it is normal delegate work again. This holds even when the message "
+            "bundles other work (e.g. an SEO audit): ask the window once, then everything runs. "
+            "The test is MEASURED NUMBERS OVER TIME, never a tool's name appearing: researching a "
+            "COMPANY that happens to sell an analytics tool - a competitor dossier, pricing or "
+            "feature research on Ahrefs, SEMrush, Google - has no window at all, so leave it false "
+            "and route it as the research work it is. Point-in-time work (an SEO audit crawl) has "
+            "no window either.\n"
             "  • \"provision_agent\" - the user wants to instantly SPIN UP / ADD an AI agent they'll "
             "use directly (a tool-like teammate), with NO recruitment process. E.g. 'add a slides "
             "agent to Marketing', 'spin up a backend dev'. The thing to create IS an agent, there is "
@@ -746,6 +828,7 @@ class IntentRouter:
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "user_named_team": true|false, "wants_visual": true|false, '
             '"needs_capture": true|false, "needs_tools": true|false, '
+            '"ask_report_window": true|false, '
             '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, '
             '"approval_decision": "approved"|"rejected"|null, "reason": "short"}'
         )
@@ -792,7 +875,13 @@ class IntentRouter:
                     f"{raw[:120]!r}"
                 )
                 return None
-            return self._decision_from(data, dept_names, roles_table)
+            decision = self._decision_from(data, dept_names, roles_table)
+            # Set here rather than inside _decision_from, which returns from a dozen branches
+            # that each care about the action, not the window. The LLM judges WHETHER a
+            # windowless report was asked for; route() decides what that does to the turn.
+            if decision is not None and bool(data.get("ask_report_window")):
+                decision = replace(decision, ask_report_window=True)
+            return decision
         except Exception as e:
             log.warning(f"IntentRouter LLM failed, using keyword fallback: {e}")
             return None

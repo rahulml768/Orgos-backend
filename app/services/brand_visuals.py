@@ -30,10 +30,16 @@ _STYLESHEET_LINK_RE = re.compile(
     r'<link[^>]+rel=["\']stylesheet["\'][^>]+href=["\']([^"\']+)["\']', re.I)
 _BODY_BG_RE = re.compile(
     r'body\s*\{[^}]*background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,6})', re.I)
+# Prefer tokens that sites use to declare THEIR brand colour over incidental hex noise.
+_CSS_BRAND_VAR_RE = re.compile(
+    r'--(?:[a-z0-9_-]*(?:primary|accent|brand|main|violet|purple|indigo)[a-z0-9_-]*)'
+    r'\s*:\s*(#[0-9a-fA-F]{3,6})\b',
+    re.I,
+)
 
 _GENERIC_FONTS = {
     "sans-serif", "serif", "monospace", "system-ui", "-apple-system",
-    "blinkmacsystemfont", "segoe", "roboto", "helvetica", "arial", "inherit",
+    "blinkmacsystemfont", "segoe", "roboto", "helvetica", "arial", "inherit", "var",
 }
 _MAX_STYLESHEETS = 2
 _FETCH_TIMEOUT = 6
@@ -46,9 +52,29 @@ def _hex_to_rgb(h: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
+def _normalize_hex(h: str) -> str:
+    h = (h or "").strip().lower()
+    if not h.startswith("#"):
+        return ""
+    body = h[1:]
+    if len(body) == 3:
+        body = "".join(c * 2 for c in body)
+    if len(body) != 6:
+        return ""
+    return f"#{body}"
+
+
 def _luminance(h: str) -> float:
     r, g, b = _hex_to_rgb(h)
     return (0.299 * r + 0.587 * g + 0.114 * b) / 255
+
+
+def _saturation(h: str) -> float:
+    r, g, b = _hex_to_rgb(h)
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx == 0:
+        return 0.0
+    return (mx - mn) / mx
 
 
 def _is_neutral(h: str) -> bool:
@@ -57,8 +83,52 @@ def _is_neutral(h: str) -> bool:
     lo, hi = min(r, g, b), max(r, g, b)
     if hi - lo < 18:            # grey: channels barely differ
         return True
-    lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+    lum = _luminance(h)
     return lum > 0.94 or lum < 0.06
+
+
+def _is_surface_color(h: str) -> bool:
+    """Pale pastels and warm paper tones are backgrounds, not CTA accents."""
+    lum = _luminance(h)
+    sat = _saturation(h)
+    # Cream/beige/lavender washes read as page surfaces even when not pure grey.
+    return lum > 0.78 and sat < 0.55
+
+
+def _accent_score(h: str, frequency: int = 1) -> float:
+    """Prefer saturated mid-tone brand colours over frequent surface washes."""
+    if _is_neutral(h) or _is_surface_color(h):
+        return -1.0
+    lum = _luminance(h)
+    sat = _saturation(h)
+    # Mid luminance + high saturation looks like a real brand/action colour.
+    mid = 1.0 - abs(lum - 0.45) * 1.6
+    return (sat * 3.0) + max(mid, 0) + min(frequency, 4) * 0.15
+
+
+def _pick_accent(html: str, combined: str) -> str | None:
+    # theme-color meta wins when it is a usable accent (a site that sets it is telling us).
+    m = _THEME_COLOR_RE.search(html)
+    if m:
+        theme = _normalize_hex(m.group(1))
+        if theme and not _is_neutral(theme) and not _is_surface_color(theme):
+            return theme
+
+    # Named CSS brand tokens beat incidental hex counts in hashed stylesheets.
+    for raw in _CSS_BRAND_VAR_RE.findall(combined):
+        token = _normalize_hex(raw)
+        if token and _accent_score(token) > 0:
+            return token
+
+    counts: dict[str, int] = {}
+    for h in _HEX_RE.findall(combined):
+        hl = _normalize_hex(h)
+        if not hl or _is_neutral(hl) or _is_surface_color(hl):
+            continue
+        counts[hl] = counts.get(hl, 0) + 1
+    if not counts:
+        return None
+    return max(counts, key=lambda c: _accent_score(c, counts[c]))
 
 
 def _fetch(url: str) -> str | None:
@@ -99,22 +169,12 @@ def extract_brand_visuals(url: str) -> dict:
             blobs.append(css)
     combined = "\n".join(blobs)
 
-    # Accent: theme-color meta wins outright (a site that sets it is telling us directly).
-    m = _THEME_COLOR_RE.search(html)
-    if m and not _is_neutral(m.group(1)):
-        result["accent"] = m.group(1).lower()
-    else:
-        counts: dict[str, int] = {}
-        for h in _HEX_RE.findall(combined):
-            hl = h.lower()
-            if _is_neutral(hl):
-                continue
-            counts[hl] = counts.get(hl, 0) + 1
-        if counts:
-            result["accent"] = max(counts, key=counts.get)
+    result["accent"] = _pick_accent(html, combined)
 
     # Font: an explicit Google Fonts include is a direct, reliable signal.
-    m = _GFONT_LINK_RE.search(html)
+    # Bundled SPAs commonly import the real font from their CSS rather than linking it
+    # in the HTML shell, so inspect the combined HTML + same-origin stylesheet text.
+    m = _GFONT_LINK_RE.search(combined)
     if m:
         result["font_family"] = m.group(1).replace("+", " ")
     else:

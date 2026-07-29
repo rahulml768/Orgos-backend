@@ -16,7 +16,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-MAX_ANGLES = 5
+MAX_ANGLES = 7
 MAX_QUERIES_PER_ANGLE = 3
 MAX_WORKERS = 4
 
@@ -105,7 +105,10 @@ class ResearchEngine:
             f"TARGET OUTPUT SCHEMA (for synthesis later): {json.dumps(schema_hint)[:2000]}\n\n"
             "Return JSON:\n"
             "{\n"
-            '  "title": "short report title",\n'
+            '  "title": "what the FINISHED report is called on its cover - the subject plus the '
+            "kind of report (e.g. 'Ahrefs Competitor Dossier'). This is the deliverable's own "
+            "name, shown to the reader and used for its filename, so it must never describe the "
+            'research process that produces it",\n'
             '  "angles": [\n'
             '    {"key": "snake_case_id", "question": "what we need to learn", '
             '"queries": ["specific web search query 1", "..."]}\n'
@@ -113,7 +116,11 @@ class ResearchEngine:
             '  "constraints": ["e.g. no invented revenue numbers", "..."]\n'
             "}\n"
             f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
-            "queries must be specific to the intent and context; no generic queries."
+            "queries must be specific to the intent and context; no generic queries. Look at every "
+            "top-level field in the target output schema and plan an angle for each one that needs "
+            "live evidence (e.g. a dossier needs separate angles for company overview/funding, "
+            "products & features, pricing, and target audience/customers, not just positioning) - "
+            "don't collapse the whole report into one or two angles."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_TOOL)
         angles = []
@@ -169,15 +176,25 @@ class ResearchEngine:
                     log.warning(f"evidence gather failed [{source_type}] {query[:40]}: {e}")
         return hits
 
+    # Every query the planner writes is a precise lookup of a NAMED thing - a competitor, a
+    # price, a claim, a market figure - so searches run in factual mode. The contextual mode
+    # is built for our own market/trend reading: it appends OUR company's profile terms to
+    # the query, restricts results to OUR trusted_sources, and re-ranks by how well a page
+    # aligns with us. Pointed at an external subject all three work against the search - a
+    # competitor's own site is not in our trusted sources and scores 0 on alignment, yet it
+    # is exactly the page we want. Left on the default, a dossier on Ahrefs came back with
+    # zero web sources and was written from prior-work memory alone.
+    _FACTUAL = {"factual": True}
+
     def _search_web(self, query: str, plan: InvestigationPlan, opts: dict[str, Any] | None = None) -> list[EvidenceHit]:
-        out = self._search(query, opts or {})
+        out = self._search(query, {**self._FACTUAL, **(opts or {})})
         return self._hits_from_search_out(query, out, source_type="web")
 
     def _search_web_competitor(self, query: str, plan: InvestigationPlan) -> list[EvidenceHit]:
         domains = plan.context.get("trusted_domains") or []
         official = self._hits_from_search_out(
             query,
-            self._search(query, {"include_domains": domains}),
+            self._search(query, {**self._FACTUAL, "include_domains": domains}),
             source_type="web_official",
         )
         if official:
@@ -244,6 +261,16 @@ class ResearchEngine:
             "- If evidence is thin, list gaps - do not fill with training knowledge.\n"
             "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
             "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
+            "- Every SourceRef.url must be copied EXACTLY from a 'Source: <url>' line in the evidence "
+            "above - never invent one. If no such line backs the claim, leave url null.\n"
+            "- Set SourceRef.origin from the evidence label prefix: 'official' for web_official-N, "
+            "'third_party' for web-N/news-N/memory-N, 'inferred' ONLY for your own reasoning not tied "
+            "to one excerpt (and then url stays null).\n"
+            "- Fill why_we_believe with one honest line on why the claim is trusted, e.g. 'confirmed "
+            "independently by 2 official pages' or 'single third-party mention, not corroborated'.\n"
+            "- When two sources disagree (different prices, dates, figures), put the disagreeing one(s) "
+            "in conflicting_sources with a conflict_note explaining the discrepancy - never silently "
+            "pick one.\n"
             "- Output JSON only, no markdown fences."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT)

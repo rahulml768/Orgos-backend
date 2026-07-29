@@ -256,11 +256,19 @@ class AnalyticsReportsService:
                 return self._scope_failure(provider, body)
             site = self._pick_site(body, site_hint)
             if not site:
+                error = (
+                    "The connected Google account has no verified Search Console "
+                    "site, so there's nothing to report on yet. Verify this site in "
+                    "Search Console, or connect an account that already has it."
+                )
+                if site_hint and ((body.get("siteEntry") or body.get("_list") or [])):
+                    error = (
+                        "Search Console is connected, but it has no verified property "
+                        "matching this audit domain. No Search Console metrics were used."
+                    )
                 return {"connected": True, "provider": provider, "resolved": True,
                         "failure": "no_property",
-                        "error": ("The connected Google account has no verified Search Console "
-                                  "site, so there's nothing to report on yet. Verify this site in "
-                                  "Search Console, or connect an account that already has it.")}
+                        "error": error}
 
             # 2. Query search analytics directly.
             from urllib.parse import quote
@@ -296,10 +304,18 @@ class AnalyticsReportsService:
         if not sites:
             return None
         if hint:
-            h = hint.lower().replace("https://", "").replace("http://", "").strip("/")
+            from urllib.parse import urlparse
+            raw_hint = hint if "://" in hint else f"https://{hint}"
+            h = (urlparse(raw_hint).hostname or "").lower().removeprefix("www.")
             for s in sites:
-                if h and h in s.lower():
+                raw_site = s.replace("sc-domain:", "https://", 1)
+                site_host = (urlparse(raw_site).hostname or "").lower().removeprefix("www.")
+                if h and site_host == h:
                     return s
+            # A connected account is not evidence for an unrelated audit target. Falling
+            # back to the first verified property leaked the workspace's own GSC numbers
+            # into third-party site audits.
+            return None
         return sites[0]
 
     @staticmethod

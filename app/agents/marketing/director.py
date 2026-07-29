@@ -36,11 +36,11 @@ class MarketingDirector(EmployeeAgent):
     # fact about each role, not a guess from the task text - and wins over the generic
     # DB system_prompt sentence when a role has one.
     _ROLE_OWNERSHIP = {
-        "demand_gen_specialist": "Owns the FULL landing page end-to-end - offer, copy, layout, SEO elements, and the lead-capture form together as one asset. Do not split a landing-page request across other specialists; this is the single owner for it.",
+        "demand_gen_specialist": "Owns conversion and demand generation: the FULL landing page end-to-end (offer, copy, layout, SEO elements, form), offer/CTA/form optimization, A/B test planning, visitor-to-lead funnel drop-offs, and attribution of captured leads to sources. Do not split a landing-page request across other specialists; this is the single owner for it.",
         "content_writer": "Writes copy - blog posts, emails, ad copy, social drafts. NOT landing pages (that's demand_gen_specialist) and not SEO strategy (that's seo_specialist).",
         "seo_specialist": "Owns organic search - keyword research, technical/on-page audits, content gap analysis. Not landing pages themselves.",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images. Not full landing pages (that's demand_gen_specialist) - only standalone visual assets.",
-        "marketing_analyst": "Traffic/analytics reporting - GA4, Search Console, campaign performance, funnel analysis.",
+        "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
         "social_media_manager": "Adapts content to each social platform's format and manages the posting queue.",
         "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
         "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",
@@ -97,9 +97,14 @@ class MarketingDirector(EmployeeAgent):
             "  deliverable for the founder. Judge from THIS task's own needs - never from a\n"
             "  list of example project types, which only makes you pattern-match a wrong one on.\n\n"
             "  EXACTLY ONE craft → skip decompose_task and use the FAST PATH below.\n\n"
-            "FAST PATH - single-deliverable requests only:\n"
+            "FAST PATH - single-deliverable requests only. Route by OWNERSHIP of the\n"
+            "  finished artefact (what each role in YOUR TEAM actually owns), not by a\n"
+            "  surface word in the ask - and never invent a different artefact as a\n"
+            "  stand-in (a carousel mock or slide deck is not a landing page).\n"
+            "  Illustrative ownership (confirm against YOUR TEAM):\n"
+            "  landing page / homepage / lead-capture page → demand_gen_specialist\n"
             "  blog/article/long-form copy → content_writer\n"
-            "  images/graphics/visuals/carousel → creative_designer\n"
+            "  images/graphics/visuals/carousel (when visuals were asked for) → creative_designer\n"
             "  email/newsletter/drip → email_ops or email_marketing_manager\n"
             "  SEO/keywords/meta → seo_specialist\n"
             "  a post for a NAMED platform (LinkedIn/Instagram/X/Facebook/TikTok) →\n"
@@ -541,16 +546,18 @@ class MarketingDirector(EmployeeAgent):
             "    keep each part with the subject the founder actually gave it.\n"
             "  - FOUNDATIONAL BRAND WORK COMES BEFORE COPY THAT SPEAKS FOR THE COMPANY ITSELF:\n"
             "    a landing page, the homepage, or anything presenting OUR OWN identity/positioning\n"
-            "    to an outside audience is not a copy exercise a writer can freelance - without a\n"
-            "    real strategic foundation underneath it, the writer has nothing to build on but a\n"
-            "    guess, and an invented positioning for the company itself is worse than no page at\n"
+            "    to an outside audience is owned end-to-end by demand_gen_specialist (Sage) - offer,\n"
+            "    copy, layout, form, publish as ONE asset. Do NOT split it across content_writer +\n"
+            "    creative_designer, and never invent a carousel mock or slide deck as the page.\n"
+            "    Without a real strategic foundation underneath it, Sage has nothing to build on but\n"
+            "    a guess, and an invented positioning for the company itself is worse than no page at\n"
             "    all. If the brand profile above is NO, give brand_strategist a sub-task to define\n"
             "    it (category, positioning, differentiation) with depends_on null, and make the\n"
-            "    writer's sub-task for that SAME asset depend_on 'brand_strategist' so it writes\n"
-            "    from the real thing. If the brand profile is YES, the writer can go straight from\n"
-            "    it - no dependency needed. Routine copy that already has a frame to follow (a\n"
-            "    social caption, a follow-up email, ad variations on a live campaign) never needs\n"
-            "    this, brand profile or not.\n"
+            "    demand_gen_specialist sub-task for that SAME page depend_on 'brand_strategist' so\n"
+            "    it builds from the real thing. If the brand profile is YES, demand_gen_specialist\n"
+            "    can go straight - no dependency needed. Routine copy that already has a frame to\n"
+            "    follow (a social caption, a follow-up email, ad variations on a live campaign)\n"
+            "    never needs this, brand profile or not.\n"
             "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
             "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
             "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"

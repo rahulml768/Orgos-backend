@@ -2402,6 +2402,25 @@ class EmployeeAgent:
         if det is not None:
             return det
 
+        # Measured live: an agent whose planned tool (e.g. research_brief) genuinely never
+        # got called - every attempt before it failed (rate limit, provider outage) until
+        # the iteration cap was hit - falls through to THIS generic synthesis with nothing
+        # but error messages in its tool history. Asked to "synthesise the work above" with
+        # no real evidence in it, the model doesn't refuse - it writes a full, confident,
+        # completely invented report from its own training knowledge (wrong founder names,
+        # fake Crunchbase/YouTube citations, a claimed-but-never-created file). The
+        # dedicated research tools (research_brief, competitor_dossier, claim_verdict) HAVE
+        # this safeguard in their own except-block; this generic fallback never did. When
+        # every tool result so far is an error/empty and there's nothing delegated to fall
+        # back on either, refuse deterministically instead of asking an LLM to paper over it.
+        if not dels and not self._has_real_tool_evidence(messages):
+            return (
+                "I couldn't gather any real evidence for this - every search/research call "
+                "either failed or came back empty (see the errors above). I'm not going to "
+                "write a report from guesswork. Want me to retry, or is there a specific "
+                "source you'd like me to try instead?"
+            )
+
         trimmed = []
         for m in messages:
             if m.get("role") == "tool":
@@ -2437,6 +2456,33 @@ class EmployeeAgent:
         return text or "(no output produced)"
 
     @staticmethod
+    def _has_real_tool_evidence(messages: list) -> bool:
+        """False when every tool call this turn came back empty or as an error - a
+        provider outage, rate limit, or a search that genuinely found nothing. Used to
+        decide whether the closing synthesis has anything real to work from at all."""
+        import json as _json
+        for m in messages:
+            if m.get("role") != "tool":
+                continue
+            c = (m.get("content") or "").strip()
+            if not c:
+                continue
+            try:
+                d = _json.loads(c)
+            except Exception:
+                if len(c) > 40:
+                    return True
+                continue
+            if isinstance(d, dict):
+                if d.get("error") or d.get("success") is False:
+                    continue
+                if any(k not in ("success", "instruction", "agent") for k in d.keys()):
+                    return True
+            elif isinstance(d, list) and d:
+                return True
+        return False
+
+    @staticmethod
     def _render_delegation_summary(dels: list) -> str:
         parts = []
         for d in dels:
@@ -2447,14 +2493,23 @@ class EmployeeAgent:
             parts.append(f"**{who}:**\n{out[:1500]}")
         return "\n\n".join(parts)
 
-    def _publish_report(self, title: str, spec: dict) -> dict | None:
+    def _publish_report(self, title: str, spec: dict, *,
+                        extra: dict | None = None,
+                        sidecar: dict | None = None,
+                        report_id: str | None = None) -> dict | None:
         """Publish a rich, styled HTML report (the agency-deliverable surface) that ANY
         agent can produce - SEO audits, marketing reports, competitor dossiers, weekly
         digests. `spec` is the structured report (see report_renderer). Lives on the base
         agent so every role gets it, not only the content writers. The manifest is added
         to this run's artifacts, so the report shows in chat and the documents shelf with
         a one-click open (it renders as a real web page, like an agency deliverable)."""
-        if not spec or not spec.get("sections"):
+        if not spec:
+            return None
+        # Classic reports use `sections`; Monday-style SEO reports use `report_variant` +
+        # `preview` (no sections). Rejecting those silently left only the xlsx table chip.
+        variant = str(spec.get("report_variant") or (extra or {}).get("report_variant") or "")
+        is_seo = variant.startswith("seo_") or bool(spec.get("preview"))
+        if not is_seo and not spec.get("sections"):
             return None
         try:
             from app.services.research_deliverable_service import ResearchDeliverableService
@@ -2465,6 +2520,9 @@ class EmployeeAgent:
                 title=title,
                 spec=spec,
                 department_id=self._dept_id,
+                report_id=report_id,
+                extra=extra,
+                sidecar=sidecar,
             )
             arts = getattr(self, "_artifacts", None)
             if arts is None:

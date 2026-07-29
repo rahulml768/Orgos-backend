@@ -27,7 +27,7 @@ log = get_logger(__name__)
 
 _UA = {"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"}
 _TIMEOUT = 15
-MAX_PAGES = 6
+MAX_PAGES = 20
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _META = re.compile(r"<meta\s+[^>]*>", re.I)
@@ -37,14 +37,19 @@ _HREF = re.compile(r'href=["\']([^"\']+)["\']', re.I)
 _H1 = re.compile(r"<h1[^>]*>(.*?)</h1>", re.I | re.S)
 _H2 = re.compile(r"<h2[^>]*>(.*?)</h2>", re.I | re.S)
 _H3 = re.compile(r"<h3[^>]*>(.*?)</h3>", re.I | re.S)
+_H4 = re.compile(r"<h4[^>]*>(.*?)</h4>", re.I | re.S)
+_H5 = re.compile(r"<h5[^>]*>(.*?)</h5>", re.I | re.S)
+_H6 = re.compile(r"<h6[^>]*>(.*?)</h6>", re.I | re.S)
 _IMG = re.compile(r"<img\b[^>]*>", re.I)
-_ALT = re.compile(r'alt=["\'][^"\']+["\']', re.I)
+_ALT_VALUE = re.compile(r'alt=["\']([^"\']*)["\']', re.I)
 # Everything that carries no reading copy. Counting words without stripping these first
 # scores a script-heavy page as long-form, which is the opposite of the truth.
 _NONTEXT = re.compile(r"<(script|style|noscript|svg|template)[^>]*>.*?</\1>", re.I | re.S)
 _JSONLD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
 _TAGS = re.compile(r"<[^>]+>")
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+_URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
+_LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
 
 
 def _text(html: str) -> str:
@@ -82,6 +87,34 @@ class SeoAuditService:
         facts["duplicate_titles"] = self._dupes(p.get("title") for p in ok)
         facts["duplicate_descriptions"] = self._dupes(p.get("meta_description") for p in ok)
         facts["pages_checked"] = len(facts["pages"])
+        home_html = ""
+        if ok:
+            # Re-fetch homepage body only when we need NAP / stack signals (cheap, one page).
+            try:
+                hr = get_client().get(
+                    ok[0]["url"], timeout=_TIMEOUT, headers=_UA, follow_redirects=True,
+                )
+                home_html = hr.text if hr.status_code == 200 else ""
+            except Exception:
+                home_html = ""
+        facts["tech_stack"] = self._detect_tech(home_html, ok[0] if ok else {})
+        facts["contact"] = self._detect_contact(home_html)
+        facts["local_signals"] = {
+            "has_phone": bool((facts["contact"] or {}).get("phone")),
+            "has_email": bool((facts["contact"] or {}).get("email")),
+            "has_address_hint": bool((facts["contact"] or {}).get("address_hint")),
+            "has_maps_link": bool(re.search(r"maps\.google|google\.com/maps|goo\.gl/maps", home_html or "", re.I)),
+            "has_localbusiness_schema": any(
+                "LocalBusiness" in (p.get("jsonld_types") or [])
+                or "ProfessionalService" in (p.get("jsonld_types") or [])
+                for p in ok
+            ),
+            "location_in_titles": any(
+                re.search(r"\b(india|usa|uk|mohali|delhi|mumbai|bangalore|london|new york)\b",
+                          (p.get("title") or ""), re.I)
+                for p in ok
+            ),
+        }
         return facts
 
     # ── Pieces ────────────────────────────────────────────────────────────────
@@ -107,7 +140,8 @@ class SeoAuditService:
         # audit reports, computed off the real HTML here so the report can show them.
         from urllib.parse import urlparse as _urlparse
         imgs = _IMG.findall(html)
-        img_with_alt = sum(1 for t in imgs if _ALT.search(t))
+        alt_values = [m.group(1).strip() for t in imgs if (m := _ALT_VALUE.search(t))]
+        img_with_alt = sum(1 for v in alt_values if v)
         host = _urlparse(str(r.url)).netloc
         internal_links = external_links = 0
         for h in _HREF.findall(html):
@@ -132,13 +166,27 @@ class SeoAuditService:
             "og_image": bool(metas.get("og:image")),
             "twitter_card": bool(metas.get("twitter:card")),
             "h1_count": len(_H1.findall(html)),
+            "h1_text": _text((_H1.findall(html) or [""])[0])[:180],
             "h2_count": len(_H2.findall(html)),
             "h3_count": len(_H3.findall(html)),
+            "h4_count": len(_H4.findall(html)),
+            "h5_count": len(_H5.findall(html)),
+            "h6_count": len(_H6.findall(html)),
             "h2_sample": [_text(h)[:70] for h in _H2.findall(html)[:8]],
             "img_count": len(imgs),
             "img_with_alt": img_with_alt,
+            "duplicate_alt_values": self._dupes(alt_values),
             "internal_links": internal_links,
             "external_links": external_links,
+            "has_breadcrumb": bool(re.search(
+                r'(?:aria-label=["\']breadcrumb|class=["\'][^"\']*breadcrumb|BreadcrumbList)',
+                html, re.I,
+            )),
+            "has_visible_date": bool(re.search(
+                r'(?:published|updated|last modified|datePublished|dateModified)[^<]{0,40}'
+                r'(?:20\d{2}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)',
+                html, re.I,
+            )),
             # Measured, not estimated. This is the number a content brief is built on
             # ("how long to beat them"), and it was previously the model's guess about a
             # page it had never opened.
@@ -186,9 +234,20 @@ class SeoAuditService:
                             "declared_in_robots": declared}
                 continue
             if r.status_code == 200 and "<loc" in r.text.lower():
+                blocks = _URL_BLOCK.findall(r.text)
                 locs = _LOC.findall(r.text)
+                lastmods = [
+                    (_LASTMOD.search(block).group(1) if _LASTMOD.search(block) else None)
+                    for block in blocks
+                ]
+                samples = self._representative_urls(locs, MAX_PAGES)
                 return {"url": cand, "status": 200, "reachable": True, "url_count": len(locs),
-                        "sample_urls": locs[:MAX_PAGES], "declared_in_robots": declared}
+                        "sample_urls": samples, "declared_in_robots": declared,
+                        "lastmod_count": sum(1 for x in lastmods if x),
+                        "lastmod_unique_count": len({x for x in lastmods if x}),
+                        "all_lastmods_identical": bool(lastmods)
+                        and sum(1 for x in lastmods if x) == len(locs)
+                        and len({x for x in lastmods if x}) == 1}
         return {"url": candidates[0] if candidates else None, "reachable": False,
                 "declared_in_robots": declared,
                 "note": "Declared sitemap did not resolve" if declared else "No sitemap found"}
@@ -201,6 +260,66 @@ class SeoAuditService:
             if v:
                 seen[v] = seen.get(v, 0) + 1
         return [v[:90] for v, n in seen.items() if n > 1]
+
+    @staticmethod
+    def _representative_urls(urls: list[str], limit: int) -> list[str]:
+        """Sample page types, not merely the first N sitemap rows."""
+        if len(urls) <= limit:
+            return urls
+        picked: list[str] = []
+        patterns = (
+            "/about", "/contact", "/service", "/seo", "/blog", "/case",
+            "/faq", "/pricing", "/location", "/author",
+        )
+        for pattern in patterns:
+            match = next((u for u in urls if pattern in urlparse(u).path.lower()), None)
+            if match and match not in picked:
+                picked.append(match)
+        remaining = limit - len(picked)
+        if remaining > 0:
+            step = max(1, len(urls) // remaining)
+            for u in urls[::step]:
+                if u not in picked:
+                    picked.append(u)
+                if len(picked) >= limit:
+                    break
+        return picked[:limit]
+
+    @staticmethod
+    def _detect_tech(html: str, page: dict) -> str | None:
+        blob = f"{html or ''} {page.get('url') or ''}"
+        if "/_next/" in blob or "__NEXT_DATA__" in blob:
+            return "Next.js"
+        if "wp-content" in blob or "wordpress" in blob.lower():
+            return "WordPress"
+        if "cdn.shopify.com" in blob:
+            return "Shopify"
+        gen = re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)', html or "", re.I)
+        if gen:
+            return gen.group(1)[:60]
+        return None
+
+    @staticmethod
+    def _detect_contact(html: str) -> dict:
+        phone = None
+        email = None
+        m = re.search(r'tel:([+\d][\d\s\-()]{7,})', html or "", re.I)
+        if m:
+            phone = re.sub(r"\s+", " ", m.group(1)).strip()[:40]
+        em = re.search(r'mailto:([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})', html or "", re.I)
+        if not em:
+            em = re.search(r'([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})', html or "", re.I)
+        if em:
+            email = em.group(1)[:80]
+        # Loose address hint — street/sector/zip patterns, never invent a full NAP.
+        addr = None
+        am = re.search(
+            r'(?:address|office|hq)[^<]{0,40}([A-Za-z0-9][^<]{15,90}\d{5,6})',
+            html or "", re.I,
+        )
+        if am:
+            addr = _text(am.group(1))[:120]
+        return {"phone": phone, "email": email, "address_hint": addr}
 
     @staticmethod
     def _normalize(url: str) -> str:
