@@ -16,7 +16,14 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-MAX_ANGLES = 5
+# A competitor dossier's schema alone has ~8 sections that each need their own live
+# evidence (overview, positioning, products, pricing, audience, channels, recent moves,
+# strengths). At 5 angle slots the planner physically cannot cover them, and whichever
+# sections it drops render as empty cards in the finished report - measured: `channels`
+# came back empty purely because no angle was ever planned for it. 7 restores headroom
+# for the widest schema without letting a simple brief balloon (the planner still picks
+# as few as 2 when that's all the work needs).
+MAX_ANGLES = 7
 MAX_QUERIES_PER_ANGLE = 3
 MAX_WORKERS = 4
 
@@ -334,6 +341,12 @@ class ResearchEngine:
             "- When two sources disagree (different prices, dates, figures), put the disagreeing one(s) "
             "in conflicting_sources with a conflict_note explaining the discrepancy - never silently "
             "pick one.\n"
+            "- Some schema fields are OUR OWN JUDGEMENT, not facts to look up - a dossier's "
+            "counter_moves is what WE should do about this competitor, and no search result will "
+            "ever contain it. Derive those from the evidence you do have (their strengths, "
+            "weaknesses, pricing and recent moves) and mark each one origin='inferred' with url "
+            "null. Leaving them empty because no source states them outright is wrong - but so is "
+            "inventing a FACT this way; inferred is for reasoning, never for numbers.\n"
             "- Output JSON only, no markdown fences."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT)
