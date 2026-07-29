@@ -136,12 +136,56 @@ class ResearchDeliverableService:
             "department_id": department_id,
             "files": files,
             "primary_markdown": str(md_path),
+            # A few headline lines, copied VERBATIM out of the already-validated structured
+            # report, so the chat hand-back can show what the report actually says instead of
+            # only "your report is ready". Deliberately not LLM-written: re-narrating a
+            # finished report is exactly where fabricated numbers and mislabelled subjects
+            # came from before, so this is a straight copy of text that already passed schema
+            # validation, or nothing at all.
+            "summary_points": self._summary_points(report_type, report),
         }
         if html_name:
             manifest["primary_html"] = html_name
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"Research deliverable published: {report_id} ({report_type})")
         return manifest
+
+    @staticmethod
+    def _summary_points(report_type: str, report: Any) -> list[str]:
+        """Up to 4 headline lines lifted verbatim from the structured report. Never
+        generated text - only fields the schema already validated."""
+        def _clean(v: Any) -> str:
+            return " ".join(str(v or "").split())[:180]
+
+        pts: list[str] = []
+        try:
+            if report_type == "claim_verdict":
+                verdict = getattr(getattr(report, "verdict", None), "value", None)
+                if verdict:
+                    cite = "safe to cite" if getattr(report, "safe_to_cite", False) else "not safe to cite"
+                    pts.append(f"Verdict: {verdict} ({cite})")
+                if getattr(report, "summary", ""):
+                    pts.append(_clean(report.summary))
+                return [p for p in pts if p][:4]
+
+            for line in (getattr(report, "executive_summary", None) or []):
+                if _clean(line):
+                    pts.append(_clean(line))
+            if not pts:
+                # Dossiers have no executive_summary - use the first real findings-shaped
+                # entries from whichever sections actually got filled.
+                for field in ("findings", "overview", "positioning", "products",
+                              "pricing_signals", "recent_moves"):
+                    for item in (getattr(report, field, None) or []):
+                        head = _clean(getattr(item, "headline", "") or item)
+                        if head:
+                            pts.append(head)
+                    if len(pts) >= 4:
+                        break
+        except Exception as exc:
+            log.warning(f"summary_points extraction failed [{report_type}]: {exc}")
+            return []
+        return pts[:4]
 
     # ── Formatters ────────────────────────────────────────────────────────────
 

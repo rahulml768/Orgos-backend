@@ -2360,20 +2360,26 @@ class EmployeeAgent:
         return "\n\n".join(c for c in chunks if c)
 
     @staticmethod
-    def _render_report_list(report_items: list[tuple[str, list]]) -> str:
-        lines = []
-        for t, stats in report_items:
+    def _render_report_list(report_items: list[tuple[str, list, list]]) -> str:
+        blocks = []
+        for t, stats, points in report_items:
             kpis = " · ".join(
                 f"{s.get('label')} {s.get('value')}" for s in stats
                 if isinstance(s, dict) and s.get("label") and s.get("value") not in (None, "")
             )
-            lines.append(f"- **{t}**" + (f" — {kpis}" if kpis else ""))
+            block = f"**{t}**" + (f"\n{kpis}" if kpis else "")
+            # The report's own headline lines, copied verbatim from its validated structure
+            # (see ResearchDeliverableService._summary_points). Without these the hand-back
+            # was just "your report is ready" with no idea what it actually found.
+            for p in (points or [])[:4]:
+                block += f"\n- {p}"
+            blocks.append(block)
         opener = "Your report is ready" if len(report_items) == 1 else "Your reports are ready"
         return (
-            f"{opener} — open {'it' if len(report_items) == 1 else 'any of them'} below:\n\n"
-            + "\n".join(lines) +
-            "\n\nThe headline numbers above are pulled straight from the tools; each report "
-            "opens as a full styled breakdown. Want me to action any of the recommendations?"
+            f"{opener} — here's what came back:\n\n"
+            + "\n\n".join(blocks) +
+            "\n\nEvery line above is copied from the report itself; open it below for the "
+            "full styled breakdown with sources. Want me to action any of the recommendations?"
         )
 
     def _deterministic_report_handback(self, delegations: list | None) -> str | None:
@@ -2388,23 +2394,25 @@ class EmployeeAgent:
         invented data, no raw links (the files already show as chips). Returns None when this
         branch doesn't apply (caller falls back to its normal text/synthesis path)."""
         dels = delegations or []
-        report_items: list[tuple[str, list]] = []
+        report_items: list[tuple[str, list, list]] = []
         for d in dels:
             for a in (d.get("artifacts") or []):
                 t = (a.get("title") or "").strip()
                 if t and not any(t == x[0] for x in report_items):
-                    report_items.append((t, a.get("summary_stats") or []))
+                    report_items.append((t, a.get("summary_stats") or [],
+                                         a.get("summary_points") or []))
         if len(dels) >= 2 and report_items:
             return self._render_report_list(report_items)
 
         # A leaf specialist (no delegations of its own) that published report artifacts
         # THIS turn carries the identical risk in its own free text - same fix, own artifacts.
         if not dels:
-            own_items: list[tuple[str, list]] = []
+            own_items: list[tuple[str, list, list]] = []
             for a in (getattr(self, "_artifacts", None) or []):
                 t = (a.get("title") or "").strip()
                 if t and not any(t == x[0] for x in own_items):
-                    own_items.append((t, a.get("summary_stats") or []))
+                    own_items.append((t, a.get("summary_stats") or [],
+                                      a.get("summary_points") or []))
             if own_items:
                 return self._render_report_list(own_items)
         return None

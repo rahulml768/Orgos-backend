@@ -221,7 +221,20 @@ class ResearchEngine:
             for fut in as_completed(futures):
                 angle_key, query, source_type = futures[fut]
                 try:
-                    hits.extend(fut.result())
+                    got = fut.result()
+                    # Stamp the angle this hit was actually gathered FOR. _hits_from_search_out
+                    # hardcodes angle_key="web" (it has no idea which angle asked), and this
+                    # loop used to throw the real key away - so every web hit from every angle
+                    # collapsed into one "web" group. Measured live on an Ahrefs dossier: 14
+                    # rich web hits (~24KB) all landed in a single synthesis chunk, which
+                    # truncated and returned {}, while the tiny 4-hit memory group synthesised
+                    # fine - so the published dossier was built from STALE MEMORY ONLY, cited
+                    # 0 sources, and left 9 of 11 sections empty, despite excellent live
+                    # evidence sitting right there. Per-angle keys keep each chunk small.
+                    for h in got:
+                        if h.source_type not in ("news", "memory"):
+                            h.angle_key = angle_key
+                    hits.extend(got)
                 except Exception as e:
                     log.warning(f"evidence gather failed [{source_type}] {query[:40]}: {e}")
         return hits
