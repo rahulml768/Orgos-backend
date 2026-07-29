@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.agents.ceo_agent import _llm_call, _default_use_gemini, GROQ_MODEL
 from app.agents.brief_checks import vague_visual_request
@@ -78,29 +78,18 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
 # Valid routing actions.
 ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "hire", "review_approval", "chat")
 
-# A periodic data/performance report (analytics, ads, keyword, GTM, SEMrush, Meta, a
-# dashboard...) is measured OVER a time window. When the founder asks for one without saying
-# which window, Alex should ask first rather than silently defaulting. This is a deliberate,
-# deterministic clarify trigger (the router LLM would not reliably ask on its own). Point-in-
-# time work (an SEO audit crawl) has no window and is intentionally NOT matched here.
-_REPORT_NEEDS_WINDOW = re.compile(
-    r"\b(analytics|ga4|google analytics|search console|gsc|google ads|meta ads|facebook ads|"
-    r"linkedin ads|ppc report|keyword performance|keyword report|semrush|ahrefs|gtm|"
-    r"google tag manager|traffic report|performance report|metrics report|kpi report|"
-    r"dashboard report|impressions report|conversions report|analytics report)\b", re.I)
+# A periodic data/performance report (analytics, ads, a dashboard...) is measured OVER a time
+# window, so Alex asks which window before running one. WHICH requests those are is judged by
+# the router LLM, which returns ask_report_window - deliberately NOT by matching tool names
+# here. A name like "Ahrefs" is both a source we pull our own numbers from and a company a
+# founder researches as a competitor, so a vendor list turned "create a competitor dossier on
+# Ahrefs" into "which date range?" - and because the window nudge forbids every tool, the
+# research never ran at all. Only the reply FORMAT is still matched below: a closed grammar of
+# dates and periods, not a vocabulary of the domain.
 _HAS_WINDOW = re.compile(
     r"\b(days?|weeks?|months?|quarters?|years?|yesterday|today|ytd|q[1-4]|all[- ]time|"
     r"jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|jun(e)?|jul(y)?|aug(ust)?|sep(t|tember)?|"
     r"oct(ober)?|nov(ember)?|dec(ember)?|\d{4}|\d{1,2}[/-]\d{1,2})\b", re.I)
-
-
-def _report_needs_window(message: str) -> bool:
-    """True when the message asks for a periodic data/performance report but names NO time
-    window - so Alex asks which window first. False for point-in-time work (an audit) and for
-    any request that already states a window (e.g. 'last 30 days', 'this quarter', a date)."""
-    if not message or not _REPORT_NEEDS_WINDOW.search(message):
-        return False
-    return not _HAS_WINDOW.search(message)
 
 
 _WINDOW_ASK_SIG = re.compile(
@@ -477,14 +466,12 @@ class IntentRouter:
                     reason="slides create",
                 )
 
-        # A periodic report with no stated window → ask the window first (deterministic; the
-        # LLM won't reliably do it). Flip work-actions to "chat" so Alex asks 30/90 days, 12
-        # months, or a custom range before anything runs. An audit alone won't match.
-        # Fire regardless of what the LLM chose: it sometimes returns a bare "chat" itself
-        # for a windowless report (recognising the gap but giving no steering), which left
-        # ask_report_window unset and Alex wandering. Whenever a periodic report lacks a
-        # window, force the clean ask - deterministic, so it is consistent every run.
-        if _report_needs_window(message) and not decision.ask_report_window:
+        # A periodic report with no stated window → ask the window first. WHICH requests need
+        # one is the router LLM's judgement (ask_report_window); enforced here is only the
+        # consequence: the turn becomes plain "chat" so the nudge can ask that single question
+        # before any work runs. Without this a delegate/workflow action would start the report
+        # in the same turn it asked what period to cover.
+        if decision.ask_report_window and decision.action != "chat":
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
                                      reason="report needs a time window - Alex asks first")
@@ -629,13 +616,18 @@ class IntentRouter:
             "to presentation_specialist (that makes slide decks), and do NOT invent a carousel or "
             "deck as a stand-in for the page. A landing page is a real web page with offer, copy, "
             "layout and a capture form - not a visual mock.\n"
-            "    REPORT WINDOW EXCEPTION: if the request is (or includes) a Google Analytics / "
-            "Search Console / traffic / ads REPORT and the founder did NOT state a time window "
-            "(no '30 days', 'last month', '90 days', 'this quarter', 'last year', or specific "
-            "dates), return action \"chat\" - Alex first asks which window (30 / 90 days / 12 "
-            "months) before anything runs. The moment a window IS named, it is normal delegate "
-            "work again. This holds even when the message also bundles other work (e.g. an SEO "
-            "audit): ask the window once, then everything runs.\n"
+            "    REPORT WINDOW EXCEPTION: set \"ask_report_window\" true when the request is (or "
+            "includes) a report of OUR OWN measured numbers over a period - analytics, Search "
+            "Console, traffic, ads, keyword performance, a dashboard - and the founder did NOT "
+            "state a window (no '30 days', 'last month', '90 days', 'this quarter', 'last year', "
+            "or specific dates). Alex then asks which window before anything runs. The moment a "
+            "window IS named it is normal delegate work again. This holds even when the message "
+            "bundles other work (e.g. an SEO audit): ask the window once, then everything runs. "
+            "The test is MEASURED NUMBERS OVER TIME, never a tool's name appearing: researching a "
+            "COMPANY that happens to sell an analytics tool - a competitor dossier, pricing or "
+            "feature research on Ahrefs, SEMrush, Google - has no window at all, so leave it false "
+            "and route it as the research work it is. Point-in-time work (an SEO audit crawl) has "
+            "no window either.\n"
             "  • \"provision_agent\" - the user wants to instantly SPIN UP / ADD an AI agent they'll "
             "use directly (a tool-like teammate), with NO recruitment process. E.g. 'add a slides "
             "agent to Marketing', 'spin up a backend dev'. The thing to create IS an agent, there is "
@@ -758,6 +750,7 @@ class IntentRouter:
             '{"action": "...", "department": "..."|null, "role": "..."|null, '
             '"task": "..."|null, "user_named_team": true|false, "wants_visual": true|false, '
             '"needs_capture": true|false, "needs_tools": true|false, '
+            '"ask_report_window": true|false, '
             '"options": ["team/role", ...]|null, "departments": ["team", ...]|null, '
             '"approval_decision": "approved"|"rejected"|null, "reason": "short"}'
         )
@@ -804,7 +797,13 @@ class IntentRouter:
                     f"{raw[:120]!r}"
                 )
                 return None
-            return self._decision_from(data, dept_names, roles_table)
+            decision = self._decision_from(data, dept_names, roles_table)
+            # Set here rather than inside _decision_from, which returns from a dozen branches
+            # that each care about the action, not the window. The LLM judges WHETHER a
+            # windowless report was asked for; route() decides what that does to the turn.
+            if decision is not None and bool(data.get("ask_report_window")):
+                decision = replace(decision, ask_report_window=True)
+            return decision
         except Exception as e:
             log.warning(f"IntentRouter LLM failed, using keyword fallback: {e}")
             return None
