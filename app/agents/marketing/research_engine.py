@@ -173,6 +173,13 @@ class ResearchEngine:
             '  "constraints": ["e.g. no invented revenue numbers", "..."]\n'
             "}\n"
             f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
+            "ONE QUESTION, ONE QUERY - across the WHOLE plan, never spend two queries "
+            "restating the same question with different qualifiers. Measured on a real run: "
+            "'Ahrefs revenue 2023', 'Ahrefs revenue', 'Ahrefs revenue site:crunchbase.com' and "
+            "'Ahrefs revenue 2023 Crunchbase' were all planned for one fact - four API calls "
+            "for one answer. Each query must seek a fact no other query is already seeking; "
+            "pick the single best phrasing and move on. The search budget is finite and every "
+            "wasted call is a section of the report that gets no evidence at all.\n"
             "queries must be specific to the intent and context; no generic queries. Look at every "
             "top-level field in the target output schema and plan an angle for each one that needs "
             "live evidence (e.g. a dossier needs separate angles for company overview/funding, "

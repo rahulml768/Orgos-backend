@@ -7,6 +7,10 @@ Quality controls so agents don't act on junk:
   - topic "news" + time_range → recent results for time-sensitive queries
   - relevance score filtering → drops low-confidence / off-topic hits
 """
+import re
+import threading
+import time
+
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from app.core.config import TAVILY_API_KEY
@@ -19,6 +23,89 @@ _TAVILY_URL = "https://api.tavily.com/search"
 
 # Low-quality / content-farm domains we never want agents citing.
 _DEFAULT_EXCLUDE = ["pinterest.com", "quora.com"]
+
+# ── Duplicate-query cache ─────────────────────────────────────────────────────
+# One competitor dossier was measured firing 56 searches, because the same question
+# gets asked from several directions at once: the research engine plans 5 angles x 3
+# queries, a dossier runs a second whitelisted pass per query, the domain resolver
+# searches too, and the agent's own web_search tool re-asks things the engine already
+# looked up. Four separate searches for "Ahrefs revenue" in a single run is not
+# thoroughness, it is the same API call four times - and it is what exhausts the plan
+# quota mid-report, which then returns a report with no evidence in it at all.
+#
+# Dedup here rather than at any one caller, because this is the single choke point they
+# all funnel through. Matching is deliberately CONSERVATIVE: two queries collide only if
+# their normalised word SETS are identical (so "Ahrefs vs SEMrush" == "SEMrush vs
+# Ahrefs", and spacing/punctuation/case never matter) AND every parameter that changes
+# what the API returns is equal. No fuzzy similarity threshold - a near-miss heuristic
+# that silently drops a genuinely different search would degrade reports the same way
+# over-tuning the angle count did.
+_CACHE_TTL = 900          # seconds; a research run is minutes, so this spans one job
+_CACHE_MAX = 512
+_cache: dict[tuple, tuple[float, list[dict]]] = {}
+_cache_lock = threading.Lock()
+_WORD_RE = re.compile(r"[a-z0-9:.\-]+")
+
+
+_SITE_TOKEN_RE = re.compile(r"\bsite:(\S+)", re.I)
+
+
+def _rewrite_bare_site_query(query: str, include_domains):
+    """A query that is ONLY a site: path filter - 'site:ahrefs.com/about',
+    'site:linkedin.com/company/ahrefs' - has no search terms in it, and Tavily returns
+    nothing at all for those. Measured on one dossier: 30 such calls, every one costing
+    quota and returning zero, which is a large part of why sections came back with no
+    evidence. The intent is obvious and recoverable, so instead of burning the call, turn
+    the operator into what it actually means: the domain becomes the whitelist, and the
+    path segments become the keywords ('company/ahrefs' -> 'company ahrefs').
+
+    A query that pairs site: WITH real terms is left completely alone - that combination
+    works fine and is often exactly what's wanted. Returns (query, include_domains)."""
+    sites = _SITE_TOKEN_RE.findall(query or "")
+    if not sites:
+        return query, include_domains
+    remainder = _SITE_TOKEN_RE.sub(" ", query).strip()
+    if remainder:
+        return query, include_domains          # has real terms too - leave as written
+    target = sites[0].strip().strip("/")
+    domain, _, path = target.partition("/")
+    words = [w for w in re.split(r"[/\-_.]+", path) if w and not w.isdigit()]
+    # Fall back to the domain's own name when the path carries nothing usable.
+    if not words:
+        words = [p for p in domain.split(".") if p not in ("com", "www", "org", "net", "io", "co")]
+    return " ".join(words), (include_domains or [domain])
+
+
+def _cache_key(query: str, max_results: int, depth: str, topic: str,
+               time_range: str | None, exclude_domains, include_domains) -> tuple:
+    words = frozenset(_WORD_RE.findall((query or "").lower()))
+    return (
+        words, max_results, depth, topic, time_range,
+        tuple(sorted(exclude_domains or [])),
+        tuple(sorted(include_domains or [])),
+    )
+
+
+def _cache_get(key: tuple) -> list[dict] | None:
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(key)
+        if not hit:
+            return None
+        ts, results = hit
+        if now - ts > _CACHE_TTL:
+            _cache.pop(key, None)
+            return None
+        return results
+
+
+def _cache_put(key: tuple, results: list[dict]) -> None:
+    with _cache_lock:
+        if len(_cache) >= _CACHE_MAX:
+            # Cheap eviction - drop the oldest quarter rather than tracking an LRU.
+            for k in sorted(_cache, key=lambda k: _cache[k][0])[: _CACHE_MAX // 4]:
+                _cache.pop(k, None)
+        _cache[key] = (time.time(), results)
 
 
 @retry(
@@ -50,6 +137,15 @@ def web_search(
     if not TAVILY_API_KEY:
         log.warning("TAVILY_API_KEY not set - web search disabled")
         return []
+
+    query, include_domains = _rewrite_bare_site_query(query, include_domains)
+
+    key = _cache_key(query, max_results, depth, topic, time_range,
+                     exclude_domains, include_domains)
+    cached = _cache_get(key)
+    if cached is not None:
+        log.info(f"Tavily '{query[:50]}' → served from dedup cache ({len(cached)} results, 0 API calls)")
+        return list(cached)
 
     payload: dict = {
         "api_key": TAVILY_API_KEY,
@@ -96,6 +192,10 @@ def web_search(
         if kept >= max_results:
             break
 
+    # Only a successful call is cached. A quota/rate-limit failure returns [] from the
+    # error paths above WITHOUT caching, so a transient 432 can't pin an empty result set
+    # in place for the rest of the TTL and starve every later search in the run.
+    _cache_put(key, results)
     log.info(f"Tavily '{query[:50]}' depth={depth} topic={topic} → kept {kept}, dropped {dropped} (min_score={min_score})")
     return results
 
