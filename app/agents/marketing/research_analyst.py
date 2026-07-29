@@ -11,7 +11,7 @@ from typing import Any
 
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.agents.marketing.research_engine import ResearchEngine
-from app.agents.marketing.schemas import ComparisonMatrixReport
+from app.agents.marketing.schemas import ComparisonMatrixReport, CompetitorDossierReport
 from app.services.research_deliverable_service import ResearchDeliverableService
 from app.services.competitor_domain_resolver import CompetitorDomainResolver
 from app.repositories.integration_repository import IntegrationRepository
@@ -414,10 +414,18 @@ class ResearchAnalyst(EmployeeAgent):
             return ({"success": False, "error": res.get("error"),
                      "instruction": "Relay this to the user plainly; do not invent Reddit "
                      "results."}, act)
-        return ({"success": True, "query": query, "posts": res.get("posts"),
-                 "note": res.get("note"),
-                 "instruction": "Summarise the sentiment/themes across these real posts and "
-                 "cite links. Use reddit_thread to go deeper on any one."},
+        posts = res.get("posts") or []
+        # Sort by score (upvotes) so "most upvoted" is a real ranking, not something the
+        # LLM has to eyeball from an unordered list - score is None on the no-API fallback
+        # path, which sorts last rather than crashing the comparison.
+        ranked = sorted(posts, key=lambda p: p.get("score") if p.get("score") is not None else -1, reverse=True)
+        most_upvoted = ranked[0] if ranked and ranked[0].get("score") is not None else None
+        return ({"success": True, "query": query, "posts": ranked,
+                 "most_upvoted": most_upvoted, "note": res.get("note"),
+                 "instruction": "Group into Positive and Negative sentiment themes - each theme "
+                 "naming which post(s) support it and their link. Call out the most-upvoted post "
+                 "by name. Use reddit_thread to go deeper on any one. Every theme must trace back "
+                 "to a real post above - do not summarise sentiment you can't point to."},
                 {"type": "reddit_searched", "query": query[:100], "agent": self.ROLE})
 
     def _tool_reddit_thread(self, args: dict):
@@ -492,8 +500,9 @@ class ResearchAnalyst(EmployeeAgent):
         note = f" (read {res.get('pages_read')} of {res.get('pages')} pages)" if res.get("truncated") else ""
         return ({"success": True, "url": url, "pages": res.get("pages"),
                  "content": res.get("text"),
-                 "instruction": f"This is the real PDF text{note}. Use it, and cite the "
-                 "document for any fact you take from it. Quote nothing that isn't here."},
+                 "instruction": f"This is the real PDF text{note}, split into '[Page N]' markers. "
+                 "For every fact/finding you take from it, name the page it came from (e.g. "
+                 "'page 4: ...') alongside the document URL. Quote nothing that isn't here."},
                 {"type": "pdf_read", "url": url[:160], "pages": res.get("pages"),
                  "agent": self.ROLE})
 
@@ -590,11 +599,30 @@ class ResearchAnalyst(EmployeeAgent):
             live = self._search_query(f"{topic} latest developments")
             news_txt = (live.get("results") or "")[:2500]
         data = self._llm_json(
-            f"Topic: {topic}. From the news + past research, return JSON: "
-            '{"current_state":"", "whats_new":[], "shifts":[], "so_what_for_us":[], "confidence":"high|medium|low"}',
+            f"Topic: {topic}. From the news + past research, categorise what's happening into JSON. "
+            "Each point's 'evidence' must be a short quote/paraphrase actually present in the news or "
+            "past research below - never a generic restatement. Leave a bucket empty if nothing in "
+            "the evidence fits it; do not invent an item to fill it.\n"
+            '{"current_state":"", '
+            '"new_launches":[{"point":"","evidence":""}], '
+            '"funding":[{"point":"","evidence":""}], '
+            '"acquisitions":[{"point":"","evidence":""}], '
+            '"other_shifts":[{"point":"","evidence":""}], '
+            '"implications":[{"point":"","evidence":""}], '
+            '"confidence":"high|medium|low"}',
             f"NEWS:\n{news_txt}\n\nPAST RESEARCH:\n{past_txt}") or {}
+        rows = []
+        for label, key in (("New launch", "new_launches"), ("Funding", "funding"),
+                           ("Acquisition", "acquisitions"), ("Other shift", "other_shifts"),
+                           ("Implication", "implications")):
+            for item in (data.get(key) or []):
+                rows.append([label, item.get("point") or "", item.get("evidence") or ""])
+        self._publish_research_table(f"Trend - {topic[:40]}", ["category", "point", "evidence"], rows)
         return ({"topic": topic, "trend": data, "news_items": len(news),
-                 "instruction": "Summarise the trend, what changed, and the implication for us. Cite news where used."},
+                 "instruction": "Present the trend by category (new launches, funding, acquisitions, "
+                 "other shifts) each with its evidence, then the implications for us. Never collapse "
+                 "this into a vague one-liner like 'X is growing' - name the specific, evidenced moves. "
+                 "Cite news/sources where used."},
                 {"type": "trend_tracked", "topic": topic, "agent": self.ROLE})
 
     def _tool_find_leads(self, args: dict):
@@ -723,6 +751,7 @@ class ResearchAnalyst(EmployeeAgent):
                 evidence_count=len(result.evidence),
             )
             self._artifacts.append(manifest)
+            self._save_research_memory(report_type, result.plan.title, result.report)
             summary = self._executive_summary(result.report, report_type)
             tool_name = report_type if report_type != "claim_verdict" else "verify_claim"
             if report_type == "comparison_matrix":
@@ -757,6 +786,48 @@ class ResearchAnalyst(EmployeeAgent):
                 {"error": str(e), "report_type": report_type},
                 {"type": "error", "tool": report_type, "agent": self.ROLE},
             )
+
+    def _save_research_memory(self, report_type: str, title: str, report: Any) -> None:
+        """Save a headline-level digest of this report to memory, separate from the
+        generic 320-char per-turn save every agent already gets. A full competitor
+        dossier now runs 10 sections deep - the generic truncation would keep almost
+        none of it, so 'what changed since last time?' on a follow-up run would have
+        nothing real to compare against. This keeps enough substance (up to ~1600
+        chars) for that comparison to actually work."""
+        parts: list[str] = []
+        if hasattr(report, "competitor"):
+            parts.append(f"Competitor: {report.competitor}")
+        for label, attr in (
+            ("Overview", "overview"), ("Positioning", "positioning"), ("Products", "products"),
+            ("Pricing", "pricing_signals"), ("Audience", "audience"), ("Recent moves", "recent_moves"),
+            ("Strengths", "strengths"), ("Weaknesses", "weaknesses"), ("Findings", "findings"),
+        ):
+            findings = getattr(report, attr, None)
+            if findings:
+                parts.append(label + ": " + "; ".join(f.headline for f in findings[:4]))
+        if getattr(report, "channels", None):
+            parts.append("Channels: " + ", ".join(report.channels))
+        if getattr(report, "executive_summary", None):
+            parts.append("Summary: " + "; ".join(report.executive_summary[:3]))
+        if hasattr(report, "verdict"):
+            parts.append(f"Claim: {report.claim} | Verdict: {report.verdict.value} | {report.summary}"[:400])
+        if hasattr(report, "recommendation") and report.recommendation:
+            parts.append(f"Recommendation: {report.recommendation}")
+        digest = " | ".join(parts)[:1600]
+        if not digest:
+            return
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type="research_finding",
+                title=f"{report_type}: {title}"[:120],
+                content=digest,
+                source=f"agent:{self.ROLE}",
+                department_id=self._dept_id,
+                agent_id=self._agent_id,
+            )
+        except Exception as e:
+            log.warning(f"research memory digest save failed: {e}")
 
     # ── Output ────────────────────────────────────────────────────────────────
 
@@ -809,9 +880,14 @@ class ResearchAnalyst(EmployeeAgent):
             return report.recommendation[:300] if report.recommendation else (
                 f"Compared {len(report.rows)} options on {len(report.criteria)} criteria."
             )
+        if isinstance(report, CompetitorDossierReport):
+            parts = [f.headline for f in (report.positioning or [])[:2]]
+            parts += [f.headline for f in (report.strengths or [])[:2]]
+            if parts:
+                return "; ".join(parts)
         if hasattr(report, "findings") and report.findings:
             return "; ".join(f.headline for f in report.findings[:4])
-        return getattr(report, "positioning", "")[:300] or "Research complete - see structured output."
+        return "Research complete - see structured output."
 
     def _tool_find_contacts_at_company(self, args: dict):
         """Company → named people with addresses → the leads pipeline.
@@ -1076,9 +1152,10 @@ class ResearchAnalyst(EmployeeAgent):
         data = self._llm_json(
             f"From real user discussion of '{topic}' (sources: {', '.join(sources)}), aggregate into "
             "themes. Only what the evidence shows - drop unsupported themes. Rough frequency where "
-            "visible.\n"
-            '{"pain_points":[{"theme":"","frequency":""}], "most_requested":[{"feature":"",'
-            '"frequency":""}], "complaints":[], "note":""}',
+            "visible. 'evidence' must be a short quote or close paraphrase actually present in the "
+            "discussion above (not a generic restatement of the theme) - this is what backs the claim.\n"
+            '{"pain_points":[{"theme":"","frequency":"","evidence":""}], "most_requested":'
+            '[{"feature":"","frequency":"","evidence":""}], "complaints":[], "note":""}',
             evidence) or {}
         pains = data.get("pain_points") or []
         reqs = data.get("most_requested") or []
@@ -1087,13 +1164,14 @@ class ResearchAnalyst(EmployeeAgent):
                      "instruction": "The research didn't surface concrete user feedback themes. Say so "
                                     "plainly - don't invent pain points or feature requests."},
                     {"type": "user_feedback_themes", "count": 0, "agent": self.ROLE})
-        rows = [["pain point", p.get("theme"), p.get("frequency") or ""] for p in pains]
-        rows += [["requested", r.get("feature"), r.get("frequency") or ""] for r in reqs]
-        self._publish_research_table(f"User feedback - {topic[:40]}", ["type", "theme", "frequency"], rows)
+        rows = [["pain point", p.get("theme"), p.get("frequency") or "", p.get("evidence") or ""] for p in pains]
+        rows += [["requested", r.get("feature"), r.get("frequency") or "", r.get("evidence") or ""] for r in reqs]
+        self._publish_research_table(f"User feedback - {topic[:40]}",
+                                     ["type", "theme", "frequency", "evidence"], rows)
         return ({"success": True, "topic": topic, "pain_points": pains, "most_requested": reqs,
                  "instruction": "Present the top pain points and most-requested features, each backed "
-                                "by real discussion. Every theme came from the research - claim no "
-                                "demand the evidence doesn't show."},
+                                "by real discussion - cite the evidence quote for every theme. Every "
+                                "theme came from the research - claim no demand the evidence doesn't show."},
                 {"type": "user_feedback_themes", "count": len(pains) + len(reqs), "agent": self.ROLE})
 
     def _tool_market_sizing(self, args: dict):

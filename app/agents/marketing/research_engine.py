@@ -16,7 +16,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-MAX_ANGLES = 5
+MAX_ANGLES = 7
 MAX_QUERIES_PER_ANGLE = 3
 MAX_WORKERS = 4
 
@@ -113,7 +113,11 @@ class ResearchEngine:
             '  "constraints": ["e.g. no invented revenue numbers", "..."]\n'
             "}\n"
             f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
-            "queries must be specific to the intent and context; no generic queries."
+            "queries must be specific to the intent and context; no generic queries. Look at every "
+            "top-level field in the target output schema and plan an angle for each one that needs "
+            "live evidence (e.g. a dossier needs separate angles for company overview/funding, "
+            "products & features, pricing, and target audience/customers, not just positioning) - "
+            "don't collapse the whole report into one or two angles."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_TOOL)
         angles = []
@@ -244,6 +248,16 @@ class ResearchEngine:
             "- If evidence is thin, list gaps - do not fill with training knowledge.\n"
             "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
             "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
+            "- Every SourceRef.url must be copied EXACTLY from a 'Source: <url>' line in the evidence "
+            "above - never invent one. If no such line backs the claim, leave url null.\n"
+            "- Set SourceRef.origin from the evidence label prefix: 'official' for web_official-N, "
+            "'third_party' for web-N/news-N/memory-N, 'inferred' ONLY for your own reasoning not tied "
+            "to one excerpt (and then url stays null).\n"
+            "- Fill why_we_believe with one honest line on why the claim is trusted, e.g. 'confirmed "
+            "independently by 2 official pages' or 'single third-party mention, not corroborated'.\n"
+            "- When two sources disagree (different prices, dates, figures), put the disagreeing one(s) "
+            "in conflicting_sources with a conflict_note explaining the discrepancy - never silently "
+            "pick one.\n"
             "- Output JSON only, no markdown fences."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT)

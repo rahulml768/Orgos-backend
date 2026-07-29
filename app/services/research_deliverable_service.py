@@ -17,6 +17,8 @@ from app.agents.marketing.schemas import (
     CompetitorDossierReport,
     ClaimVerdictReport,
     ResearchBriefReport,
+    Finding,
+    SourceRef,
 )
 from app.core.logger import get_logger
 
@@ -111,6 +113,22 @@ class ResearchDeliverableService:
                 self._write_findings_csv(findings_csv, report)
                 files.append(self._file_entry(findings_csv, "csv", "findings.csv"))
 
+        # Colourful HTML deliverable - the primary chip the user opens, same renderer
+        # every other agent's report uses. Markdown/JSON/Excel above stay on disk as
+        # the plain-text/export path; this never blocks them if rendering fails.
+        html_name = None
+        try:
+            spec = self._report_to_spec(report_type, title, report)
+            from app.services.report_renderer import render_dossier_html
+            html_body = render_dossier_html(spec)
+            html_name = f"{_slug(title, 'report')}.html"
+            html_path = base / html_name
+            html_path.write_text(self._clean_text(html_body), encoding="utf-8")
+            files.insert(0, self._file_entry(html_path, "html", html_name))
+        except Exception as exc:
+            log.warning(f"research HTML report render failed [{report_type}]: {exc}")
+            html_name = None
+
         manifest = {
             "report_id": report_id,
             "title": title,
@@ -119,6 +137,8 @@ class ResearchDeliverableService:
             "files": files,
             "primary_markdown": str(md_path),
         }
+        if html_name:
+            manifest["primary_html"] = html_name
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"Research deliverable published: {report_id} ({report_type})")
         return manifest
@@ -148,22 +168,24 @@ class ResearchDeliverableService:
                 lines += ["## Recommended Actions", ""] + [f"- {a}" for a in report.recommended_actions]
 
         elif isinstance(report, CompetitorDossierReport):
-            lines += [
-                f"## Competitor: {report.competitor}",
-                "",
-                f"**Positioning:** {report.positioning}",
-                "",
-                f"**Pricing signals:** {report.pricing_signals}",
-                "",
-                "**Channels:** " + (", ".join(report.channels) or "-"),
-                "",
-                "### Recent moves",
-                "",
-            ]
-            lines += [f"- {m}" for m in report.recent_moves] or ["- (none)"]
-            lines += ["", "### Strengths", ""] + [f"- {s}" for s in report.strengths]
-            lines += ["", "### Weaknesses", ""] + [f"- {w}" for w in report.weaknesses]
-            lines += ["", "### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
+            lines += [f"## Competitor: {report.competitor}", ""]
+            for heading, findings in (
+                ("Overview", report.overview),
+                ("Positioning", report.positioning),
+                ("Products & Features", report.products),
+                ("Pricing signals", report.pricing_signals),
+                ("Audience", report.audience),
+                ("Recent moves", report.recent_moves),
+                ("Strengths", report.strengths),
+                ("Weaknesses", report.weaknesses),
+            ):
+                lines += [f"### {heading}", ""]
+                lines += self._finding_md(findings) if findings else ["- (none)", ""]
+            lines += ["### Channels", "", "- " + (", ".join(report.channels) or "(none)"), ""]
+            lines += ["### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
+            if report.findings:
+                lines += ["", "### Additional findings", ""]
+                lines += self._finding_md(report.findings)
 
         elif isinstance(report, ClaimVerdictReport):
             lines += [
@@ -204,6 +226,189 @@ class ResearchDeliverableService:
                 lines += ["", "## Recommendation", "", report.recommendation]
 
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _finding_md(findings: list[Finding]) -> list[str]:
+        """A Finding as markdown: headline + confidence, detail, source links, why we
+        believe it, and any conflicting source - the same evidence trail the HTML
+        report shows, in plain text."""
+        lines: list[str] = []
+        for f in findings:
+            lines.append(f"- **{f.headline}** *(confidence: {f.confidence.value})*")
+            if f.detail:
+                lines.append(f"  {f.detail}")
+            for s in f.sources:
+                origin = f" _{s.origin.value}_" if s.origin else ""
+                link = f"[{s.label}]({s.url})" if s.url else s.label
+                lines.append(f"  - Source: {link}{origin}")
+            if f.why_we_believe:
+                lines.append(f"  - Why we believe this: {f.why_we_believe}")
+            if f.implications:
+                lines.append(f"  - Implications: {f.implications}")
+            if f.conflicting_sources or f.conflict_note:
+                conflict_links = ", ".join(
+                    (f"[{s.label}]({s.url})" if s.url else s.label) for s in f.conflicting_sources
+                )
+                note = f" - {f.conflict_note}" if f.conflict_note else ""
+                lines.append(f"  - ⚠ Conflicting source(s){(': ' + conflict_links) if conflict_links else ''}{note}")
+            lines.append("")
+        return lines
+
+    # ── HTML report spec (colourful, sourced deliverable) ───────────────────────
+
+    @staticmethod
+    def _source_item(s: SourceRef) -> dict:
+        """A SourceRef as the small {label,url,origin} pill the renderer turns into a
+        clickable, origin-badged link."""
+        return {"label": s.label, "url": s.url, "origin": s.origin.value}
+
+    @classmethod
+    def _finding_item(cls, f: Finding) -> dict:
+        return {
+            "label": f.headline,
+            "detail": f.detail,
+            "confidence": f.confidence.value,
+            "sources": [cls._source_item(s) for s in f.sources],
+            "why": f.why_we_believe,
+            "implication": f.implications,
+            "conflicts": [cls._source_item(s) for s in f.conflicting_sources],
+            "conflict_note": f.conflict_note,
+        }
+
+    @classmethod
+    def _source_as_item(cls, s: SourceRef) -> dict:
+        """A standalone SourceRef (e.g. claim_verdict's supporting/contradicting
+        evidence lists) shown as its own card, not nested inside a Finding."""
+        return {
+            "label": s.label,
+            "detail": s.excerpt,
+            "confidence": s.confidence.value,
+            "source": cls._source_item(s),
+        }
+
+    @staticmethod
+    def _finding_stats(*groups: list[Finding]) -> dict[str, int]:
+        """Honest meta-stats about a set of findings for the hero stat strip - counted
+        from the actual data, never a guessed/rounded number."""
+        all_findings = [f for g in groups for f in g]
+        urls: set[str] = set()
+        high = conflicts = 0
+        for f in all_findings:
+            urls.update(s.url for s in f.sources if s.url)
+            if f.confidence.value == "high":
+                high += 1
+            if f.conflicting_sources:
+                conflicts += 1
+        return {"findings": len(all_findings), "sources": len(urls),
+                "high_confidence": high, "conflicts": conflicts}
+
+    def _report_to_spec(self, report_type: str, title: str, report: Any) -> dict:
+        """Turn a structured research report into the render_dossier_html spec - the
+        colourful, sourced HTML deliverable every research tool now publishes."""
+        spec: dict[str, Any] = {"title": title, "footer": "Generated by Zavorik AI · Research"}
+        sections: list[dict] = []
+
+        def add_findings(heading: str, icon: str, findings: list[Finding], accent: str):
+            if findings:
+                sections.append({"heading": heading, "icon": icon, "accent": accent,
+                                  "items": [self._finding_item(f) for f in findings]})
+
+        def add_tags(heading: str, icon: str, items: list[str], accent: str):
+            if items:
+                sections.append({"heading": heading, "icon": icon, "accent": accent, "tags": items})
+
+        def add_plain(heading: str, icon: str, items: list[str], accent: str):
+            if items:
+                sections.append({"heading": heading, "icon": icon, "accent": accent,
+                                  "items": [{"label": x} for x in items]})
+
+        if isinstance(report, CompetitorDossierReport):
+            spec["badge"] = "Competitor Intelligence · Research"
+            spec["subtitle"] = f"Competitor dossier · {report.competitor}"
+            st = self._finding_stats(report.overview, report.positioning, report.products,
+                                      report.pricing_signals, report.audience, report.recent_moves,
+                                      report.strengths, report.weaknesses, report.findings)
+            spec["stats"] = [
+                {"label": "Findings", "value": st["findings"]},
+                {"label": "Sources Cited", "value": st["sources"]},
+                {"label": "High Confidence", "value": st["high_confidence"]},
+                {"label": "Conflicts Flagged", "value": st["conflicts"]},
+            ]
+            add_findings("Overview", "🏢", report.overview, "slate")
+            add_findings("Positioning", "🎯", report.positioning, "violet")
+            add_findings("Products & Features", "🛠️", report.products, "blue")
+            add_findings("Pricing Signals", "💰", report.pricing_signals, "amber")
+            add_findings("Audience", "🧑‍🤝‍🧑", report.audience, "teal")
+            add_tags("Channels", "📡", report.channels, "slate")
+            add_findings("Recent Moves", "🚀", report.recent_moves, "blue")
+            add_findings("Strengths", "💪", report.strengths, "green")
+            add_findings("Weaknesses", "⚠️", report.weaknesses, "red")
+            add_tags("Counter-moves", "♟️", report.counter_moves, "teal")
+            add_findings("Additional Findings", "🔎", report.findings, "violet")
+
+        elif isinstance(report, ResearchBriefReport):
+            spec["badge"] = "Research Brief"
+            st = self._finding_stats(report.findings)
+            spec["stats"] = [
+                {"label": "Findings", "value": st["findings"]},
+                {"label": "Sources Cited", "value": st["sources"]},
+                {"label": "High Confidence", "value": st["high_confidence"]},
+                {"label": "Gaps", "value": len(report.gaps)},
+            ]
+            spec["summary"] = report.executive_summary
+            add_findings("Findings", "🔎", report.findings, "violet")
+            add_plain("Gaps / Unverified", "❓", report.gaps, "amber")
+            add_plain("Recommended Actions", "✅", report.recommended_actions, "green")
+
+        elif isinstance(report, ClaimVerdictReport):
+            spec["badge"] = "Claim Verification"
+            verdict_accent = {"verified": "green", "unverified": "red",
+                               "inconclusive": "amber"}.get(report.verdict.value, "slate")
+            spec["stats"] = [
+                {"label": "Verdict", "value": report.verdict.value.title()},
+                {"label": "Safe to Cite", "value": "Yes" if report.safe_to_cite else "No"},
+                {"label": "Supporting", "value": len(report.supporting_evidence)},
+                {"label": "Contradicting", "value": len(report.contradicting_evidence)},
+            ]
+            spec["summary"] = [report.summary] if report.summary else []
+            sections.append({
+                "heading": f"Verdict: {report.verdict.value}", "icon": "⚖️", "accent": verdict_accent,
+                "note": "Safe to cite." if report.safe_to_cite else "Not safe to cite yet.",
+                "items": ([{"label": "Why we believe this", "detail": report.why_we_believe}]
+                          if report.why_we_believe else []),
+            })
+            if report.supporting_evidence:
+                sections.append({"heading": "Supporting Evidence", "icon": "👍", "accent": "green",
+                                  "items": [self._source_as_item(s) for s in report.supporting_evidence]})
+            if report.contradicting_evidence:
+                sections.append({"heading": "Contradicting Evidence", "icon": "👎", "accent": "red",
+                                  "items": [self._source_as_item(s) for s in report.contradicting_evidence]})
+            add_plain("Caveats", "⚠️", report.caveats, "amber")
+
+        elif isinstance(report, ComparisonMatrixReport):
+            spec["badge"] = "Comparison"
+            st = self._finding_stats(report.findings)
+            spec["stats"] = [
+                {"label": "Options Compared", "value": len(report.rows)},
+                {"label": "Criteria", "value": len(report.criteria)},
+                {"label": "Findings", "value": st["findings"]},
+                {"label": "Sources Cited", "value": st["sources"]},
+            ]
+            if report.rows:
+                sections.append({
+                    "heading": "Comparison", "icon": "📊", "accent": "violet",
+                    "table": {
+                        "headers": ["Option", "Best for", "Evidence", "Notes"],
+                        "rows": [[r.option, r.best_for, r.evidence_strength.value, r.notes]
+                                 for r in report.rows],
+                    },
+                })
+            add_findings("Findings", "🔎", report.findings, "violet")
+            if report.recommendation:
+                spec["summary"] = [report.recommendation]
+
+        spec["sections"] = sections
+        return spec
 
     def _write_comparison_csv(self, path: Path, report: ComparisonMatrixReport) -> None:
         with path.open("w", newline="", encoding="utf-8") as f:
