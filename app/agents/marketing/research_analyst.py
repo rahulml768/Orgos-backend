@@ -867,6 +867,8 @@ class ResearchAnalyst(EmployeeAgent):
             kwargs: dict = {"max_results": 4}
             if "include_domains" in opts:
                 kwargs["include_domains"] = opts["include_domains"]
+            if opts.get("factual"):
+                kwargs["factual"] = True
             out = self._search.search(self.company_id, query, **kwargs)
             return out
         except Exception as e:

@@ -176,15 +176,25 @@ class ResearchEngine:
                     log.warning(f"evidence gather failed [{source_type}] {query[:40]}: {e}")
         return hits
 
+    # Every query the planner writes is a precise lookup of a NAMED thing - a competitor, a
+    # price, a claim, a market figure - so searches run in factual mode. The contextual mode
+    # is built for our own market/trend reading: it appends OUR company's profile terms to
+    # the query, restricts results to OUR trusted_sources, and re-ranks by how well a page
+    # aligns with us. Pointed at an external subject all three work against the search - a
+    # competitor's own site is not in our trusted sources and scores 0 on alignment, yet it
+    # is exactly the page we want. Left on the default, a dossier on Ahrefs came back with
+    # zero web sources and was written from prior-work memory alone.
+    _FACTUAL = {"factual": True}
+
     def _search_web(self, query: str, plan: InvestigationPlan, opts: dict[str, Any] | None = None) -> list[EvidenceHit]:
-        out = self._search(query, opts or {})
+        out = self._search(query, {**self._FACTUAL, **(opts or {})})
         return self._hits_from_search_out(query, out, source_type="web")
 
     def _search_web_competitor(self, query: str, plan: InvestigationPlan) -> list[EvidenceHit]:
         domains = plan.context.get("trusted_domains") or []
         official = self._hits_from_search_out(
             query,
-            self._search(query, {"include_domains": domains}),
+            self._search(query, {**self._FACTUAL, "include_domains": domains}),
             source_type="web_official",
         )
         if official:
