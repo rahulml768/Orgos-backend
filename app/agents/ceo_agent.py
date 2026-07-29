@@ -2716,8 +2716,12 @@ class CeoAgent:
             "Return THREE lists:\n"
             '- "publish": platforms the task must ACTUALLY post/send/advertise on. If the '
             "user only wants a DRAFT written, or no external platform is implied, return [].\n"
-            '- "mentioned": every publishing platform the task refers to at all, including '
-            "draft-only intent (superset of publish).\n"
+            '- "mentioned": every publishing platform the task NAMES as somewhere content is '
+            "meant to go, including draft-only intent (superset of publish). Only what the "
+            "request itself asks for - never a platform inferred from the topic. Researching, "
+            "analysing or reporting ON a company that happens to operate a platform (a "
+            "competitor dossier, pricing or feature research) names no destination at all, so "
+            "it contributes nothing here.\n"
             '- "work_tools": work tools needed to produce or host the deliverable - slides '
             "tools only when a deck/presentation is part of the work; hosting tools only when "
             "the user wants to actually HOST/SCHEDULE (not for slides alone).\n\n"

@@ -116,15 +116,43 @@ def _is_window_answer(msg: str) -> bool:
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 ROLE_CATALOG: dict[str, str] = {
+    # ── Marketing ──
     "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
-    "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings",
-    "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
+    "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings, site audits",
+    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy",
+    "marketing_analyst": "OUR OWN performance numbers over a period - Google Analytics, Search Console, traffic and channel reports. NOT research about other companies (that is research_analyst)",
     "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
     "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
-    "social_manager": "scheduling / publishing a post to social platforms",
     "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
+    "brand_strategist": "brand STRATEGY - category, positioning, differentiation; the brand profile other work is built on. NOT the wording itself (that is brand_voice_specialist)",
+    "brand_voice_specialist": "how the company SOUNDS - tone, vocabulary, personality and messaging guidelines that writers follow",
+    "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
+    "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
+    "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
+    "social_media_manager": "organic social - platform adaptation, posting calendars, scheduling and publishing posts",
+    "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, keywords, ad copy, performance",
+    "meta_ads_manager": "paid ads on Meta / Facebook / Instagram - campaign setup, budgets, audiences, creative, performance",
+    # ── Sales ──
+    "sales_development_rep": "top of funnel - finding and QUALIFYING prospects, ideal customer profiles, researched prospect lists",
+    "outreach_specialist": "turning qualified leads into conversations - cold email sequences, LinkedIn outreach, follow-up cadences",
+    "account_executive": "the deal from first call to signature - discovery plans, demo scripts, proposals, objection handling, closing",
+    "sales_analyst": "sales numbers - pipeline health, forecasts, win/loss patterns, quota and rep performance",
+    # ── HR & People ──
+    "talent_acquisition_specialist": "sourcing candidates and owning the ATS - requisitions, candidate imports, pipelines",
+    "screening_specialist": "screening candidates against the role spec - scoring, then advancing or rejecting them",
+    "interview_specialist": "interviewing - interview loops, scorecards, evaluating candidates on real work",
+    "people_ops_specialist": "offers and deployment - making the offer and getting a hire live",
+    "onboarding_specialist": "onboarding a deployed hire - first-week ramp plan and their first real task",
+    # Legacy slugs still stored on older companies' agent rows; workflows/validator.py maps
+    # them onto the canonical roles above. Kept so those rows still describe a craft.
+    "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
+    "social_manager": "scheduling / publishing a post to social platforms",
 }
-# ^ Fallback only. Live routing uses DB agent nodes - see _roles_from_agents().
+# ^ Used TWO ways: as the whole roles table when a company has no agent rows, and - more
+# often - as the preferred DESCRIPTION for a live role in _roles_from_agents(). A role
+# missing here still routes, but only carries its DB intro line ("You are Morgan, the
+# Research Analyst"), which says nothing about what it owns. That gap is why a competitor
+# dossier was offered to HR: research_analyst had no entry, so nothing tied it to Marketing.
 
 
 def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
@@ -158,6 +186,25 @@ def _roles_from_agents(agents: list[dict]) -> dict[str, str]:
         name = (node.get("name") or "").strip()
         roles[role] = f"{name} - {desc}" if name else desc
     return roles if roles else ROLE_CATALOG
+
+
+def _role_departments(agents: list[dict]) -> dict[str, set[str]]:
+    """role slug → the department names that actually staff it, from the live roster.
+
+    _roles_from_agents above flattens the roster to role→capability and drops which team
+    each role sits in, so the router LLM picks a role and a department independently and
+    nothing checks the two belong together. That is how "create a competitor dossier on
+    Ahrefs" was handed to an "HR & People research analyst" who does not exist, leaving the
+    founder asked to create one instead of getting the dossier."""
+    out: dict[str, set[str]] = {}
+    for node in agents or []:
+        role = (node.get("role") or "").strip().lower()
+        if not role or "director" in role:
+            continue
+        dept = ((node.get("departments") or {}).get("name") or "").strip()
+        if dept:
+            out.setdefault(role, set()).add(dept)
+    return out
 
 # ── Keyword-fallback vocabulary (used ONLY when the LLM call fails) ──────────────
 # Tiny English ack list - used ONLY in the LLM-down keyword fallback (_route_keyword),
@@ -448,8 +495,10 @@ class IntentRouter:
         # list can't cover that and mis-routes everything it misses. The router LLM
         # (fast on Groq) classifies greetings/small-talk as "chat" itself; the tiny
         # keyword list survives only in the LLM-down fallback below.
+        role_homes = _role_departments(agents or [])
         decision = self._route_llm(message, history or [], dept_names, roles_table,
-                                   has_pending_approval=has_pending_approval)
+                                   has_pending_approval=has_pending_approval,
+                                   role_homes=role_homes)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
 
@@ -465,6 +514,24 @@ class IntentRouter:
                     source=decision.source,
                     reason="slides create",
                 )
+
+        # The LLM chooses the role and the department independently, so it can name a real
+        # specialist inside a team that never staffed that role - the delegation then fails and
+        # Alex asks the founder to create the missing agent. Correct it from the live roster:
+        # when exactly one team actually has this role, that team owns the work. Left alone
+        # when several teams staff the role (the LLM's pick is then a real choice) or when the
+        # roster doesn't know the role at all.
+        if decision.action == "delegate" and decision.role and decision.department:
+            homes = role_homes.get(decision.role.strip().lower()) or set()
+            chosen = decision.department.strip().lower()
+            if homes and chosen not in {h.lower() for h in homes} and len(homes) == 1:
+                corrected = next(iter(homes))
+                log.info(
+                    f"IntentRouter: role '{decision.role}' is not staffed in "
+                    f"'{decision.department}' - routing to '{corrected}' instead"
+                )
+                decision = replace(decision, department=corrected,
+                                   reason=f"{decision.reason}; role lives in {corrected}"[:160])
 
         # A periodic report with no stated window → ask the window first. WHICH requests need
         # one is the router LLM's judgement (ask_report_window); enforced here is only the
@@ -504,6 +571,7 @@ class IntentRouter:
         self, message: str, history: list[dict], dept_names: list[str],
         roles_table: dict[str, str] | None = None,
         has_pending_approval: bool = False,
+        role_homes: dict[str, set[str]] | None = None,
     ) -> RouteDecision | None:
         """One small LLM call that maps intent → a structured decision. Robust to typos,
         slang, Hinglish and paraphrase. Returns None on any failure so route() falls back."""
@@ -557,13 +625,23 @@ class IntentRouter:
             if has_pending_approval else ""
         )
 
-        roles = "\n".join(f"  - {r}: {d}" for r, d in (roles_table or ROLE_CATALOG).items())
+        # Name the TEAM each role sits on. The departments and the roles used to be two
+        # disconnected lists, so the model had to guess which team owned a role it was given
+        # - and sent a competitor dossier to an "HR & People research analyst" that does not
+        # exist. The roster already knows; showing it removes the guess.
+        homes = role_homes or {}
+        roles = "\n".join(
+            f"  - {r} [{', '.join(sorted(homes[r]))}]: {d}" if homes.get(r) else f"  - {r}: {d}"
+            for r, d in (roles_table or ROLE_CATALOG).items()
+        )
         system = (
             "You are the routing brain for Alex, a company's Chief of Staff. Read the user's "
             "LATEST message (and recent context) and decide ONE action. Understand intent even "
             "with typos, abbreviations, slang, Hinglish or other languages.\n\n"
             f"Installed AI teams (departments): {', '.join(dept_names) or 'none installed yet'}\n"
-            f"Specialist roles you can route to:\n{roles}\n"
+            f"Specialist roles you can route to (the team that staffs each one is in "
+            f"[brackets] - when you delegate to a role, \"department\" MUST be its bracketed "
+            f"team, never a team you think the topic belongs to):\n{roles}\n"
             f"{no_teams_block}{has_teams_block}\n"
             "Choose exactly one action:\n"
             "  • \"chat\" - ADVICE / STRATEGY / QUESTIONS - user is NOT asking you to execute yet:\n"

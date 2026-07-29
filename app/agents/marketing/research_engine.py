@@ -105,7 +105,10 @@ class ResearchEngine:
             f"TARGET OUTPUT SCHEMA (for synthesis later): {json.dumps(schema_hint)[:2000]}\n\n"
             "Return JSON:\n"
             "{\n"
-            '  "title": "short report title",\n'
+            '  "title": "what the FINISHED report is called on its cover - the subject plus the '
+            "kind of report (e.g. 'Ahrefs Competitor Dossier'). This is the deliverable's own "
+            "name, shown to the reader and used for its filename, so it must never describe the "
+            'research process that produces it",\n'
             '  "angles": [\n'
             '    {"key": "snake_case_id", "question": "what we need to learn", '
             '"queries": ["specific web search query 1", "..."]}\n'
