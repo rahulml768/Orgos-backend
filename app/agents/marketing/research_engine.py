@@ -75,6 +75,13 @@ class ResearchEngine:
         self._news = news_fn
         self._memory = memory_fn
 
+    # Report types whose findings-shaped fields genuinely scale with evidence volume -
+    # a research brief or competitor dossier with 15+ real hits needs more findings text
+    # than a single completion can safely hold. claim_verdict and comparison_matrix stay
+    # single-shot: their output size is bounded by the claim/options, not by evidence count.
+    _CHUNKABLE_TYPES = {"research_brief", "competitor_dossier"}
+    _CHUNK_MIN_EVIDENCE = 9
+
     def investigate(
         self,
         report_type: str,
@@ -84,7 +91,10 @@ class ResearchEngine:
         ctx = context or {}
         plan = self._plan(report_type, intent, ctx)
         evidence = self._gather(plan, intent)
-        structured, raw = self._synthesise(plan, evidence)
+        if report_type in self._CHUNKABLE_TYPES and len(evidence) > self._CHUNK_MIN_EVIDENCE:
+            structured, raw = self._synthesise_chunked(plan, evidence)
+        else:
+            structured, raw = self._synthesise(plan, evidence)
         structured = self._enrich_structured(report_type, structured, plan, evidence)
         report = parse_report(report_type, structured)
         return InvestigationResult(
@@ -94,6 +104,46 @@ class ResearchEngine:
             report_type=report_type,
             raw_synthesis=raw,
         )
+
+    def _synthesise_chunked(
+        self,
+        plan: InvestigationPlan,
+        evidence: list[EvidenceHit],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Synthesise one angle's evidence at a time instead of all of it in one giant
+        completion - measured live: a single-shot synthesis over 16-19 evidence hits
+        truncated mid-JSON and the whole report came back blank. Splitting by angle keeps
+        each completion small enough to never hit that ceiling, then the list-shaped
+        fields (findings, overview, positioning, ...) are concatenated back together."""
+        groups: dict[str, list[EvidenceHit]] = {}
+        for h in evidence:
+            groups.setdefault(h.angle_key or "general", []).append(h)
+
+        results: dict[str, tuple[dict, dict]] = {}
+        with ThreadPoolExecutor(max_workers=min(len(groups), MAX_WORKERS)) as pool:
+            futures = {pool.submit(self._synthesise, plan, hits): key for key, hits in groups.items()}
+            for fut in as_completed(futures):
+                key = futures[fut]
+                try:
+                    results[key] = fut.result()
+                except Exception as e:
+                    log.warning(f"chunked synthesis failed for angle '{key}': {e}")
+
+        schema_fields = OUTPUT_MODELS[plan.report_type].model_fields
+        merged: dict[str, Any] = {}
+        raw_all: dict[str, Any] = {}
+        for key, (data, raw) in results.items():
+            raw_all[key] = raw
+            for field_name in schema_fields:
+                val = (data or {}).get(field_name)
+                if val is None:
+                    continue
+                if isinstance(val, list):
+                    merged.setdefault(field_name, [])
+                    merged[field_name].extend(v for v in val if v)
+                elif not merged.get(field_name):
+                    merged[field_name] = val
+        return merged, raw_all
 
     def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
         schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
