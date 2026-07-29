@@ -783,7 +783,20 @@ class ResearchAnalyst(EmployeeAgent):
         except Exception as e:
             log.error(f"Research tool failed [{report_type}]: {e}")
             return (
-                {"error": str(e), "report_type": report_type},
+                {
+                    "error": str(e),
+                    "report_type": report_type,
+                    # Without this the model treats a failed tool as permission to answer
+                    # from memory: a dossier came back with invented pricing, invented
+                    # headcount and no files at all, which reads to the founder exactly
+                    # like real research. A failure must look like a failure.
+                    "instruction": (
+                        "This research FAILED and produced no evidence and no files. Tell the "
+                        "user plainly that it failed and offer to retry. Do NOT write the "
+                        "report, the numbers, or any part of it from your own knowledge - "
+                        "you have no sources here, so anything you write would be invented."
+                    ),
+                },
                 {"type": "error", "tool": report_type, "agent": self.ROLE},
             )
 
