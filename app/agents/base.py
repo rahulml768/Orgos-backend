@@ -929,10 +929,33 @@ class EmployeeAgent:
                 self._plan = self._make_plan(task, tools)
                 if self._plan:
                     log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
+            # The plan-shortfall nudge further down only fires on a natural "no tool
+            # calls" pause - but an agent that keeps finding a reason to call ONE more
+            # tool (measured live: 17+ consecutive web_search calls hunting for "more"
+            # evidence instead of ever calling the structured tool it planned, e.g.
+            # compare_matrix) can burn the entire iteration budget without ever
+            # producing that pause. It falls through to a free-text synthesis having
+            # silently skipped the planned tool - the exact "spiralled into 20 searches,
+            # produced no file at all" failure this file already has a comment about.
+            # Nudge proactively with a few rounds of buffer left, same check and
+            # message as the natural-pause version, and force the call through.
+            plan_shortfall_forced = False
+            if not self._plan_nudged and iteration >= max_iters - 3:
+                missing = self._plan_shortfall()
+                if missing:
+                    self._plan_nudged = True
+                    plan_shortfall_forced = True
+                    log.info(f"Agent[{self.node.get('role')}] plan shortfall nudge near "
+                             f"iteration cap ({iteration}/{max_iters}): {missing}")
+                    messages.append({"role": "user", "content":
+                        "You planned to run " + ", ".join(missing) + " and have not, and "
+                        "you're running low on turns. Call it NOW with what you already "
+                        "have - do not keep searching for more evidence first."})
+
             # Force tool use on first iteration:
             # - top-level leaf agents (no team, many tools) → must use a tool
             # - directors with a team at depth >= 1 → must delegate immediately
-            force_tool = (iteration == 0 and (
+            force_tool = plan_shortfall_forced or (iteration == 0 and (
                 (len(tools) > 5 and self.depth == 0 and not self._children) or
                 (self.depth >= 1 and self._children) or
                 (self.depth >= 1 and self._force_tool_on_delegate())
