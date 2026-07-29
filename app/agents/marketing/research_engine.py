@@ -16,14 +16,14 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# A competitor dossier's schema alone has ~8 sections that each need their own live
-# evidence (overview, positioning, products, pricing, audience, channels, recent moves,
-# strengths). At 5 angle slots the planner physically cannot cover them, and whichever
-# sections it drops render as empty cards in the finished report - measured: `channels`
-# came back empty purely because no angle was ever planned for it. 7 restores headroom
-# for the widest schema without letting a simple brief balloon (the planner still picks
-# as few as 2 when that's all the work needs).
-MAX_ANGLES = 7
+# Deliberately 5, not higher. A dossier's schema has ~8 evidence-backed sections, so more
+# angles would cover more of them - but each angle fires up to 3 searches, and a dossier
+# runs TWO per query (official-domain pass, then fallback). Measured: at 7 angles the burst
+# tripped Tavily's rate limit 30 times mid-run and evidence collapsed from 19 hits to 4,
+# giving a WORSE report (1 of 11 sections filled vs 8). Coverage is bounded by the search
+# budget, not by this number - raising it without also throttling search concurrency makes
+# results worse, not better.
+MAX_ANGLES = 5
 MAX_QUERIES_PER_ANGLE = 3
 MAX_WORKERS = 4
 
@@ -402,11 +402,15 @@ class ResearchEngine:
                 )
             else:
                 note = "No live evidence was retrieved for this investigation."
-            data.setdefault("findings", [{"headline": note, "confidence": "low"}])
+            # Assign, don't setdefault. setdefault only fills a MISSING key - but the real
+            # failure shape is the model returning every key present with an empty list
+            # ({"findings": [], "overview": [], ...}), where setdefault is a silent no-op and
+            # the blank report publishes as "ready" anyway. Verified both shapes directly.
+            data["findings"] = [{"headline": note, "confidence": "low"}]
             if "executive_summary" in schema_fields:
-                data.setdefault("executive_summary", [note])
+                data["executive_summary"] = [note]
             if "gaps" in schema_fields:
-                data.setdefault("gaps", [note])
+                data["gaps"] = [note]
         return data
 
     def _format_evidence(self, hits: list[EvidenceHit]) -> str:
