@@ -204,6 +204,46 @@ def _match_object(text: str, start: int) -> int | None:
     return None
 
 
+def _strip_concatenated_json_chains(text: str) -> str:
+    """Two or more raw JSON objects glued directly back-to-back (no prose between them,
+    `}{` adjacency) is never intended content - it's a leaked multi-step tool-call/result
+    trace the model wrote into its own reply text instead of using real tool calls.
+    Measured live: a call envelope glued straight onto its result with zero newline
+    between them slips past _strip_action_envelopes above (which only fires at the
+    start of a line), and the RESULT objects (`{"results": ...}`, `{"success": false,
+    ...}`) never match its action/tool/name key check at all regardless of position.
+    Whole chains of 2+ are removed outright, on the strength of the adjacency alone -
+    ordinary prose never contains two raw JSON objects glued together with no text
+    between them, no matter what keys they use."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] == "{":
+            spans = []
+            j = i
+            while j < n and text[j] == "{":
+                end = _match_object(text, j)
+                if end is None:
+                    break
+                try:
+                    json.loads(text[j:end])
+                except (json.JSONDecodeError, ValueError):
+                    break
+                spans.append((j, end))
+                k = end
+                while k < n and text[k] in " \t":
+                    k += 1
+                j = k if k < n and text[k] == "{" else -1
+                if j == -1:
+                    break
+            if len(spans) >= 2:
+                i = spans[-1][1]
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
 def _strip_action_envelopes(text: str) -> str:
     if not any(k in text for k in ('"action"', '"tool"', '"tool_name"', '"name"')):
         return text
@@ -313,6 +353,7 @@ def strip_embedded_tool_markup(text: str) -> str:
     cleaned = _PAREN_JSON_CALL.sub("", cleaned)
     cleaned = _TOOL_NARRATION.sub("", cleaned)
     cleaned = _strip_action_envelopes(cleaned)
+    cleaned = _strip_concatenated_json_chains(cleaned)
     # Kill raw HTML/report-source dumps an agent sometimes pastes into the chat text - a
     # full ```html fenced block, a <!DOCTYPE ...></html>, or a bare <html>...</html>. The
     # real report is a separate styled FILE (shown as a chip); dumping its source into the
