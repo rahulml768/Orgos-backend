@@ -302,9 +302,25 @@ class ResearchEngine:
                     for o in options
                 ]
             data.setdefault("criteria", ctx.get("criteria") or [])
-        if report_type == "research_brief" and not data.get("findings") and not evidence:
-            data.setdefault("gaps", ["No live evidence retrieved for this investigation."])
-            data.setdefault("executive_summary", ["Research incomplete - expand sources or refine queries."])
+        if report_type == "research_brief" and not data.get("findings"):
+            # Two different failures land here and need different honesty: no evidence was
+            # ever gathered (the queries came back empty), vs evidence WAS gathered
+            # (evidence_count > 0, real web/memory hits) but the synthesis LLM call itself
+            # failed or got truncated - measured live, a 19-hit synthesis silently came back
+            # as {} and published as a "ready" report with every section blank, no error
+            # visible anywhere. The founder must not read blank sections as "nothing found."
+            if evidence:
+                data.setdefault("gaps", [
+                    "Evidence was gathered but the report could not be structured from it - "
+                    "this is a synthesis failure, not an absence of findings. Retry the request."
+                ])
+                data.setdefault("executive_summary", [
+                    f"{len(evidence)} source(s) were gathered but could not be synthesised into "
+                    "this report - please retry."
+                ])
+            else:
+                data.setdefault("gaps", ["No live evidence retrieved for this investigation."])
+                data.setdefault("executive_summary", ["Research incomplete - expand sources or refine queries."])
         return data
 
     def _format_evidence(self, hits: list[EvidenceHit]) -> str:
@@ -323,8 +339,12 @@ class ResearchEngine:
 
     def _llm_json(self, prompt: str, *, temperature: float) -> dict[str, Any]:
         try:
-            # Bigger budget so structured JSON isn't truncated mid-string.
-            resp = llm([{"role": "user", "content": prompt}], None, temperature, max_tokens=2200)
+            # Bigger budget so structured JSON isn't truncated mid-string. Measured live:
+            # 2200 truncated mid-JSON on a 19-evidence-hit synthesis (finish_reason=length),
+            # which _loads_lenient couldn't salvage - the caller got back {} and published
+            # a report with a real "ready" message but every section empty, no error shown
+            # anywhere.
+            resp = llm([{"role": "user", "content": prompt}], None, temperature, max_tokens=3800)
             text = (resp.choices[0].message.content or "").strip()
             text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
             parsed = self._loads_lenient(text)
