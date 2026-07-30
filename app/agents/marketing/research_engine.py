@@ -118,6 +118,34 @@ class ResearchEngine:
             raw_synthesis=raw,
         )
 
+    @staticmethod
+    def _dedupe_list(items: list) -> list:
+        """Drop repeats while keeping the first occurrence and the original order.
+
+        Two shapes appear in these reports and each needs its own notion of "same":
+        plain strings (channels, counter_moves) compare on their normalised text, and
+        finding-shaped dicts compare on headline - the same finding reached from two
+        angles is written twice with different wording in detail/sources, so comparing
+        whole objects would never match it."""
+        seen: set = set()
+        out: list = []
+        for it in items:
+            if isinstance(it, dict):
+                marker = " ".join(str(it.get("headline") or "").lower().split())
+                if not marker:                      # no headline to compare on - keep it
+                    out.append(it)
+                    continue
+            elif isinstance(it, str):
+                marker = " ".join(it.lower().split())
+            else:
+                out.append(it)
+                continue
+            if marker in seen:
+                continue
+            seen.add(marker)
+            out.append(it)
+        return out
+
     def _synthesise_chunked(
         self,
         plan: InvestigationPlan,
@@ -172,6 +200,15 @@ class ResearchEngine:
                     merged[field_name].extend(v for v in val if v)
                 elif not merged.get(field_name):
                     merged[field_name] = val
+
+        # Angles overlap, so the same fact reaches several chunks and concatenation stacks
+        # it up - a dossier listed Channels as "Website, Help Center, Website (self-serve),
+        # Direct sales, Free tool downloads, Website, API". Deduped after the merge rather
+        # than inside it, so a chunk that legitimately returns several distinct values is
+        # untouched and only true repeats collapse.
+        for field_name, val in list(merged.items()):
+            if isinstance(val, list) and len(val) > 1:
+                merged[field_name] = self._dedupe_list(val)
 
         judgement = self._synthesise_judgement(plan, merged)
         for field_name, val in judgement.items():
@@ -321,9 +358,16 @@ class ResearchEngine:
             "wasted call is a section of the report that gets no evidence at all.\n"
             "queries must be specific to the intent and context; no generic queries. Look at every "
             "top-level field in the target output schema and plan an angle for each one that needs "
-            "live evidence (e.g. a dossier needs separate angles for company overview/funding, "
-            "products & features, pricing, and target audience/customers, not just positioning) - "
-            "don't collapse the whole report into one or two angles."
+            "live evidence (e.g. a dossier needs separate angles for products & features, pricing, "
+            "target audience/customers, and positioning) - don't collapse the whole report into "
+            "one or two angles.\n"
+            "The FIRST angle of a dossier covers the company itself, and it must go after the HARD "
+            "NUMBERS a founder sizes a rival by - headquarters and legal entity, founding year, "
+            "funding raised, headcount, revenue estimate, named customers - not just a line about "
+            "what the company says it is. Those metrics live on different pages from the marketing "
+            "copy (about/company pages, Crunchbase, LinkedIn, press coverage), so spend that "
+            "angle's queries reaching them. Skip it and the report's company-metrics section comes "
+            "back empty even though the rest is full."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_TOOL)
         angles = []
