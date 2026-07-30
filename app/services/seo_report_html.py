@@ -340,6 +340,28 @@ def _table(headers: list[str], rows: list[list[Any]], caption: str = "") -> str:
     return f'{cap}<div class="tbl-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def _extra_sections_html(sections: list) -> str:
+    """Render the deterministic add-on analyses (cannibalisation, heading gaps, link
+    graph, decay) that are computed from the audit's own crawl - see
+    seo_report_builder._build_advanced_sections."""
+    if not sections:
+        return ""
+    out = []
+    for s in sections:
+        if not isinstance(s, dict):
+            continue
+        tbl = s.get("table") or {}
+        headers, rows = tbl.get("headers") or [], tbl.get("rows") or []
+        if not rows:
+            continue
+        out.append(
+            f'<section class="cat"><h2>{_e(s.get("icon") or "")} {_e(s.get("heading") or "")}</h2>'
+            f'<p class="cat-note">{_e(s.get("note") or "")}</p>'
+            + _table(headers, rows) + "</section>"
+        )
+    return "".join(out)
+
+
 def _render_deep_dive(spec: dict) -> str:
     preview = spec.get("preview") or spec
     clean = (preview.get("meta") or {}).get("host") or "site"
@@ -353,6 +375,8 @@ def _render_deep_dive(spec: dict) -> str:
     tables = preview.get("tables") or {}
     roadmap = preview.get("roadmap") or {}
     code_fixes = preview.get("code_fixes") or []
+    extra_html = _extra_sections_html(spec.get("extra_sections")
+                                      or preview.get("extra_sections") or [])
 
     by_cat: dict[str, list] = {}
     for e in issues:
@@ -483,6 +507,7 @@ def _render_deep_dive(spec: dict) -> str:
 <section class="pills">{_pills(cats)}</section>
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
 {cat_blocks}
+{extra_html}
 {plan_html}
 {code_section}
 <footer class="foot">Deep Dive · Detected by Reese · SEO Specialist · Evidence from live crawl + PageSpeed where available · Off-page DA/backlinks omitted unless a link tool is connected</footer>

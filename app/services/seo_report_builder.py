@@ -819,11 +819,15 @@ def build_seo_audit_bundle(
             {"label": "Pages", "value": str(len(pages))},
         ],
     }
+    advanced = _build_advanced_sections(pages)
     deep_dive_spec = {
         "report_variant": "seo_deep_dive",
         "preview": deep_dive_preview,
         "psi": psi,
         "issues": enriched,
+        # Cannibalisation, heading gaps, the link graph and decay signals - computed from
+        # the pages this audit already crawled, so they add real coverage at no API cost.
+        "extra_sections": advanced,
         "title": deep_dive_preview["title"],
         "score": overall,
         "stats": [
@@ -1205,6 +1209,112 @@ def _build_categories(
         "present": [], "issues": [],
     })
     return cats
+
+
+def _build_advanced_sections(pages: list[dict]) -> list[dict]:
+    """Analyses that need no extra fetching - every input here was already collected by
+    the crawl that produced the audit, so these cost nothing in API quota and are pure
+    functions of the page data (deterministic, and therefore testable).
+
+    Covers four checks the report previously had no answer for: keyword cannibalisation,
+    heading-structure gaps, the internal-link graph, and freshness/decay signals.
+    """
+    sections: list[dict] = []
+    ok = [p for p in (pages or []) if isinstance(p, dict) and p.get("url")]
+    if len(ok) < 1:
+        return sections
+
+    def _norm(s):
+        s = re.sub(r"[^a-z0-9 ]+", " ", str(s or "").lower())
+        stop = {"the","a","an","and","or","for","to","of","in","on","with","your","best","top","how","what","is","are"}
+        return {w for w in s.split() if w and w not in stop and len(w) > 2}
+
+    # ── Cannibalisation: two pages competing on the same intent ──────────────────
+    rows = []
+    for i in range(len(ok)):
+        for j in range(i + 1, len(ok)):
+            a, b = ok[i], ok[j]
+            ta, tb = _norm(a.get("title")), _norm(b.get("title"))
+            if len(ta) < 2 or len(tb) < 2:
+                continue
+            overlap = ta & tb
+            # Jaccard over the smaller set: "SEO Services" vs "SEO Services Delhi" is a
+            # real clash even though one title is longer.
+            score = len(overlap) / max(1, min(len(ta), len(tb)))
+            if score >= 0.75:
+                rows.append([
+                    a["url"], b["url"], f"{round(score * 100)}%",
+                    ", ".join(sorted(overlap))[:80] or "-",
+                ])
+    if rows:
+        sections.append({
+            "heading": "Keyword cannibalisation", "icon": "⚔️", "accent": "amber",
+            "note": (f"{len(rows)} page pair(s) target near-identical intent. Competing pages "
+                     "split link equity and let Google pick the wrong one - consolidate or "
+                     "differentiate the titles."),
+            "table": {"headers": ["Page A", "Page B", "Title overlap", "Shared terms"],
+                      "rows": rows[:15]},
+        })
+
+    # ── Heading structure: the exact pages missing H1/H2 ─────────────────────────
+    hrows = []
+    for p in ok:
+        h1n, h2n = int(p.get("h1_count") or 0), int(p.get("h2_count") or 0)
+        problems = []
+        if h1n == 0:
+            problems.append("no H1")
+        elif h1n > 1:
+            problems.append(f"{h1n} H1s (should be 1)")
+        if h2n == 0:
+            problems.append("no H2 - page has no visible structure")
+        if problems:
+            hrows.append([p["url"], (p.get("h1_text") or "-")[:60], str(h1n), str(h2n),
+                          "; ".join(problems)])
+    if hrows:
+        sections.append({
+            "heading": "Heading structure gaps", "icon": "🔤", "accent": "red",
+            "note": (f"{len(hrows)} page(s) have a broken heading outline. A page with no H1, "
+                     "or several, gives search engines no single statement of what it is about."),
+            "table": {"headers": ["Page", "H1 text", "H1s", "H2s", "Problem"],
+                      "rows": hrows[:20]},
+        })
+
+    # ── Internal link graph: hubs and orphans ────────────────────────────────────
+    if any(p.get("internal_links") is not None for p in ok):
+        lrows = sorted(
+            ([p["url"], str(int(p.get("internal_links") or 0)), str(int(p.get("word_count") or 0))]
+             for p in ok),
+            key=lambda r: int(r[1]),
+        )
+        orphans = [r for r in lrows if int(r[1]) == 0]
+        sections.append({
+            "heading": "Internal link graph", "icon": "🔗", "accent": "blue",
+            "note": (f"{len(orphans)} page(s) link out to nothing internally. "
+                     "Pages with no outgoing internal links are dead ends that trap crawlers "
+                     "and pass no equity onward."
+                     if orphans else
+                     "Every crawled page links onward internally - no dead ends found."),
+            "table": {"headers": ["Page", "Internal links out", "Words"], "rows": lrows[:20]},
+        })
+
+    # ── Freshness / decay signals ────────────────────────────────────────────────
+    undated = [p for p in ok if p.get("has_visible_date") is False]
+    thin = [p for p in ok if 0 < int(p.get("word_count") or 0) < 300]
+    if undated or thin:
+        drows = [[p["url"], str(int(p.get("word_count") or 0)),
+                  "no visible date" if p.get("has_visible_date") is False else "dated",
+                  "thin (<300 words)" if 0 < int(p.get("word_count") or 0) < 300 else "-"]
+                 for p in ok
+                 if p.get("has_visible_date") is False or 0 < int(p.get("word_count") or 0) < 300]
+        sections.append({
+            "heading": "Content decay signals", "icon": "📉", "accent": "amber",
+            "note": (f"{len(undated)} page(s) show no visible date and {len(thin)} are thin. "
+                     "Undated pages read as stale to both users and AI answer engines, which "
+                     "prefer citing content they can date."),
+            "table": {"headers": ["Page", "Words", "Date", "Depth"], "rows": drows[:20]},
+        })
+
+    return sections
 
 
 def _build_deep_dive_tables(
