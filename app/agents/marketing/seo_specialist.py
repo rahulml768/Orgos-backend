@@ -2321,6 +2321,86 @@ class SeoSpecialist(ContentBaseAgent):
         spw = total_syl / len(words)
         return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
 
+    @staticmethod
+    def _score_eeat_pillars(page: dict, text: str) -> dict:
+        """Score Experience, Expertise, Authoritativeness and Trust separately, 0-100.
+
+        Google treats these as four different things, so collapsing them into one number
+        ("4/4") hides the whole point: a site can be highly trustworthy and have no
+        demonstrated experience, and those need opposite fixes. Each pillar is a weighted
+        set of signals that were actually OBSERVED on the page, and every signal is
+        reported alongside the score so a number can always be traced to what produced it.
+
+        Replaces two checks that were quietly wrong: "outbound citations" was
+        `html_bytes > 0`, which is true for any page that loads at all and so never
+        failed, and "visible date" matched any 4-digit year in the text - a copyright
+        footer was enough to pass it, while the crawler's real has_visible_date signal
+        went unused.
+        """
+        import re as _re
+        schema = [str(s).lower() for s in (page.get("jsonld_types") or [])]
+        body = text or ""
+        head = body[:4000]
+        words = int(page.get("word_count") or 0)
+        externals = int(page.get("external_links") or 0)
+
+        def pct(signals: dict, weights: dict) -> int:
+            got = sum(weights[k] for k, ok in signals.items() if ok)
+            tot = sum(weights.values()) or 1
+            return int(round(100 * got / tot))
+
+        # Experience - evidence the author has actually DONE the thing.
+        exp_sig = {
+            "visible publish/update date": bool(page.get("has_visible_date")),
+            "first-hand language (we tested / our team)": bool(
+                _re.search(r"\b(we (tested|tried|built|used|ran|found)|our (team|clients?|experience))\b", body, _re.I)),
+            "case studies or results shown": bool(
+                _re.search(r"\b(case stud(y|ies)|before and after|results?:|testimonial)\b", body, _re.I)),
+            "specific figures cited": bool(_re.search(r"\b\d+(\.\d+)?\s?(%|percent|x)\b", body)),
+        }
+        exp_w = {"visible publish/update date": 3, "first-hand language (we tested / our team)": 3,
+                 "case studies or results shown": 2, "specific figures cited": 2}
+
+        # Expertise - who wrote it and how deeply.
+        expert_sig = {
+            "named author or Person schema": ("person" in schema
+                                              or bool(_re.search(r"\bby [A-Z][a-z]+", head))),
+            "author credentials / bio": bool(
+                _re.search(r"\b(founder|ceo|cto|director|phd|md|certified|years of experience|specialis)\b", body, _re.I)),
+            "substantive depth (600+ words)": words >= 600,
+            "structured headings": int(page.get("h2_count") or 0) >= 2,
+        }
+        expert_w = {"named author or Person schema": 3, "author credentials / bio": 3,
+                    "substantive depth (600+ words)": 2, "structured headings": 2}
+
+        # Authoritativeness - recognition beyond the page's own claims.
+        auth_sig = {
+            "cites external sources": externals >= 2,
+            "Organization schema": "organization" in schema or "localbusiness" in schema,
+            "breadcrumb / site hierarchy": bool(page.get("has_breadcrumb")),
+            "references named brands or publications": bool(
+                _re.search(r"\b(according to|source:|study by|report(ed)? by|featured in)\b", body, _re.I)),
+        }
+        auth_w = {"cites external sources": 3, "Organization schema": 2,
+                  "breadcrumb / site hierarchy": 2, "references named brands or publications": 3}
+
+        # Trust - can a stranger verify and contact this business.
+        trust_sig = {
+            "secure (HTTPS)": str(page.get("url") or "").startswith("https://"),
+            "contact email published": bool(page.get("has_email")),
+            "phone number published": bool(page.get("has_phone")),
+            "physical address": bool(page.get("has_address_hint")),
+        }
+        trust_w = {"secure (HTTPS)": 3, "contact email published": 3,
+                   "phone number published": 2, "physical address": 2}
+
+        return {
+            "Experience": {"score": pct(exp_sig, exp_w), "signals": exp_sig},
+            "Expertise": {"score": pct(expert_sig, expert_w), "signals": expert_sig},
+            "Authoritativeness": {"score": pct(auth_sig, auth_w), "signals": auth_sig},
+            "Trust": {"score": pct(trust_sig, trust_w), "signals": trust_sig},
+        }
+
     def _content_quality_section(self, url: str) -> dict | None:
         """The content scorecard and E-E-A-T shaped as a deep-dive section.
 
@@ -2337,7 +2417,15 @@ class SeoSpecialist(ContentBaseAgent):
             return None
 
         scores = data.get("scores") or {}
-        rows = [[k.replace("_", " ").title(), str(v)] for k, v in scores.items()]
+        rows = []
+        # Pillars first and scored out of 100 - Google treats these as four separate
+        # things, and a single combined number hides which one is actually weak.
+        pillars = (data.get("eeat") or {}).get("pillars") or {}
+        for name, p in pillars.items():
+            weak = [s for s, ok in (p.get("signals") or {}).items() if not ok]
+            rows.append([f"E-E-A-T · {name}",
+                         f"{p.get('score')}/100" + (f" — missing: {', '.join(weak)}" if weak else "")])
+        rows += [[k.replace("_", " ").title(), str(v)] for k, v in scores.items()]
         # Fixes carry the priority the analyser already assigned - the founder reads this
         # section for what to DO, so they belong in the same table, flagged.
         for r in (data.get("recommendations") or [])[:8]:
@@ -2399,17 +2487,15 @@ class SeoSpecialist(ContentBaseAgent):
         import re as _re
         eeat_present = eeat_total = 0
         eeat_missing = []
+        eeat_pillars: dict = {}
         if page_signals:
-            schema = page_signals.get("jsonld_types") or []
-            eeat_checks = [
-                ("named author / Person schema", "Person" in schema or bool(_re.search(r"\bby [A-Z][a-z]+", text))),
-                ("Organization schema", "Organization" in schema),
-                ("visible date", bool(_re.search(r"\b20[12]\d\b", text[:3000]))),
-                ("outbound citations", (page_signals.get("html_bytes") or 0) > 0),  # crude; refined below
-            ]
-            eeat_total = len(eeat_checks)
-            eeat_present = sum(1 for _, ok in eeat_checks if ok)
-            eeat_missing = [n for n, ok in eeat_checks if not ok]
+            eeat_pillars = self._score_eeat_pillars(page_signals, text)
+            eeat_total = sum(len(p["signals"]) for p in eeat_pillars.values())
+            eeat_present = sum(1 for p in eeat_pillars.values()
+                               for ok in p["signals"].values() if ok)
+            eeat_missing = [f"{name} ({pillar})"
+                            for pillar, p in eeat_pillars.items()
+                            for name, ok in p["signals"].items() if not ok]
 
         # Turn the measurements into prioritised fixes - the report's whole point.
         recs = []
@@ -2449,7 +2535,8 @@ class SeoSpecialist(ContentBaseAgent):
             "url": url or None,
             "scores": scores,
             "recommendations": recs,
-            "eeat": {"present": eeat_present, "total": eeat_total, "missing": eeat_missing},
+            "eeat": {"present": eeat_present, "total": eeat_total, "missing": eeat_missing,
+                     "pillars": eeat_pillars},
         }
 
     def _content_quality_report(self, args: dict):
