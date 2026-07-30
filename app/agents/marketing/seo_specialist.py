@@ -913,7 +913,8 @@ class SeoSpecialist(ContentBaseAgent):
         })
 
     def _seo_audit_deep_dive(self, args: dict):
-        """Publish Report 2 (Deep Dive) from the sidecar saved by site_audit."""
+        """Publish Report 2 (Deep Dive) from the sidecar saved by site_audit, with the
+        content scorecard and E-E-A-T folded in as a section."""
         from app.services.research_deliverable_service import ResearchDeliverableService
         svc = getattr(self, "_files", None) or ResearchDeliverableService()
         report_id = (args.get("report_id") or "").strip() or None
@@ -942,9 +943,19 @@ class SeoSpecialist(ContentBaseAgent):
         host = url.replace("https://", "").replace("http://", "").rstrip("/")
         parent_id = sidecar.get("report_id")
         preview = sidecar.get("deep_dive_preview") or {}
+
+        # Fold the content scorecard and E-E-A-T into THIS report rather than emitting a
+        # second one. Now possible because analyze_content_quality returns data instead of
+        # publishing (see its docstring). Copied, not mutated, so re-running the deep dive
+        # from the same sidecar never stacks duplicate sections onto the stored spec.
+        spec = dict(sidecar["deep_dive_spec"])
+        content_section = self._content_quality_section(url)
+        if content_section:
+            spec["extra_sections"] = list(spec.get("extra_sections") or []) + [content_section]
+
         manifest = self._publish_report(
             f"SEO Deep Dive - {host}",
-            sidecar["deep_dive_spec"],
+            spec,
             report_id=parent_id,  # same folder as executive when possible
             extra={
                 "report_variant": "seo_deep_dive",
@@ -2309,6 +2320,48 @@ class SeoSpecialist(ContentBaseAgent):
         wps = len(words) / len(sents)
         spw = total_syl / len(words)
         return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
+
+    def _content_quality_section(self, url: str) -> dict | None:
+        """The content scorecard and E-E-A-T shaped as a deep-dive section.
+
+        Returns None rather than an error row when the page can't be read: the audit is
+        still valid without this, and a section that only says "couldn't fetch" is noise
+        in a report the founder is reading for fixes.
+        """
+        try:
+            data = self.analyze_content_quality(url=url)
+        except Exception as e:
+            log.warning(f"content quality section skipped for {url}: {e}")
+            return None
+        if not data or data.get("error"):
+            return None
+
+        scores = data.get("scores") or {}
+        rows = [[k.replace("_", " ").title(), str(v)] for k, v in scores.items()]
+        # Fixes carry the priority the analyser already assigned - the founder reads this
+        # section for what to DO, so they belong in the same table, flagged.
+        for r in (data.get("recommendations") or [])[:8]:
+            rows.append([f"Fix ({r.get('priority')})", r.get("fix") or ""])
+
+        eeat = data.get("eeat") or {}
+        total = eeat.get("total") or 0
+        note = (
+            f"Measured from the live page text. E-E-A-T {eeat.get('present', 0)}/{total} "
+            f"signals present" + (
+                f" - missing: {', '.join(eeat.get('missing') or [])}."
+                if eeat.get("missing") else "."
+            )
+            if total else
+            "Measured from the live page text. Grammar, readability and originality are "
+            "computed, not estimated."
+        )
+        return {
+            "heading": "Content quality & E-E-A-T",
+            "icon": "✍️",
+            "accent": "violet",
+            "note": note,
+            "table": {"headers": ["Signal", "Value"], "rows": rows},
+        }
 
     def analyze_content_quality(self, url: str = "", text: str = "") -> dict:
         """PURE content analysis - computes and returns, publishes nothing.
