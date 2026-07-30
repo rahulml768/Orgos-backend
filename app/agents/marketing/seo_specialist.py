@@ -949,9 +949,9 @@ class SeoSpecialist(ContentBaseAgent):
         # publishing (see its docstring). Copied, not mutated, so re-running the deep dive
         # from the same sidecar never stacks duplicate sections onto the stored spec.
         spec = dict(sidecar["deep_dive_spec"])
-        content_section = self._content_quality_section(url)
-        if content_section:
-            spec["extra_sections"] = list(spec.get("extra_sections") or []) + [content_section]
+        added = [s for s in (self._content_quality_section(url), self._entity_section(url)) if s]
+        if added:
+            spec["extra_sections"] = list(spec.get("extra_sections") or []) + added
 
         manifest = self._publish_report(
             f"SEO Deep Dive - {host}",
@@ -3235,6 +3235,54 @@ class SeoSpecialist(ContentBaseAgent):
 
     # ── Entity analysis (what pages actually cover) ─────────────────────────────
 
+    def analyze_entities(self, url: str) -> dict:
+        """Entities on a page, as DATA - no publishing. Same split as
+        analyze_content_quality: one analysis, deliverable either as its own report or as
+        a section inside the audit.
+
+        Runs the existing entity tool and reads its cached result rather than duplicating
+        the fetch-and-extract logic, so there is one implementation to keep correct. The
+        tool publishes its own table when called directly; that is harmless here and
+        cheaper than a second fetch plus a second LLM pass over the same page.
+        """
+        try:
+            out, _ = self._entity_analysis({"url": url})
+        except Exception as e:
+            log.warning(f"entity analysis failed for {url}: {e}")
+            return {"error": str(e)}
+        if isinstance(out, dict) and out.get("error"):
+            return {"error": out["error"]}
+        cached = getattr(self, "_entity_cache", None) or {}
+        if not cached.get("our_entities"):
+            return {"error": "no entities extracted"}
+        return cached
+
+    def _entity_section(self, url: str) -> dict | None:
+        """Entity coverage shaped as a deep-dive section. None when nothing was extracted -
+        an empty entity table teaches the reader nothing."""
+        data = self.analyze_entities(url)
+        if not data or data.get("error"):
+            return None
+        ours = data.get("our_entities") or []
+        gaps = data.get("gap_entities") or []
+        rows = [[str(e.get("entity") or ""), str(e.get("type") or ""),
+                 str(e.get("salience") or ""), "covered"] for e in ours[:15]]
+        rows += [[str(e.get("entity") or ""), str(e.get("type") or ""),
+                  str(e.get("seen_on") or ""), "MISSING - competitor covers it"] for e in gaps[:10]]
+        if not rows:
+            return None
+        note = (f"{len(ours)} entit(ies) found on the page"
+                + (f", {len(gaps)} covered by competitors but missing here - those are "
+                   "concrete additions for the next revision." if gaps else
+                   ". No competitor gap list: pass competitors to compare against."))
+        return {
+            "heading": "Entity coverage",
+            "icon": "🔎",
+            "accent": "blue",
+            "note": note,
+            "table": {"headers": ["Entity", "Type", "Salience / seen on", "Status"], "rows": rows},
+        }
+
     def _entity_analysis(self, args: dict):
         """Extract entities really present on a page, and the ones competitors cover that
         we don't. The extraction is an LLM read of FETCHED page text, not a guess about
@@ -3291,6 +3339,11 @@ class SeoSpecialist(ContentBaseAgent):
         gaps = data.get("gap_entities") or []
         if not ours:
             return self._empty_llm("entity_analysis")
+
+        # Cached so the deep dive can fold these in without paying for a second fetch and
+        # a second LLM read of the same page - see analyze_entities().
+        self._entity_cache = {"url": url, "our_entities": ours, "gap_entities": gaps,
+                              "assessment": data.get("assessment")}
 
         rows = [[e.get("entity"), e.get("type"), e.get("salience"), "ours"] for e in ours]
         rows += [[e.get("entity"), e.get("type"), e.get("seen_on"), "GAP - competitor only"] for e in gaps]
