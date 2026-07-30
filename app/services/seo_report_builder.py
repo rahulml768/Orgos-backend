@@ -254,6 +254,116 @@ _STEP_VERB = re.compile(
 )
 
 
+def _merge_evidence(raw_ev: str | None, located: str, clean: str, n_pages: int) -> str:
+    """Combine the audit's own evidence with the located per-page evidence.
+
+    Neither source is reliably better. The audit LLM sometimes cites exact measurements
+    ("Measured word counts: /=279") that beat a page list; other times it emits the same
+    boilerplate on every finding. So: keep a specific LLM line and append the page detail
+    to it, and only REPLACE the line when it is that boilerplate. Never drop detail.
+    """
+    raw_ev = (raw_ev or "").strip()
+    boiler = (not raw_ev
+              or raw_ev.startswith("Observed during live crawl")
+              or raw_ev.startswith("Confirmed from live crawl"))
+    if located and boiler:
+        return located
+    if located and raw_ev:
+        return f"{raw_ev} — {located}"
+    return raw_ev or f"Observed during live crawl of {clean} ({n_pages} pages)."
+
+
+def _locate_issue(title: str, cat_id: str, pages: list[dict], clean: str) -> tuple[list[str], str]:
+    """Find the exact pages an issue occurs on, and state the observed values.
+
+    The crawl already records per-page signals (duplicate alt values, meta lengths,
+    heading counts, word counts...), but issues were published with affected_pages set to
+    the bare host and evidence set to the same boilerplate line on every finding -
+    "Observed during live crawl of X (20 pages)". A developer handed that ticket has to
+    re-audit the site to discover which pages actually fail, which is the work the audit
+    was supposed to have done.
+
+    Returns (page_urls, evidence). Empty when no matcher recognises the issue - the caller
+    keeps its existing fallback rather than guessing, because a wrong page reference is
+    worse than a general one.
+    """
+    t = (title or "").lower()
+
+    def _u(p):
+        return str(p.get("url") or "")
+
+    # (keywords, predicate over a crawled page, how to describe what was seen)
+    matchers = [
+        (("duplicate alt", "alt attribute", "alt text"),
+         lambda p: bool(p.get("duplicate_alt_values")),
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: {p.get('img_count')} images, repeated alt "
+             + ", ".join(f'"{v}"' for v in (p.get("duplicate_alt_values") or [])[:3])
+             for p in ps[:5])),
+        (("missing alt", "images without alt", "alt missing"),
+         lambda p: (p.get("img_count") or 0) > (p.get("img_with_alt") or 0),
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: {(p.get('img_count') or 0) - (p.get('img_with_alt') or 0)}"
+             f" of {p.get('img_count')} images have no alt" for p in ps[:5])),
+        # Length is derived from the string when the crawler didn't record it, so the
+        # evidence can never read "only None chars".
+        (("meta description",),
+         lambda p: not (p.get("meta_description") or "").strip()
+         or (p.get("meta_description_length") or len((p.get("meta_description") or ""))) < 70,
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: "
+             + ("no meta description" if not (p.get("meta_description") or "").strip()
+                else f"only {p.get('meta_description_length') or len(p.get('meta_description') or '')} chars")
+             for p in ps[:5])),
+        (("title tag", "short title", "long title", "title length"),
+         lambda p: (p.get("title_length") or 0) < 30 or (p.get("title_length") or 0) > 65,
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: title is {p.get('title_length')} chars"
+             for p in ps[:5])),
+        (("h1",),
+         lambda p: (p.get("h1_count") or 0) != 1,
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: {p.get('h1_count')} H1 tag(s)" for p in ps[:5])),
+        (("breadcrumb",),
+         lambda p: not p.get("has_breadcrumb"),
+         lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: no breadcrumb markup"
+                              for p in ps[:5])),
+        (("viewport", "mobile-friendly", "responsive"),
+         lambda p: not p.get("has_viewport"),
+         lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: no viewport meta tag"
+                              for p in ps[:5])),
+        (("visible date", "publication date", "publish date", "freshness"),
+         lambda p: p.get("has_visible_date") is False,
+         lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: no visible date"
+                              for p in ps[:5])),
+        (("thin content", "word count", "content depth", "too short"),
+         lambda p: 0 < (p.get("word_count") or 0) < 300,
+         lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: {p.get('word_count')} words"
+                              for p in ps[:5])),
+        (("schema", "structured data", "json-ld", "jsonld"),
+         lambda p: not (p.get("jsonld_types") or []),
+         lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: no JSON-LD found"
+                              for p in ps[:5])),
+        (("open graph", "og:", "social card", "twitter card"),
+         lambda p: not p.get("og_title") or not p.get("og_image"),
+         lambda ps: "; ".join(
+             f"{_u(p).replace('https://', '')}: missing "
+             + " and ".join(x for x in (["og:title"] if not p.get("og_title") else [])
+                            + (["og:image"] if not p.get("og_image") else [])) for p in ps[:5])),
+    ]
+
+    for keys, pred, describe in matchers:
+        if not any(k in t for k in keys):
+            continue
+        hits = [p for p in pages if p.get("status") == 200 and pred(p)]
+        if not hits:
+            continue
+        urls = [_u(p) for p in hits if _u(p)]
+        more = f" (+{len(urls) - 5} more)" if len(urls) > 5 else ""
+        return urls[:20], f"{len(urls)} page(s) affected — {describe(hits)}{more}"
+    return [], ""
+
+
 def _steps_from_recommendation(rec: str) -> list[str]:
     """Turn a multi-action recommendation into discrete steps.
 
@@ -349,6 +459,7 @@ def build_seo_audit_bundle(
             schema, code_label = _code_snippet_for(
                 title, clean, cat_id, facts, facts.get("tech_stack"),
             )
+        located_pages, located_evidence = _locate_issue(title, cat_id, pages, clean)
         enriched.append({
             "id": f"issue-{i + 1}",
             "title": title,
@@ -368,14 +479,19 @@ def build_seo_audit_bundle(
             "why_matters": raw.get("impact")
             or raw.get("recommendation")
             or "Affects how search engines understand and rank this site.",
-            "evidence": raw.get("evidence")
-            or f"Observed during live crawl of {clean} ({len(pages)} pages).",
+            # Where the issue actually occurs, from the crawl's own per-page signals.
+            # The audit's own evidence WINS when it said something specific - it often
+            # cites exact measurements ("word counts: /=279") that are better than a page
+            # list. Located evidence replaces only the boilerplate line, and otherwise
+            # appends, so this can add detail but never removes any.
+            "evidence": _merge_evidence(
+                raw.get("evidence"), located_evidence, clean, len(pages)),
             "fix_steps": raw.get("fix_steps")
             or (_steps_from_recommendation(raw.get("recommendation")) if raw.get("recommendation") else [
                 "Review and remediate based on crawl evidence."
             ]),
             "effort": _effort_for(sev),
-            "affected_pages": raw.get("affected_pages") or [clean],
+            "affected_pages": located_pages or raw.get("affected_pages") or [clean],
             "schema_code": schema,
             "code_label": code_label,
             "owner": owner,
