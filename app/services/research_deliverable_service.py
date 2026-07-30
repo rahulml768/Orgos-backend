@@ -17,8 +17,6 @@ from app.agents.marketing.schemas import (
     CompetitorDossierReport,
     ClaimVerdictReport,
     ResearchBriefReport,
-    Finding,
-    SourceRef,
 )
 from app.core.logger import get_logger
 
@@ -113,22 +111,6 @@ class ResearchDeliverableService:
                 self._write_findings_csv(findings_csv, report)
                 files.append(self._file_entry(findings_csv, "csv", "findings.csv"))
 
-        # Colourful HTML deliverable - the primary chip the user opens, same renderer
-        # every other agent's report uses. Markdown/JSON/Excel above stay on disk as
-        # the plain-text/export path; this never blocks them if rendering fails.
-        html_name = None
-        try:
-            spec = self._report_to_spec(report_type, title, report)
-            from app.services.report_renderer import render_dossier_html
-            html_body = render_dossier_html(spec)
-            html_name = f"{_slug(title, 'report')}.html"
-            html_path = base / html_name
-            html_path.write_text(self._clean_text(html_body), encoding="utf-8")
-            files.insert(0, self._file_entry(html_path, "html", html_name))
-        except Exception as exc:
-            log.warning(f"research HTML report render failed [{report_type}]: {exc}")
-            html_name = None
-
         manifest = {
             "report_id": report_id,
             "title": title,
@@ -136,56 +118,10 @@ class ResearchDeliverableService:
             "department_id": department_id,
             "files": files,
             "primary_markdown": str(md_path),
-            # A few headline lines, copied VERBATIM out of the already-validated structured
-            # report, so the chat hand-back can show what the report actually says instead of
-            # only "your report is ready". Deliberately not LLM-written: re-narrating a
-            # finished report is exactly where fabricated numbers and mislabelled subjects
-            # came from before, so this is a straight copy of text that already passed schema
-            # validation, or nothing at all.
-            "summary_points": self._summary_points(report_type, report),
         }
-        if html_name:
-            manifest["primary_html"] = html_name
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"Research deliverable published: {report_id} ({report_type})")
         return manifest
-
-    @staticmethod
-    def _summary_points(report_type: str, report: Any) -> list[str]:
-        """Up to 4 headline lines lifted verbatim from the structured report. Never
-        generated text - only fields the schema already validated."""
-        def _clean(v: Any) -> str:
-            return " ".join(str(v or "").split())[:180]
-
-        pts: list[str] = []
-        try:
-            if report_type == "claim_verdict":
-                verdict = getattr(getattr(report, "verdict", None), "value", None)
-                if verdict:
-                    cite = "safe to cite" if getattr(report, "safe_to_cite", False) else "not safe to cite"
-                    pts.append(f"Verdict: {verdict} ({cite})")
-                if getattr(report, "summary", ""):
-                    pts.append(_clean(report.summary))
-                return [p for p in pts if p][:4]
-
-            for line in (getattr(report, "executive_summary", None) or []):
-                if _clean(line):
-                    pts.append(_clean(line))
-            if not pts:
-                # Dossiers have no executive_summary - use the first real findings-shaped
-                # entries from whichever sections actually got filled.
-                for field in ("findings", "overview", "positioning", "products",
-                              "pricing_signals", "recent_moves"):
-                    for item in (getattr(report, field, None) or []):
-                        head = _clean(getattr(item, "headline", "") or item)
-                        if head:
-                            pts.append(head)
-                    if len(pts) >= 4:
-                        break
-        except Exception as exc:
-            log.warning(f"summary_points extraction failed [{report_type}]: {exc}")
-            return []
-        return pts[:4]
 
     # ── Formatters ────────────────────────────────────────────────────────────
 
@@ -212,24 +148,22 @@ class ResearchDeliverableService:
                 lines += ["## Recommended Actions", ""] + [f"- {a}" for a in report.recommended_actions]
 
         elif isinstance(report, CompetitorDossierReport):
-            lines += [f"## Competitor: {report.competitor}", ""]
-            for heading, findings in (
-                ("Overview", report.overview),
-                ("Positioning", report.positioning),
-                ("Products & Features", report.products),
-                ("Pricing signals", report.pricing_signals),
-                ("Audience", report.audience),
-                ("Recent moves", report.recent_moves),
-                ("Strengths", report.strengths),
-                ("Weaknesses", report.weaknesses),
-            ):
-                lines += [f"### {heading}", ""]
-                lines += self._finding_md(findings) if findings else ["- (none)", ""]
-            lines += ["### Channels", "", "- " + (", ".join(report.channels) or "(none)"), ""]
-            lines += ["### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
-            if report.findings:
-                lines += ["", "### Additional findings", ""]
-                lines += self._finding_md(report.findings)
+            lines += [
+                f"## Competitor: {report.competitor}",
+                "",
+                f"**Positioning:** {report.positioning}",
+                "",
+                f"**Pricing signals:** {report.pricing_signals}",
+                "",
+                "**Channels:** " + (", ".join(report.channels) or "-"),
+                "",
+                "### Recent moves",
+                "",
+            ]
+            lines += [f"- {m}" for m in report.recent_moves] or ["- (none)"]
+            lines += ["", "### Strengths", ""] + [f"- {s}" for s in report.strengths]
+            lines += ["", "### Weaknesses", ""] + [f"- {w}" for w in report.weaknesses]
+            lines += ["", "### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
 
         elif isinstance(report, ClaimVerdictReport):
             lines += [
@@ -270,189 +204,6 @@ class ResearchDeliverableService:
                 lines += ["", "## Recommendation", "", report.recommendation]
 
         return "\n".join(lines) + "\n"
-
-    @staticmethod
-    def _finding_md(findings: list[Finding]) -> list[str]:
-        """A Finding as markdown: headline + confidence, detail, source links, why we
-        believe it, and any conflicting source - the same evidence trail the HTML
-        report shows, in plain text."""
-        lines: list[str] = []
-        for f in findings:
-            lines.append(f"- **{f.headline}** *(confidence: {f.confidence.value})*")
-            if f.detail:
-                lines.append(f"  {f.detail}")
-            for s in f.sources:
-                origin = f" _{s.origin.value}_" if s.origin else ""
-                link = f"[{s.label}]({s.url})" if s.url else s.label
-                lines.append(f"  - Source: {link}{origin}")
-            if f.why_we_believe:
-                lines.append(f"  - Why we believe this: {f.why_we_believe}")
-            if f.implications:
-                lines.append(f"  - Implications: {f.implications}")
-            if f.conflicting_sources or f.conflict_note:
-                conflict_links = ", ".join(
-                    (f"[{s.label}]({s.url})" if s.url else s.label) for s in f.conflicting_sources
-                )
-                note = f" - {f.conflict_note}" if f.conflict_note else ""
-                lines.append(f"  - ⚠ Conflicting source(s){(': ' + conflict_links) if conflict_links else ''}{note}")
-            lines.append("")
-        return lines
-
-    # ── HTML report spec (colourful, sourced deliverable) ───────────────────────
-
-    @staticmethod
-    def _source_item(s: SourceRef) -> dict:
-        """A SourceRef as the small {label,url,origin} pill the renderer turns into a
-        clickable, origin-badged link."""
-        return {"label": s.label, "url": s.url, "origin": s.origin.value}
-
-    @classmethod
-    def _finding_item(cls, f: Finding) -> dict:
-        return {
-            "label": f.headline,
-            "detail": f.detail,
-            "confidence": f.confidence.value,
-            "sources": [cls._source_item(s) for s in f.sources],
-            "why": f.why_we_believe,
-            "implication": f.implications,
-            "conflicts": [cls._source_item(s) for s in f.conflicting_sources],
-            "conflict_note": f.conflict_note,
-        }
-
-    @classmethod
-    def _source_as_item(cls, s: SourceRef) -> dict:
-        """A standalone SourceRef (e.g. claim_verdict's supporting/contradicting
-        evidence lists) shown as its own card, not nested inside a Finding."""
-        return {
-            "label": s.label,
-            "detail": s.excerpt,
-            "confidence": s.confidence.value,
-            "source": cls._source_item(s),
-        }
-
-    @staticmethod
-    def _finding_stats(*groups: list[Finding]) -> dict[str, int]:
-        """Honest meta-stats about a set of findings for the hero stat strip - counted
-        from the actual data, never a guessed/rounded number."""
-        all_findings = [f for g in groups for f in g]
-        urls: set[str] = set()
-        high = conflicts = 0
-        for f in all_findings:
-            urls.update(s.url for s in f.sources if s.url)
-            if f.confidence.value == "high":
-                high += 1
-            if f.conflicting_sources:
-                conflicts += 1
-        return {"findings": len(all_findings), "sources": len(urls),
-                "high_confidence": high, "conflicts": conflicts}
-
-    def _report_to_spec(self, report_type: str, title: str, report: Any) -> dict:
-        """Turn a structured research report into the render_dossier_html spec - the
-        colourful, sourced HTML deliverable every research tool now publishes."""
-        spec: dict[str, Any] = {"title": title, "footer": "Generated by Zavorik AI · Research"}
-        sections: list[dict] = []
-
-        def add_findings(heading: str, icon: str, findings: list[Finding], accent: str):
-            if findings:
-                sections.append({"heading": heading, "icon": icon, "accent": accent,
-                                  "items": [self._finding_item(f) for f in findings]})
-
-        def add_tags(heading: str, icon: str, items: list[str], accent: str):
-            if items:
-                sections.append({"heading": heading, "icon": icon, "accent": accent, "tags": items})
-
-        def add_plain(heading: str, icon: str, items: list[str], accent: str):
-            if items:
-                sections.append({"heading": heading, "icon": icon, "accent": accent,
-                                  "items": [{"label": x} for x in items]})
-
-        if isinstance(report, CompetitorDossierReport):
-            spec["badge"] = "Competitor Intelligence · Research"
-            spec["subtitle"] = f"Competitor dossier · {report.competitor}"
-            st = self._finding_stats(report.overview, report.positioning, report.products,
-                                      report.pricing_signals, report.audience, report.recent_moves,
-                                      report.strengths, report.weaknesses, report.findings)
-            spec["stats"] = [
-                {"label": "Findings", "value": st["findings"]},
-                {"label": "Sources Cited", "value": st["sources"]},
-                {"label": "High Confidence", "value": st["high_confidence"]},
-                {"label": "Conflicts Flagged", "value": st["conflicts"]},
-            ]
-            add_findings("Overview", "🏢", report.overview, "slate")
-            add_findings("Positioning", "🎯", report.positioning, "violet")
-            add_findings("Products & Features", "🛠️", report.products, "blue")
-            add_findings("Pricing Signals", "💰", report.pricing_signals, "amber")
-            add_findings("Audience", "🧑‍🤝‍🧑", report.audience, "teal")
-            add_tags("Channels", "📡", report.channels, "slate")
-            add_findings("Recent Moves", "🚀", report.recent_moves, "blue")
-            add_findings("Strengths", "💪", report.strengths, "green")
-            add_findings("Weaknesses", "⚠️", report.weaknesses, "red")
-            add_tags("Counter-moves", "♟️", report.counter_moves, "teal")
-            add_findings("Additional Findings", "🔎", report.findings, "violet")
-
-        elif isinstance(report, ResearchBriefReport):
-            spec["badge"] = "Research Brief"
-            st = self._finding_stats(report.findings)
-            spec["stats"] = [
-                {"label": "Findings", "value": st["findings"]},
-                {"label": "Sources Cited", "value": st["sources"]},
-                {"label": "High Confidence", "value": st["high_confidence"]},
-                {"label": "Gaps", "value": len(report.gaps)},
-            ]
-            spec["summary"] = report.executive_summary
-            add_findings("Findings", "🔎", report.findings, "violet")
-            add_plain("Gaps / Unverified", "❓", report.gaps, "amber")
-            add_plain("Recommended Actions", "✅", report.recommended_actions, "green")
-
-        elif isinstance(report, ClaimVerdictReport):
-            spec["badge"] = "Claim Verification"
-            verdict_accent = {"verified": "green", "unverified": "red",
-                               "inconclusive": "amber"}.get(report.verdict.value, "slate")
-            spec["stats"] = [
-                {"label": "Verdict", "value": report.verdict.value.title()},
-                {"label": "Safe to Cite", "value": "Yes" if report.safe_to_cite else "No"},
-                {"label": "Supporting", "value": len(report.supporting_evidence)},
-                {"label": "Contradicting", "value": len(report.contradicting_evidence)},
-            ]
-            spec["summary"] = [report.summary] if report.summary else []
-            sections.append({
-                "heading": f"Verdict: {report.verdict.value}", "icon": "⚖️", "accent": verdict_accent,
-                "note": "Safe to cite." if report.safe_to_cite else "Not safe to cite yet.",
-                "items": ([{"label": "Why we believe this", "detail": report.why_we_believe}]
-                          if report.why_we_believe else []),
-            })
-            if report.supporting_evidence:
-                sections.append({"heading": "Supporting Evidence", "icon": "👍", "accent": "green",
-                                  "items": [self._source_as_item(s) for s in report.supporting_evidence]})
-            if report.contradicting_evidence:
-                sections.append({"heading": "Contradicting Evidence", "icon": "👎", "accent": "red",
-                                  "items": [self._source_as_item(s) for s in report.contradicting_evidence]})
-            add_plain("Caveats", "⚠️", report.caveats, "amber")
-
-        elif isinstance(report, ComparisonMatrixReport):
-            spec["badge"] = "Comparison"
-            st = self._finding_stats(report.findings)
-            spec["stats"] = [
-                {"label": "Options Compared", "value": len(report.rows)},
-                {"label": "Criteria", "value": len(report.criteria)},
-                {"label": "Findings", "value": st["findings"]},
-                {"label": "Sources Cited", "value": st["sources"]},
-            ]
-            if report.rows:
-                sections.append({
-                    "heading": "Comparison", "icon": "📊", "accent": "violet",
-                    "table": {
-                        "headers": ["Option", "Best for", "Evidence", "Notes"],
-                        "rows": [[r.option, r.best_for, r.evidence_strength.value, r.notes]
-                                 for r in report.rows],
-                    },
-                })
-            add_findings("Findings", "🔎", report.findings, "violet")
-            if report.recommendation:
-                spec["summary"] = [report.recommendation]
-
-        spec["sections"] = sections
-        return spec
 
     def _write_comparison_csv(self, path: Path, report: ComparisonMatrixReport) -> None:
         with path.open("w", newline="", encoding="utf-8") as f:
@@ -702,19 +453,12 @@ class ResearchDeliverableService:
         title: str,
         spec: dict,
         department_id: str | None = None,
-        report_id: str | None = None,
-        extra: dict | None = None,
-        sidecar: dict | None = None,
     ) -> dict:
         """Publish a rich, styled HTML report (the agency-deliverable surface) plus its
         raw JSON. `spec` is the structured report (see report_renderer). Every agent can
-        call this - one renderer, so every report looks like one product.
-
-        `extra` keys are merged onto the manifest (e.g. seo_preview, report_variant).
-        `sidecar` is written as sidecar.json for follow-up tools (e.g. deep dive payload).
-        Pass `report_id` to publish a second HTML into an existing audit folder."""
+        call this - one renderer, so every report looks like one product."""
         from app.services.report_renderer import render_report_html
-        report_id = report_id or str(uuid.uuid4())
+        report_id = str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
 
@@ -724,37 +468,18 @@ class ResearchDeliverableService:
         # distinct names make them visibly separate deliverables.
         fname = f"{_slug(title, 'report')}.html"
         html_path = base / fname
-        variant = (spec.get("report_variant") or (extra or {}).get("report_variant") or "")
-        if str(variant).startswith("seo_"):
-            from app.services.seo_report_html import render_seo_monday_html
-            html_body = render_seo_monday_html(spec)
-        else:
-            html_body = render_report_html(spec)
-        html_path.write_text(self._clean_text(html_body), encoding="utf-8")
+        html_path.write_text(self._clean_text(render_report_html(spec)), encoding="utf-8")
         json_path = base / "data.json"
-        payload = {"title": title, "agent_role": agent_role,
-                   "generated_at": datetime.now(timezone.utc).isoformat(),
-                   "spec": spec}
-        if extra:
-            payload["extra"] = {k: v for k, v in extra.items()
-                                if k in ("report_variant", "seo_preview", "deep_dive_available")}
         json_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
+            json.dumps({"title": title, "agent_role": agent_role,
+                        "generated_at": datetime.now(timezone.utc).isoformat(),
+                        "spec": spec}, indent=2, ensure_ascii=False),
             encoding="utf-8")
-
-        if sidecar:
-            (base / "sidecar.json").write_text(
-                json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
 
         # Only the rendered report is surfaced as a deliverable chip; data.json stays on
         # disk (for re-rendering / debugging) but is not shown - a raw-JSON chip next to
         # the report is just noise for the founder.
         files = [self._file_entry(html_path, "html", fname)]
-        if extra:
-            for f in files:
-                for k in ("report_variant", "seo_preview", "deep_dive_available"):
-                    if k in extra:
-                        f[k] = extra[k]
         manifest = {"report_id": report_id, "title": title, "report_type": "report",
                     "department_id": department_id, "files": files,
                     "primary_html": fname,
@@ -762,51 +487,11 @@ class ResearchDeliverableService:
                     # show a REAL at-a-glance line (from the actual data) without any LLM.
                     "summary_stats": [s for s in (spec.get("stats") or [])
                                       if isinstance(s, dict) and s.get("label")][:5]}
-        if extra:
-            manifest.update(extra)
-        (base / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
+        (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"HTML report published: {report_id} ({title[:50]})")
         return manifest
 
-    def read_sidecar(self, company_id: str, report_id: str) -> dict | None:
-        """Load sidecar.json for a previously published report (e.g. SEO deep-dive payload)."""
-        path = _STORAGE_ROOT / company_id / report_id / "sidecar.json"
-        if not path.is_file():
-            return None
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except Exception as e:
-            log.warning(f"read_sidecar failed: {e}")
-            return None
-
-    def find_latest_seo_sidecar(self, company_id: str, url_hint: str | None = None) -> dict | None:
-        """Find the most recent SEO audit sidecar for this company (optionally matching a URL)."""
-        root = _STORAGE_ROOT / company_id
-        if not root.is_dir():
-            return None
-        candidates: list[tuple[float, dict]] = []
-        hint = (url_hint or "").lower().replace("https://", "").replace("http://", "").rstrip("/")
-        for d in root.iterdir():
-            if not d.is_dir():
-                continue
-            side = d / "sidecar.json"
-            if not side.is_file():
-                continue
-            try:
-                data = json.loads(side.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if data.get("kind") != "seo_audit":
-                continue
-            host = (data.get("url") or "").lower().replace("https://", "").replace("http://", "").rstrip("/")
-            if hint and hint not in host and host not in hint:
-                continue
-            candidates.append((side.stat().st_mtime, {**data, "report_id": d.name}))
-        if not candidates:
-            return None
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        return candidates[0][1]
-    def write_landing_page(
+     def write_landing_page(
         self,
         company_id: str,
         *,
