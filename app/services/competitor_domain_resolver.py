@@ -125,8 +125,18 @@ class CompetitorDomainResolver:
                 min_score=0.35,
             )
             ranked = _domain_scores(name, [r for r in raw if r.get("url")])
+            # A domain is the competitor's OWN only if their name is IN it. _domain_scores
+            # gives that a bonus but never required it, so the winners were simply whichever
+            # hosts the search returned most of: a run for Ahrefs resolved to
+            # ['saleshive.com', 'capterra.com'] with ahrefs.com absent altogether, every
+            # query got scoped site:saleshive.com, and a B2B sales blog was then handed to
+            # the founder labelled an OFFICIAL Ahrefs source. Third-party pages are still
+            # gathered - the unwhitelisted fallback pass does that - just never called
+            # official. No match means no whitelist, which is the honest outcome.
+            tokens = _tokens(name)
             discovered = [
                 host for host, _ in sorted(ranked.items(), key=lambda x: x[1], reverse=True)
+                if any(t in host for t in tokens)
             ][:8]
         except Exception as e:
             log.warning(f"competitor domain discovery failed for '{name}': {e}")

@@ -67,9 +67,35 @@ def _coerce_finding(v: Any) -> Any:
     return v
 
 
+def _as_str_list(v: Any) -> Any:
+    """A list of plain strings, tolerating the finding-shaped dicts the model reaches for.
+    The synthesis prompt calls counter_moves and channels OUR JUDGEMENT, so the model
+    sometimes gives them the full Finding shape (headline/detail/origin) - take the claim
+    out instead of failing the entire report over a container type. Blanks are dropped so a
+    stray empty entry never renders as an empty bullet."""
+    items = _as_list(v)
+    if not isinstance(items, list):
+        return items
+    out: list[Any] = []
+    for item in items:
+        if isinstance(item, dict):
+            for key in ("headline", "point", "text", "label", "name", "detail"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    out.append(val.strip())
+                    break
+            continue
+        if isinstance(item, str):
+            if item.strip():
+                out.append(item.strip())
+            continue
+        out.append(item)  # wrong type - let pydantic report it
+    return out
+
+
 SourceLike = Annotated[SourceRef, BeforeValidator(_coerce_source)]
 SourceList = Annotated[list[SourceLike], BeforeValidator(_as_list)]
-StrList = Annotated[list[str], BeforeValidator(_as_list)]
+StrList = Annotated[list[str], BeforeValidator(_as_str_list)]
 
 
 class Finding(BaseModel):
@@ -95,18 +121,90 @@ class ResearchBriefReport(BaseModel):
     recommended_actions: StrList = Field(default_factory=list)
 
 
+class TimelineEvent(BaseModel):
+    """One dated move, for the competitor's trajectory. `period` is whatever the evidence
+    actually says - "2024", "Q3 2025", "Apr 2023" - never a date narrowed beyond it."""
+    period: str
+    event: str
+    detail: str = ""
+    sources: SourceList = Field(default_factory=list)
+
+
+class DimensionScore(BaseModel):
+    """OUR rating of the competitor on one dimension, 0-10. An assessment, never a measured
+    figure - so the rationale is required: a bare number invites being read as data."""
+    dimension: str
+    score: float = Field(ge=0, le=10)
+    rationale: str = ""
+
+
+class ComparisonRowFeature(BaseModel):
+    """One row of the feature grid. Values are short verdicts ("yes" / "no" / "partial" /
+    "not on file"), not prose - the grid is scanned, not read."""
+    feature: str
+    us: str = ""
+    competitor: str = ""
+    others: StrList = Field(default_factory=list)
+    note: str = ""
+
+
+class PlanAction(BaseModel):
+    """One move in the 90-day plan against a competitor. `horizon` buckets it; `rationale`
+    ties it back to a researched fact so the plan is answerable, not aspirational."""
+    horizon: str = ""
+    action: str
+    rationale: str = ""
+
+
+class Alert(BaseModel):
+    """A change since the last dossier on this competitor. Computed by DIFFING two stored
+    reports, never written by a model - the whole point is that it is verifiably new."""
+    kind: str = Field(default="changed", description="new | changed | removed")
+    section: str = ""
+    headline: str
+    detail: str = ""
+    sources: SourceList = Field(default_factory=list)
+
+
+TimelineList = Annotated[list[TimelineEvent], BeforeValidator(_as_list)]
+PlanList = Annotated[list[PlanAction], BeforeValidator(_as_list)]
+AlertList = Annotated[list[Alert], BeforeValidator(_as_list)]
+ScoreList = Annotated[list[DimensionScore], BeforeValidator(_as_list)]
+ComparisonFeatureList = Annotated[list[ComparisonRowFeature], BeforeValidator(_as_list)]
+
+
 class CompetitorDossierReport(BaseModel):
     competitor: str
-    overview: FindingList = Field(default_factory=list)     # founded, HQ, funding, size, revenue
+    overview: FindingList = Field(default_factory=list)     # founded, HQ, ownership, scale
+    # Hard metrics a founder sizes a rival by: traffic, headcount, funding, revenue estimate,
+    # tech stack, hiring trend, top countries, named customers, integrations. Every figure
+    # here must carry its source or be left out - these are exactly the numbers that get
+    # invented most readily.
+    firmographics: FindingList = Field(default_factory=list)
     positioning: FindingList = Field(default_factory=list)
     products: FindingList = Field(default_factory=list)     # core products/features/tools
     pricing_signals: FindingList = Field(default_factory=list)
     audience: FindingList = Field(default_factory=list)     # target segments, company size, geography
     channels: StrList = Field(default_factory=list)
     recent_moves: FindingList = Field(default_factory=list)
+    timeline: TimelineList = Field(default_factory=list)    # their trajectory, by period
+    # Full SWOT. strengths/weaknesses are theirs; opportunities/threats are what the market
+    # opens up or closes on them; moat is what would be hard for anyone to copy.
     strengths: FindingList = Field(default_factory=list)
     weaknesses: FindingList = Field(default_factory=list)
-    counter_moves: StrList = Field(default_factory=list)
+    opportunities: FindingList = Field(default_factory=list)
+    threats: FindingList = Field(default_factory=list)
+    moat: FindingList = Field(default_factory=list)
+    scores: ScoreList = Field(default_factory=list)         # our 0-10 read, per dimension
+    comparison: ComparisonFeatureList = Field(default_factory=list)  # us vs them vs others
+    counter_moves: StrList = Field(default_factory=list)    # where WE can win
+    action_plan: PlanList = Field(default_factory=list)     # 90-day moves against them
+    # What changed since the last dossier on this competitor. Filled by diffing the stored
+    # previous report, so a dossier reads as live rather than as a snapshot.
+    alerts: AlertList = Field(default_factory=list)
+    # The "so what" - what the founder should conclude. Last in the schema because it is
+    # written from everything above.
+    key_takeaways: StrList = Field(default_factory=list)
     findings: FindingList = Field(default_factory=list)
 
 

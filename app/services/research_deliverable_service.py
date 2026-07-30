@@ -49,6 +49,19 @@ class ResearchDeliverableService:
         report: Any,
         evidence_count: int = 0,
     ) -> dict:
+        # What changed since the last dossier on this competitor. Computed BEFORE this run is
+        # written to disk, or it would diff against itself. Failure here must never cost the
+        # report, so it is best-effort.
+        if report_type == "competitor_dossier" and hasattr(report, "alerts"):
+            try:
+                prev = self.previous_dossier(company_id, getattr(report, "competitor", "") or "")
+                changes = self.diff_dossiers(prev, report)
+                if changes:
+                    from app.agents.marketing.schemas import Alert
+                    report.alerts = [Alert.model_validate(c) for c in changes]
+            except Exception as exc:
+                log.warning(f"dossier diff failed: {exc}")
+
         report_id = str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
@@ -168,14 +181,19 @@ class ResearchDeliverableService:
                     pts.append(_clean(report.summary))
                 return [p for p in pts if p][:4]
 
+            # A dossier's key_takeaways ARE the hand-back - they are the "so what" the founder
+            # wants in chat, and they beat any headline we could pick for them.
+            for line in (getattr(report, "key_takeaways", None) or []):
+                if _clean(line):
+                    pts.append(_clean(line))
             for line in (getattr(report, "executive_summary", None) or []):
                 if _clean(line):
                     pts.append(_clean(line))
             if not pts:
                 # Dossiers have no executive_summary - use the first real findings-shaped
                 # entries from whichever sections actually got filled.
-                for field in ("findings", "overview", "positioning", "products",
-                              "pricing_signals", "recent_moves"):
+                for field in ("findings", "overview", "firmographics", "positioning",
+                              "products", "pricing_signals", "recent_moves"):
                     for item in (getattr(report, field, None) or []):
                         head = _clean(getattr(item, "headline", "") or item)
                         if head:
@@ -213,8 +231,11 @@ class ResearchDeliverableService:
 
         elif isinstance(report, CompetitorDossierReport):
             lines += [f"## Competitor: {report.competitor}", ""]
+            if report.key_takeaways:
+                lines += ["### Key takeaways", ""] + [f"- {t}" for t in report.key_takeaways] + [""]
             for heading, findings in (
                 ("Overview", report.overview),
+                ("Company metrics", report.firmographics),
                 ("Positioning", report.positioning),
                 ("Products & Features", report.products),
                 ("Pricing signals", report.pricing_signals),
@@ -222,11 +243,57 @@ class ResearchDeliverableService:
                 ("Recent moves", report.recent_moves),
                 ("Strengths", report.strengths),
                 ("Weaknesses", report.weaknesses),
+                ("Opportunities", report.opportunities),
+                ("Threats", report.threats),
+                ("Moat", report.moat),
             ):
                 lines += [f"### {heading}", ""]
                 lines += self._finding_md(findings) if findings else ["- (none)", ""]
+            if report.scores:
+                lines += ["### Scorecard", "", "*Our assessment, not a measured metric.*", "",
+                          "| Dimension | Score | Basis |", "|---|---|---|"]
+                lines += [f"| {s.dimension} | {s.score:g}/10 | {s.rationale} |" for s in report.scores]
+                lines.append("")
+            if report.comparison:
+                others = []
+                for r in report.comparison:
+                    for o in r.others:
+                        name = str(o).split(":")[0].strip()
+                        if name and name not in others:
+                            others.append(name)
+                lines += ["### Head-to-head", "",
+                          "| Capability | Us | " + report.competitor + " | "
+                          + " | ".join(others) + " |" if others else
+                          f"| Capability | Us | {report.competitor} |"]
+                lines.append("|---|---|---|" + "---|" * len(others))
+                for r in report.comparison:
+                    omap = {str(o).split(":")[0].strip():
+                            (str(o).split(":", 1)[1].strip() if ":" in str(o) else "")
+                            for o in r.others}
+                    extra = "".join(f" {omap.get(n, '')} |" for n in others)
+                    lines.append(f"| {r.feature} | {r.us or '-'} | {r.competitor or '-'} |{extra}")
+                lines.append("")
+            if report.timeline:
+                lines += ["### Trajectory", ""]
+                for t in report.timeline:
+                    src = ", ".join(f"[{s.label or s.url}]({s.url})" for s in t.sources if s.url)
+                    lines.append(f"- **{t.period}** - {t.event}"
+                                 + (f": {t.detail}" if t.detail else "")
+                                 + (f" ({src})" if src else ""))
+                lines.append("")
+            if report.alerts:
+                lines += [f"### Changes since the last dossier ({len(report.alerts)})", ""]
+                for a in report.alerts:
+                    lines.append(f"- **[{a.kind}]** {a.section}: {a.headline}"
+                                 + (f" - {a.detail}" if a.detail else ""))
+                lines.append("")
             lines += ["### Channels", "", "- " + (", ".join(report.channels) or "(none)"), ""]
-            lines += ["### Counter-moves", ""] + [f"- {c}" for c in report.counter_moves]
+            lines += ["### Where we can win", ""] + [f"- {c}" for c in report.counter_moves] + [""]
+            if report.action_plan:
+                lines += ["### Recommended strategy (next 90 days)", ""]
+                for a in report.action_plan:
+                    lines.append(f"- **{a.horizon or 'Later'}** - {a.action}"
+                                 + (f" ({a.rationale})" if a.rationale else ""))
             if report.findings:
                 lines += ["", "### Additional findings", ""]
                 lines += self._finding_md(report.findings)
@@ -302,9 +369,12 @@ class ResearchDeliverableService:
 
     @staticmethod
     def _source_item(s: SourceRef) -> dict:
-        """A SourceRef as the small {label,url,origin} pill the renderer turns into a
-        clickable, origin-badged link."""
-        return {"label": s.label, "url": s.url, "origin": s.origin.value}
+        """A SourceRef as the pill the renderer turns into a clickable, origin-badged link.
+
+        `excerpt` is carried too: it is the verbatim span that actually states the claim, and
+        the renderer shows it in a collapsed evidence panel. Dropping it here left every claim
+        with a link but no quote - a citation the reader still has to go and verify by hand."""
+        return {"label": s.label, "url": s.url, "origin": s.origin.value, "excerpt": s.excerpt}
 
     @classmethod
     def _finding_item(cls, f: Finding) -> dict:
@@ -317,6 +387,89 @@ class ResearchDeliverableService:
             "implication": f.implications,
             "conflicts": [cls._source_item(s) for s in f.conflicting_sources],
             "conflict_note": f.conflict_note,
+        }
+
+    # Sections worth alerting on. A change in what they SELL, CHARGE or SHIP is news; a
+    # reworded positioning line or a new inferred strength is not, so assessments are excluded.
+    _ALERT_SECTIONS = (
+        ("pricing_signals", "Pricing"), ("products", "Product"),
+        ("recent_moves", "Moves"), ("firmographics", "Company"),
+    )
+
+    def previous_dossier(self, company_id: str, competitor: str) -> dict | None:
+        """The most recent published dossier on this same competitor, if any.
+
+        Read straight off the deliverables shelf rather than from memory: the stored
+        data.json is the validated report, so a diff against it is verifiable."""
+        root = _STORAGE_ROOT / company_id
+        if not root.is_dir() or not competitor.strip():
+            return None
+        want = competitor.strip().lower()
+        best: tuple[float, dict] | None = None
+        for d in root.iterdir():
+            path = d / "data.json"
+            if not d.is_dir() or not path.is_file():
+                continue
+            try:
+                blob = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if blob.get("report_type") != "competitor_dossier":
+                continue
+            rep = blob.get("report") or {}
+            if str(rep.get("competitor") or "").strip().lower() != want:
+                continue
+            ts = d.stat().st_mtime
+            if best is None or ts > best[0]:
+                best = (ts, rep)
+        return best[1] if best else None
+
+    @classmethod
+    def diff_dossiers(cls, previous: dict | None, current: Any) -> list[dict]:
+        """What changed between the last dossier and this one.
+
+        Deliberately computed, never model-written: an "alert" is only worth the name if it is
+        verifiably new, and a model asked "what changed?" will happily invent a change. Matched
+        on the finding headline, so a genuinely new claim shows up and a reworded one may too -
+        a false 'new' is recoverable, a missed pricing change is not."""
+        if not previous:
+            return []
+
+        def headline_of(item: Any) -> str:
+            """Findings arrive as models on the current side and as plain dicts on the stored
+            side, so read both the same way."""
+            raw = item.get("headline") if isinstance(item, dict) else getattr(item, "headline", "")
+            return " ".join(str(raw or "").split())
+
+        alerts: list[dict] = []
+        for field, label in cls._ALERT_SECTIONS:
+            old_items = previous.get(field) or []
+            new_items = getattr(current, field, None) or []
+            old = {headline_of(i).lower(): headline_of(i) for i in old_items if headline_of(i)}
+            new = {headline_of(i).lower(): i for i in new_items if headline_of(i)}
+
+            for key, item in new.items():
+                if key in old:
+                    continue
+                alerts.append({
+                    "kind": "new", "section": label, "headline": headline_of(item),
+                    "detail": getattr(item, "detail", "") or "",
+                    "sources": [cls._source_item(s) for s in (getattr(item, "sources", None) or [])],
+                })
+            for key, headline in old.items():
+                if key not in new:
+                    alerts.append({"kind": "removed", "section": label, "headline": headline,
+                                    "detail": "Present in the previous dossier, absent now - "
+                                              "either it changed or this run did not find it."})
+        return alerts[:12]
+
+    @classmethod
+    def _timeline_item(cls, t: Any) -> dict:
+        return {
+            "period": t.period,
+            "event": t.event,
+            "detail": t.detail,
+            "sources": [cls._source_item(s) for s in t.sources],
         }
 
     @classmethod
@@ -378,16 +531,36 @@ class ResearchDeliverableService:
                 {"label": "High Confidence", "value": st["high_confidence"]},
                 {"label": "Conflicts Flagged", "value": st["conflicts"]},
             ]
+            spec["takeaways"] = list(report.key_takeaways or [])
+            spec["alerts"] = [a.model_dump() for a in (report.alerts or [])]
             add_findings("Overview", "🏢", report.overview, "slate")
+            add_findings("Company Metrics", "📊", report.firmographics, "blue")
             add_findings("Positioning", "🎯", report.positioning, "violet")
             add_findings("Products & Features", "🛠️", report.products, "blue")
             add_findings("Pricing Signals", "💰", report.pricing_signals, "amber")
             add_findings("Audience", "🧑‍🤝‍🧑", report.audience, "teal")
             add_tags("Channels", "📡", report.channels, "slate")
+            if report.scores:
+                sections.append({"heading": "Scorecard", "icon": "🏅", "accent": "violet",
+                                  "scores": [s.model_dump() for s in report.scores]})
+            if report.comparison:
+                sections.append({"heading": "Head-to-Head", "icon": "⚔️", "accent": "blue",
+                                  "competitor": report.competitor,
+                                  "comparison": [c.model_dump() for c in report.comparison]})
+            if report.timeline:
+                sections.append({"heading": "Trajectory", "icon": "🗓️", "accent": "teal",
+                                  "events": [self._timeline_item(t) for t in report.timeline]})
             add_findings("Recent Moves", "🚀", report.recent_moves, "blue")
             add_findings("Strengths", "💪", report.strengths, "green")
             add_findings("Weaknesses", "⚠️", report.weaknesses, "red")
-            add_tags("Counter-moves", "♟️", report.counter_moves, "teal")
+            add_findings("Opportunities", "🌱", report.opportunities, "green")
+            add_findings("Threats", "🛑", report.threats, "red")
+            add_findings("Moat", "🛡️", report.moat, "slate")
+            add_tags("Where We Can Win", "♟️", report.counter_moves, "teal")
+            if report.action_plan:
+                sections.append({"heading": "Recommended Strategy", "icon": "🧭", "accent": "violet",
+                                  "note": "Next 90 days against this competitor.",
+                                  "actions": [a.model_dump() for a in report.action_plan]})
             add_findings("Additional Findings", "🔎", report.findings, "violet")
 
         elif isinstance(report, ResearchBriefReport):

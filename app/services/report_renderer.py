@@ -156,6 +156,26 @@ def _source_links(sources: list | None) -> str:
     return f'<div class="sources">{pills}</div>' if pills else ""
 
 
+def _evidence_panel(sources: list | None) -> str:
+    """The quote behind a claim, collapsed until asked for. A source pill proves a URL was
+    cited; this proves the URL actually SAYS it - the difference between a citation and a
+    checkable claim, without turning every finding into a wall of text."""
+    quoted = [s for s in (sources or [])
+              if isinstance(s, dict) and str(s.get("excerpt") or "").strip()]
+    if not quoted:
+        return ""
+    blocks = ""
+    for s in quoted:
+        url = _safe_url(s.get("url"))
+        where = (f'<a href="{_e(url)}" target="_blank" rel="noopener noreferrer">'
+                 f'{_e(s.get("label") or url)}</a>' if url else _e(s.get("label") or "source"))
+        blocks += (f'<figure class="quote"><blockquote>{_e(s["excerpt"])}</blockquote>'
+                   f'<figcaption>&mdash; {where}</figcaption></figure>')
+    n = len(quoted)
+    return (f'<details class="evpanel"><summary>Show the source '
+            f'{"quote" if n == 1 else "quotes"} ({n})</summary>{blocks}</details>')
+
+
 def _note_block(label: str, text: Any) -> str:
     if not text:
         return ""
@@ -345,6 +365,7 @@ def _render_item(it: dict) -> str:
     extra += _est_chips(it)
     sources = it.get("sources") or ([it["source"]] if it.get("source") else [])
     extra += _source_links(sources)
+    extra += _evidence_panel(sources)
     extra += _note_block("Why we believe this", it.get("why"))
     extra += _note_block("So what", it.get("implication"))
     extra += _conflict_block(it.get("conflicts"), it.get("conflict_note"))
@@ -593,6 +614,158 @@ def _tag_pill(text: str, accent: str) -> str:
     return f'<span class="dtag" style="background:{bg};color:{fg};border-color:{col}66">{_e(text)}</span>'
 
 
+def _score_rows(scores: list) -> str:
+    """Our 0-10 read per dimension. Labelled an assessment, and each row carries its
+    rationale - a bare bar chart of numbers reads as measured data, which these are not."""
+    rows = ""
+    for s in scores or []:
+        if not isinstance(s, dict) or not s.get("dimension"):
+            continue
+        try:
+            val = max(0.0, min(10.0, float(s.get("score"))))
+        except (TypeError, ValueError):
+            continue
+        col = "#16A34A" if val >= 7.5 else "#D97706" if val >= 5 else "#DC2626"
+        num = f"{val:g}"
+        rationale = (f'<div class="scorewhy">{_e(s["rationale"])}</div>'
+                     if s.get("rationale") else "")
+        rows += (
+            f'<div class="scorerow"><span class="scorelbl">{_e(s["dimension"])}</span>'
+            f'<div class="scoretrack"><div class="scorefill" style="width:{val * 10}%;'
+            f'background:{col}"></div></div>'
+            f'<span class="scoreval" style="color:{col}">{num}<i>/10</i></span></div>{rationale}'
+        )
+    if not rows:
+        return ""
+    return (f'<div class="note">Our assessment, not a measured metric - each score says what '
+            f'it is based on.</div><div class="scores">{rows}</div>')
+
+
+def _comparison_grid(rows: list, competitor: str) -> str:
+    """The feature grid a founder scans. Verdicts get a glyph so yes/no/partial read at a
+    glance; anything else (including "not on file") stays as plain text."""
+    rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("feature")]
+    if not rows:
+        return ""
+    others = []
+    for r in rows:
+        for o in (r.get("others") or []):
+            name = str(o).split(":")[0].strip()
+            if name and name not in others:
+                others.append(name)
+
+    def cell(v: Any) -> str:
+        t = str(v or "").strip()
+        low = t.lower()
+        if low in ("yes", "y", "true", "✅"):
+            return '<span class="vy">&#10003; Yes</span>'
+        if low in ("no", "n", "false", "❌"):
+            return '<span class="vn">&#10007; No</span>'
+        if low.startswith("partial") or low in ("some", "limited"):
+            return '<span class="vp">~ Partial</span>'
+        return _e(t) or "&mdash;"
+
+    head = "".join(f"<th>{_e(n)}</th>" for n in others)
+    body = ""
+    for r in rows:
+        omap = {str(o).split(":")[0].strip(): str(o).split(":", 1)[1].strip() if ":" in str(o) else ""
+                for o in (r.get("others") or [])}
+        cells = "".join(f"<td>{cell(omap.get(n))}</td>" for n in others)
+        note = f'<div class="cnote">{_e(r["note"])}</div>' if r.get("note") else ""
+        body += (f'<tr><td><b>{_e(r["feature"])}</b>{note}</td>'
+                 f'<td>{cell(r.get("us"))}</td><td>{cell(r.get("competitor"))}</td>{cells}</tr>')
+    return (f'<div class="tablewrap"><table><thead><tr><th>Capability</th><th>Us</th>'
+            f'<th>{_e(competitor) or "Them"}</th>{head}</tr></thead><tbody>{body}</tbody>'
+            f'</table></div>')
+
+
+def _event_timeline(events: list) -> str:
+    """Their trajectory by period. Sources render as the same clickable pills used on a
+    finding, so a dated claim is checkable like any other."""
+    events = [e for e in (events or []) if isinstance(e, dict) and (e.get("event") or e.get("period"))]
+    if not events:
+        return ""
+    items = ""
+    for e in events:
+        detail = f'<div class="evdetail">{_e(e["detail"])}</div>' if e.get("detail") else ""
+        items += (f'<div class="evitem"><div class="evdot"></div>'
+                  f'<div class="evperiod">{_e(e.get("period"))}</div>'
+                  f'<div class="evbody"><div class="evtitle">{_e(e.get("event"))}</div>'
+                  f'{detail}{_source_links(e.get("sources"))}</div></div>')
+    return f'<div class="evtimeline">{items}</div>'
+
+
+_HORIZONS = ("0-30 days", "30-60 days", "60-90 days")
+
+
+def _action_plan(actions: list) -> str:
+    """The 90-day plan, grouped by horizon in calendar order so it reads as a sequence."""
+    actions = [a for a in (actions or []) if isinstance(a, dict) and a.get("action")]
+    if not actions:
+        return ""
+
+    def bucket(a: dict) -> str:
+        """Match on the NUMBERS in the horizon, so "0-30 days", "first 30 days", "Days 0-30"
+        and "month 1" all land in the same group without needing a phrase list."""
+        nums = re.findall(r"\d+", str(a.get("horizon") or ""))
+        if nums:
+            end = max(int(n) for n in nums)
+            if end <= 30:
+                return _HORIZONS[0]
+            if end <= 60:
+                return _HORIZONS[1]
+            if end <= 90:
+                return _HORIZONS[2]
+        return str(a.get("horizon") or "").strip() or "Later"
+
+    groups: dict[str, list[dict]] = {}
+    for a in actions:
+        groups.setdefault(bucket(a), []).append(a)
+    order = [h for h in _HORIZONS if h in groups] + [k for k in groups if k not in _HORIZONS]
+
+    out = ""
+    for h in order:
+        rows = ""
+        for a in groups[h]:
+            why = f'<div class="acwhy">{_e(a["rationale"])}</div>' if a.get("rationale") else ""
+            rows += f'<div class="acitem"><div class="actext">{_e(a["action"])}</div>{why}</div>'
+        out += (f'<div class="acgroup"><div class="acdot"></div>'
+                f'<div class="achorizon">{_e(h)}</div>{rows}</div>')
+    return f'<div class="acplan">{out}</div>'
+
+
+def _alerts(alerts: list) -> str:
+    """What changed since the last dossier. Rendered at the top because a founder who has
+    read this competitor before only needs the delta."""
+    alerts = [a for a in (alerts or []) if isinstance(a, dict) and a.get("headline")]
+    if not alerts:
+        return ""
+    tone = {"new": ("#16A34A", "New"), "removed": ("#DC2626", "Gone"),
+            "changed": ("#D97706", "Changed")}
+    rows = ""
+    for a in alerts:
+        col, lbl = tone.get(str(a.get("kind") or "changed").lower(), tone["changed"])
+        where = f'<span class="alwhere">{_e(a["section"])}</span>' if a.get("section") else ""
+        detail = f'<div class="aldetail">{_e(a["detail"])}</div>' if a.get("detail") else ""
+        rows += (f'<div class="alitem"><span class="alkind" style="background:{col}">{lbl}</span>'
+                 f'<div class="albody"><div class="altext">{_e(a["headline"])}{where}</div>'
+                 f'{detail}{_source_links(a.get("sources"))}</div></div>')
+    n = len(alerts)
+    return (f'<section class="alerts"><div class="alhead">&#128276; '
+            f'{n} change{"" if n == 1 else "s"} since the last dossier</div>{rows}</section>')
+
+
+def _takeaways(points: list) -> str:
+    """The "so what". Deliberately the loudest block on the page - it is the part a founder
+    reads if they read nothing else."""
+    points = [p for p in (points or []) if str(p or "").strip()]
+    if not points:
+        return ""
+    lis = "".join(f"<li>{_e(p)}</li>" for p in points)
+    return (f'<section class="takeaways"><div class="tkhead">&#9889; Key takeaways</div>'
+            f'<ul class="tklist">{lis}</ul></section>')
+
+
 def _dossier_hero(spec: dict) -> str:
     badge = _e(spec.get("badge") or "Research Report")
     title = _e(spec.get("title") or "Report")
@@ -636,6 +809,14 @@ def _dossier_section(s: dict, idx: int) -> str:
         body += '<div class="dtags">' + "".join(_tag_pill(t, s.get("accent") or "violet") for t in s["tags"]) + '</div>'
     if s.get("items"):
         body += '<div class="items">' + "".join(_render_item(it) for it in s["items"]) + "</div>"
+    if s.get("scores"):
+        body += _score_rows(s["scores"])
+    if s.get("comparison"):
+        body += _comparison_grid(s["comparison"], s.get("competitor") or "")
+    if s.get("events"):
+        body += _event_timeline(s["events"])
+    if s.get("actions"):
+        body += _action_plan(s["actions"])
     t = s.get("table")
     if t and t.get("headers"):
         th = "".join(f"<th>{_e(h)}</th>" for h in t["headers"])
@@ -715,6 +896,74 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0}}
 .dtags{{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}}
 .dtag{{display:inline-flex;align-items:center;font-size:12px;font-weight:700;padding:6px 13px;
   border-radius:20px;border:1px solid}}
+/* Key takeaways - the loudest block on the page, read even if nothing else is. */
+.takeaways{{background:linear-gradient(135deg,#1c1233,#3b1876 60%,#7c2ed6);color:#fff;
+  border-radius:16px;padding:20px 24px;margin-bottom:16px;box-shadow:0 10px 24px -10px rgba(88,28,135,.4)}}
+.tkhead{{font-size:12px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;
+  color:var(--gold);margin-bottom:10px}}
+.tklist{{margin:0;padding-left:20px}}
+.tklist li{{margin:6px 0;font-size:14px;font-weight:500;color:rgba(255,255,255,.94)}}
+/* Our 0-10 read per dimension. */
+.scores{{display:flex;flex-direction:column;gap:4px;margin-top:12px}}
+.scorerow{{display:grid;grid-template-columns:150px 1fr 56px;align-items:center;gap:12px}}
+.scorelbl{{font-size:13px;font-weight:600;color:#3F3F46}}
+.scoretrack{{height:9px;background:#EEF0F3;border-radius:99px;overflow:hidden}}
+.scorefill{{height:100%;border-radius:99px}}
+.scoreval{{font-size:15px;font-weight:800;text-align:right;font-variant-numeric:tabular-nums}}
+.scoreval i{{font-size:10.5px;font-weight:600;color:#9AA0B3;font-style:normal}}
+.scorewhy{{font-size:12px;color:var(--muted);margin:0 0 10px 162px;line-height:1.5}}
+/* Feature comparison grid. */
+.vy{{color:#15803D;font-weight:700;white-space:nowrap}}
+.vn{{color:#B91C1C;font-weight:700;white-space:nowrap}}
+.vp{{color:#B45309;font-weight:700;white-space:nowrap}}
+.cnote{{font-size:11.5px;color:var(--muted);font-weight:400;margin-top:2px}}
+/* Competitor trajectory. */
+.evtimeline{{margin-top:14px;padding-left:4px}}
+.evitem{{position:relative;display:grid;grid-template-columns:92px 1fr;gap:14px;
+  padding:0 0 16px 18px;border-left:2px solid var(--line)}}
+.evitem:last-child{{border-left-color:transparent;padding-bottom:0}}
+.evdot{{position:absolute;left:-7px;top:4px;width:12px;height:12px;border-radius:50%;
+  background:var(--accent);border:2px solid #fff}}
+.evperiod{{font-size:12px;font-weight:800;color:var(--accent);text-transform:uppercase;
+  letter-spacing:.5px;padding-top:1px}}
+.evtitle{{font-size:13.5px;font-weight:600}}
+.evdetail{{font-size:12.5px;color:var(--muted);margin-top:2px}}
+/* What changed since the last dossier - the delta a returning reader wants first. */
+.alerts{{background:#fff;border:1px solid #FDE68A;border-left:4px solid var(--gold);
+  border-radius:14px;padding:16px 20px;margin-bottom:16px}}
+.alhead{{font-size:12px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;
+  color:#B45309;margin-bottom:10px}}
+.alitem{{display:flex;align-items:flex-start;gap:10px;padding:7px 0}}
+.alkind{{flex:0 0 auto;font-size:10px;font-weight:800;color:#fff;text-transform:uppercase;
+  letter-spacing:.5px;padding:3px 8px;border-radius:6px;margin-top:1px}}
+.albody{{flex:1;min-width:0}}
+.altext{{font-size:13.5px;font-weight:600}}
+.alwhere{{font-size:11px;font-weight:600;color:var(--muted);margin-left:8px}}
+.aldetail{{font-size:12.5px;color:var(--muted);margin-top:2px}}
+/* The 90-day plan, by horizon. */
+.acplan{{margin-top:14px;padding-left:4px}}
+.acgroup{{position:relative;padding:0 0 16px 20px;border-left:2px solid var(--line)}}
+.acgroup:last-child{{border-left-color:transparent;padding-bottom:0}}
+.acdot{{position:absolute;left:-7px;top:3px;width:12px;height:12px;border-radius:50%;
+  background:var(--accent);border:2px solid #fff}}
+.achorizon{{font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.6px;
+  color:var(--accent);margin-bottom:8px}}
+.acitem{{background:#FCFCFE;border:1px solid var(--line);border-radius:10px;
+  padding:10px 13px;margin-bottom:7px}}
+.actext{{font-size:13.5px;font-weight:600}}
+.acwhy{{font-size:12.5px;color:var(--muted);margin-top:3px}}
+/* Evidence panel - the quote behind a claim, collapsed until asked for. */
+.evpanel{{margin-top:8px}}
+.evpanel summary{{cursor:pointer;font-size:11.5px;font-weight:700;color:var(--accent);
+  list-style:none;display:inline-flex;align-items:center;gap:5px}}
+.evpanel summary::-webkit-details-marker{{display:none}}
+.evpanel summary::before{{content:"\\201C\\201D";font-weight:800;font-size:13px}}
+.evpanel summary:hover{{text-decoration:underline}}
+.quote{{margin:8px 0 0;border-left:3px solid var(--line);padding:2px 0 2px 12px}}
+.quote blockquote{{margin:0;font-size:12.5px;color:#3F3F46;line-height:1.55;font-style:italic}}
+.quote figcaption{{font-size:11.5px;color:var(--muted);margin-top:4px}}
+.quote figcaption a{{color:var(--accent);text-decoration:none}}
+.quote figcaption a:hover{{text-decoration:underline}}
 {_ITEM_CSS}
 .foot{{text-align:center;color:#9AA0B3;font-size:12px;margin-top:26px}}
 .dlbtn{{position:fixed;top:18px;right:18px;z-index:50;display:inline-flex;align-items:center;gap:7px;
@@ -722,15 +971,20 @@ h2{{font-size:16px;font-weight:800;letter-spacing:-.2px;margin:0}}
   font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(124,58,237,.38);font-family:inherit}}
 .dlbtn:hover{{background:#6D28D9}}
 @media(max-width:560px){{.dhero h1{{font-size:24px}}.dstats{{gap:18px}}.dlbtn{{top:auto;bottom:16px;right:16px}}
-  .dnav{{position:static}}}}
+  .dnav{{position:static}}
+  .scorerow{{grid-template-columns:104px 1fr 48px;gap:8px}}.scorewhy{{margin-left:0}}
+  .evitem{{grid-template-columns:1fr;gap:2px}}}}
 @media print{{body{{background:#fff}}.dcard{{box-shadow:none;break-inside:avoid}}.copy{{display:none}}
-  .dlbtn{{display:none}}.dnav{{position:static}}}}
+  .dlbtn{{display:none}}.dnav{{position:static}}
+  .takeaways{{break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
 </style></head>
 <body>
 <button class="dlbtn" onclick="window.print()" title="Download or save as PDF">&#8681; Download PDF</button>
 <div class="dwrap">
   {_dossier_hero(spec)}
   {nav_html}
+  {_alerts(spec.get("alerts"))}
+  {_takeaways(spec.get("takeaways"))}
   {summary_html}
   {sections_html}
   <div class="foot">{footer} &middot; {ts}</div>

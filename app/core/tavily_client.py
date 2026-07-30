@@ -173,9 +173,6 @@ def web_search(
         return []
 
     results: list[dict] = []
-    if data.get("answer"):
-        results.append({"title": "Synthesised answer", "url": "", "content": data["answer"], "score": 1.0})
-
     kept, dropped = 0, 0
     for r in data.get("results", []):
         score = r.get("score", 0) or 0
@@ -192,6 +189,18 @@ def web_search(
         if kept >= max_results:
             break
 
+    # Tavily's own AI summary of the query - NOT a search result. It carries no URL and can
+    # be flatly wrong: asked for Ahrefs' founding year it answered 2018 (really 2010/2011).
+    # It used to be inserted FIRST with score 1.0, so it outranked every real page, and the
+    # research synthesis took it as the top fact and attached the NEXT result's URL to it -
+    # manufacturing an official-looking citation for a guess. Kept because it is useful for
+    # conversational answers, but ranked last and labelled so nothing can cite it.
+    if data.get("answer"):
+        results.append({
+            "title": "Unsourced AI summary of the query",
+            "url": "", "content": data["answer"], "score": 0.0, "unsourced": True,
+        })
+
     # Only a successful call is cached. A quota/rate-limit failure returns [] from the
     # error paths above WITHOUT caching, so a transient 432 can't pin an empty result set
     # in place for the rest of the TTL and starve every later search in the run.
@@ -206,6 +215,16 @@ def format_results(results: list[dict]) -> str:
         return "No relevant results found (try a more specific, contextual query)."
     lines = []
     for i, r in enumerate(results, 1):
+        # The unsourced AI summary must not read like a result. Presented plainly it was
+        # taken as the top fact and cited with a neighbouring result's URL - a wrong founding
+        # year arrived carrying an official-looking source. Say what it is, in line.
+        if r.get("unsourced"):
+            lines.append(f"{i}. {r['title']} - NO SOURCE, NOT EVIDENCE")
+            lines.append("   This is an AI guess about the query, not a page that was read. "
+                         "It has no URL, it can be wrong, and it must never be cited or "
+                         "given another result's URL. Use it only as a hint of where to look.")
+            lines.append(f"   {r['content']}")
+            continue
         score = r.get("score")
         tag = f" [relevance {score}]" if isinstance(score, (int, float)) and r.get("url") else ""
         lines.append(f"{i}. {r['title']}{tag}")

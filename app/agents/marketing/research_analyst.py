@@ -46,11 +46,17 @@ class ResearchAnalyst(EmployeeAgent):
             "AS RESEARCH ANALYST you are an executor, not a chatbot.\n"
             "WORKFLOW:\n"
             "1) recall relevant past research before starting.\n"
-            "2) Use your research tools - they produce structured reports AND files (markdown, JSON, CSV).\n"
+            "2) Use your research tools - they produce a real, sourced REPORT FILE, plus data "
+            "and spreadsheet exports.\n"
             "3) save_learning for durable facts the marketing team must remember.\n"
-            "4) Final reply must summarise findings AND list generated files (report.md, data.json, CSVs).\n"
+            "4) THE REPORT FILE IS THE DELIVERABLE, NOT YOUR MESSAGE. Your final reply is a "
+            "short hand-back: what was produced, a couple of headline points taken verbatim "
+            "from the tool's output, and the file name. Never retype the report into chat - a "
+            "prose retelling always drifts into numbers and dates you filled in yourself, and "
+            "it reads to the founder exactly like the researched version.\n"
             "RULES:\n"
-            "- Never invent exact revenue, market share, or statistics - only evidence-backed claims.\n"
+            "- Never invent exact revenue, market share, pricing, headcount or dates - only "
+            "evidence-backed claims. If a tool did not return a figure, you do not have it.\n"
             "- Tag confidence honestly; list gaps when sources are thin.\n"
             "- You do NOT set strategy, launch campaigns, or write final ad copy - you deliver evidence."
         )
@@ -536,6 +542,15 @@ class ResearchAnalyst(EmployeeAgent):
             context["focus"] = args["focus"]
         intent = f"Competitor dossier: {competitor}"
         context["competitor"] = competitor
+        # Our own product, for the dossier's comparison grid ("us" column) and counter-moves.
+        # Passed in rather than searched for: it is our own data, and if it is NOT on file the
+        # synthesis is told to say so instead of guessing what we ship.
+        try:
+            ours = (self._brand_profile_block() or "").strip()
+            if ours:
+                context["our_company"] = ours
+        except Exception as e:
+            log.debug(f"brand profile unavailable for dossier comparison: {e}")
         resolved = CompetitorDomainResolver(self.company_id, self._search).resolve(competitor)
         if resolved.domains:
             context["trusted_domains"] = resolved.domains
@@ -565,8 +580,7 @@ class ResearchAnalyst(EmployeeAgent):
         intent = f"Compare: {title} - options: {', '.join(options)}"
         return self._run_and_publish("comparison_matrix", intent, context)
 
-    # ── New analyst tools ──────────────────────────────────────────────────────
-
+   
     def _llm_json(self, instruction: str, content: str):
         import json as _json, re as _re
         try:
@@ -752,7 +766,17 @@ class ResearchAnalyst(EmployeeAgent):
             )
             self._artifacts.append(manifest)
             self._save_research_memory(report_type, result.plan.title, result.report)
-            summary = self._executive_summary(result.report, report_type)
+            # Verbatim lines the schema already validated. The FULL structured dump used to
+            # go to the model as well, told to "use it in your deliverable" - so the model
+            # rewrote the whole dossier into chat, padding the real findings out with
+            # training knowledge. That is where "Standard $99" and "15 billion links"
+            # appeared while the published file said something else entirely. The report is
+            # a file; the model's job here is to hand it over, not to retell it.
+            points = manifest.get("summary_points") or []
+            if not points:
+                fallback = self._executive_summary(result.report, report_type)
+                points = [fallback] if fallback else []
+            primary = manifest.get("primary_html") or "report.md"
             tool_name = report_type if report_type != "claim_verdict" else "verify_claim"
             if report_type == "comparison_matrix":
                 tool_name = "compare_matrix"
@@ -761,15 +785,21 @@ class ResearchAnalyst(EmployeeAgent):
                     "success": True,
                     "title": result.plan.title,
                     "report_type": report_type,
-                    "summary": summary,
-                    "structured": result.report.model_dump(),
+                    "headline_points": points,
                     "evidence_sources": len(result.evidence),
                     "domain_resolution": result.plan.context.get("domain_resolution"),
                     "artifacts": manifest["files"],
+                    "primary_file": primary,
                     "report_id": manifest["report_id"],
                     "instruction": (
-                        "Use the summary and structured data above in your deliverable. "
-                        "Mention the generated files by name (report.md, data.json, CSV)."
+                        f"The report IS the deliverable and it is already written to "
+                        f"'{primary}' - that is what the user opens. Your reply is a SHORT "
+                        "hand-back: a line on what was produced, the headline_points above "
+                        "verbatim if useful, and the file name. Do NOT reproduce the report "
+                        "in chat, do NOT add sections, tables, pricing, dates or figures of "
+                        "your own - any number not in headline_points above is one you would "
+                        "be inventing, and the file already carries the real ones with their "
+                        "sources."
                     ),
                 },
                 {
@@ -851,7 +881,10 @@ class ResearchAnalyst(EmployeeAgent):
             file_names = []
             for a in self._artifacts:
                 file_names.extend(f["name"] for f in a.get("files", []))
-            if file_names and "report.md" not in output:
+            # Only append the list when the reply names none of the files itself. This used
+            # to test for "report.md" alone, which is no longer the primary artifact - a
+            # reply that correctly named the HTML report still got the whole list stapled on.
+            if file_names and not any(n in output for n in file_names):
                 base["output"] = (
                     output.rstrip()
                     + "\n\n---\n**Generated files:** "
