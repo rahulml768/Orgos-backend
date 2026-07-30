@@ -2310,23 +2310,28 @@ class SeoSpecialist(ContentBaseAgent):
         spw = total_syl / len(words)
         return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
 
-    def _content_quality_report(self, args: dict):
-        """Score the actual text on grammar, readability, originality and E-E-A-T, then
-        list the fixes worth making. Each number is computed, not felt: grammar from
-        LanguageTool, readability from Flesch, originality from the AI-likeness pass,
-        E-E-A-T from on-page signals. A report ends with what to DO, not just the scores."""
-        url = (args.get("url") or "").strip()
-        text = (args.get("text") or "").strip()
+    def analyze_content_quality(self, url: str = "", text: str = "") -> dict:
+        """PURE content analysis - computes and returns, publishes nothing.
+
+        Split out of _content_quality_report so the same measurements can be delivered two
+        ways: as its own report when the founder asks for content specifically, and folded
+        into the SEO deep dive as a section. Every analyser in this file previously
+        computed AND published in one call, which is why a single request could come back
+        as four separate reports and why these scores could never appear inside the audit.
+
+        Returns {"error": str} or {"scores", "recommendations", "eeat", "url"}.
+        """
+        url = (url or "").strip()
+        text = (text or "").strip()
         page_signals = {}
         if url and not text:
             text = self._fetch_page_text(url, cap=12000)
             if not text:
-                return self._err("content_quality_report", f"Could not read {url} to score it.")
+                return {"error": f"Could not read {url} to score it."}
             from app.services.seo_audit_service import SeoAuditService
             page_signals = SeoAuditService()._page(url if url.startswith("http") else "https://" + url)
         if not text or len(text) < 120:
-            return self._err("content_quality_report",
-                             "Need a URL or a body of text (120+ chars) to score.")
+            return {"error": "Need a URL or a body of text (120+ chars) to score."}
 
         from app.services.content_quality import craft_signals
         q = self._quality
@@ -2387,12 +2392,32 @@ class SeoSpecialist(ContentBaseAgent):
             "eeat": f"{eeat_present}/{eeat_total}" if eeat_total else "n/a (pass a URL to score E-E-A-T)",
             "brand_voice": "not scored here - consult brand_voice_specialist (Skylar)",
         }
+        return {
+            "url": url or None,
+            "scores": scores,
+            "recommendations": recs,
+            "eeat": {"present": eeat_present, "total": eeat_total, "missing": eeat_missing},
+        }
+
+    def _content_quality_report(self, args: dict):
+        """Score the actual text on grammar, readability, originality and E-E-A-T, then
+        list the fixes worth making. Each number is computed, not felt: grammar from
+        LanguageTool, readability from Flesch, originality from the AI-likeness pass,
+        E-E-A-T from on-page signals. A report ends with what to DO, not just the scores.
+
+        Thin wrapper over analyze_content_quality - this one publishes."""
+        url = (args.get("url") or "").strip()
+        data = self.analyze_content_quality(url, (args.get("text") or "").strip())
+        if data.get("error"):
+            return self._err("content_quality_report", data["error"])
+        scores, recs = data["scores"], data["recommendations"]
         rows = [[k, str(v)] for k, v in scores.items()]
         rows += [["FIX (" + r["priority"] + ")", r["fix"]] for r in recs]
         self._publish_table(f"Content quality report{(' - ' + url) if url else ''}",
                             ["metric", "value"], rows)
         self._auto_save(f"Content quality report{(' for ' + url) if url else ''}: "
-                        f"{gram_issues} grammar, Flesch {flesch}, {len(recs)} fixes")
+                        f"{scores['grammar_issues']} grammar, Flesch {scores['readability_flesch']}, "
+                        f"{len(recs)} fixes")
         return (
             {"success": True, "url": url or None, "scores": scores, "recommendations": recs,
              "instruction": "Present the quality scorecard, then the prioritised fixes (the "
