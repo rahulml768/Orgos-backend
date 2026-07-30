@@ -102,6 +102,35 @@ def _is_window_ask(text: str) -> bool:
     return bool(text and _WINDOW_ASK_SIG.search(text))
 
 
+# After an executive SEO audit, Alex offers "Yes, show the Deep Dive report" as a chip.
+# Accepting it is a CONTINUATION of that audit - the second half of a report the SEO
+# specialist already started - but the accepting message carries almost no signal of its
+# own: no url, no "SEO", nothing but the words "deep dive". Left to the router LLM it can
+# read as a fresh open-ended research ask, and then a request to audit ONE website comes
+# back as a company research brief, a SWOT and a competitor dossier from an unrelated
+# company - none of which is the deep-dive SEO report that was offered.
+_DEEP_DIVE_OFFER_SIG = re.compile(
+    r"deep[\s-]?dive", re.I)
+_DEEP_DIVE_ACCEPT_SIG = re.compile(
+    r"^\W*(yes|yeah|yep|yup|sure|ok(ay)?|show|go ahead|please|do it|haan|ha|kro|karo|dikhao)\b"
+    r"|deep[\s-]?dive", re.I)
+
+
+def _is_deep_dive_offer(text: str) -> bool:
+    """Did the previous assistant turn offer the deep-dive SEO report?"""
+    return bool(text and _DEEP_DIVE_OFFER_SIG.search(text))
+
+
+def _accepts_deep_dive(msg: str) -> bool:
+    """Short affirmative to that offer. Long messages are a fresh request, not an answer."""
+    m = (msg or "").strip()
+    if not m or len(m) > 80:
+        return False
+    if re.search(r"\bno\b|\bnope\b|enough|skip|don'?t|nahi", m, re.I):
+        return False
+    return bool(_DEEP_DIVE_ACCEPT_SIG.search(m))
+
+
 def asks_for_a_time_window(question: str, options: list[str] | None = None) -> bool:
     """Is this clarifying question asking WHICH REPORTING PERIOD to cover?
 
@@ -491,13 +520,37 @@ class IntentRouter:
             self._memo[key] = shared
             return shared
 
+        # Continuation of the deep-dive offer: the previous assistant turn offered the
+        # deep-dive SEO report and the founder accepted. Route it deterministically back to
+        # the SEO specialist for the SAME url - the accepting message has no url and no
+        # "SEO" in it, so leaving this to the router LLM is how "yes, show the deep dive"
+        # became a company research brief plus an unrelated competitor dossier.
+        hist = history or []
+        if hist and hist[-1].get("role") == "assistant" and \
+                _is_deep_dive_offer(hist[-1].get("content", "")) and _accepts_deep_dive(message):
+            url = ""
+            for h in reversed(hist):
+                m = re.search(r"https?://[^\s,)\]}\"']+|\b[a-z0-9-]+\.[a-z]{2,}(?:/[^\s,)\]}\"']*)?",
+                              h.get("content") or "", re.I)
+                if m:
+                    url = m.group(0).rstrip(".,")
+                    break
+            if url:
+                decision = RouteDecision(
+                    action="delegate", department="Marketing", role="seo_specialist",
+                    task=f"Deep Dive SEO audit report for {url}",
+                    source="keyword", reason="accepted the deep-dive SEO offer",
+                )
+                self._memo[key] = decision
+                return decision
+
         # Continuation of the report-window ask: the previous assistant turn asked which
         # window and the founder just answered it. Deterministically DELEGATE the original
         # report request (plus the chosen window) to Marketing - do NOT re-classify a bare
         # "30 days" as a fresh chat turn, which is exactly where Alex wanders back into "is
         # it connected / let me research" and mislabels our analytics as the audit site's.
         # After the window is given, Alex's only job is to hand it to the director.
-        hist = history or []
+        # (hist already bound above)
         if hist and hist[-1].get("role") == "assistant" and \
                 _is_window_ask(hist[-1].get("content", "")) and _is_window_answer(message):
             orig = next((h.get("content") for h in reversed(hist[:-1])
