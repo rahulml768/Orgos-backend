@@ -950,6 +950,7 @@ class SeoSpecialist(ContentBaseAgent):
         # from the same sidecar never stacks duplicate sections onto the stored spec.
         spec = dict(sidecar["deep_dive_spec"])
         added = [s for s in (self._content_quality_section(url), self._entity_section(url)) if s]
+        added += self._content_opportunity_sections(url)
         if added:
             spec["extra_sections"] = list(spec.get("extra_sections") or []) + added
 
@@ -3234,6 +3235,89 @@ class SeoSpecialist(ContentBaseAgent):
         return out
 
     # ── Entity analysis (what pages actually cover) ─────────────────────────────
+
+    def analyze_content_opportunities(self, url: str) -> dict:
+        """Search intent, unanswered questions and expansion gaps for one page - as data.
+
+        All three come from a SINGLE LLM read of the fetched page. They are three views of
+        the same question ("what is this page for, and what is it missing?"), so asking
+        three times would pay three times for one answer.
+
+        Honesty constraint that shapes the whole prompt: we have no People-Also-Ask feed
+        and no keyword tool here, so the questions are DERIVED from the page's own subject,
+        not observed search data. They are labelled as suggestions everywhere they surface
+        - presenting them as real search demand would be exactly the invented-numbers
+        failure this codebase keeps guarding against.
+        """
+        text = self._fetch_page_text(url, cap=9000)
+        if not text or len(text) < 120:
+            return {"error": f"Could not read enough text from {url}."}
+        data = self._llm_json_ctx(
+            "Read OUR PAGE below and answer three things about it.\n"
+            "1. intent: the dominant search intent this page SERVES - exactly one of "
+            "informational / commercial / transactional / navigational - plus one line of "
+            "evidence quoting the page, and whether the page's content actually matches "
+            "that intent or is confused between two.\n"
+            "2. missing_questions: questions a reader with that intent would expect this "
+            "page to answer, that it does NOT answer. Base them on the page's own subject "
+            "matter. Do not invent statistics or claim search volume.\n"
+            "3. expansion: concrete sections or subtopics that would make the page more "
+            "complete, each with a reason tied to something actually on (or absent from) "
+            "the page.\n"
+            'Return JSON: {"intent": {"type": str, "evidence": str, "match": str}, '
+            '"missing_questions": [{"question": str, "why": str}], '
+            '"expansion": [{"section": str, "why": str}]}',
+            evidence=f"OUR PAGE ({url}):\n{text}",
+            recall_query=f"content opportunities {url}",
+            max_tokens=2000,
+        )
+        if not isinstance(data, dict) or not data.get("intent"):
+            return {"error": "no analysis returned"}
+        return {"url": url, **data}
+
+    def _content_opportunity_sections(self, url: str) -> list[dict]:
+        """Search intent, unanswered questions and expansion gaps as deep-dive sections."""
+        try:
+            d = self.analyze_content_opportunities(url)
+        except Exception as e:
+            log.warning(f"content opportunities skipped for {url}: {e}")
+            return []
+        if not d or d.get("error"):
+            return []
+        out: list[dict] = []
+
+        intent = d.get("intent") or {}
+        if intent.get("type"):
+            out.append({
+                "heading": "Search intent", "icon": "🎯", "accent": "violet",
+                "note": "The intent this page serves, judged from its own copy.",
+                "table": {"headers": ["Signal", "Reading"], "rows": [
+                    ["Dominant intent", str(intent.get("type") or "")],
+                    ["Evidence on page", str(intent.get("evidence") or "")],
+                    ["Content matches intent?", str(intent.get("match") or "")],
+                ]},
+            })
+
+        qs = [q for q in (d.get("missing_questions") or []) if q.get("question")]
+        if qs:
+            out.append({
+                "heading": "Unanswered questions (suggested FAQs)", "icon": "❓", "accent": "amber",
+                "note": ("Derived from this page's own subject matter - not People-Also-Ask "
+                         "data, which we do not have here. Treat as candidates to validate, "
+                         "not measured search demand."),
+                "table": {"headers": ["Question the page does not answer", "Why it matters"],
+                          "rows": [[str(q.get("question")), str(q.get("why") or "")] for q in qs[:12]]},
+            })
+
+        ex = [e for e in (d.get("expansion") or []) if e.get("section")]
+        if ex:
+            out.append({
+                "heading": "Content expansion opportunities", "icon": "➕", "accent": "green",
+                "note": "Sections that would make the page more complete for its intent.",
+                "table": {"headers": ["Add", "Why"],
+                          "rows": [[str(e.get("section")), str(e.get("why") or "")] for e in ex[:12]]},
+            })
+        return out
 
     def analyze_entities(self, url: str) -> dict:
         """Entities on a page, as DATA - no publishing. Same split as
