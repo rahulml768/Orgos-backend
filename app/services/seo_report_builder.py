@@ -235,6 +235,62 @@ def _effort_for(sev: str | None) -> str:
     )
 
 
+# Clause joiners that separate one ACTION from the next in a recommendation. Split only
+# on these, and only when what follows starts a new instruction - so "compress images,
+# enable caching, and lazy-load off-screen content" becomes three steps, while "unique,
+# descriptive alt text" stays one.
+_STEP_SPLIT = re.compile(
+    r",\s*(?:and\s+|then\s+|also\s+)?(?=[a-z]+(?:e|y|t|d|s|n|k|p|g|w|r|x|m)?\s)"
+    r"|\s+(?:and|then)\s+(?=(?:add|set|use|apply|ensure|enable|compress|implement|update|"
+    r"remove|replace|configure|create|write|audit|review|fix|optimis|optimiz|prioriti|"
+    r"consider|lazy|serve|defer|minify|resize|convert|include|provide|verify)\w*\s)",
+    re.I,
+)
+_STEP_VERB = re.compile(
+    r"^(add|set|use|apply|ensure|enable|compress|implement|update|remove|replace|"
+    r"configure|create|write|audit|review|fix|optimis|optimiz|prioriti|consider|lazy|"
+    r"serve|defer|minify|resize|convert|include|provide|verify|check|reduce|move|split)",
+    re.I,
+)
+
+
+def _steps_from_recommendation(rec: str) -> list[str]:
+    """Turn a multi-action recommendation into discrete steps.
+
+    A recommendation like "compress images, enable server-side caching, and lazy-load
+    off-screen content" is three separate jobs for whoever picks up the ticket, but it was
+    being stored as ONE step identical to the recommendation itself - so the report showed
+    a "Fix steps" block that just repeated the line above it and told the reader nothing
+    new.
+
+    Splits only on clause joiners that introduce another instruction, and only when the
+    result is several substantial parts. A genuinely single-action recommendation is left
+    as one step rather than padded into fake detail.
+    """
+    rec = " ".join(str(rec or "").split())
+    if not rec:
+        return []
+    parts = [p.strip(" .;") for p in _STEP_SPLIT.split(rec) if p and p.strip(" .;")]
+    # Every fragment must look like an instruction and carry real content, otherwise the
+    # sentence was one action with commas inside it (e.g. "unique, descriptive alt text").
+    # Short is fine when it is still a real instruction ("minify CSS"); the all-verbs
+    # check below is what actually keeps fragments out, so this floor only rejects stubs.
+    if len(parts) < 2 or any(len(p) < 8 for p in parts):
+        return [rec]
+    # Never split inside a parenthetical. "Optimize resources (e.g., compress images,
+    # enable lazy loading) to lower LCP" is ONE instruction with a list inside it; cutting
+    # on those commas produced "Optimize above-the-fold resources (e.g" and a fragment
+    # carrying a stray closing bracket - worse than leaving it whole.
+    if any(p.count("(") != p.count(")") for p in parts):
+        return [rec]
+    # EVERY fragment must read as its own instruction. Requiring only one to look like a
+    # verb split "Provide unique, descriptive alt text" into "Provide unique" plus a
+    # dangling fragment - an adjective list is not a list of actions.
+    if not all(_STEP_VERB.match(p) for p in parts):
+        return [rec]
+    return [p[0].upper() + p[1:] if p else p for p in parts][:8]
+
+
 def build_seo_audit_bundle(
     url: str,
     facts: dict,
@@ -315,7 +371,7 @@ def build_seo_audit_bundle(
             "evidence": raw.get("evidence")
             or f"Observed during live crawl of {clean} ({len(pages)} pages).",
             "fix_steps": raw.get("fix_steps")
-            or ([raw.get("recommendation")] if raw.get("recommendation") else [
+            or (_steps_from_recommendation(raw.get("recommendation")) if raw.get("recommendation") else [
                 "Review and remediate based on crawl evidence."
             ]),
             "effort": _effort_for(sev),
@@ -879,7 +935,7 @@ def _fact_issue(
         "impact": why,
         "why_matters": why,
         "evidence": evidence or "Confirmed from live crawl facts in this audit run.",
-        "fix_steps": [recommendation],
+        "fix_steps": _steps_from_recommendation(recommendation),
         "effort": _effort_for(severity),
         "affected_pages": pages,
         "schema_code": schema,
