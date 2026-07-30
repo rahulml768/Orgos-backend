@@ -35,6 +35,33 @@ def _slug(text: str, fallback: str = "table") -> str:
     return s[:60].rstrip("-") or fallback
 
 
+def _rows_as_points(rows: list[list], limit: int = 4) -> list[str]:
+    """A few table rows rendered as plain lines for the chat hand-back.
+
+    Verbatim from the table - no summarising, because a re-narrated deliverable is where
+    invented figures have crept in before. Rows whose first cell is a label ("Grammar
+    Issues", "Fix (high)") read naturally as "label: value"; wider rows are joined with a
+    separator so a lead or entity row still reads as one line.
+    """
+    import html as _html
+    out: list[str] = []
+    for row in (rows or []):
+        # Page titles are captured from HTML, so they arrive entity-escaped. Chat is not
+        # HTML - left as-is the founder reads "SEO Marketing &amp; Optimization".
+        cells = [" ".join(_html.unescape(str(c)).split())
+                 for c in (row or []) if str(c or "").strip()]
+        if not cells:
+            continue
+        if len(cells) == 2:
+            line = f"{cells[0]}: {cells[1]}"
+        else:
+            line = " · ".join(cells[:4])
+        out.append(line[:180])
+        if len(out) >= limit:
+            break
+    return out
+
+
 class ResearchDeliverableService:
     """Write structured reports to disk; return manifest for agent/UI consumption."""
 
@@ -862,6 +889,12 @@ class ResearchDeliverableService:
         manifest = {
             "report_id": report_id, "title": title, "report_type": "table",
             "department_id": department_id, "files": files, "rows": len(rows),
+            # Without this a table deliverable hands back only its own filename, so the
+            # chat reads "here's what came back:" followed by nothing - and the closing
+            # line "every line above is copied from the report" points at no lines at all.
+            # These are the report's own first rows, verbatim, so the founder learns
+            # something without opening the file and without anything being re-narrated.
+            "summary_points": _rows_as_points(rows),
         }
         (base / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         log.info(f"Table deliverable published: {report_id} ({len(rows)} rows)")

@@ -2375,12 +2375,19 @@ class EmployeeAgent:
                 block += f"\n- {p}"
             blocks.append(block)
         opener = "Your report is ready" if len(report_items) == 1 else "Your reports are ready"
-        return (
-            f"{opener} — here's what came back:\n\n"
-            + "\n\n".join(blocks) +
-            "\n\nEvery line above is copied from the report itself; open it below for the "
-            "full styled breakdown with sources. Want me to action any of the recommendations?"
-        )
+        # "here's what came back" followed by nothing but a filename, and a closing line
+        # claiming every line above was copied from the report, is a lie when the report
+        # exposed no summary lines. Only make that claim when there is something above.
+        has_detail = any(stats or points for _, stats, points in report_items)
+        if has_detail:
+            lead = f"{opener} — here's what came back:"
+            tail = ("Every line above is copied from the report itself; open it below for "
+                    "the full styled breakdown with sources. Want me to action any of the "
+                    "recommendations?")
+        else:
+            lead = f"{opener} — open {'it' if len(report_items) == 1 else 'them'} below:"
+            tail = "Want me to walk through the findings, or action any of them?"
+        return f"{lead}\n\n" + "\n\n".join(blocks) + f"\n\n{tail}"
 
     def _deterministic_report_handback(self, delegations: list | None) -> str | None:
         """When specialists have already PUBLISHED report/audit deliverables, do NOT let any
