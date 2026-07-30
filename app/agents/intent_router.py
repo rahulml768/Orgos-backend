@@ -102,6 +102,36 @@ def _is_window_ask(text: str) -> bool:
     return bool(text and _WINDOW_ASK_SIG.search(text))
 
 
+def asks_for_a_time_window(question: str, options: list[str] | None = None) -> bool:
+    """Is this clarifying question asking WHICH REPORTING PERIOD to cover?
+
+    Detected from the OPTIONS rather than the wording, because the wording varies with
+    whichever model wrote it - "Which time window should the Ahrefs competitor dossier cover?"
+    slips past a phrase match, while its options ("Last 30 days", "Last quarter", "Last year",
+    "Custom range") are unmistakable. Options are a closed grammar of dates and periods, so
+    this needs no vocabulary of the domain.
+
+    Used to stop the ask-first gate from demanding a window the router already judged
+    irrelevant - two gates must not disagree about whether a period applies.
+    """
+    if question and _WINDOW_ASK_SIG.search(question):
+        return True
+    opts = [o for o in (options or []) if str(o).strip()]
+    if len(opts) < 2:
+        return False
+
+    def is_period(text: str) -> bool:
+        """Strict: an actual period or date token. Deliberately NOT _is_window_answer, which
+        also accepts a bare number - that is right for reading a reply to a question we know
+        we asked, but here it swallowed a budget picker ('$1-5k', '$5-20k') as a date range."""
+        low = text.strip().lower()
+        if any(w in low for w in ("custom", "all time", "all-time", "ytd", "lifetime")):
+            return True
+        return bool(_HAS_WINDOW.search(low))
+
+    return sum(1 for o in opts if is_period(str(o))) >= max(2, len(opts) - 1)
+
+
 def _is_window_answer(msg: str) -> bool:
     """Is this short message the founder answering that window question (a period, a number,
     'custom', 'all time', dates)? Long messages are a fresh request, not an answer."""

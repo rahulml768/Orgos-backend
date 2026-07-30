@@ -6859,6 +6859,19 @@ class CeoAgent:
             )
             _convo = (_convo + f"\nuser: {user_message[:500]}").strip()
             gate_q, gate_opts = await asyncio.to_thread(self._missing_input_gate, _gtask, _convo)
+            # The router already judged whether this request is measured over a period. When it
+            # says no and this gate asks for one anyway, the gate is wrong - and its nudge
+            # forbids every tool, so the work never starts at all. "Create a competitor dossier
+            # on Ahrefs" was answered with a date-range picker three separate times this way,
+            # each time from a differently-worded question, which is why the check is on the
+            # decision and not on the phrasing.
+            # Lazy import: intent_router imports LLM helpers from this module.
+            from app.agents.intent_router import asks_for_a_time_window
+            if gate_q and not route_decision.ask_report_window and \
+                    asks_for_a_time_window(gate_q, gate_opts):
+                log.info("input-gate: dropped a reporting-window question - the router judged "
+                         "this request has no reporting period")
+                gate_q, gate_opts = "", []
             if gate_q:
                 clar = {"type": "needs_clarification", "question": gate_q}
                 if gate_opts:
