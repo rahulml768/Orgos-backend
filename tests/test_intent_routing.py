@@ -149,3 +149,39 @@ def test_roles_table_describes_what_a_role_owns():
     ])
     assert "Morgan" in table["research_analyst"]
     assert "competitor dossier" in table["research_analyst"].lower()
+
+
+# ── the ask-first gate must not re-ask for a window the router ruled out ────────
+# "Create a competitor dossier on Ahrefs" was answered with a date-range picker three
+# separate times, from three differently-worded questions. Prompt guidance did not hold, so
+# the invariant is enforced instead: two gates cannot disagree about whether a period applies.
+
+import pytest
+
+
+@pytest.mark.parametrize("question,options,expected", [
+    # Real questions this gate produced, each worded differently by the model.
+    ("Which time window should the Ahrefs competitor dossier cover?",
+     ["Last 30 days", "Last quarter", "Last year", "Custom range"], True),
+    ("Which window would you like for the report - last 30 days, 90 days, "
+     "12 months, or a custom date range?", [], True),
+    ("What period should the analytics report cover?",
+     ["Last 7 days", "Last month", "Year to date"], True),
+    ("Pick a range", ["Jan-Mar 2026", "Apr-Jun 2026"], True),
+    # Must NOT fire: a bare number is not a date. A budget picker was swallowed as one
+    # while the detector reused the deliberately-loose reply parser.
+    ("What is your monthly ad budget?", ["$1-5k", "$5-20k", "$20k+"], False),
+    ("How many leads do you want?", ["10", "25", "50"], False),
+    ("What should the image show, and where will you use it?",
+     ["LinkedIn post", "Blog header", "Ad creative"], False),
+    ("Which competitors should we compare against?", ["Semrush", "Moz"], False),
+    ("Anything else?", [], False),
+])
+def test_time_window_question_is_detected_from_its_options(question, options, expected):
+    assert ir.asks_for_a_time_window(question, options) is expected
+
+
+def test_detection_does_not_depend_on_the_wording():
+    """The phrasing varies with whichever model wrote it; the options do not."""
+    period_options = ["Last 30 days", "Last quarter", "Last year"]
+    assert ir.asks_for_a_time_window("Some wording nobody predicted", period_options)

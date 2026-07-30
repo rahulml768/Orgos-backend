@@ -87,7 +87,12 @@ class ResearchEngine:
     # than a single completion can safely hold. claim_verdict and comparison_matrix stay
     # single-shot: their output size is bounded by the claim/options, not by evidence count.
     _CHUNKABLE_TYPES = {"research_brief", "competitor_dossier"}
-    _CHUNK_MIN_EVIDENCE = 9
+    # Chunk on the number of angle GROUPS, not a raw hit count. What has to fit inside one
+    # completion is the FINDINGS, and those scale with how many angles contributed evidence -
+    # not with how many hits there were. Measured: 7 hits spread over 5 angles fell under the
+    # old count-based gate (>9), went single-shot, and truncated to {} as soon as the prompt
+    # asked for every distinct fact - publishing an empty dossier off excellent evidence.
+    _CHUNK_MIN_GROUPS = 2
 
     def investigate(
         self,
@@ -98,7 +103,8 @@ class ResearchEngine:
         ctx = context or {}
         plan = self._plan(report_type, intent, ctx)
         evidence = self._gather(plan, intent)
-        if report_type in self._CHUNKABLE_TYPES and len(evidence) > self._CHUNK_MIN_EVIDENCE:
+        angle_groups = {h.angle_key or "general" for h in evidence}
+        if report_type in self._CHUNKABLE_TYPES and len(angle_groups) >= self._CHUNK_MIN_GROUPS:
             structured, raw = self._synthesise_chunked(plan, evidence)
         else:
             structured, raw = self._synthesise(plan, evidence)
@@ -126,9 +132,14 @@ class ResearchEngine:
         for h in evidence:
             groups.setdefault(h.angle_key or "general", []).append(h)
 
+        # Each chunk fills only the evidence-backed fields; the judgement pass below owns the
+        # rest, so no chunk spends its output budget on work that gets discarded.
+        evidence_fields = [f for f in OUTPUT_MODELS[plan.report_type].model_fields
+                           if f not in self._WHOLE_REPORT_FIELDS and f != "alerts"]
         results: dict[str, tuple[dict, dict]] = {}
         with ThreadPoolExecutor(max_workers=min(len(groups), MAX_WORKERS)) as pool:
-            futures = {pool.submit(self._synthesise, plan, hits): key for key, hits in groups.items()}
+            futures = {pool.submit(self._synthesise, plan, hits, evidence_fields): key
+                       for key, hits in groups.items()}
             for fut in as_completed(futures):
                 key = futures[fut]
                 try:
@@ -142,15 +153,134 @@ class ResearchEngine:
         for key, (data, raw) in results.items():
             raw_all[key] = raw
             for field_name in schema_fields:
+                # A whole-report judgement cannot be formed from one angle's slice, and every
+                # chunk answers it anyway - so concatenating produced the same comparison grid
+                # three times over (18 rows for 6 features), nine takeaways, and "AI
+                # capabilities" scored twice. These are decided once, below, over everything.
+                if field_name in self._WHOLE_REPORT_FIELDS:
+                    continue
                 val = (data or {}).get(field_name)
                 if val is None:
                     continue
                 if isinstance(val, list):
-                    merged.setdefault(field_name, [])
+                    existing = merged.get(field_name)
+                    if not isinstance(existing, list):
+                        # An earlier chunk returned this field unwrapped - a single dict where
+                        # a list belongs. Keep what it said rather than dropping it, and carry
+                        # on appending; the schema's own coercion tolerates either shape.
+                        merged[field_name] = [existing] if existing else []
                     merged[field_name].extend(v for v in val if v)
                 elif not merged.get(field_name):
                     merged[field_name] = val
+
+        judgement = self._synthesise_judgement(plan, merged)
+        for field_name, val in judgement.items():
+            if val:
+                merged[field_name] = val
+        raw_all["_judgement"] = judgement
         return merged, raw_all
+
+    # Fields that are a read of the WHOLE report rather than of one angle's evidence. They are
+    # synthesised in a second pass over the merged findings, so each is decided exactly once.
+    _WHOLE_REPORT_FIELDS = frozenset({
+        "scores", "comparison", "key_takeaways", "counter_moves", "action_plan",
+        "strengths", "weaknesses", "opportunities", "threats", "moat", "recommendation",
+    })
+
+    def _synthesise_judgement(self, plan: InvestigationPlan, merged: dict[str, Any]) -> dict[str, Any]:
+        """Second pass: form the whole-report judgement over the findings the chunks produced.
+
+        Runs on the merged FINDINGS, not on the raw evidence - by this point the facts are
+        already extracted and deduplicated, so this completion stays small and the assessment
+        sees the full picture instead of one angle's fifth of it."""
+        model = OUTPUT_MODELS[plan.report_type]
+        wanted = [f for f in self._WHOLE_REPORT_FIELDS if f in model.model_fields]
+        if not wanted:
+            return {}
+
+        facts = {k: v for k, v in merged.items()
+                 if v and k not in self._WHOLE_REPORT_FIELDS}
+        if not facts:
+            return {}
+
+        schema = self._schema_for(plan.report_type, wanted)
+        ours = str(plan.context.get("our_company") or "").strip()
+        prompt = (
+            "You are a research analyst forming the JUDGEMENT half of a finished report. The "
+            "facts below were already researched and cited - do not re-state them, assess them.\n"
+            f"REPORT TYPE: {plan.report_type}\n"
+            f"SUBJECT: {plan.context.get('competitor') or plan.title}\n\n"
+            + (f"OUR COMPANY (for the comparison grid's 'us' column, counter_moves and the "
+               f"action plan - treat as given):\n{ours[:1500]}\n\n" if ours else
+               "OUR COMPANY: nothing on file. Put 'not on file' in the comparison grid's 'us' "
+               "column and keep counter_moves generic - never guess what our product does.\n\n")
+            + f"RESEARCHED FACTS (already sourced):\n{json.dumps(facts, ensure_ascii=False)[:9000]}\n\n"
+            f"Return ONE JSON object with ONLY these keys: {', '.join(sorted(wanted))}.\n"
+            f"Use EXACTLY these key names and shapes:\n{json.dumps(schema)}\n\n"
+            "Rules:\n"
+            "- THE SUBJECT IS THEM, NOT US. strengths, weaknesses, opportunities, threats, moat "
+            "and scores are all about the COMPETITOR - their strengths, their weaknesses, the "
+            "openings and risks THEY face, and their score on each dimension. A reader opening "
+            "'Strengths' in a dossier about them expects to read about them. Measured on a real "
+            "run: strengths came back as 'our AI platform delivers...', weaknesses as 'our brand "
+            "is still emerging' and the scorecard mixed both companies in one table - which "
+            "duplicated counter_moves and left the founder with no read on the competitor at "
+            "all. Only these speak about us: the comparison grid's 'us' column, counter_moves, "
+            "action_plan, and key_takeaways (which may close with what it means for us).\n"
+            "- Each key appears ONCE and its entries must not repeat each other. Do not score "
+            "the same dimension twice or list a capability twice.\n"
+            "- An inference is not high confidence. Assessments you reasoned out get 'medium', "
+            "or 'low' where the evidence barely supports them; 'high' is for a claim the facts "
+            "state outright.\n"
+            "- comparison rows are CAPABILITIES that can be answered yes/no/partial - a feature, "
+            "a tool, an integration. 'Brand recognition' and 'cost savings' are not capabilities "
+            "and do not belong in the grid; keep those as strengths or moat.\n"
+            "- These are assessments: mark findings-shaped entries origin='inferred' with url "
+            "null. Any FIGURE you cite must already appear in the facts above.\n"
+            "- comparison: one row per capability that matters. 'competitor' describes THEM "
+            "from the facts ('yes'/'no'/'partial'); 'us' comes only from OUR COMPANY above, "
+            "else 'not on file'. Never put 'not on file' in the competitor column - if the "
+            "facts do not mention a capability, say 'no evidence'.\n"
+            "- scores: 0-10 per dimension WITH a rationale naming what it rests on. Only score "
+            "dimensions the facts let you judge.\n"
+            "- key_takeaways: 3-6 blunt, actionable lines - conclusions, not a recap.\n"
+            + ("- action_plan: a 90-day plan against this competitor, each item in one of the "
+               "horizons '0-30 days', '30-60 days', '60-90 days', with a one-line rationale "
+               "tied to a fact above. Concrete moves, not aspirations.\n"
+               if "action_plan" in wanted else "")
+            + "- Output JSON only, no markdown fences."
+        )
+        # This one pass produces ELEVEN fields at once (the whole SWOT, the scorecard, the
+        # comparison grid, the plan and the takeaways), so it needs a bigger budget than a
+        # single-section synthesis. At 3800 it truncated and returned {}, and because every
+        # judgement field is skipped during the chunk merge, the dossier published with all of
+        # them empty - facts present, not a single conclusion.
+        data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=6000)
+        kept = {k: v for k, v in (data or {}).items() if k in set(wanted)}
+        if not kept:
+            log.warning(f"judgement pass returned nothing for {plan.report_type} - "
+                        f"the report will carry facts but no conclusions")
+        return kept
+
+    @staticmethod
+    def _schema_for(report_type: str, fields: list[str] | None) -> dict:
+        """The output schema narrowed to `fields`, at FULL fidelity.
+
+        Truncating the schema string instead (`json.dumps(schema)[:2500]`) cut the field
+        definitions mid-way, so the model improvised its own keys - 'tier'/'price_per_month_usd'
+        instead of a Finding, 'date' instead of 'period' - and every one failed validation.
+        Worse, a run that improvised the shape also drifted on the values, inventing a $99 Lite
+        tier that is really $129. Sending fewer fields WHOLE is both smaller and exact. $defs is
+        kept because the nested models (Finding, SourceRef, TimelineEvent) are referenced."""
+        schema = OUTPUT_MODELS[report_type].model_json_schema()
+        if not fields:
+            return schema
+        props = schema.get("properties") or {}
+        return {
+            "type": "object",
+            "properties": {k: v for k, v in props.items() if k in set(fields)},
+            "$defs": schema.get("$defs", {}),
+        }
 
     def _plan(self, report_type: str, intent: str, context: dict) -> InvestigationPlan:
         schema_hint = OUTPUT_MODELS[report_type].model_json_schema()
@@ -172,6 +302,15 @@ class ResearchEngine:
             "  ],\n"
             '  "constraints": ["e.g. no invented revenue numbers", "..."]\n'
             "}\n"
+            "SPEND YOUR ANGLES ON WHAT NEEDS LOOKING UP. Many schema fields are ASSESSMENTS the "
+            "synthesis reasons out from whatever evidence you gather - a dossier's strengths, "
+            "weaknesses, opportunities, threats, moat, scores, comparison, counter_moves and "
+            "key_takeaways all come from thinking about the facts, not from a search. Do NOT "
+            "plan an angle for those; you would spend the budget and get back opinion pieces. "
+            "Spend every angle on the FACTS instead: what the company is (founding, HQ, "
+            "ownership), the hard numbers (traffic, headcount, funding, revenue estimate, tech "
+            "stack, hiring, top countries, customers, integrations), positioning, the product "
+            "line, pricing, and dated recent moves for the timeline.\n"
             f"Rules: 2-{MAX_ANGLES} angles; each angle 1-{MAX_QUERIES_PER_ANGLE} queries; "
             "ONE QUESTION, ONE QUERY - across the WHOLE plan, never spend two queries "
             "restating the same question with different qualifiers. Measured on a real run: "
@@ -320,26 +459,93 @@ class ResearchEngine:
         self,
         plan: InvestigationPlan,
         evidence: list[EvidenceHit],
+        only_fields: list[str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """`only_fields` narrows what this completion must return. Chunked runs use it to ask
+        for the EVIDENCE fields alone: left to fill the whole schema, every chunk also spent
+        its budget on scores, the comparison grid and the takeaways - work that the judgement
+        pass redoes and the merge throws away - and truncated before finishing the facts,
+        publishing an empty dossier off eleven good evidence hits."""
         evidence_block = self._format_evidence(evidence)
         constraints = "\n".join(f"- {c}" for c in plan.constraints) or (
             "- Never invent exact revenue or statistics not in evidence."
         )
-        schema = OUTPUT_MODELS[plan.report_type].model_json_schema()
+        schema = self._schema_for(plan.report_type, only_fields)
+        # Our own product, for the comparison grid's "us" column and for counter_moves. Only
+        # what is genuinely on file - absent means the synthesis is told to say "not on file"
+        # rather than guess, because a wrong claim about our OWN product is the one error the
+        # founder spots instantly and it discredits every sourced finding around it.
+        ours = str(plan.context.get("our_company") or "").strip()
+        our_block = (
+            f"OUR COMPANY (for the comparison grid's 'us' column and counter_moves - treat as "
+            f"given, never search for it):\n{ours[:1500]}\n\n"
+            if ours else
+            "OUR COMPANY: nothing on file. Put 'not on file' in the comparison grid's 'us' "
+            "column - do NOT guess what our own product does.\n\n"
+        )
         prompt = (
             "You are a research analyst producing a structured report from evidence ONLY.\n"
             f"REPORT TYPE: {plan.report_type}\n"
             f"TITLE: {plan.title}\n"
             f"CONSTRAINTS:\n{constraints}\n\n"
+            f"{our_block}"
             f"EVIDENCE (only source of facts):\n{evidence_block}\n\n"
-            f"Return a single JSON object matching this schema:\n{json.dumps(schema)}\n\n"
-            "Rules:\n"
+            + (f"Return a single JSON object with ONLY these keys: {', '.join(only_fields)}. "
+               f"Use EXACTLY the key names and shapes below - do not invent your own.\n"
+               f"{json.dumps(schema)}\n\n"
+               if only_fields else
+               f"Return a single JSON object matching this schema:\n{json.dumps(schema)}\n\n")
+            + "Rules:\n"
             "- Every finding must map to evidence; tag confidence high/medium/low honestly.\n"
             "- If evidence is thin, list gaps - do not fill with training knowledge.\n"
+            "- HEADLINE IS THE CLAIM, NOT THE TOPIC. 'Starter tier is $29/mo' and 'Founded in "
+            "2010, HQ in Singapore' are findings. 'Pricing plans' and 'Company overview' are "
+            "section labels that tell the reader nothing - never reuse the angle's name or the "
+            "field's name as a headline. The headline alone must carry the fact, because that is "
+            "what gets shown in summaries and hand-backs.\n"
+            "- EXTRACT EVERY DISTINCT FACT THAT SERVES THIS REPORT - do NOT stop at one finding "
+            "per section. One pricing page carries a finding per tier; one about page carries "
+            "founding, HQ, ownership and size as separate findings; one product page carries a "
+            "finding per tool. A single excerpt normally yields SEVERAL findings, and returning "
+            "one throws away most of what was retrieved.\n"
+            "- CHECK WHO A NUMBER IS ABOUT BEFORE YOU ATTRIBUTE IT. A figure printed on a "
+            "company's own blog is very often about someone else - their how-to guides, "
+            "benchmarks and case studies are full of other companies' headcounts, traffic and "
+            "revenue. Take a number as theirs ONLY when the sentence says so. Measured on a real "
+            "run: '1,062 staff' was lifted from their competitive-intelligence tutorial and "
+            "published as their own headcount at high confidence, when they have around 200; a "
+            "founding year was taken the same way and was eight years out. If the excerpt does "
+            "not name the subject as the owner of the figure, leave it out.\n"
+            "- A DATED BLOG POST IS NOT A STRATEGIC MOVE. The timeline is for launches, pricing "
+            "changes, funding, acquisitions and repositioning - not for when an article happened "
+            "to be published. 'Published a blog post about event marketing' tells a founder "
+            "nothing and crowds out the moves that matter.\n"
+            "- BUT MINE ONLY WHAT THE SECTION IS FOR. Searches return whatever pages ranked, and "
+            "some will be off-target - a privacy policy, cookie or legal page, a generic how-to "
+            "article, an unrelated free tool. Those are not intelligence about the company: what "
+            "personal data they collect or their legal entity identifier tells a founder nothing "
+            "about a competitor. Skip that evidence entirely rather than mining it for facts. A "
+            "dossier's overview means the company AS A BUSINESS - founding, HQ, ownership, "
+            "funding, headcount, revenue, scale.\n"
+            "- 'findings' IS THE LEFTOVER DRAWER, NOT A SUMMARY. Put a fact there ONLY when no "
+            "named section fits it. A claim already placed in overview, products, pricing or "
+            "audience must not be restated there - a run repeated 'operates as a SaaS marketing "
+            "platform', 'core product suite includes...' and 'primary audience is marketers' as "
+            "Additional Findings, so the founder read the same report twice. If nothing is left "
+            "over, return it empty.\n"
+            "- NEVER EMIT AN ABSENCE AS A FINDING. 'Pricing not disclosed in available sources' "
+            "is not a finding - rendered with a confidence badge it reads like a researched "
+            "conclusion. If a section has no evidence, return it EMPTY; the missing section says "
+            "it honestly on its own.\n"
             "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
             "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
             "- Every SourceRef.url must be copied EXACTLY from a 'Source: <url>' line in the evidence "
             "above - never invent one. If no such line backs the claim, leave url null.\n"
+            "- Fill SourceRef.excerpt with the SHORT VERBATIM span from that evidence which "
+            "actually states the claim - copied word for word, one or two sentences, never "
+            "paraphrased or stitched from two places. The reader can open this quote next to the "
+            "claim, so it is what turns a citation into something checkable. No exact span means "
+            "no excerpt; do not compose one.\n"
             "- Set SourceRef.origin from the evidence label prefix: 'official' for web_official-N, "
             "'third_party' for web-N/news-N/memory-N, 'inferred' ONLY for your own reasoning not tied "
             "to one excerpt (and then url stays null).\n"
@@ -348,12 +554,41 @@ class ResearchEngine:
             "- When two sources disagree (different prices, dates, figures), put the disagreeing one(s) "
             "in conflicting_sources with a conflict_note explaining the discrepancy - never silently "
             "pick one.\n"
+            "- firmographics is where the hard sizing numbers go - traffic, headcount, funding, "
+            "revenue estimate, tech stack, hiring trend, top countries, named customers, "
+            "integrations. These are the figures most easily invented, so each one carries its "
+            "source or does not appear. A range or an 'estimated' figure is fine when the source "
+            "says so; a precise number with no source is not. Omit what the evidence lacks - "
+            "there is no obligation to produce all nine.\n"
+            "- timeline is their trajectory: one entry per dated move, newest first. Use the "
+            "period the evidence actually states ('2024', 'Q3 2025', 'Apr 2023') and never "
+            "sharpen it beyond that. No date in the evidence means no entry.\n"
+            "- scores are OUR 0-10 read of the competitor per dimension (e.g. data depth, AI, UX, "
+            "pricing value, automation, reporting, support). Every score needs a rationale "
+            "pointing at what you actually found - a bare number reads as measured data. Score "
+            "ONLY dimensions the evidence lets you judge: no evidence about their UX means no UX "
+            "score, not a 5/10 placeholder. Pick the dimensions that fit this competitor.\n"
+            "- comparison is the feature grid the founder scans: one row per capability that "
+            "matters, with a short verdict per column ('yes' / 'no' / 'partial'). The "
+            "'competitor' column comes from the evidence. The 'us' column comes ONLY from the "
+            "OUR COMPANY block if one is given above - if it is absent or silent on a feature, "
+            "put 'not on file'. NEVER guess what our own product does; a wrong claim about "
+            "ourselves is the one error the founder will spot instantly and it discredits the "
+            "whole report.\n"
+            "- key_takeaways is the 'so what' - 3-6 blunt lines a founder can act on, drawn from "
+            "everything above ('weak in social', 'investing heavily in AI', 'pricing is high at "
+            "the top end'). Conclusions, not a summary of what the report contains.\n"
             "- Some schema fields are OUR OWN JUDGEMENT, not facts to look up - a dossier's "
-            "counter_moves is what WE should do about this competitor, and no search result will "
-            "ever contain it. Derive those from the evidence you do have (their strengths, "
-            "weaknesses, pricing and recent moves) and mark each one origin='inferred' with url "
-            "null. Leaving them empty because no source states them outright is wrong - but so is "
-            "inventing a FACT this way; inferred is for reasoning, never for numbers.\n"
+            "counter_moves is where WE can win, and no search result will ever contain it. The "
+            "whole SWOT works the same way: no page says 'our weakness is X', you conclude "
+            "strengths, weaknesses, opportunities, threats and moat from the pricing, product, "
+            "positioning and timeline evidence you gathered. moat is specifically what would be "
+            "HARD for anyone to copy (owned infrastructure, data scale, brand, switching costs) "
+            "as opposed to a feature a rival could ship next quarter. Derive all of these from "
+            "the evidence you do have and mark each one origin='inferred' with url null. Leaving "
+            "them empty because no source states them outright is wrong - but so is inventing a "
+            "FACT this way; inferred is for reasoning, never for numbers. Any figure inside an "
+            "assessment still needs its own source.\n"
             "- Output JSON only, no markdown fences."
         )
         data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT)
@@ -453,14 +688,16 @@ class ResearchEngine:
             lines.append(f"{header}\n{h.text}")
         return "\n\n".join(lines)
 
-    def _llm_json(self, prompt: str, *, temperature: float) -> dict[str, Any]:
+    def _llm_json(self, prompt: str, *, temperature: float,
+                  max_tokens: int = 3800) -> dict[str, Any]:
         try:
             # Bigger budget so structured JSON isn't truncated mid-string. Measured live:
             # 2200 truncated mid-JSON on a 19-evidence-hit synthesis (finish_reason=length),
             # which _loads_lenient couldn't salvage - the caller got back {} and published
             # a report with a real "ready" message but every section empty, no error shown
-            # anywhere.
-            resp = llm([{"role": "user", "content": prompt}], None, temperature, max_tokens=3800)
+            # anywhere. Callers that ask for many fields at once raise it further still.
+            resp = llm([{"role": "user", "content": prompt}], None, temperature,
+                       max_tokens=max_tokens)
             text = (resp.choices[0].message.content or "").strip()
             text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
             parsed = self._loads_lenient(text)

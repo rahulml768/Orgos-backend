@@ -26,10 +26,34 @@ def test_score_filtering_drops_low(monkeypatch):
     assert "High" in titles and "Mid" in titles
 
 
-def test_answer_included(monkeypatch):
+def test_answer_is_kept_but_never_outranks_a_real_source(monkeypatch):
+    """Tavily's AI summary has no URL and can be flatly wrong - asked for Ahrefs' founding
+    year it said 2018 (really 2010/2011). It used to be inserted FIRST with score 1.0, so it
+    outranked every real page and the research synthesis cited a neighbouring result's URL
+    for it, manufacturing an official-looking source for a guess. Keep it, rank it last."""
     monkeypatch.setattr(tav, "_tavily_post", _fake_response())
     out = tav.web_search("q", min_score=0.4)
-    assert out[0]["title"] == "Synthesised answer" or out[0]["content"] == "synthesised answer"
+
+    answer = next(r for r in out if r.get("unsourced"))
+    assert answer["content"] == "synthesised answer"
+    assert answer["url"] == ""
+    assert answer["score"] == 0.0
+    assert out[-1] is answer, "the unsourced summary must sort below real results"
+    assert out[0]["url"], "a real, citable page must come first"
+
+
+def test_answer_is_formatted_as_non_citable(monkeypatch):
+    """The formatted block is what an LLM reads - it must not look like a source there."""
+    monkeypatch.setattr(tav, "_tavily_post", _fake_response())
+    text = tav.format_results(tav.web_search("q", min_score=0.4))
+
+    line = next(ln for ln in text.splitlines() if "synthesised answer" in ln.lower()
+                or "NOT EVIDENCE" in ln)
+    assert "NOT EVIDENCE" in text
+    assert "never be cited" in text
+    # Every "Source:" line in the block belongs to a result that really has a URL.
+    assert text.count("Source:") == len([r for r in tav.web_search("q", min_score=0.4) if r.get("url")])
+    assert line
 
 
 def test_max_results_cap(monkeypatch):
