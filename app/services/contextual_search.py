@@ -216,6 +216,11 @@ class ContextualSearch:
                  f"{dropped_excluded} excluded, recency={recency}")
         return {
             "results": fmt_results(top),
+            # The same results as structured rows, not just the formatted blob. A caller
+            # that needs to attribute a specific claim to a specific page (the research
+            # engine building citable evidence) cannot recover title/url reliably by
+            # re-parsing prose, and ends up citing an internal evidence id instead.
+            "items": top,
             "query_used": enriched,
             "recency": recency or "none",
             "kept": len(top),

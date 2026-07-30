@@ -418,12 +418,39 @@ class ResearchEngine:
         return self._search_web(query, plan, {"include_domains": []})
 
     def _hits_from_search_out(self, query: str, out: dict, *, source_type: str) -> list[EvidenceHit]:
+        used = out.get("query_used") or query
+        # One hit PER RESULT, each carrying its own title and url - the same shape news
+        # evidence has always had. Previously every result of a search was flattened into a
+        # single blob with url=None, so the only identifier in the evidence header was the
+        # internal label ("web_official-2") and the real urls were buried in the body text.
+        # The model then cited inconsistently: some findings named the actual page and
+        # carried a link, others fell back to quoting that internal id with no url at all -
+        # and a source with no url is not counted in "Sources Cited", so a 22-finding
+        # dossier reported only 10. Giving each result its own header line removes the
+        # guesswork entirely.
+        items = out.get("items") or []
+        hits = [
+            EvidenceHit(
+                angle_key="web",
+                query=used,
+                source_type=source_type,
+                text=(it.get("content") or "")[:1200],
+                url=it.get("url") or None,
+                title=(it.get("title") or "").strip() or None,
+            )
+            for it in items
+            if (it.get("content") or "").strip()
+        ]
+        if hits:
+            return hits
+        # Fallback for any caller that returns only the formatted blob (no structured
+        # items) - keeps older/other search backends working exactly as before.
         text = out.get("results") or ""
         if not text or text.startswith("No relevant"):
             return []
         return [EvidenceHit(
             angle_key="web",
-            query=out.get("query_used") or query,
+            query=used,
             source_type=source_type,
             text=text[:2500],
         )]
@@ -539,8 +566,13 @@ class ResearchEngine:
             "it honestly on its own.\n"
             "- For claim_verdict: safe_to_cite is true ONLY when verdict is verified with strong evidence.\n"
             "- For competitor_dossier: prefer web_official evidence; tag confidence higher when from official domains.\n"
-            "- Every SourceRef.url must be copied EXACTLY from a 'Source: <url>' line in the evidence "
-            "above - never invent one. If no such line backs the claim, leave url null.\n"
+            "- Each evidence block starts with a header line carrying its own 'url=' and "
+            "'title='. Copy SourceRef.url EXACTLY from the url= of the block the claim came "
+            "from, and never invent one; a block with no url= gets url null.\n"
+            "- SourceRef.label is the HUMAN NAME of the page - use the block's title=, or a "
+            "short description of it ('Ahrefs pricing page'). NEVER put the bracketed evidence "
+            "id ('web_official-2', 'memory-1') in label: that is an internal marker, it means "
+            "nothing to the reader, and it signals you did not identify the actual source.\n"
             "- Fill SourceRef.excerpt with the SHORT VERBATIM span from that evidence which "
             "actually states the claim - copied word for word, one or two sentences, never "
             "paraphrased or stitched from two places. The reader can open this quote next to the "
