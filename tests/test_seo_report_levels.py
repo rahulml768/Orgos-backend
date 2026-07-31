@@ -549,3 +549,74 @@ def test_static_page_word_count_is_unchanged():
 
     html = "<html><body><p>" + " ".join(["word"] * 200) + "</p></body></html>"
     assert _hydration_words(html, "") == 0
+
+
+# ── Ownership: one reporter per measured fact ───────────────────────────────────
+
+def test_model_is_not_given_signals_the_builder_reports_itself():
+    """Handed these, the model reported the same fault in different words and different
+    numbers - the hero preload twice, and the unsized-image count as both "One image" and
+    "127 images" in one section. It also leaked raw field names into the finding text."""
+    from app.services.seo_report_builder import facts_for_model
+
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/h.webp"},
+        "hero_preloaded": False,
+        "images_without_dimensions": 40,
+    })
+    page = facts_for_model(facts)["pages"][0]
+    for withheld in ("hero_image", "hero_preloaded", "images_without_dimensions"):
+        assert withheld not in page
+    assert page["word_count"] == 400      # judgement material still goes through
+    assert "hero_preloaded" in facts["pages"][0]   # input untouched
+
+
+def test_measured_vital_is_reported_once_by_the_measurement():
+    """CLS appeared as "0.302" from the lab beside "0.19 for real users", and for LCP the
+    general dedupe kept the model's lab figure over the field-based critical."""
+    facts = _facts()
+    psi = {"performance_score": 82, "lcp": "2.4 s", "cls": "0.302",
+           "field_lcp_ms": 4068, "field_lcp_category": "SLOW", "field_cls": 0.19}
+    llm = [
+        {"category": "UX", "issue": "Cumulative Layout Shift (CLS) is 0.302, over the 0.1 max",
+         "severity": "warning", "recommendation": "Reserve space", "impact": "CLS"},
+        {"category": "UX", "issue": "LCP is 2.4 s, caused by font and CSS blocking a paragraph",
+         "severity": "critical", "recommendation": "Inline critical CSS", "impact": "LCP"},
+        {"category": "UX", "issue": "Unused JavaScript adds ~150 ms on the homepage",
+         "severity": "warning", "recommendation": "Code-split", "impact": "TBT"},
+    ]
+    titles = [i["title"] for i in
+              build_seo_audit_bundle("https://example.com/", facts, psi, llm)["issues"]]
+
+    assert sum("cumulative layout shift" in t.lower() for t in titles) == 1
+    assert sum(t.lower().startswith("largest contentful paint (lcp)") for t in titles) == 1
+    assert any("4.1s for real users" in t for t in titles)      # field figure survived
+    assert not any("0.302" in t for t in titles)                # lab duplicate dropped
+    assert any("Unused JavaScript" in t for t in titles)        # non-vital finding kept
+
+
+def test_model_vitals_survive_when_pagespeed_did_not_run():
+    """Ownership is only claimed for what was actually measured this run."""
+    llm = [{"category": "UX", "issue": "Cumulative Layout Shift looks high on mobile",
+            "severity": "warning", "recommendation": "Reserve space", "impact": "CLS"}]
+    titles = [i["title"] for i in
+              build_seo_audit_bundle("https://example.com/", _facts(), None, llm)["issues"]]
+    assert any("cumulative layout shift" in t.lower() for t in titles)
+
+
+def test_unmeasured_category_is_not_scored_or_averaged():
+    """User Experience was given a flat 50 when PageSpeed had not responded - stating an
+    assessment nobody made, and dragging the headline grade toward it."""
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), None, [])
+    cats = {c["id"]: c for c in bundle["executive_preview"]["categories"]}
+
+    assert cats["performance"]["score"] is None
+    assert cats["performance"]["status"] == "Not measured"
+    scored = [c["score"] for c in cats.values()
+              if c["id"] != "overall" and c["score"] is not None]
+    assert bundle["overall"] == round(sum(scored) / len(scored))
+
+    from app.services.seo_report_html import render_seo_monday_html
+    html = render_seo_monday_html(bundle["executive_spec"])
+    assert "NOT MEASURED" in html

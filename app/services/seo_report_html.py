@@ -131,14 +131,20 @@ def render_seo_monday_html(spec: dict) -> str:
 
 
 def _pills(cats: list) -> str:
-    return "".join(
-        f'<div class="pill" style="border-color:{_score_color(int(c.get("score") or 0))}33">'
-        f'<div class="pill-score" style="color:{_score_color(int(c.get("score") or 0))}">{int(c.get("score") or 0)}</div>'
-        f'<div class="pill-name">{_e(c.get("name"))}</div>'
-        f'<div class="pill-status" style="color:{_score_color(int(c.get("score") or 0))}">{_e(c.get("status"))}</div>'
-        f"</div>"
-        for c in cats
-    )
+    # An unmeasured category shows a dash, not a number. Printing 0 - or the 50 this used
+    # to be given - states a verdict on something nobody assessed.
+    def pill(c: dict) -> str:
+        measured = c.get("score") is not None
+        colour = _score_color(int(c.get("score") or 0)) if measured else "#94A3B8"
+        value = int(c["score"]) if measured else "—"
+        return (
+            f'<div class="pill" style="border-color:{colour}33">'
+            f'<div class="pill-score" style="color:{colour}">{value}</div>'
+            f'<div class="pill-name">{_e(c.get("name"))}</div>'
+            f'<div class="pill-status" style="color:{colour}">{_e(c.get("status"))}</div>'
+            f"</div>"
+        )
+    return "".join(pill(c) for c in cats)
 
 
 def _render_executive(spec: dict) -> str:
@@ -181,7 +187,10 @@ def _render_executive(spec: dict) -> str:
     )
     category_html = ""
     for c in cats:
+        # None means the check never ran; the badge says so instead of printing a number.
         sc = int(c.get("score") or 0)
+        badge = f"SCORE: {sc}/100" if c.get("score") is not None else "NOT MEASURED"
+        badge_colour = _score_color(sc) if c.get("score") is not None else "#94A3B8"
         verified = "".join(
             f'<li><span class="ok">✓</span><div><b>{_e(p.get("title"))}</b>'
             f'<p>{_e(p.get("detail") or "")}</p></div></li>'
@@ -196,7 +205,7 @@ def _render_executive(spec: dict) -> str:
 <section class="cat-card" id="exec-{_e(c.get("id"))}">
   <div class="cat-head">
     <h2>{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</h2>
-    <span class="badge" style="background:{_score_color(sc)}22;color:{_score_color(sc)}">SCORE: {sc}/100</span>
+    <span class="badge" style="background:{badge_colour}22;color:{badge_colour}">{badge}</span>
   </div>
   <div class="cat-grid">
     <div><h3 class="verified-h">✓ What was verified</h3><ul class="summary-list">{verified}</ul></div>
@@ -455,12 +464,14 @@ def _render_deep_dive(spec: dict) -> str:
         cid = c.get("id") or ""
         owned = by_cat.get(cid) or []
         sc = int(c.get("score") or 0)
+        badge = f"SCORE: {sc}/100" if c.get("score") is not None else "NOT MEASURED"
+        badge_colour = _score_color(sc) if c.get("score") is not None else "#94A3B8"
         cwv = _cwv_block(psi) if cid == "technical" else ""
         cat_blocks += f"""
 <section class="cat-card" id="sec-{_e(cid)}">
   <div class="cat-head">
     <h2>{_e(c.get("icon") or "")} {int(c.get("index") or 0)}. {_e(c.get("name"))}</h2>
-    <span class="badge" style="background:{_score_color(sc)}22;color:{_score_color(sc)}">SCORE: {sc}/100</span>
+    <span class="badge" style="background:{badge_colour}22;color:{badge_colour}">{badge}</span>
   </div>
   {f'<div class="cat-head" style="border:0"><h3 style="margin:0;font-size:14px">⚡ Core Web Vitals</h3></div>{cwv}' if cwv else ""}
   <div style="padding:4px 20px 8px">{section_table(cid)}</div>

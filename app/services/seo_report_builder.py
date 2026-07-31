@@ -483,7 +483,16 @@ def build_seo_audit_bundle(
             canon_ok = False
 
     # Merge measured PSI opportunities with LLM findings, then normalize/dedupe.
-    raw_issues = list(issues or []) + _psi_issue_rows(psi)
+    #
+    # A Core Web Vital this module has already measured belongs to the row it produced.
+    # Reported by both, the same metric appeared twice with different numbers - CLS as
+    # "0.302" from the lab beside "0.19 for real users" - and for LCP the general dedupe
+    # kept the model's lab figure and discarded the field-based critical, which is the one
+    # that reflects what visitors get. Ownership is only claimed for metrics actually
+    # measured this run; with no PageSpeed data the model's observation is all there is,
+    # and it stands.
+    psi_rows = _psi_issue_rows(psi)
+    raw_issues = _drop_metrics_owned_by(psi_rows, list(issues or [])) + psi_rows
     enriched: list[dict] = []
     for i, raw in enumerate(raw_issues):
         sev = (raw.get("severity") or "info").lower()
@@ -967,11 +976,10 @@ def build_seo_audit_bundle(
     add_score("Schema / Structured Data", schema_score)
     add_score("Open Graph / Social", social_score)
     add_score("Off-Page SEO", offpage_score)
-    if perf_score is not None:
-        add_score("User Experience", perf_score)
-    else:
-        add_score("User Experience", 50)
-        perf_score = 50
+    # No PageSpeed run means User Experience was not assessed. It used to be scored 50
+    # anyway, which both stated an assessment nobody made and pulled the overall average
+    # toward it - so a site whose PSI call merely timed out looked measurably worse.
+    add_score("User Experience", perf_score)
     add_score("Local SEO", local_score)
     add_score("Keyword Targeting", keyword_score)
     add_score("vs. Competitors", competitor_score)
@@ -1172,6 +1180,58 @@ def build_seo_audit_bundle(
         "deep_dive_spec": deep_dive_spec,
         "meta": meta,
     }
+
+
+# Page signals this module turns into findings itself. Handed to the model as well, they
+# get reported twice in different words - the hero preload appeared as both "Hero image
+# /homebgimg/herobg.webp is not preloaded" and "Hero image is not preloaded and not
+# lazy-loaded (hero_preloaded = false, lazy = false)", and the unsized-image count landed
+# in the same section as both "One image" and "127 images". Neither reader nor writer can
+# tell which to believe, and the model's phrasing leaked raw field names into the report.
+_AGENT_OWNED_PAGE_SIGNALS = (
+    "hero_image", "hero_preloaded", "images_without_dimensions",
+    "lcp_element_measured",
+)
+
+
+# The Core Web Vitals, by every name a finding is likely to call them. These are measured
+# quantities with one correct value per run, so exactly one row may report each.
+_VITAL_ALIASES = {
+    "lcp": ("largest contentful paint", "lcp"),
+    "cls": ("cumulative layout shift", "cls"),
+    "inp": ("interaction to next paint", "inp"),
+    "tbt": ("total blocking time", "tbt"),
+}
+
+
+def _drop_metrics_owned_by(owner_rows: list[dict], candidates: list[dict]) -> list[dict]:
+    """Remove candidate findings about a metric one of `owner_rows` already reports."""
+    def metrics_in(row: dict) -> set[str]:
+        text = f"{row.get('issue') or row.get('title') or ''}".lower()
+        return {m for m, names in _VITAL_ALIASES.items() if any(n in text for n in names)}
+
+    owned: set[str] = set()
+    for row in owner_rows:
+        owned |= metrics_in(row)
+    if not owned:
+        return candidates
+    return [c for c in candidates if not (metrics_in(c) & owned)]
+
+
+def facts_for_model(facts: dict) -> dict:
+    """The crawl facts minus the signals this module already reports on its own.
+
+    Everything here still reaches the reader - through a deterministic finding that names
+    the observed value and cannot drift. What the model gets is the material it is better
+    at: the things that need judgement rather than a threshold.
+    """
+    out = dict(facts)
+    if out.get("pages"):
+        out["pages"] = [
+            {k: v for k, v in p.items() if k not in _AGENT_OWNED_PAGE_SIGNALS}
+            for p in out["pages"]
+        ]
+    return out
 
 
 def reconcile_with_measurement(facts: dict, psi: dict | None) -> dict:
@@ -1562,10 +1622,17 @@ def _build_categories(
     cats: list[dict] = []
 
     def add(cid: str, name: str, icon: str, index: int, present: list, score_key: str | None = None):
-        sc = int(scores_map.get(score_key or cid) or 0)
+        raw = scores_map.get(score_key or cid)
+        # A category whose measurement did not run has no score. It used to be handed a
+        # flat 50 - which read as a real assessment, and averaged into the headline number,
+        # so part of the site's overall grade was invented. Unmeasured says so instead.
+        measured = isinstance(raw, (int, float))
+        sc = int(raw) if measured else 0
         cats.append({
             "id": cid, "name": name, "icon": icon, "index": index,
-            "score": sc, "status": _score_label(sc),
+            "score": sc if measured else None,
+            "status": _score_label(sc) if measured else "Not measured",
+            "measured": measured,
             "present": present, "issues": _issues_for_id(enriched, cid),
         })
 
@@ -1672,10 +1739,14 @@ def _build_categories(
     ]
     add("competitor", "vs. Competitors", "⚔️", 10, comp_present)
 
-    overall = round(sum(c["score"] for c in cats) / len(cats)) if cats else 0
+    # Average only what was measured. Including an unmeasured category as a flat 50 meant
+    # a PageSpeed call that merely timed out dragged the headline grade down, and the
+    # founder saw a worse site rather than a thinner audit.
+    scored = [c["score"] for c in cats if c.get("score") is not None]
+    overall = round(sum(scored) / len(scored)) if scored else 0
     cats.append({
         "id": "overall", "name": "Overall Score", "icon": "📊", "index": 11,
-        "score": overall, "status": _score_label(overall),
+        "score": overall, "status": _score_label(overall), "measured": bool(scored),
         "present": [], "issues": [],
     })
     return cats

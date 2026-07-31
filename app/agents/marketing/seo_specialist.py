@@ -856,15 +856,21 @@ class SeoSpecialist(ContentBaseAgent):
         except Exception as e:
             log.warning(f"seo fact gather failed: {e}")
             facts = {"error": str(e)[:160]}
+        # Signals the report builder turns into findings itself are withheld here, or the
+        # same fault is reported twice in different words and different numbers.
+        from app.services.seo_report_builder import facts_for_model
         crawl_evidence = (
             "\n\nCRAWLED FACTS (fetched from the live site just now - this is what it "
-            "really serves):\n" + _json.dumps(facts, indent=1)[:6000] +
+            "really serves):\n" + _json.dumps(facts_for_model(facts), indent=1)[:6000] +
             "\n\nEvery issue you report must be visible IN THIS DATA. If a page has a "
             "meta description here, it has one; if the sitemap resolved, it exists; if "
             "robots.txt does not block assets, it does not. Do NOT report the faults "
             "sites commonly have - report the ones this site actually has, and say "
             "nothing about anything not covered above (backlinks, Search Console "
-            "submission, or pages outside this crawl) because you did not look at it."
+            "submission, or pages outside this crawl) because you did not look at it.\n"
+            "Write for the founder: name what is wrong in plain words. Never quote the "
+            "field names or raw values from this JSON - 'hero_preloaded = false' is a "
+            "note to yourself, not a finding someone can act on."
         )
 
         web = self._search_web(f"site:{url} SEO issues")
