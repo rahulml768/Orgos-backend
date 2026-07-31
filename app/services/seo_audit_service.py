@@ -18,6 +18,7 @@ it cannot do is observe a page it never requested.
 from __future__ import annotations
 
 import re
+from html import unescape as _unescape
 from urllib.parse import urljoin, urlparse
 
 from app.core.http_client import get_client
@@ -53,7 +54,15 @@ _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
 
 
 def _text(html: str) -> str:
-    return _TAGS.sub(" ", html or "").strip()
+    """Visible text from an HTML fragment: tags removed AND entities decoded.
+
+    Without the decode, every title/description/heading kept its source escaping and that
+    string is what gets stored, exported and displayed - a spreadsheet cell read
+    "Digital Marketing &amp; Technology Company". Decoding here rather than at each
+    consumer keeps one clean value everywhere; the HTML report re-escapes on render, which
+    is the correct direction (store text, escape at output).
+    """
+    return _unescape(_TAGS.sub(" ", html or "")).strip()
 
 
 def _metas(html: str) -> dict:
