@@ -2027,8 +2027,11 @@ def _metric_ok(value: Any, kind: str) -> bool:
 
 
 def _build_roadmap(enriched: list[dict]) -> dict:
+    # A roadmap is a list of work, so coverage notes are not on it. "Off-page authority not
+    # measured in this crawl" was scheduled under Do This Week, where it read as a task; it
+    # is a disclosure about the audit's reach, and it stays in the findings that carry that.
     sorted_issues = sorted(
-        enriched,
+        [e for e in enriched if not e.get("coverage_note")],
         key=lambda x: (
             {"P1": 0, "P2": 1, "P3": 2}.get(x.get("priority") or "P3", 3),
             {"critical": 0, "warning": 1, "info": 2}.get(x.get("severity") or "info", 3),
@@ -2042,16 +2045,24 @@ def _build_roadmap(enriched: list[dict]) -> dict:
         "owner": e.get("owner") or e.get("ready_for"),
         "impact": e.get("impact") or f"+{e.get('score_impact', 0)} potential",
         "severity": e.get("severity"),
+        # A horizon is a statement about TIME, so effort decides it and severity does not.
+        # Requiring P1 as well meant no warning could ever be a quick win however small,
+        # which emptied the tier and triggered the fallback below; and it let a critical
+        # that takes a sprint sit under "do this week".
         "horizon": (
-            "quick" if e.get("priority") == "P1" and (e.get("effort") or "").startswith("Low")
-            else "medium" if e.get("priority") in ("P1", "P2")
-            else "long"
+            "quick" if (e.get("effort") or "").startswith("Low")
+            else "long" if (e.get("effort") or "") == "High"
+            else "medium"
         ),
     } for e in sorted_issues]
 
+    # No topping-up. The tiers used to fall back to `flat[:5]` when nothing qualified as
+    # quick, which listed five issues that also appear in their real tier - the same item
+    # under "Do This Week" and again under "90+ Days" - and put High-effort work in the
+    # week bucket. Each issue belongs to exactly one horizon, and an empty tier is a fact.
     return {
         "flat": flat,
-        "quick": [f for f in flat if f["horizon"] == "quick"][:10] or flat[:5],
+        "quick": [f for f in flat if f["horizon"] == "quick"][:10],
         "medium": [f for f in flat if f["horizon"] == "medium"][:10],
         "long": [f for f in flat if f["horizon"] == "long"][:10],
     }
@@ -2075,28 +2086,13 @@ def _build_code_fixes(enriched: list[dict], host: str, tech_stack: str | None) -
             "label": e.get("code_label") or "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>",
             "code": code,
         })
-    # Generic CWV snippets when performance issues exist
-    if any(e.get("category_id") == "performance" for e in enriched):
-        perf_key = f"perf-{tech_stack or 'generic'}"
-        if perf_key not in seen:
-            seen.add(perf_key)
-            if (tech_stack or "").lower().startswith("next"):
-                out.append({
-                    "title": "Hero image preload (Next.js) — LCP",
-                    "lang": "tsx",
-                    "label": "APP LAYOUT / HERO — LCP FIX",
-                    "code": (
-                        '// Preload LCP image in <head>\n'
-                        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
-                        '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
-                    ),
-                })
-            out.append({
-                "title": "Prevent CLS — explicit image dimensions",
-                "lang": "html",
-                "label": "IMAGES — PREVENT LAYOUT SHIFT",
-                "code": '<img src="/logo.svg" alt="Brand" width="180" height="48" />',
-            })
+    # Generic CWV snippets used to be appended here whenever any performance issue existed:
+    # a preload for "/hero.webp" and an <img> for "/logo.svg", neither of which any site
+    # serves. Sitting in the same appendix as the real snippet, they contradicted it - the
+    # reader saw the observed hero named correctly above, then a block telling them to
+    # preload a different, non-existent file. A findings-derived snippet already covers
+    # every case where the report knows the actual file; where it does not, an invented
+    # filename is worse than no appendix entry.
     return out[:16]
 
 

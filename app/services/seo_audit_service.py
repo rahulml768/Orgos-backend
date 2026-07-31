@@ -497,13 +497,17 @@ class SeoAuditService:
         if em:
             email = em.group(1)[:80]
         # Loose address hint — street/sector/zip patterns, never invent a full NAP.
+        # Read from the VISIBLE text. Against raw HTML the `[^<]` run happily crossed into
+        # a JSON-LD block, which has no tags to stop it, and the report printed the raw
+        # fragment at the reader: a","addressLocality":"Sahibzada Ajit Singh Nagar",...
         addr = None
+        visible = _text(_NONTEXT.sub(" ", html or ""))
         am = re.search(
-            r'(?:address|office|hq)[^<]{0,40}([A-Za-z0-9][^<]{15,90}\d{5,6})',
-            html or "", re.I,
+            r'(?:address|office|hq)?[^.]{0,40}?([A-Za-z0-9][^.]{15,90}\d{5,6})',
+            visible, re.I,
         )
         if am:
-            addr = _text(am.group(1))[:120]
+            addr = re.sub(r"\s+", " ", am.group(1)).strip()[:120]
         return {"phone": phone, "email": email, "address_hint": addr}
 
     @staticmethod

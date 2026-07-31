@@ -620,3 +620,66 @@ def test_unmeasured_category_is_not_scored_or_averaged():
     from app.services.seo_report_html import render_seo_monday_html
     html = render_seo_monday_html(bundle["executive_spec"])
     assert "NOT MEASURED" in html
+
+
+# ── Roadmap: one horizon per issue ─────────────────────────────────────────────
+
+def test_no_issue_appears_in_two_horizons():
+    """The tiers topped up from `flat[:5]` when nothing qualified as quick, so the same
+    item sat under "Do This Week" and again under "90+ Days"."""
+    from app.services.seo_report_builder import _build_roadmap
+
+    issues = [
+        {"title": "High effort thing", "effort": "High", "priority": "P2", "severity": "warning"},
+        {"title": "Medium effort thing", "effort": "Medium", "priority": "P2", "severity": "warning"},
+        {"title": "Low effort thing", "effort": "Low", "priority": "P3", "severity": "info"},
+    ]
+    road = _build_roadmap(issues)
+    seen = [f["action"] for t in ("quick", "medium", "long") for f in road[t]]
+    assert len(seen) == len(set(seen))
+    assert [f["action"] for f in road["quick"]] == ["Low effort thing"]
+    assert [f["action"] for f in road["long"]] == ["High effort thing"]
+
+
+def test_quick_tier_is_empty_rather_than_padded_with_big_jobs():
+    from app.services.seo_report_builder import _build_roadmap
+
+    road = _build_roadmap([
+        {"title": "Sprint of work", "effort": "High", "priority": "P1", "severity": "critical"},
+    ])
+    assert road["quick"] == []
+    assert [f["action"] for f in road["long"]] == ["Sprint of work"]
+
+
+def test_low_effort_warning_can_be_a_quick_win():
+    """Requiring P1 as well meant no warning could ever qualify, however small."""
+    from app.services.seo_report_builder import _build_roadmap
+
+    road = _build_roadmap([
+        {"title": "One-line sitemap fix", "effort": "Low", "priority": "P2", "severity": "warning"},
+    ])
+    assert [f["action"] for f in road["quick"]] == ["One-line sitemap fix"]
+
+
+def test_coverage_notes_are_not_scheduled_as_work():
+    from app.services.seo_report_builder import _build_roadmap
+
+    road = _build_roadmap([
+        {"title": "Off-page authority not measured in this crawl", "effort": "Low",
+         "priority": "P3", "severity": "info", "coverage_note": True},
+        {"title": "Real fix", "effort": "Low", "priority": "P2", "severity": "warning"},
+    ])
+    assert [f["action"] for f in road["quick"]] == ["Real fix"]
+
+
+def test_code_appendix_never_invents_a_filename():
+    """A generic block preloading "/hero.webp" sat in the same appendix as the snippet
+    naming the site's real hero, telling the reader to preload a file it does not serve."""
+    from app.services.seo_report_builder import _build_code_fixes
+
+    fixes = _build_code_fixes(
+        [{"title": "LCP slow", "category_id": "performance", "severity": "critical"}],
+        "example.com", "Next.js")
+    joined = " ".join(f["code"] for f in fixes)
+    assert "/hero.webp" not in joined
+    assert "/logo.svg" not in joined

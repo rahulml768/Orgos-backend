@@ -2470,12 +2470,24 @@ class SeoSpecialist(ContentBaseAgent):
         auth_w = {"cites external sources": 3, "Organization schema": 2,
                   "breadcrumb / site hierarchy": 2, "references named brands or publications": 3}
 
-        # Trust - can a stranger verify and contact this business.
+        # Trust - can a stranger verify and contact this business. Read off the page's own
+        # copy: has_email / has_phone / has_address_hint are site-level signals living under
+        # facts["local_signals"], never on a page dict, so asking a page for them returned
+        # False every time. The report then scored Trust 30/100 for "missing contact email,
+        # phone number, physical address" while its own Local SEO section listed all three
+        # as present, from the same crawl.
         trust_sig = {
             "secure (HTTPS)": str(page.get("url") or "").startswith("https://"),
-            "contact email published": bool(page.get("has_email")),
-            "phone number published": bool(page.get("has_phone")),
-            "physical address": bool(page.get("has_address_hint")),
+            "contact email published": bool(
+                page.get("has_email") or _re.search(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", body)),
+            "phone number published": bool(
+                page.get("has_phone")
+                or _re.search(r"(?:\+\d{1,3}[\s-]?)?(?:\(?\d{3,5}\)?[\s.-]?){2,3}\d{3,4}", body)),
+            "physical address": bool(
+                page.get("has_address_hint")
+                or _re.search(r"\b\d{5,6}\b.{0,40}\b(india|usa|uk|canada|australia)\b", body, _re.I)
+                or _re.search(r"\b(street|road|avenue|sector|suite|floor|industrial area)\b",
+                              body, _re.I)),
         }
         trust_w = {"secure (HTTPS)": 3, "contact email published": 3,
                    "phone number published": 2, "physical address": 2}
