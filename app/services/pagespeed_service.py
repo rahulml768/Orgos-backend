@@ -6,6 +6,7 @@ quota. Gives the SEO specialist REAL performance/CWV signals instead of guesses.
 """
 
 import os
+import re
 from app.core.http_client import get_client
 from app.core.logger import get_logger
 
@@ -24,6 +25,50 @@ def _normalize_url(url: str) -> str:
 def _ms(audits: dict, key: str):
     a = audits.get(key) or {}
     return a.get("displayValue") or (a.get("numericValue") and round(a["numericValue"])) or None
+
+
+def _lcp_element(audits: dict) -> dict | None:
+    """The element Lighthouse measured as the Largest Contentful Paint.
+
+    This is worth reading because the obvious assumption is usually wrong: the biggest
+    paint is often a heading or a paragraph of hero copy, not the hero image behind it.
+    Guessing "the first big image" and telling a founder to preload it is advice that
+    cannot help - the paint it is meant to accelerate belongs to different markup.
+
+    Lighthouse 13 moved this into `lcp-breakdown-insight`; older runs expose it as
+    `largest-contentful-paint-element`. Both are read, and an unrecognised shape returns
+    None so the caller falls back to saying nothing rather than to a guess.
+    """
+    for key in ("lcp-breakdown-insight", "largest-contentful-paint-element"):
+        for item in ((audits.get(key) or {}).get("details") or {}).get("items") or []:
+            node = item if item.get("type") == "node" else None
+            if not node:
+                # Older shape nests the node one level down inside a sub-table.
+                for sub in (item.get("items") or []):
+                    if isinstance(sub, dict) and (sub.get("node") or {}).get("selector"):
+                        node = sub["node"]
+                        break
+            if not node or not node.get("selector"):
+                continue
+            snippet = node.get("snippet") or ""
+            selector = node.get("selector") or ""
+            return {
+                "selector": selector,
+                "snippet": snippet[:200],
+                "node_label": (node.get("nodeLabel") or "")[:160],
+                # Only an image LCP can be fixed by preloading an image.
+                "is_image": bool(re.match(r"\s*<(img|picture|svg|video)\b", snippet, re.I))
+                or bool(re.search(r"(^|[\s>])(img|picture|video)(\.|#|\[|$|\s)", selector, re.I)),
+            }
+    return None
+
+
+def _unsized_images(audits: dict) -> int | None:
+    """How many images Lighthouse says lack dimensions; None when it did not run."""
+    a = audits.get("unsized-images")
+    if not a or a.get("score") is None:
+        return None
+    return len(((a.get("details") or {}).get("items")) or [])
 
 
 class PageSpeedService:
@@ -96,6 +141,12 @@ class PageSpeedService:
             "field_cls": crux_ms("CUMULATIVE_LAYOUT_SHIFT_SCORE"),
             "field_inp_ms": crux_ms("INTERACTION_TO_NEXT_PAINT"),
             "top_opportunities": opportunities[:6],
+            "lcp_element": _lcp_element(audits),
+            # Lighthouse judges an image "unsized" by whether it actually causes layout to
+            # move, not by whether the tag carries width/height attributes. A framework
+            # that sets dimensions through CSS passes here while a raw-attribute count
+            # reports every image as a fault, so this audit is the one worth trusting.
+            "unsized_images": _unsized_images(audits),
             "keyless": not bool(self._key),
         }
 

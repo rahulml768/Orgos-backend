@@ -750,7 +750,27 @@ def build_seo_audit_bundle(
             score_hit=4, pages=[clean],
         ))
     # Hero / LCP findings, each naming the real file and asserting only what was observed.
-    home = next((p for p in pages if p.get("hero_image")), None)
+    #
+    # Gated on what Lighthouse actually MEASURED as the LCP element. The crawl can only
+    # offer a candidate - the first non-icon image - and on a real site that guess was
+    # wrong: the largest paint belonged to a paragraph of hero copy, so "preload the hero
+    # image" was work that could not move the metric. When PageSpeed has named the element
+    # and it is not an image, this whole block stays silent.
+    _lcp_el = (psi or {}).get("lcp_element")
+    _lcp_is_text = bool(_lcp_el) and not _lcp_el.get("is_image")
+    home = None if _lcp_is_text else next((p for p in pages if p.get("hero_image")), None)
+    if _lcp_is_text and (psi or {}).get("lcp"):
+        fact_issues.append(_fact_issue(
+            "Largest Contentful Paint is a text block, not an image", "Performance", "info",
+            "Prioritise the font and CSS that block this text from painting - preloading "
+            "images will not move this metric.",
+            "Knowing which element owns the LCP decides where the work goes; optimising the "
+            "hero image cannot speed up a paint that belongs to a paragraph.",
+            score_hit=0, pages=[_short(pages[0].get("url"))] if pages else [],
+            evidence=f"PageSpeed reports the LCP element as {_lcp_el.get('snippet') or _lcp_el.get('selector')}"
+                     f" ({(psi or {}).get('lcp')}).",
+            coverage_note=True,
+        ))
     if home:
         _hero = home["hero_image"]
         _path = urlparse(_hero.get("src") or "").path or _hero.get("src") or ""
@@ -784,7 +804,13 @@ def build_seo_audit_bundle(
                 score_hit=8, pages=[_short(home.get("url"))],
                 evidence=f'The first non-icon image on the page, {_path}, has loading="lazy".',
             ))
-    _unsized = sum(p.get("images_without_dimensions") or 0 for p in pages)
+    # Lighthouse decides this when it has run: it flags an image only when the missing
+    # dimensions actually shift layout, so a framework that sizes images in CSS passes.
+    # Counting tags without width/height attributes called 127 images faulty on a site
+    # Lighthouse passes clean - a fabricated finding dressed in a precise number.
+    _psi_unsized = (psi or {}).get("unsized_images")
+    _unsized = (_psi_unsized if _psi_unsized is not None
+                else sum(p.get("images_without_dimensions") or 0 for p in pages))
     if _unsized > 2:
         fact_issues.append(_fact_issue(
             f"{_unsized} images served without explicit width/height", "Performance", "warning",
@@ -794,8 +820,10 @@ def build_seo_audit_bundle(
             "Without dimensions the browser cannot reserve space, so surrounding content moves "
             "when each image arrives - the layout shift CLS measures.",
             score_hit=3, pages=[_short(p.get("url")) for p in pages[:6]],
-            evidence=f"{_unsized} <img> tag(s) across {len(pages)} crawled page(s) lack both "
-                     f"width and height attributes.",
+            evidence=(f"PageSpeed's unsized-images audit flags {_unsized} image(s) as causing "
+                      f"layout shift." if _psi_unsized is not None else
+                      f"{_unsized} <img> tag(s) across {len(pages)} crawled page(s) lack both "
+                      f"width and height attributes (not confirmed against a PageSpeed run)."),
         ))
 
     # Off-page / competitor honesty markers — never invent DA or review counts.
@@ -1349,13 +1377,64 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
     if m:
         seconds = float(m.group(1))
         if seconds >= 2.5:
+            # Where the work goes depends on WHICH element paints last. Told to "preload the
+            # LCP image" on a page whose LCP is a paragraph, a team optimises an image that
+            # was never on the critical path and the metric does not move.
+            el = psi.get("lcp_element") or {}
+            if el and not el.get("is_image"):
+                rec = ("The LCP element is text, so preloading images will not help: "
+                       "self-host the font with font-display: swap, inline the CSS that "
+                       "styles this block, and cut render-blocking JS above it.")
+            elif el.get("is_image"):
+                rec = ("Preload the measured LCP image and mark it high priority, then "
+                       "reduce TTFB and defer non-critical JS/CSS.")
+            else:
+                rec = "Preload the LCP resource, reduce TTFB, and defer non-critical JS/CSS."
+            ev = f"PageSpeed Insights reported LCP={lcp}."
+            if el.get("snippet") or el.get("selector"):
+                ev += f" Measured LCP element: {el.get('snippet') or el.get('selector')}."
             rows.append({
                 "category": "Performance",
                 "issue": f"Largest Contentful Paint (LCP) is {seconds}s (target ≤2.5s)",
                 "severity": "critical" if seconds >= 4 else "warning",
-                "recommendation": "Preload the LCP image, reduce TTFB, and defer non-critical JS/CSS.",
+                "recommendation": rec,
                 "impact": "Core Web Vitals are a ranking and engagement factor.",
-                "evidence": f"PageSpeed Insights reported LCP={lcp}.",
+                "evidence": ev,
+            })
+
+    # CLS and TBT were never checked, so a site could fail them outright and the report
+    # would say nothing beyond a lower overall score. CLS in particular is the vital most
+    # often failed and the one a crawl cannot see at all.
+    try:
+        cls_v = float(str(psi.get("cls") or "").strip() or "nan")
+    except ValueError:
+        cls_v = float("nan")
+    if cls_v == cls_v and cls_v > 0.1:                       # NaN-safe
+        rows.append({
+            "category": "Performance",
+            "issue": f"Cumulative Layout Shift (CLS) is {cls_v:g} (target ≤0.1)",
+            "severity": "critical" if cls_v > 0.25 else "warning",
+            "recommendation": "Reserve space for anything that loads after first paint - "
+                              "images, embeds, ad slots and web fonts. Set explicit "
+                              "dimensions or aspect-ratio, and load fonts with a metric-"
+                              "compatible fallback so swapping does not reflow the text.",
+            "impact": "Content moving under the reader's cursor is the failure CLS measures; "
+                      "above 0.25 the page is rated Poor for this vital.",
+            "evidence": f"PageSpeed Insights (mobile lab) reported CLS={cls_v:g}.",
+        })
+    tbt_ms = re.search(r"([\d,]+)\s*ms", str(psi.get("tbt") or ""), re.I)
+    if tbt_ms:
+        tbt_v = int(tbt_ms.group(1).replace(",", ""))
+        if tbt_v > 200:
+            rows.append({
+                "category": "Performance",
+                "issue": f"Total Blocking Time is {tbt_v:,}ms (target ≤200ms)",
+                "severity": "critical" if tbt_v > 600 else "warning",
+                "recommendation": "Split long tasks and defer non-critical third-party "
+                                  "scripts until after interaction.",
+                "impact": "Blocked main-thread time is what makes a loaded page feel dead "
+                          "to taps and clicks; it drives the INP vital.",
+                "evidence": f"PageSpeed Insights (mobile lab) reported TBT={tbt_v:,}ms.",
             })
     for opp in (psi.get("top_opportunities") or [])[:5]:
         title = (opp.get("issue") or "").strip()

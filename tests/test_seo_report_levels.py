@@ -331,6 +331,57 @@ def test_lazy_loaded_hero_is_critical():
     assert lazy["severity"] == "critical"
 
 
+def test_no_hero_preload_advice_when_lighthouse_says_the_lcp_is_text():
+    """The crawl can only nominate a candidate - the first non-icon image - and on a real
+    site that guess was wrong: the largest paint was a paragraph of hero copy. Preloading
+    the image cannot move an LCP it does not own, so the measurement wins over the guess.
+    """
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/homebgimg/herobg.webp", "alt": "herobg",
+                       "has_dimensions": True, "fetchpriority": True, "lazy": False},
+        "hero_preloaded": False,
+    })
+    psi = {"performance_score": 83, "lcp": "2.0 s", "cls": "0.05", "tbt": "40 ms",
+           "lcp_element": {"selector": "div.heroText > p", "snippet": '<p style="line">',
+                           "node_label": "Example helps businesses grow", "is_image": False}}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    titles = " ".join(i["title"].lower() for i in bundle["issues"])
+    assert "not preloaded" not in titles
+    assert "text block, not an image" in titles
+
+
+def test_lighthouse_unsized_count_overrides_the_raw_attribute_count():
+    """Counting tags without width/height called 127 images faulty on a site whose
+    unsized-images audit passes clean - Lighthouse flags only real layout shift."""
+    facts = _facts()
+    for p in facts["pages"]:
+        p["images_without_dimensions"] = 60
+    psi = {"performance_score": 83, "lcp": "2.0 s", "cls": "0.05",
+           "tbt": "40 ms", "unsized_images": 0}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    assert not [i for i in bundle["issues"] if "width/height" in i["title"]]
+
+
+def test_failing_cls_is_reported_with_its_measured_value():
+    facts = _facts()
+    psi = {"performance_score": 83, "lcp": "2.0 s", "cls": "0.302", "tbt": "40 ms"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    cls = next(i for i in bundle["issues"] if "cumulative layout shift" in i["title"].lower())
+    assert "0.302" in cls["title"]
+    assert cls["severity"] == "critical"          # above 0.25 is Poor
+
+
+def test_passing_vitals_produce_no_vitals_findings():
+    facts = _facts()
+    psi = {"performance_score": 96, "lcp": "1.2 s", "cls": "0.02", "tbt": "40 ms"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    titles = " ".join(i["title"].lower() for i in bundle["issues"])
+    assert "cumulative layout shift" not in titles
+    assert "total blocking time" not in titles
+    assert "largest contentful paint (lcp)" not in titles
+
+
 def test_real_edit_history_is_not_flagged():
     """Dates spread over months are genuine, and must not be called build timestamps."""
     from app.services.seo_audit_service import _lastmod_span_seconds
