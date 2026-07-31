@@ -774,7 +774,14 @@ def _takeaways(points: list) -> str:
     reads if they read nothing else."""
     points = [p for p in (points or []) if str(p or "").strip()]
     if not points:
-        return ""
+        # Rendering nothing let a dossier ship its facts with every conclusion missing and
+        # no sign anything had failed - it read as a finished report that simply had little
+        # to say. The absence is the finding here, so it is stated.
+        return ('<section class="takeaways"><div class="tkhead">&#9889; Key takeaways</div>'
+                '<ul class="tklist"><li>The assessment pass did not complete for this run, '
+                'so this report carries the researched facts but no conclusions, scores or '
+                'plan. The findings below are unaffected. Re-run to get the analysis.</li>'
+                '</ul></section>')
     lis = "".join(f"<li>{_e(p)}</li>" for p in points)
     return (f'<section class="takeaways"><div class="tkhead">&#9889; Key takeaways</div>'
             f'<ul class="tklist">{lis}</ul></section>')

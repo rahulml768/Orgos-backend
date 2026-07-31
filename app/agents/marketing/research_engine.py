@@ -292,10 +292,41 @@ class ResearchEngine:
         # single-section synthesis. At 3800 it truncated and returned {}, and because every
         # judgement field is skipped during the chunk merge, the dossier published with all of
         # them empty - facts present, not a single conclusion.
-        data = self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=6000)
-        kept = {k: v for k, v in (data or {}).items() if k in set(wanted)}
+        want = set(wanted)
+
+        def _extract(data: dict | None) -> dict:
+            """The wanted fields, tolerating one level of wrapping.
+
+            Asked for eleven fields at once the model sometimes nests them under a key of
+            its own ({"judgement": {...}}, {"assessment": {...}}). Filtering the top level
+            alone then found nothing and the whole assessment was dropped, so the dossier
+            published with every conclusion missing over a container name.
+            """
+            kept = {k: v for k, v in (data or {}).items() if k in want}
+            if kept:
+                return kept
+            for v in (data or {}).values():
+                if isinstance(v, dict):
+                    inner = {k: iv for k, iv in v.items() if k in want}
+                    if inner:
+                        return inner
+            return {}
+
+        kept = _extract(self._llm_json(prompt, temperature=GROQ_TEMPERATURE_CHAT,
+                                       max_tokens=6000))
         if not kept:
-            log.warning(f"judgement pass returned nothing for {plan.report_type} - "
+            # One retry. This single call produces every conclusion in the report - the
+            # SWOT, the scorecard, the comparison grid, the plan and the takeaways - so
+            # losing it to one truncated response or a stray fence costs the founder the
+            # entire "so what" while the facts still look like a finished dossier. A
+            # transient failure is worth one more attempt before shipping that.
+            log.warning(f"judgement pass returned nothing for {plan.report_type} - retrying")
+            kept = _extract(self._llm_json(
+                prompt + "\n\nReturn the JSON object directly, with these keys at the top "
+                         "level and nothing wrapping them: " + ", ".join(sorted(want)) + ".",
+                temperature=GROQ_TEMPERATURE_CHAT, max_tokens=6000))
+        if not kept:
+            log.warning(f"judgement pass returned nothing for {plan.report_type} after retry - "
                         f"the report will carry facts but no conclusions")
         return kept
 
