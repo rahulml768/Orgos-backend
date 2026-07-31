@@ -1905,6 +1905,27 @@ class SeoSpecialist(ContentBaseAgent):
             "No URL given and no website is set for this company. Ask the founder for their "
             "site URL, or set the company website - do NOT guess a domain from the company name.")
 
+    def _site_for(self, args: dict, *keys: str) -> str:
+        """The site a tool should work on: an explicit arg, else the site THIS TASK named,
+        else our own.
+
+        Several tools read `args.get("domain") or self._known_domain()` directly, skipping
+        _resolve_url's middle step. When the model forgot to pass the domain, those fell
+        straight through to our own website - so "content optimization for
+        nucleoanalytics.com" came back containing a content-refresh scan of zavorik.com's
+        pages. Mixing another site's data into a report about someone else's site is the
+        same failure that put an unrelated competitor's numbers in an audit before.
+        """
+        for k in (keys or ("domain", "url")):
+            v = (args.get(k) or "").strip()
+            if v:
+                return v
+        own = self._known_domain()
+        task_url = self._url_in_task()
+        if task_url and not (own and self._looks_like_name_guess(task_url, own)):
+            return task_url
+        return own or ""
+
     def _url_in_task(self) -> str:
         """The site this task is actually about, read from the task text - so an audit the
         founder scoped to a specific URL defaults to THAT site, not our own, even when the
@@ -2681,7 +2702,7 @@ class SeoSpecialist(ContentBaseAgent):
         a signal is actually present, and the reason names which one."""
         from datetime import datetime, timezone
         import re as _re
-        url = (args.get("domain") or self._known_domain() or "").strip()
+        url = self._site_for(args, "domain", "url")
         if not url:
             return self._err("content_refresh_scan",
                              "No site to scan. Pass a domain, or set the company's website first.")
@@ -2966,7 +2987,7 @@ class SeoSpecialist(ContentBaseAgent):
         if not topic:
             return self._err("content_strategy_plan", "No topic given and nothing on file "
                              "about this company to infer one from.")
-        url = (args.get("url") or self._known_domain() or "").strip()
+        url = self._site_for(args, "url", "domain")
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
         ours = []
