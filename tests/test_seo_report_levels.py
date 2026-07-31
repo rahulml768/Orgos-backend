@@ -429,6 +429,57 @@ def test_reconcile_is_a_noop_without_a_measurement():
     assert reconcile_with_measurement(facts, None)["pages"][0]["hero_preloaded"] is False
 
 
+def test_field_data_beats_the_lab_run_for_lcp():
+    """Two lab runs twenty minutes apart gave 2.0s and 4.5s on the same site, so a report
+    built on them says something different every time. CrUX is 28 days of real sessions
+    and is what Google ranks on, so it decides the verdict when it exists."""
+    facts = _facts()
+    psi = {"performance_score": 79, "lcp": "2.4 s", "cls": "0.302", "tbt": "20 ms",
+           "field_lcp_ms": 4068, "field_lcp_category": "SLOW", "field_source": "page"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    lcp = next(i for i in bundle["issues"] if "largest contentful paint (lcp)" in i["title"].lower())
+
+    assert "4.1s" in lcp["title"] and "real users" in lcp["title"]
+    assert lcp["severity"] == "critical"            # the lab's 2.4s would only warn
+    assert "28 days" in lcp["evidence"]              # the source is named
+    assert "2.4 s" in lcp["evidence"]                # lab kept for comparison, not hidden
+
+
+def test_lab_is_used_and_labelled_when_no_field_data_exists():
+    facts = _facts()
+    psi = {"performance_score": 60, "lcp": "3.9 s", "cls": "0.05", "tbt": "20 ms"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    lcp = next(i for i in bundle["issues"] if "largest contentful paint (lcp)" in i["title"].lower())
+    assert "real users" not in lcp["title"]
+    assert "vary between runs" in lcp["evidence"]
+
+
+def test_crux_cls_is_normalised_out_of_its_hundredths_encoding():
+    """CrUX sends CLS as an integer hundred times the score: 19 means 0.19. Read raw it
+    compares as 190x over the 0.1 threshold and every site fails catastrophically."""
+    facts = _facts()
+    psi = {"performance_score": 79, "lcp": "1.2 s", "cls": "0.30",
+           "field_cls": 0.19, "field_cls_category": "AVERAGE"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, psi, [])
+    cls = next(i for i in bundle["issues"] if "cumulative layout shift" in i["title"].lower())
+    assert "0.19" in cls["title"]
+    assert cls["severity"] == "warning"             # 0.19 is Needs Improvement, not Poor
+
+
+def test_inp_reported_only_when_real_users_produced_it():
+    """Lighthouse cannot simulate an interaction, so INP exists only as field data."""
+    facts = _facts()
+    slow = {"performance_score": 79, "lcp": "1.2 s", "cls": "0.02",
+            "field_inp_ms": 430, "field_inp_category": "AVERAGE"}
+    bundle = build_seo_audit_bundle("https://example.com/", facts, slow, [])
+    inp = next(i for i in bundle["issues"] if "interaction to next paint" in i["title"].lower())
+    assert "430ms" in inp["title"]
+
+    quiet = {"performance_score": 79, "lcp": "1.2 s", "cls": "0.02"}
+    bundle2 = build_seo_audit_bundle("https://example.com/", facts, quiet, [])
+    assert not [i for i in bundle2["issues"] if "interaction to next paint" in i["title"].lower()]
+
+
 def test_real_edit_history_is_not_flagged():
     """Dates spread over months are genuine, and must not be called build timestamps."""
     from app.services.seo_audit_service import _lastmod_span_seconds

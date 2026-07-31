@@ -767,8 +767,8 @@ def build_seo_audit_bundle(
             "Knowing which element owns the LCP decides where the work goes; optimising the "
             "hero image cannot speed up a paint that belongs to a paragraph.",
             score_hit=0, pages=[_short(pages[0].get("url"))] if pages else [],
-            evidence=f"PageSpeed reports the LCP element as {_lcp_el.get('snippet') or _lcp_el.get('selector')}"
-                     f" ({(psi or {}).get('lcp')}).",
+            evidence=f"PageSpeed reports the LCP element as "
+                     f"{_lcp_el.get('snippet') or _lcp_el.get('selector')}.",
             coverage_note=True,
         ))
     if home:
@@ -1415,10 +1415,25 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
             "impact": f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}, TBT {psi.get('tbt')}",
             "evidence": "Google PageSpeed Insights (mobile lab).",
         })
+    # Field first. A lab run is one throttled load and swings hard - the same site measured
+    # 2.0s and 4.5s LCP twenty minutes apart, so a report built on it says something
+    # different every time the founder asks, and none of those readings is what their users
+    # got. CrUX is 28 days of real Chrome sessions and is what Google ranks on. The source
+    # is named in the evidence either way, because "4.1s" means different things.
+    _field_lcp = psi.get("field_lcp_ms")
+    _has_field_lcp = isinstance(_field_lcp, (int, float))
+    if _has_field_lcp:
+        seconds = round(_field_lcp / 1000, 1)
+        _src = (f"Chrome UX Report field data - the 75th percentile of real "
+                f"{'page' if psi.get('field_source') == 'page' else 'origin'} sessions over "
+                f"the last 28 days (Google rates this {psi.get('field_lcp_category') or 'n/a'})")
+    else:
+        m = re.search(r"([\d.]+)\s*s", str(psi.get("lcp") or ""), re.I)
+        seconds = float(m.group(1)) if m else None
+        _src = ("PageSpeed lab run (single throttled load; no field data available for this "
+                "URL yet, and lab numbers vary between runs)")
     lcp = str(psi.get("lcp") or "")
-    m = re.search(r"([\d.]+)\s*s", lcp, re.I)
-    if m:
-        seconds = float(m.group(1))
+    if seconds is not None:
         if seconds >= 2.5:
             # Where the work goes depends on WHICH element paints last. Told to "preload the
             # LCP image" on a page whose LCP is a paragraph, a team optimises an image that
@@ -1433,12 +1448,17 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
                        "reduce TTFB and defer non-critical JS/CSS.")
             else:
                 rec = "Preload the LCP resource, reduce TTFB, and defer non-critical JS/CSS."
-            ev = f"PageSpeed Insights reported LCP={lcp}."
+            ev = f"LCP {seconds}s from {_src}."
+            if _has_field_lcp and lcp:
+                ev += f" The lab run for comparison reported {lcp}."
             if el.get("snippet") or el.get("selector"):
                 ev += f" Measured LCP element: {el.get('snippet') or el.get('selector')}."
             rows.append({
                 "category": "Performance",
-                "issue": f"Largest Contentful Paint (LCP) is {seconds}s (target ≤2.5s)",
+                "issue": (f"Largest Contentful Paint (LCP) is {seconds}s for real users "
+                          if _has_field_lcp else
+                          f"Largest Contentful Paint (LCP) is {seconds}s ")
+                         + "(target ≤2.5s)",
                 "severity": "critical" if seconds >= 4 else "warning",
                 "recommendation": rec,
                 "impact": "Core Web Vitals are a ranking and engagement factor.",
@@ -1448,14 +1468,20 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
     # CLS and TBT were never checked, so a site could fail them outright and the report
     # would say nothing beyond a lower overall score. CLS in particular is the vital most
     # often failed and the one a crawl cannot see at all.
-    try:
-        cls_v = float(str(psi.get("cls") or "").strip() or "nan")
-    except ValueError:
-        cls_v = float("nan")
+    _field_cls = psi.get("field_cls")
+    if isinstance(_field_cls, (int, float)):
+        cls_v, _cls_src, _cls_real = float(_field_cls), "real-user (CrUX, 28-day)", True
+    else:
+        try:
+            cls_v = float(str(psi.get("cls") or "").strip() or "nan")
+        except ValueError:
+            cls_v = float("nan")
+        _cls_src, _cls_real = "mobile lab", False
     if cls_v == cls_v and cls_v > 0.1:                       # NaN-safe
         rows.append({
             "category": "Performance",
-            "issue": f"Cumulative Layout Shift (CLS) is {cls_v:g} (target ≤0.1)",
+            "issue": f"Cumulative Layout Shift (CLS) is {cls_v:g}"
+                     + (" for real users" if _cls_real else "") + " (target ≤0.1)",
             "severity": "critical" if cls_v > 0.25 else "warning",
             "recommendation": "Reserve space for anything that loads after first paint - "
                               "images, embeds, ad slots and web fonts. Set explicit "
@@ -1463,7 +1489,26 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
                               "compatible fallback so swapping does not reflow the text.",
             "impact": "Content moving under the reader's cursor is the failure CLS measures; "
                       "above 0.25 the page is rated Poor for this vital.",
-            "evidence": f"PageSpeed Insights (mobile lab) reported CLS={cls_v:g}.",
+            "evidence": f"CLS={cls_v:g} from PageSpeed {_cls_src} data"
+                        + (f"; Google rates this {psi.get('field_cls_category')}."
+                           if _cls_real and psi.get("field_cls_category") else "."),
+        })
+    # INP replaced FID as a Core Web Vital and has no lab equivalent - Lighthouse cannot
+    # simulate a real interaction, so this number exists only if real users produced it.
+    _inp = psi.get("field_inp_ms")
+    if isinstance(_inp, (int, float)) and _inp > 200:
+        rows.append({
+            "category": "Performance",
+            "issue": f"Interaction to Next Paint is {int(_inp)}ms for real users (target ≤200ms)",
+            "severity": "critical" if _inp > 500 else "warning",
+            "recommendation": "Break up the long tasks that run while users are clicking - "
+                              "defer third-party scripts, and yield to the main thread inside "
+                              "handlers that do more than trivial work.",
+            "impact": "INP is a Core Web Vital measuring how long the page takes to respond "
+                      "visibly to a tap or click. It is the vital most tied to how broken a "
+                      "site feels rather than how slowly it loads.",
+            "evidence": f"Chrome UX Report: 75th-percentile INP {int(_inp)}ms over the last "
+                        f"28 days; Google rates this {psi.get('field_inp_category') or 'n/a'}.",
         })
     tbt_ms = re.search(r"([\d,]+)\s*ms", str(psi.get("tbt") or ""), re.I)
     if tbt_ms:

@@ -106,12 +106,26 @@ class PageSpeedService:
 
         perf_score = _cat("performance")
 
-        # Field data (real users, CrUX) if available.
-        crux = (data.get("loadingExperience") or {}).get("metrics") or {}
+        # Field data (real users, CrUX) if available. Prefer the measurements for THIS
+        # page; fall back to the origin's, which most pages of a small site share anyway.
+        page_le = data.get("loadingExperience") or {}
+        origin_le = data.get("originLoadingExperience") or {}
+        le = page_le if (page_le.get("metrics") or {}) else origin_le
+        crux = le.get("metrics") or {}
+        field_source = ("page" if (page_le.get("metrics") or {})
+                        else "origin" if crux else None)
 
         def crux_ms(metric):
             m = crux.get(metric) or {}
             return m.get("percentile")
+
+        def crux_cat(metric):
+            return (crux.get(metric) or {}).get("category")
+
+        # CrUX reports CLS as an integer hundred times the score: 19 means 0.19. Read raw
+        # it compares as 190x over the 0.1 threshold, so it is normalised at the source.
+        _cls_pct = crux_ms("CUMULATIVE_LAYOUT_SHIFT_SCORE")
+        field_cls = round(_cls_pct / 100, 3) if isinstance(_cls_pct, (int, float)) else None
 
         opportunities = []
         for k, a in audits.items():
@@ -137,9 +151,21 @@ class PageSpeedService:
             "ttfb": _ms(audits, "server-response-time"),
             "inp": _ms(audits, "interaction-to-next-paint"),
             "speed_index": _ms(audits, "speed-index"),
+            # What real Chrome users actually got over the trailing 28 days. The lab run
+            # above is a single throttled load and swings hard between runs - the same site
+            # measured 2.0s and 4.5s LCP twenty minutes apart - so a report built on it
+            # tells the founder something different every time they ask. Field data is the
+            # number Google ranks on and the one that does not move under them.
             "field_lcp_ms": crux_ms("LARGEST_CONTENTFUL_PAINT_MS"),
-            "field_cls": crux_ms("CUMULATIVE_LAYOUT_SHIFT_SCORE"),
+            "field_cls": field_cls,
             "field_inp_ms": crux_ms("INTERACTION_TO_NEXT_PAINT"),
+            "field_fcp_ms": crux_ms("FIRST_CONTENTFUL_PAINT_MS"),
+            "field_ttfb_ms": crux_ms("EXPERIMENTAL_TIME_TO_FIRST_BYTE"),
+            "field_lcp_category": crux_cat("LARGEST_CONTENTFUL_PAINT_MS"),
+            "field_cls_category": crux_cat("CUMULATIVE_LAYOUT_SHIFT_SCORE"),
+            "field_inp_category": crux_cat("INTERACTION_TO_NEXT_PAINT"),
+            "field_overall": le.get("overall_category"),
+            "field_source": field_source,
             "top_opportunities": opportunities[:6],
             "lcp_element": _lcp_element(audits),
             # Lighthouse judges an image "unsized" by whether it actually causes layout to
