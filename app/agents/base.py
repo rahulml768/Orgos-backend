@@ -805,7 +805,12 @@ class EmployeeAgent:
                 + "; ".join(f"{f} ({families[f][0]})" for f in closed)
                 + ". Call this the moment the work needs something you cannot currently "
                   "see - never work around a missing capability, and never call a job "
-                  "finished because the tool for the next step was not in front of you.",
+                  "finished because the tool for the next step was not in front of you. "
+                  "Open it for what was ASKED FOR, though, not for what would round the "
+                  "answer out: asked to optimise a page's content, produce that - a "
+                  "full site audit alongside it is a second, larger piece of work nobody "
+                  "requested, and it buries the answer they wanted. If adjacent work looks "
+                  "genuinely valuable, finish the task and say it is available.",
                 {"capability": {"type": "string",
                                 "description": "One of: " + ", ".join(closed)}},
                 ["capability"]))

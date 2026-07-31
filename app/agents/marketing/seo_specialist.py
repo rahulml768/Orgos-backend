@@ -1124,6 +1124,25 @@ class SeoSpecialist(ContentBaseAgent):
         content_type = args.get("content_type") or "blog post"
         audience = args.get("audience") or ""
 
+        # A brief written from a keyword alone describes whatever the keyword sounds like.
+        # Asked for one on "Nucleo Analytics" it produced "Empowering Data-Driven
+        # Enterprises" with sections on dashboards and data visualisation - a data-analytics
+        # firm invented out of the word "Analytics". The real business is a digital
+        # marketing agency, and its own site says so on the homepage. Where there is a site
+        # to read, the brief is written against what the business actually does.
+        site = args.get("url") or self._site_for(args, "url", "domain")
+        business = ""
+        if site:
+            body = self._fetch_page_text(site, cap=4000)
+            if body:
+                business = (
+                    f"\n\nWHAT THIS BUSINESS ACTUALLY DOES (fetched from {site} just now):\n"
+                    f"{body}\n\nThe brief is for THIS business. Its services, market and "
+                    "vocabulary come from the copy above - never from what the brand name "
+                    "sounds like. If the page contradicts your assumption about the "
+                    "industry, the page is right."
+                )
+
         web = self._search_web(f"{kw} best content 2026")
         data = self._llm_json_ctx(
             f"Create an SEO content brief for a {content_type} targeting '{kw}'"
@@ -1133,7 +1152,7 @@ class SeoSpecialist(ContentBaseAgent):
             "\"outline\": [{\"heading\": str, \"level\": str, \"notes\": str}], "
             "\"internal_link_targets\": [str], \"competitor_urls_to_beat\": [str], "
             "\"unique_angle\": str, \"cta\": str}}",
-            evidence=web,
+            evidence=web + business,
             recall_query=f"content brief {kw}",
             max_tokens=2800,
         )
