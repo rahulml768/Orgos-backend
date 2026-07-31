@@ -688,6 +688,7 @@ class SeoSpecialist(ContentBaseAgent):
         # a diagnosis. When only a page NAME is given there is nothing to read, and the
         # honest move is to say the current state is unknown rather than invent it.
         page_facts = ""
+        kw_note = ""
         if page.lower().startswith(("http://", "https://")) or "." in page.split("/")[0]:
             try:
                 from app.services.seo_audit_service import SeoAuditService
@@ -700,14 +701,20 @@ class SeoSpecialist(ContentBaseAgent):
                 # Absent evidence is not evidence of absence, so send the copy too and let
                 # those judgements rest on the words actually on the page.
                 body = self._fetch_page_text(target, cap=6000)
+                _pg = svc._page(target)
                 page_facts = ("\n\nTHE LIVE PAGE (fetched just now):\n"
-                              + _json.dumps(svc._page(target), indent=1)[:2500]
+                              + _json.dumps(_pg, indent=1)[:2500]
                               + (f"\n\nITS VISIBLE COPY:\n{body}" if body else "")
                               + "\n\nFill `current_issue` ONLY from this. Quote the value you "
                                 "saw. Where it is already fine, say so instead of inventing a "
                                 "fault to have something to recommend. If the copy above is "
                                 "missing or truncated, say the element could not be checked - "
                                 "never turn 'not visible to me' into 'absent from the page'.")
+                # Settled BEFORE the prompt is written. The correction used to sit in the
+                # evidence while the first line still said "targeting '<the guess>'", and a
+                # direct instruction outranks a note below it - so every row still measured
+                # the page against a business it is not in.
+                kw, kw_note = self._resolve_target_keyword(kw, body, _pg)
             except Exception as e:
                 log.warning(f"on-page fetch failed: {e}")
         if not page_facts:
@@ -754,6 +761,11 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[_cell(o.get("element")), _cell(o.get("current_issue")),
                  _cell(o.get("recommendation")) or "no change needed",
                  _cell(o.get("priority")), _cell(o.get("example"))] for o in opts]
+        # A swapped keyword changes what the whole sheet measures, so it is the first thing
+        # read - not a footnote under twenty rows written against it.
+        if kw_note:
+            rows.insert(0, ["Target keyword", f"Assumed, then corrected from the page",
+                            kw_note, "high", ""])
         self._publish_table(
             f"On-page SEO - {kw}",
             ["element", "current_issue", "recommendation", "priority", "example"],
@@ -762,7 +774,10 @@ class SeoSpecialist(ContentBaseAgent):
         self._auto_save(f"On-page optimization for '{page}' targeting '{kw}': {len(opts)} items")
         return (
             {"success": True, "page": page, "keyword": kw, "optimizations_count": len(opts),
-             "optimizations": opts[:3]},
+             "optimizations": opts[:3],
+             **({"keyword_corrected": kw_note,
+                 "instruction": "Tell the founder the keyword was assumed and corrected, "
+                                "quoting the note, before presenting the table."} if kw_note else {})},
             {"type": "on_page_optimize", "page": page, "keyword": kw, "agent": self.ROLE},
         )
 
@@ -1141,6 +1156,7 @@ class SeoSpecialist(ContentBaseAgent):
                     "vocabulary come from the copy above - never from what the brand name "
                     "sounds like. If the page contradicts your assumption about the "
                     "industry, the page is right."
+                    + self._keyword_reality_check(kw, body, None)
                 )
 
         web = self._search_web(f"{kw} best content 2026")
@@ -2425,6 +2441,138 @@ class SeoSpecialist(ContentBaseAgent):
         wps = len(words) / len(sents)
         spw = total_syl / len(words)
         return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
+
+    @staticmethod
+    def _keyword_support(keyword: str, page_text: str) -> dict:
+        """How much a target keyword is actually supported by the page it will optimise.
+
+        A keyword nobody supplied gets invented, and it gets invented from the brand name:
+        "Nucleo Analytics" became "data analytics platform", and the page was then told to
+        rewrite its title, H1, meta and opening paragraph around a business it is not in.
+        Every recommendation downstream inherits that premise, so the deliverable is
+        confidently, uniformly wrong.
+
+        Support is counted, not matched against a vocabulary: the phrase itself, then its
+        content words. A page that never once says the thing it is supposedly optimising
+        for is the signal, and it needs no notion of which industries exist.
+        """
+        import re as _re
+        text = (page_text or "").lower()
+        kw = " ".join((keyword or "").lower().split())
+        if not kw or len(text.split()) < 100:
+            return {"checked": False}
+        phrase = text.count(kw)
+        # Words carrying the meaning - short glue words match everywhere and prove nothing.
+        words = [w for w in kw.split() if len(w) > 3]
+        hits = {w: text.count(w) for w in words}
+
+        # Presence of the separate words is not support. Every word of "data analytics
+        # platform" occurs on a digital-marketing homepage - "data" inside "data-driven",
+        # "analytics" inside the brand name - so counting them individually passed a
+        # keyword the page never once uses. What shows a page is ABOUT something is the
+        # words appearing together; near_windows counts how often they actually do.
+        near = 0
+        if len(words) > 1 and all(hits.get(w) for w in words):
+            spans = [[m.start() for m in _re.finditer(_re.escape(w), text)] for w in words]
+            anchor, rest = spans[0], spans[1:]
+            for pos in anchor:
+                if all(any(abs(p - pos) <= 80 for p in other) for other in rest):
+                    near += 1
+        supported = phrase > 0 or near > 0 or (len(words) == 1 and bool(hits.get(words[0])))
+        return {
+            "checked": True, "supported": supported,
+            "phrase_count": phrase, "near_count": near, "word_counts": hits,
+            "evidence": (f'"{keyword}" appears {phrase} time(s) on the page, and its terms '
+                         f'never appear together' if not supported else
+                         f'"{keyword}" is supported on the page'),
+        }
+
+    def _keyword_from_page(self, page_text: str, page: dict | None) -> str:
+        """The search phrase this page already presents itself as being about.
+
+        Used to replace a keyword nobody asked for. Putting the correction in the evidence
+        was not enough: the instruction at the top of the prompt still said "targeting
+        'data analytics platform'", and a direct order outranks a note further down every
+        time. The only way the guess stops framing the work is for it not to be the target.
+        """
+        body = (page_text or "")[:3000]
+        if not body:
+            return ""
+        try:
+            data = self._llm_json_ctx(
+                "Read the page below and name the ONE search phrase it should rank for.\n"
+                "- Take it from what the page sells or explains, in its own vocabulary.\n"
+                "- 2-4 words, how a buyer would search, not a slogan and not the brand name.\n"
+                'Return JSON: {"keyword": str}',
+                evidence=(f"TITLE: {(page or {}).get('title', '')}\n"
+                          f"H1: {(page or {}).get('h1_text', '')}\n\nCOPY:\n{body}"),
+                recall_query="page target keyword",
+                max_tokens=200,
+            )
+            return " ".join(str(data.get("keyword") or "").split())[:60]
+        except Exception as e:
+            log.debug(f"page keyword derivation failed: {e}")
+            return ""
+
+    def _resolve_target_keyword(self, keyword: str, page_text: str,
+                                page: dict | None) -> tuple[str, str]:
+        """(keyword to use, note for the reader). Replaces a guess with the page's subject.
+
+        A keyword the founder typed is a decision and stands, however odd it looks - that
+        is what optimisation is for. One chosen here, because the request named none, is an
+        assumption, and it was being drawn from the brand name: "Nucleo Analytics" became
+        "data analytics platform", and a digital marketing agency was told its title, H1,
+        meta and opening paragraph all failed to mention a business it is not in.
+        """
+        kw = " ".join((keyword or "").lower().split())
+        task = " ".join(str(getattr(self, "_task", "") or "").lower().split())
+        if not kw or kw in task or not page_text:
+            return keyword, ""
+        derived = self._keyword_from_page(page_text, page)
+        if not derived or derived.lower() == kw:
+            return keyword, ""
+        return derived, (
+            f'No keyword was given, so "{keyword}" was assumed. The page does not present '
+            f'itself that way, so it was optimised for "{derived}", taken from its own copy. '
+            f'Say the word if you want "{keyword}" targeted instead - that is a repositioning, '
+            f"not an optimisation, and it changes what this page is."
+        )
+
+    def _keyword_reality_check(self, keyword: str, page_text: str, page: dict | None) -> str:
+        """Tell the model when the target keyword is its own guess, not the founder's ask.
+
+        Asked only to "optimize the homepage content", nobody named a keyword, so one was
+        invented - and it was invented from the brand name: "Nucleo Analytics" became "data
+        analytics platform". The page, a digital marketing agency, was then told its title,
+        H1, meta and opening paragraph all failed to mention a business it is not in. Every
+        row inherited the premise, so the whole deliverable was confidently wrong.
+
+        The test is not whether the keyword scores well on the page - a good keyword the
+        page has not yet targeted is exactly what optimisation is for, and thresholds over
+        word counts flagged "digital marketing agency" on a digital marketing agency. What
+        distinguishes the two cases is where the keyword came from: one the founder typed
+        is a decision to respect, one chosen here is an assumption to check against the
+        page before building a report on it.
+        """
+        kw = " ".join((keyword or "").lower().split())
+        task = " ".join(str(getattr(self, "_task", "") or "").lower().split())
+        if not kw or kw in task:            # the founder named it - it stands
+            return ""
+        support = self._keyword_support(keyword, page_text)
+        subject = " / ".join(x for x in [(page or {}).get("title"), (page or {}).get("h1_text")] if x)
+        return (
+            f'\n\nNOTE ON THE TARGET KEYWORD: "{keyword}" was NOT given by the founder - it '
+            f"was chosen for this run. Before optimising for it, check it against the page "
+            f"above. "
+            + (f"The page presents itself as: {subject}. " if subject else "")
+            + (f"({support.get('evidence')}.) " if support.get("checked") else "")
+            + "If the page is not about that keyword, do NOT rewrite its title, H1 and "
+              "opening paragraph around it - that is how a business gets told to become a "
+              "different business. Optimise for what the page IS about, taken from its own "
+              "copy, and make your FIRST item the correction: name the keyword that was "
+              "assumed, say the page is not about it, and give the subject you used instead. "
+              "If the keyword does fit, carry on and say nothing about this."
+        )
 
     def _eeat_remediation(self, missing: list[str], text: str, page: dict | None) -> list[str]:
         """Turn each missing E-E-A-T signal into the change to make on THIS page.
