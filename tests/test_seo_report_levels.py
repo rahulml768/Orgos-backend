@@ -229,9 +229,10 @@ def test_gsc_site_hint_never_falls_back_to_unrelated_property():
 def test_fact_issues_make_deep_dive_evidence_rich():
     facts = _facts()
     facts["sitemap"].update({
-        "all_lastmods_identical": True,
+        "lastmods_build_generated": True,
         "lastmod_count": 10,
         "lastmod_unique_count": 1,
+        "lastmod_span_seconds": 0.0,
     })
     facts["pages"][0].update({
         "meta_description": "",
@@ -254,3 +255,47 @@ def test_fact_issues_make_deep_dive_evidence_rich():
     assert "thin content" in titles
     assert "lastmod" in titles
     assert len(bundle["issues"]) >= 7
+
+
+def test_build_stamped_lastmods_are_flagged_even_when_not_identical():
+    """A generator stamping each URL as it writes yields timestamps a millisecond apart.
+
+    They are not identical, so the old equality test passed them, and 222 pages that
+    were never edited looked freshly updated to a crawler. What gives it away is the
+    span: every date landing inside the same second is one build, not 222 edits.
+    """
+    from app.services.seo_audit_service import _lastmod_span_seconds
+
+    build_run = ["2026-07-31T06:15:47.420Z", "2026-07-31T06:15:47.421Z"]
+    assert _lastmod_span_seconds(build_run) < 1
+    assert len(set(build_run)) > 1          # would have escaped an identical-value check
+
+    facts = _facts()
+    facts["sitemap"].update({
+        "url_count": 222,
+        "lastmod_count": 222,
+        "lastmod_unique_count": 2,
+        "lastmod_span_seconds": 0.001,
+        "lastmods_build_generated": True,
+        "all_lastmods_identical": False,
+    })
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    lastmod = next(i for i in bundle["issues"] if "lastmod" in i["title"].lower())
+    # The reader is told what was seen, not merely that something is wrong.
+    assert "222" in lastmod["title"]
+    assert "0s" in (lastmod.get("evidence") or "")
+
+
+def test_real_edit_history_is_not_flagged():
+    """Dates spread over months are genuine, and must not be called build timestamps."""
+    from app.services.seo_audit_service import _lastmod_span_seconds
+
+    assert _lastmod_span_seconds(["2024-01-05T10:00:00Z", "2026-07-31T06:15:47Z"]) > 86_400
+
+    facts = _facts()
+    facts["sitemap"].update({
+        "url_count": 40, "lastmod_count": 40, "lastmod_unique_count": 37,
+        "lastmod_span_seconds": 8_000_000.0, "lastmods_build_generated": False,
+    })
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    assert not [i for i in bundle["issues"] if "lastmod" in i["title"].lower()]

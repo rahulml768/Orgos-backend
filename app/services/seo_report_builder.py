@@ -229,7 +229,28 @@ def _code_snippet_for(
     return None, None
 
 
-def _effort_for(sev: str | None) -> str:
+def _effort_for(sev: str | None, cat_id: str | None = None, page_count: int = 0) -> str:
+    """How big the change is - which severity does not describe.
+
+    Effort used to be read straight off severity, so every warning was "Medium" and only
+    an info note was ever "Low". Quick Wins selects on Low, so the section could only ever
+    surface info items, and once the one info note was correctly excluded from it the
+    section went permanently empty. Severity says how much a problem HURTS; it says
+    nothing about the work to fix it. A missing meta description is a warning and a
+    five-minute edit; a 3.5s Total Blocking Time is critical and a sprint.
+
+    What actually predicts the work is where the change lands. Markup that lives in a
+    shared head or layout is edited once and every page inherits it, however many pages
+    report the problem. Copy is written per page, so it scales with the count. Performance
+    is engineering against the critical rendering path and never lands in an afternoon.
+    """
+    cat = (cat_id or "").lower()
+    if cat in ("schema", "social", "technical", "local"):
+        return "Low"                       # one template/head/config change covers the site
+    if cat in ("performance", "ux"):
+        return "High"                      # render-path engineering
+    if cat in ("content", "keyword", "onpage"):
+        return "High" if page_count > 5 else "Medium"   # written page by page
     return {"critical": "Low–Medium", "warning": "Medium", "info": "Low"}.get(
         (sev or "").lower(), "Medium"
     )
@@ -644,14 +665,23 @@ def build_seo_audit_bundle(
             evidence="No visible published/updated date marker was found in served article HTML.",
             facts=facts, schema_hint=True,
         ))
-    if sm.get("all_lastmods_identical") and (sm.get("url_count") or 0) > 1:
+    if sm.get("lastmods_build_generated") and (sm.get("url_count") or 0) > 1:
+        _uniq = sm.get("lastmod_unique_count") or 0
+        _span = sm.get("lastmod_span_seconds")
+        _ev = f"All {sm.get('url_count')} sitemap URLs carry a lastmod, but only {_uniq} distinct value(s)"
+        if isinstance(_span, (int, float)):
+            _ev += f" spanning {_span:.0f}s - one build run, not {sm.get('url_count')} edits"
         fact_issues.append(_fact_issue(
-            f"All {sm.get('url_count')} sitemap lastmod values are identical",
+            f"Sitemap lastmod dates are build timestamps, not edit dates "
+            f"({sm.get('url_count')} URLs share {_uniq} value(s))",
             "Technical", "warning",
-            "Emit each URL's actual content modification date from the CMS or source record.",
-            "Identical generated timestamps cannot help crawlers prioritize genuinely changed pages.",
-            score_hit=4, pages=[_short(sm.get("url"))],
-            evidence=f"Sitemap parser found one unique lastmod across {sm.get('url_count')} URLs.",
+            "Emit each URL's actual content modification date from the CMS or source record. "
+            "On Next.js, return real updatedAt values from app/sitemap.ts instead of letting "
+            "the generator stamp new Date() as it writes each entry.",
+            "Crawlers use lastmod to decide what to re-crawl. Dates that all move whenever the "
+            "site is rebuilt tell them nothing changed meaningfully, so genuinely updated pages "
+            "wait behind untouched ones.",
+            score_hit=4, pages=[_short(sm.get("url"))], evidence=_ev,
         ))
     for duplicate, label in (
         (facts.get("duplicate_titles") or [], "title tags"),
@@ -689,7 +719,7 @@ def build_seo_audit_bundle(
         "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",
         "Connect Ahrefs, Moz, or similar for referring domains and domain authority.",
         "This audit covers crawl + PageSpeed only; link equity was not queried.",
-        score_hit=1, pages=[clean],
+        score_hit=1, pages=[clean], coverage_note=True,
     ))
     types_all = set()
     for p in pages:
@@ -841,28 +871,37 @@ def build_seo_audit_bundle(
     warnings = [e for e in enriched if e.get("severity") == "warning"]
     infos = [e for e in enriched if e.get("severity") == "info"]
 
-    quick_wins = sorted(
-        [e for e in enriched if (e.get("effort") or "").startswith("Low")],
-        key=lambda e: {"critical": 0, "warning": 1, "info": 2}.get(e.get("severity"), 3),
-    )[:5]
-    if len(quick_wins) < 5:
-        for e in enriched:
-            if e not in quick_wins:
-                quick_wins.append(e)
-            if len(quick_wins) >= 5:
-                break
+    # The three summary lists answer "what should we do?", so they carry only site work.
+    # Coverage notes stay in the full issue list, where disclosing the limit is the point.
+    actionable = [e for e in enriched if not e.get("coverage_note")]
 
     top_critical = critical[:5] or warnings[:5]
     strengths = _strengths(url, rb, sm, pages, psi)
-    gaps = [e["title"] for e in critical[:7]]
-    if not gaps:
-        gaps = [e["title"] for e in warnings[:5]]
+    # Only genuine criticals. This used to fall back to the top warnings when a site had
+    # none, which both mislabelled them and emptied the other two lists - every warning
+    # was consumed here, leaving Quick Wins and Longer-Term Fixes with nothing to show.
+    # A site with no critical issues should be told so.
+    gaps = [e["title"] for e in critical[:7] if not e.get("coverage_note")]
+
+    # A quick win is defined by EFFORT, so the list was padded to five with whatever came
+    # next when the site had fewer - which put "Lighthouse 57/100, TBT 3,550 ms" under
+    # "Quick Wins (This Week)" while it also sat in Critical Gaps. A founder who tries to
+    # clear that list in a week loses the week. Short and true beats five and padded, and
+    # something already named as a critical gap is not also a quick win.
+    _gap_titles = set(gaps)
+    quick_wins = sorted(
+        [e for e in actionable
+         if (e.get("effort") or "").startswith("Low") and e["title"] not in _gap_titles],
+        key=lambda e: {"critical": 0, "warning": 1, "info": 2}.get(e.get("severity"), 3),
+    )[:5]
+
+    # Everything real that is left over. These are outstanding ISSUES, not wins - the
+    # report used to head them "Long-Term Wins", which read as achievements.
+    _shown = _gap_titles | {e["title"] for e in quick_wins}
     long_term = [
-        e["title"] for e in enriched
-        if e.get("severity") in ("critical", "warning") and e not in quick_wins
+        e["title"] for e in actionable
+        if e.get("severity") in ("critical", "warning") and e["title"] not in _shown
     ][:6]
-    if not long_term and enriched:
-        long_term = [e["title"] for e in enriched if e.get("severity") == "warning"][:4]
 
     categories = _build_categories(
         url=url, pages=pages, rb=rb, sm=sm, psi=psi, canon_ok=canon_ok,
@@ -1027,6 +1066,7 @@ def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
     *, score_hit: int, pages: list[str], schema_hint: bool = False,
     evidence: str | None = None, facts: dict | None = None,
+    coverage_note: bool = False,
 ) -> dict:
     cat_id = _normalize_issue_category(category, title)
     host = _host(str(pages[0])) if pages else "example.com"
@@ -1052,8 +1092,13 @@ def _fact_issue(
         "why_matters": why,
         "evidence": evidence or "Confirmed from live crawl facts in this audit run.",
         "fix_steps": _steps_from_recommendation(recommendation),
-        "effort": _effort_for(severity),
+        "effort": _effort_for(severity, cat_id, len(pages)),
         "affected_pages": pages,
+        # A record of what this audit did NOT examine, rather than something wrong with the
+        # site. It stays in the issue list so the limit is disclosed, but it is not site
+        # work: left untagged, "Off-page authority not measured in this crawl" sorted into
+        # Quick Wins as the single thing to do this week.
+        "coverage_note": coverage_note,
         "schema_code": schema,
         "code_label": code_label,
         "detected_by": {"name": "Reese", "role": "SEO Specialist"},
@@ -1332,8 +1377,10 @@ def _build_categories(
     if ext:
         off_present.append({"title": "Outbound links present",
                             "detail": f"{ext} external link(s) observed in crawl (not a DA measure)."})
-    off_present.append({"title": "Link-equity audit pending",
-                        "detail": "DA / referring domains require Ahrefs/Moz — not measured here."})
+    # "Link-equity audit pending - not measured here" used to sit in this list, but the
+    # list is headed "What was verified" and an unrun check is the opposite of a verified
+    # one. The gap is already reported as a finding; claiming it twice, once as a tick,
+    # is how a report ends up looking thorough while saying nothing.
     add("offpage", "Off-Page SEO", "🔗", 6, off_present)
 
     perf = scores_map.get("performance")
@@ -1743,10 +1790,12 @@ def _executive_html_spec(preview: dict, clean: str, page_count: int) -> dict:
                 {"label": "Key Strengths", "status": "pass",
                  "detail": " · ".join(preview.get("strengths") or []) or "—"},
                 {"label": "Critical Gaps", "status": "issue",
-                 "detail": " · ".join(preview.get("gaps") or []) or "—"},
+                 "detail": " · ".join(preview.get("gaps") or [])
+                           or "None - no critical issues found in this crawl"},
                 {"label": "Quick Wins (This Week)", "status": "warning",
-                 "detail": " · ".join(i.get("title", "") for i in (preview.get("quick_wins") or [])) or "—"},
-                {"label": "Long-Term Wins", "status": "info",
+                 "detail": " · ".join(i.get("title", "") for i in (preview.get("quick_wins") or []))
+                           or "None - every open issue needs more than a week"},
+                {"label": "Longer-Term Fixes", "status": "info",
                  "detail": " · ".join(preview.get("long_term_wins") or []) or "—"},
             ],
         },

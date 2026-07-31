@@ -18,6 +18,7 @@ it cannot do is observe a page it never requested.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from html import unescape as _unescape
 from urllib.parse import urljoin, urlparse
 
@@ -51,6 +52,27 @@ _TAGS = re.compile(r"<[^>]+>")
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
 _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
+
+
+def _lastmod_span_seconds(values: list[str]) -> float | None:
+    """Seconds between the oldest and newest <lastmod>, or None if undatable.
+
+    Sitemaps carry either a full timestamp or a bare date; both are parsed, and a mixed
+    or unparseable set simply yields None rather than a guess.
+    """
+    stamps = []
+    for v in values:
+        try:
+            stamps.append(datetime.fromisoformat(v.strip().replace("Z", "+00:00")))
+        except ValueError:
+            continue
+    if len(stamps) < 2:
+        return None
+    aware = [s for s in stamps if s.tzinfo]
+    naive = [s for s in stamps if not s.tzinfo]
+    if aware and naive:          # can't subtract across the two without inventing a zone
+        return None
+    return (max(stamps) - min(stamps)).total_seconds()
 
 
 def _text(html: str) -> str:
@@ -250,13 +272,24 @@ class SeoAuditService:
                     for block in blocks
                 ]
                 samples = self._representative_urls(locs, MAX_PAGES)
+                present = [x for x in lastmods if x]
+                span = _lastmod_span_seconds(present)
                 return {"url": cand, "status": 200, "reachable": True, "url_count": len(locs),
                         "sample_urls": samples, "declared_in_robots": declared,
-                        "lastmod_count": sum(1 for x in lastmods if x),
-                        "lastmod_unique_count": len({x for x in lastmods if x}),
-                        "all_lastmods_identical": bool(lastmods)
-                        and sum(1 for x in lastmods if x) == len(locs)
-                        and len({x for x in lastmods if x}) == 1}
+                        "lastmod_count": len(present),
+                        "lastmod_unique_count": len(set(present)),
+                        "lastmod_span_seconds": span,
+                        # Whether these dates carry real per-URL edit history. Testing for one
+                        # IDENTICAL value missed the common case: a build-time generator stamps
+                        # every URL as it writes them, so 222 pages come out with two timestamps
+                        # a millisecond apart - not identical, and just as uninformative. What
+                        # actually matters is that a site's pages were not all edited inside the
+                        # same minute, so the span across every date is the real signal.
+                        "lastmods_build_generated": (
+                            len(present) > 5 and len(present) == len(locs)
+                            and span is not None and span <= 120),
+                        "all_lastmods_identical": bool(present)
+                        and len(present) == len(locs) and len(set(present)) == 1}
         return {"url": candidates[0] if candidates else None, "reachable": False,
                 "declared_in_robots": declared,
                 "note": "Declared sitemap did not resolve" if declared else "No sitemap found"}
