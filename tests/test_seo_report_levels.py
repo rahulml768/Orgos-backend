@@ -286,6 +286,51 @@ def test_build_stamped_lastmods_are_flagged_even_when_not_identical():
     assert "0s" in (lastmod.get("evidence") or "")
 
 
+def test_hero_fix_names_the_real_file_and_spares_what_is_already_set():
+    """The competitor report this was measured against told a site to add fetchpriority to
+    a hero that already had it, and to preload "/hero.webp", a file it does not serve.
+    Both are the same failure: advice written without reading the page."""
+    facts = _facts()
+    facts["tech_stack"] = "Next.js"
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/homebgimg/herobg.webp", "alt": "herobg",
+                       "has_dimensions": True, "fetchpriority": True, "lazy": False},
+        "hero_preloaded": False,
+    })
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    hero = next(i for i in bundle["issues"] if "hero image" in i["title"].lower())
+
+    assert "/homebgimg/herobg.webp" in hero["title"]
+    assert "/hero.webp" not in (hero.get("schema_code") or "")   # no placeholder file
+    # It must not ask for attributes the tag already carries.
+    assert "add fetchpriority" not in hero["recommendation"].lower()
+    assert "already set" in (hero.get("schema_code") or "").lower()
+    assert "next/image" in hero["recommendation"].lower()        # matches the detected stack
+
+
+def test_no_hero_finding_when_the_page_is_already_preloading_it():
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/hero.avif", "alt": "Team at work",
+                       "has_dimensions": True, "fetchpriority": True, "lazy": False},
+        "hero_preloaded": True,
+    })
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    assert not [i for i in bundle["issues"] if "not preloaded" in i["title"].lower()]
+
+
+def test_lazy_loaded_hero_is_critical():
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/hero.webp", "alt": "Hero",
+                       "has_dimensions": True, "fetchpriority": False, "lazy": True},
+        "hero_preloaded": True,
+    })
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    lazy = next(i for i in bundle["issues"] if "lazy" in i["title"].lower())
+    assert lazy["severity"] == "critical"
+
+
 def test_real_edit_history_is_not_flagged():
     """Dates spread over months are genuine, and must not be called build timestamps."""
     from app.services.seo_audit_service import _lastmod_span_seconds

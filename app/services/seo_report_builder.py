@@ -188,21 +188,53 @@ def _meta_snippet_for(title: str, host: str, facts: dict | None = None) -> str |
     )
 
 
-def _performance_snippet_for(title: str, tech_stack: str | None) -> str | None:
+def _performance_snippet_for(
+    title: str, tech_stack: str | None, facts: dict | None = None
+) -> str | None:
+    """A hero fix written against the file this site actually serves.
+
+    This used to emit `/hero.webp` - a placeholder no site has - so the reader had to find
+    their real hero, work out which attributes were already set, and rewrite the snippet.
+    The crawl knows the file and its attributes, so the snippet names it and asks only for
+    what is genuinely missing. Claiming a page needs `fetchpriority` when it already has
+    it is the same failure as inventing a missing robots.txt.
+    """
     t = (title or "").lower()
     if not any(k in t for k in ("lcp", "cls", "core web vital", "cwv", "preload", "hero")):
         return None
-    if (tech_stack or "").lower().startswith("next"):
-        return (
-            '// app/layout.tsx or page head — preload LCP hero image\n'
-            '<link rel="preload" as="image" href="/hero.webp" type="image/webp" fetchPriority="high" />\n\n'
-            '// Hero component\n'
-            '<Image src="/hero.webp" alt="Hero" width={1920} height={1080} priority />'
+
+    hero = None
+    for p in ((facts or {}).get("pages") or []):
+        if p.get("hero_image"):
+            hero = p["hero_image"]
+            preloaded = p.get("hero_preloaded")
+            break
+    if not hero or not hero.get("src"):
+        return None                      # nothing observed - say nothing rather than guess
+
+    src = hero["src"]
+    path = urlparse(src).path or src
+    ext = (path.rsplit(".", 1)[-1] or "webp").lower()
+    is_next = (tech_stack or "").lower().startswith("next")
+
+    lines = [f"<!-- Observed LCP candidate: {path} -->"]
+    if not preloaded:
+        lines.append(
+            f'<link rel="preload" as="image" href="{path}" type="image/{ext}"'
+            + (' fetchPriority="high" />' if is_next else ' fetchpriority="high">')
         )
-    return (
-        '<link rel="preload" as="image" href="/hero.webp" type="image/webp" />\n'
-        '<img src="/hero.webp" alt="Hero" width="1920" height="1080" fetchpriority="high" />'
-    )
+    already = [name for name, ok in (("fetchpriority", hero.get("fetchpriority")),
+                                     ("width/height", hero.get("has_dimensions"))) if ok]
+    if already:
+        lines.append(f"<!-- Already set on this image: {', '.join(already)} - leave as is -->")
+    if hero.get("lazy"):
+        lines.append('<!-- Remove loading="lazy" from this image: it defers the LCP paint -->')
+    if is_next:
+        lines.append(
+            f'\n// Next.js: <Image> emits the preload itself when `priority` is set\n'
+            f'<Image src="{path}" alt="..." width={{1920}} height={{1080}} priority />'
+        )
+    return "\n".join(lines)
 
 
 def _code_snippet_for(
@@ -219,7 +251,7 @@ def _code_snippet_for(
     schema = _schema_snippet_for(title, host, facts)
     if schema:
         return schema, "RECOMMENDED JSON-LD — ADD TO PAGE <HEAD>"
-    perf = _performance_snippet_for(title, tech_stack)
+    perf = _performance_snippet_for(title, tech_stack, facts)
     if perf:
         return perf, "PERFORMANCE FIX — LCP / HERO"
     if cat_id in ("schema", "local"):
@@ -248,7 +280,10 @@ def _effort_for(sev: str | None, cat_id: str | None = None, page_count: int = 0)
     if cat in ("schema", "social", "technical", "local"):
         return "Low"                       # one template/head/config change covers the site
     if cat in ("performance", "ux"):
-        return "High"                      # render-path engineering
+        # Render-path work is usually a sprint, but not when it is one attribute on one
+        # element: adding `priority` to a single hero image is a five-minute change, and
+        # calling it High buried it below work that takes weeks.
+        return "Low–Medium" if page_count <= 1 else "High"
     if cat in ("content", "keyword", "onpage"):
         return "High" if page_count > 5 else "Medium"   # written page by page
     return {"critical": "Low–Medium", "warning": "Medium", "info": "Low"}.get(
@@ -714,6 +749,55 @@ def build_seo_audit_bundle(
             "Location-qualified queries need on-page title signals.",
             score_hit=4, pages=[clean],
         ))
+    # Hero / LCP findings, each naming the real file and asserting only what was observed.
+    home = next((p for p in pages if p.get("hero_image")), None)
+    if home:
+        _hero = home["hero_image"]
+        _path = urlparse(_hero.get("src") or "").path or _hero.get("src") or ""
+        _stack = facts.get("tech_stack") or ""
+        _next = _stack.lower().startswith("next")
+        if not home.get("hero_preloaded"):
+            _missing = [n for n, ok in (("fetchpriority=\"high\"", _hero.get("fetchpriority")),
+                                        ("explicit width/height", _hero.get("has_dimensions")))
+                        if not ok]
+            fact_issues.append(_fact_issue(
+                f"Hero image {_path} is not preloaded", "Performance", "warning",
+                (f"Render it through next/image with `priority`, which emits the preload link "
+                 f"itself." if _next else
+                 f'Add <link rel="preload" as="image" href="{_path}"> to the document head.')
+                + (f" Also add {' and '.join(_missing)} to the tag." if _missing else ""),
+                "The browser only discovers the hero after parsing the markup around it, so the "
+                "largest paint starts late even when the file itself is small and well compressed.",
+                score_hit=4, pages=[_short(home.get("url"))], schema_hint=True, facts=facts,
+                evidence=(f"{_path} is the first non-icon image in the served HTML and no "
+                          f"<link rel=preload> references it."
+                          + (f" Already set on the tag: "
+                             f"{', '.join(n for n, ok in (('fetchpriority', _hero.get('fetchpriority')), ('width/height', _hero.get('has_dimensions'))) if ok)}."
+                             if (_hero.get("fetchpriority") or _hero.get("has_dimensions")) else "")),
+            ))
+        if _hero.get("lazy"):
+            fact_issues.append(_fact_issue(
+                f'Hero image {_path} carries loading="lazy"', "Performance", "critical",
+                'Remove loading="lazy" from the hero image; lazy-load only below-the-fold images.',
+                "Lazy-loading the largest above-the-fold image defers the paint that LCP "
+                "measures, which delays the metric by the length of one extra round trip.",
+                score_hit=8, pages=[_short(home.get("url"))],
+                evidence=f'The first non-icon image on the page, {_path}, has loading="lazy".',
+            ))
+    _unsized = sum(p.get("images_without_dimensions") or 0 for p in pages)
+    if _unsized > 2:
+        fact_issues.append(_fact_issue(
+            f"{_unsized} images served without explicit width/height", "Performance", "warning",
+            ("Render images through next/image, which writes the intrinsic dimensions for you."
+             if (facts.get("tech_stack") or "").lower().startswith("next")
+             else "Set width and height attributes on every <img> so the box is reserved before load."),
+            "Without dimensions the browser cannot reserve space, so surrounding content moves "
+            "when each image arrives - the layout shift CLS measures.",
+            score_hit=3, pages=[_short(p.get("url")) for p in pages[:6]],
+            evidence=f"{_unsized} <img> tag(s) across {len(pages)} crawled page(s) lack both "
+                     f"width and height attributes.",
+        ))
+
     # Off-page / competitor honesty markers — never invent DA or review counts.
     fact_issues.append(_fact_issue(
         "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",

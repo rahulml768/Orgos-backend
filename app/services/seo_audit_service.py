@@ -54,6 +54,39 @@ _URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
 _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
 
 
+def _hero_image(html: str, page_url: str) -> dict | None:
+    """The page's likely LCP image, read off the served HTML.
+
+    Lighthouse names the true LCP element, but that needs a PageSpeed key and the keyless
+    endpoint rate-limits, so the report cannot depend on it. What the HTML does say is
+    which image the document paints first, and in practice that is the LCP candidate.
+
+    It is reported as a candidate rather than a measurement, and only the attributes that
+    ARE facts about it - whether it carries fetchpriority, dimensions, or lazy loading -
+    are used to judge it. Icons, logos and tracking pixels are skipped: they are never the
+    largest paint, and naming one would send the reader to fix the wrong file.
+    """
+    for tag in _IMG.findall(html):
+        src = (m.group(1).strip() if (m := re.search(r'\bsrc=["\']([^"\']+)', tag, re.I)) else "")
+        if not src or src.startswith("data:"):
+            continue
+        low = src.lower()
+        if low.endswith(".svg") or any(w in low for w in ("logo", "icon", "favicon", "sprite")):
+            continue
+        loading = (m.group(1).lower()
+                   if (m := re.search(r'\bloading=["\']([^"\']+)', tag, re.I)) else "")
+        return {
+            "src": urljoin(page_url, src),
+            "alt": (m.group(1).strip()
+                    if (m := re.search(r'\balt=["\']([^"\']*)', tag, re.I)) else ""),
+            "has_dimensions": bool(re.search(r'\bwidth\s*=', tag, re.I)
+                                   and re.search(r'\bheight\s*=', tag, re.I)),
+            "fetchpriority": bool(re.search(r'\bfetchpriority\s*=\s*["\']?high', tag, re.I)),
+            "lazy": loading == "lazy",
+        }
+    return None
+
+
 def _lastmod_span_seconds(values: list[str]) -> float | None:
     """Seconds between the oldest and newest <lastmod>, or None if undatable.
 
@@ -174,6 +207,15 @@ class SeoAuditService:
         alt_values = [m.group(1).strip() for t in imgs if (m := _ALT_VALUE.search(t))]
         img_with_alt = sum(1 for v in alt_values if v)
         host = _urlparse(str(r.url)).netloc
+        hero = _hero_image(html, str(r.url))
+        preloaded = {
+            (m.group(1) or "").split("?")[0]
+            for m in re.finditer(r'<link[^>]+rel=["\']preload["\'][^>]*href=["\']([^"\']+)', html, re.I)
+        }
+        unsized = sum(
+            1 for t in imgs
+            if not (re.search(r'\bwidth\s*=', t, re.I) and re.search(r'\bheight\s*=', t, re.I))
+        )
         internal_links = external_links = 0
         for h in _HREF.findall(html):
             if h.startswith(("#", "mailto:", "tel:", "javascript:")):
@@ -207,6 +249,13 @@ class SeoAuditService:
             "img_count": len(imgs),
             "img_with_alt": img_with_alt,
             "duplicate_alt_values": self._dupes(alt_values),
+            # The real hero file, so a fix can name it instead of a placeholder. A report
+            # that says 'preload /hero.webp' when the page serves /homebgimg/herobg.webp
+            # is a template the reader still has to do the work of applying.
+            "hero_image": hero,
+            "hero_preloaded": bool(hero and hero.get("src")
+                                   and hero["src"].split("?")[0] in preloaded),
+            "images_without_dimensions": unsized,
             "internal_links": internal_links,
             "external_links": external_links,
             "has_breadcrumb": bool(re.search(
