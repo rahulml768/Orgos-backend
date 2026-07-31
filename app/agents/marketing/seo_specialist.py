@@ -746,6 +746,9 @@ class SeoSpecialist(ContentBaseAgent):
             "\"recommendation\": str, \"priority\": str (high/medium/low), \"example\": str}]}",
             evidence=web + page_facts,
             recall_query=f"on-page SEO {kw}",
+            # Same reason as the brief: the page being optimised is named in the arguments,
+            # so our own company context is skipped whenever it belongs to someone else.
+            include_company_context=not self._is_foreign_site(page),
         )
         opts = data.get("optimizations") or []
         if not opts:
@@ -1171,6 +1174,11 @@ class SeoSpecialist(ContentBaseAgent):
             evidence=web + business,
             recall_query=f"content brief {kw}",
             max_tokens=2800,
+            # The site is known from the arguments even when the sentence names only a
+            # brand, and our own positioning has no place in a brief for someone else's
+            # page - it came back pitching "AI Workforce Platforms: The Zavorik Advantage"
+            # inside an outline for the client's homepage.
+            include_company_context=not self._is_foreign_site(site),
         )
         brief = data.get("brief") or {}
         if not brief:
@@ -2015,6 +2023,7 @@ class SeoSpecialist(ContentBaseAgent):
         pages. Mixing another site's data into a report about someone else's site is the
         same failure that put an unrelated competitor's numbers in an audit before.
         """
+        self._site_was_assumed = ""
         for k in (keys or ("domain", "url")):
             v = (args.get(k) or "").strip()
             if v:
@@ -2023,15 +2032,35 @@ class SeoSpecialist(ContentBaseAgent):
         task_url = self._url_in_task()
         if task_url and not (own and self._looks_like_name_guess(task_url, own)):
             return task_url
+        # Falling through to our own site is a guess, and a silent one produced a report
+        # titled with our domain, about our pages, in answer to "optimize content for
+        # nucleoanalytics". Guessing a domain from a bare brand name would be worse, so the
+        # fallback stands - but it is recorded, and the tools say which site they used.
+        if own:
+            self._site_was_assumed = own
         return own or ""
 
     def _url_in_task(self) -> str:
         """The site this task is actually about, read from the task text - so an audit the
         founder scoped to a specific URL defaults to THAT site, not our own, even when the
-        model forgets to pass it to a particular audit tool."""
+        model forgets to pass it to a particular audit tool.
+
+        A bare host counts. People write "audit nucleoanalytics.com", not
+        "https://nucleoanalytics.com/", and requiring the scheme sent that request to our
+        own site instead - the report then came back titled with our domain, about our
+        pages, in answer to a question about someone else's.
+        """
         import re
-        m = re.search(r"https?://[^\s)\]]+", getattr(self, "_task", "") or "")
-        return m.group(0).rstrip(".,);]") if m else ""
+        task = getattr(self, "_task", "") or ""
+        m = re.search(r"https?://[^\s)\]]+", task)
+        if m:
+            return m.group(0).rstrip(".,);]")
+        # A hostname with a real TLD, not a sentence's full stop: "nucleoanalytics.com"
+        # matches, "optimize content. now" does not.
+        m = re.search(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})(/[^\s)\]]*)?", task, re.I)
+        if m and not m.group(1).lower().endswith((".jpg", ".png", ".pdf", ".md")):
+            return "https://" + m.group(0).rstrip(".,);]")
+        return ""
 
     # ── Weekly SEO report (real stored data, no GSC required) ───────────────────
 
@@ -3165,7 +3194,16 @@ class SeoSpecialist(ContentBaseAgent):
                  "rank history - do not add work that is not listed here."
                  if assessed else
                  "Every scanned page is clean: no decay signals and no on-page gaps. Say the "
-                 "content is current rather than inventing work."),},
+                 "content is current rather than inventing work."),
+             # No site was given and none could be read from the request, so our own was
+             # used. Silently, that answered "optimize content for nucleoanalytics" with a
+             # report titled with our domain, about our pages.
+             **({"site_assumed": getattr(self, "_site_was_assumed", ""),
+                 "instruction_prefix": (
+                     f"OPEN BY SAYING THIS: no website was given, so this scanned "
+                     f"{getattr(self, '_site_was_assumed', '')} - our own site. If they meant "
+                     f"a different one, ask for the URL and offer to re-run.")}
+                if getattr(self, "_site_was_assumed", "") else {})},
             {"type": "content_refresh_scan", "flagged": len(flagged),
              "pages_with_work": len(assessed), "agent": self.ROLE},
         )

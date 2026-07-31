@@ -351,6 +351,25 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
+    def _is_foreign_site(self, url: str) -> bool:
+        """True when `url` is a live site that is not ours.
+
+        The task text is not the only place a foreign target appears. A tool can be handed
+        the URL in its arguments while the sentence names only a brand - "content brief for
+        'nucleo analytics'" - and then the task-only check found nothing, our own
+        positioning was injected, and the brief for a client's homepage came back pitching
+        an "AI Workforce Platform: The Zavorik Advantage". Whoever knows the target says so.
+        """
+        try:
+            from app.services.landing_page_target import hosts_match
+
+            if not (url or "").strip():
+                return False
+            own = (self._company_website() or "").strip()
+            return True if not own else not hosts_match(url, own)
+        except Exception:
+            return False
+
     def _task_targets_foreign_site(self) -> bool:
         """True when the job names a website that is not our stored company site.
 
@@ -359,15 +378,10 @@ class ContentBaseAgent(EmployeeAgent):
         source of truth and must not contaminate the deliverable.
         """
         try:
-            from app.services.landing_page_target import extract_url_from_text, hosts_match
+            from app.services.landing_page_target import extract_url_from_text
 
             task_url = extract_url_from_text(getattr(self, "_task", "") or "")
-            if not task_url:
-                return False
-            own = (self._company_website() or "").strip()
-            if not own:
-                return True
-            return not hosts_match(task_url, own)
+            return self._is_foreign_site(task_url) if task_url else False
         except Exception:
             return False
 
