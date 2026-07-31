@@ -763,6 +763,44 @@ def build_seo_audit_bundle(
             "Location-qualified queries need on-page title signals.",
             score_hit=4, pages=[clean],
         ))
+    # Client-side rendering is how every App Router site works - server shell, hydration,
+    # client render - so the split on its own is not a fault, and calling it one warns
+    # every modern site about its own architecture. It only matters when the server sends
+    # so little that a crawler which does not execute JS has nothing to work with. All
+    # three have to hold: almost no server copy, a large hydrated payload, and no H1 in the
+    # markup. Short of that it is recorded as an observation, not a warning.
+    for p in pages:
+        srv = p.get("server_rendered_word_count")
+        cli = p.get("client_rendered_word_count")
+        if not isinstance(srv, int) or not isinstance(cli, int) or cli <= srv:
+            continue
+        no_h1 = (p.get("h1_count") or 0) == 0
+        starved = srv < 200 and cli > 1000 and no_h1
+        # Every starved page is worth naming; the harmless split is noted once, for the
+        # entry page, rather than repeated for all twenty.
+        if not starved and p is not pages[0]:
+            continue
+        fact_issues.append(_fact_issue(
+            (f"Server response carries almost no content ({srv} words) while {cli} arrive "
+             f"via JavaScript" if starved else
+             f"Content is mostly client-rendered ({srv} words server-side, {cli} hydrated)"),
+            "Technical", "warning" if starved else "info",
+            ("Server-render the headline, H1 and opening copy so the page says what it is "
+             "before any JavaScript runs." if starved else
+             "No action needed unless the numbers move: Googlebot renders JavaScript and "
+             "reads the hydrated copy. Worth knowing because other crawlers and AI answer "
+             "engines often do not."),
+            ("The served markup has no H1 and almost no text, so a crawler that does not "
+             "execute JavaScript sees an effectively empty page."
+             if starved else
+             "This is how a streaming framework normally works and is not a fault on its "
+             "own; it is listed so the split is visible."),
+            score_hit=6 if starved else 0, pages=[_short(p.get("url"))],
+            evidence=(f"{srv} words in the served markup, {cli} recovered from the hydration "
+                      f"payload; H1 in markup: {'no' if no_h1 else 'yes'}."),
+            coverage_note=not starved,
+        ))
+
     # Hero / LCP findings, each naming the real file and asserting only what was observed.
     #
     # Gated on what Lighthouse actually MEASURED as the LCP element. The crawl can only
@@ -1053,6 +1091,14 @@ def build_seo_audit_bundle(
             "keyword": keyword_score,
             "competitor": competitor_score,
         },
+        # The starting values the penalties were subtracted from, so each score can show
+        # its own arithmetic instead of arriving as a bare number.
+        bases_map={
+            "technical": tech_base, "onpage": onpage_base, "content": content_base,
+            "schema": schema_base, "social": social_base, "offpage": offpage_base,
+            "performance": perf_base, "local": local_base, "keyword": keyword_base,
+            "competitor": competitor_base,
+        },
     )
     # Keep the header overall identical to the category-strip overall chip.
     overall = next(
@@ -1206,6 +1252,7 @@ def build_seo_audit_bundle(
 _AGENT_OWNED_PAGE_SIGNALS = (
     "hero_image", "hero_preloaded", "images_without_dimensions",
     "lcp_element_measured", "has_visible_date",
+    "server_rendered_word_count", "client_rendered_word_count", "client_rendered",
 )
 
 
@@ -1482,6 +1529,31 @@ def _apply_penalties(base: int, issues: list[dict]) -> int:
     return max(0, min(100, score))
 
 
+def _score_breakdown(base: int | None, issues: list[dict]) -> list[dict]:
+    """Every step from the starting score to the final one.
+
+    A category score arrived with nothing behind it: "User Experience 36/100" and no way
+    to tell what produced it or which fix would move it. A reader who cannot see the
+    arithmetic has to either trust the number or dismiss it, and neither is useful. Each
+    row names the issue that cost points and what it cost.
+    """
+    if base is None:
+        return []
+    steps = [{"label": "Starting score", "delta": None, "running": base}]
+    running = base
+    for issue in issues:
+        cost = _penalty(issue.get("severity"))
+        running -= cost
+        steps.append({
+            "label": issue.get("title") or "Issue",
+            "severity": issue.get("severity"),
+            "delta": -cost,
+            "running": max(0, min(100, running)),
+        })
+    steps.append({"label": "Final", "delta": None, "running": max(0, min(100, running))})
+    return steps
+
+
 def _issues_for_id(enriched: list[dict], cat_id: str) -> list[dict]:
     out = []
     for e in enriched:
@@ -1657,6 +1729,7 @@ def _build_categories(
     avg_w: int,
     n: int,
     scores_map: dict[str, int | None],
+    bases_map: dict[str, int | None] | None = None,
     facts: dict | None = None,
 ) -> list[dict]:
     """Monday 10-section category cards: score + What's Present + Issues Found."""
@@ -1666,6 +1739,7 @@ def _build_categories(
 
     def add(cid: str, name: str, icon: str, index: int, present: list, score_key: str | None = None):
         raw = scores_map.get(score_key or cid)
+        base = (bases_map or {}).get(score_key or cid)
         # A category whose measurement did not run has no score. It used to be handed a
         # flat 50 - which read as a real assessment, and averaged into the headline number,
         # so part of the site's overall grade was invented. Unmeasured says so instead.
@@ -1676,6 +1750,10 @@ def _build_categories(
             "score": sc if measured else None,
             "status": _score_label(sc) if measured else "Not measured",
             "measured": measured,
+            # How this score was reached, step by step, so it can be checked rather than
+            # taken on trust - and so the reader can see which fix buys back the most.
+            "breakdown": _score_breakdown(
+                base, [e for e in enriched if e.get("category_id") == cid]) if measured else [],
             "present": present, "issues": _issues_for_id(enriched, cid),
         })
 

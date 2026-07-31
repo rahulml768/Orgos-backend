@@ -213,7 +213,22 @@ class ContentQuality:
             return {"issues": 0, "corrected": text, "samples": []}
 
         corrected = self._apply(text, matches)
-        samples = [m.get("message", "")[:90] for m in matches[:5]]
+        # A count alone cannot be acted on - "89 grammar issues" invites "show me" and has
+        # no answer. Each example carries the text the checker objected to, what it said,
+        # and its suggested replacement, so the reader can judge it rather than trust it.
+        samples = []
+        for m in matches[:10]:
+            off, ln = m.get("offset"), m.get("length")
+            found = text[off:off + ln] if isinstance(off, int) and ln else ""
+            reps = [r.get("value", "") for r in (m.get("replacements") or [])[:3]]
+            ctx = (m.get("context") or {}).get("text") or ""
+            samples.append({
+                "found": found[:60],
+                "message": (m.get("message") or "")[:120],
+                "suggestion": ", ".join(r for r in reps if r)[:80],
+                "context": ctx[:120],
+                "rule": ((m.get("rule") or {}).get("category") or {}).get("name", "")[:40],
+            })
         return {"issues": len(matches), "corrected": corrected, "samples": samples}
 
     @staticmethod

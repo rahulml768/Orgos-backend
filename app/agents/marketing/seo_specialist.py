@@ -2595,6 +2595,14 @@ class SeoSpecialist(ContentBaseAgent):
             rows.append([f"E-E-A-T · {name}",
                          f"{p.get('score')}/100" + (f" — missing: {', '.join(weak)}" if weak else "")])
         rows += [[k.replace("_", " ").title(), str(v)] for k, v in scores.items()]
+        # Show the grammar issues, not just how many. A count the reader cannot inspect is
+        # a number they have to take on trust, and "89 issues" with nothing behind it reads
+        # as either alarming or made up depending on the reader.
+        for i, s in enumerate((data.get("grammar_samples") or [])[:10], 1):
+            detail = f'"{s.get("found")}" — {s.get("message")}' if s.get("found") else s.get("message", "")
+            if s.get("suggestion"):
+                detail += f' → suggested: {s["suggestion"]}'
+            rows.append([f"Grammar example {i}", detail])
         # Fixes carry the priority the analyser already assigned - the founder reads this
         # section for what to DO, so they belong in the same table, flagged.
         for r in (data.get("recommendations") or [])[:8]:
@@ -2602,15 +2610,21 @@ class SeoSpecialist(ContentBaseAgent):
 
         eeat = data.get("eeat") or {}
         total = eeat.get("total") or 0
+        # Say which page this is about. E-E-A-T is scored from ONE page's own copy, while
+        # the Local SEO section reports site-level signals from the whole crawl, so the two
+        # can legitimately differ - a contact detail in the footer of a page this scan did
+        # not read is present for Local SEO and absent here. Unlabelled, the reader sees
+        # only a report contradicting itself.
+        scope = (f"Scored from the copy of {url} alone" if url else
+                 "Scored from the supplied copy alone")
         note = (
-            f"Measured from the live page text. E-E-A-T {eeat.get('present', 0)}/{total} "
-            f"signals present" + (
+            f"{scope} - the Local SEO section covers site-wide signals, so the two can "
+            f"differ. E-E-A-T {eeat.get('present', 0)}/{total} signals present" + (
                 f" - missing: {', '.join(eeat.get('missing') or [])}."
                 if eeat.get("missing") else "."
             )
             if total else
-            "Measured from the live page text. Grammar, readability and originality are "
-            "computed, not estimated."
+            f"{scope}. Grammar, readability and originality are computed, not estimated."
         )
         return {
             "heading": "Content quality & E-E-A-T",
@@ -2704,6 +2718,8 @@ class SeoSpecialist(ContentBaseAgent):
             "url": url or None,
             "scores": scores,
             "recommendations": recs,
+            # "89 grammar issues" invites "show me" and a bare count cannot answer it.
+            "grammar_samples": grammar.get("samples") or [],
             "eeat": {"present": eeat_present, "total": eeat_total, "missing": eeat_missing,
                      "pillars": eeat_pillars},
         }

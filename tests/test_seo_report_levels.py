@@ -865,3 +865,98 @@ def test_date_schema_snippet_carries_no_ready_to_paste_dates():
     snippet = _schema_snippet_for("No visible publication date", "example.com", {}) or ""
     assert "REPLACE-WITH-REAL-PUBLISH-DATE" in snippet
     assert '"datePublished": "2026-01-15"' not in snippet
+
+
+# ── Client rendering, grammar evidence, score arithmetic ───────────────────────
+
+def _csr_facts(server, client, h1):
+    f = _facts()
+    f["pages"] = f["pages"][:1]
+    f["pages"][0].update({"server_rendered_word_count": server,
+                          "client_rendered_word_count": client,
+                          "word_count": server + client, "h1_count": h1})
+    return f
+
+
+def _csr_finding(server, client, h1):
+    bundle = build_seo_audit_bundle("https://example.com/", _csr_facts(server, client, h1), None, [])
+    return next((i for i in bundle["issues"]
+                 if "client-render" in i["title"].lower() or "JavaScript" in i["title"]), None)
+
+
+def test_client_rendering_alone_is_an_observation_not_a_warning():
+    """Server shell then hydration is how every App Router site works. Warning on the split
+    itself tells a modern site its own architecture is a fault."""
+    f = _csr_finding(279, 1241, h1=1)          # the real shape of the tested site
+    assert f["severity"] == "info"
+    assert f["score_impact"] == 0
+
+
+def test_client_rendering_warns_only_when_the_server_response_is_starved():
+    """All three have to hold: almost no server copy, a large hydrated payload, no H1."""
+    assert _csr_finding(80, 1500, h1=0)["severity"] == "warning"
+    assert _csr_finding(80, 1500, h1=1)["severity"] == "info"    # H1 is there
+    assert _csr_finding(80, 400, h1=0)["severity"] == "info"     # payload is small
+    assert _csr_finding(500, 1500, h1=0)["severity"] == "info"   # server copy is fine
+
+
+def test_grammar_samples_carry_the_text_and_the_suggestion():
+    """"89 grammar issues" invites "show me" and a bare count cannot answer it."""
+    from app.services import content_quality as cq
+
+    text = "This are a test sentence with a error in it."
+
+    class _Resp:
+        status_code = 200
+        @staticmethod
+        def json():
+            return {"matches": [{
+                "offset": 5, "length": 3, "message": "Possible agreement error",
+                "replacements": [{"value": "is"}, {"value": "were"}],
+                "context": {"text": text}, "rule": {"category": {"name": "Grammar"}},
+            }]}
+
+    class _Client:
+        @staticmethod
+        def post(*a, **k): return _Resp()
+
+    original = cq.get_client
+    cq.get_client = lambda: _Client()
+    try:
+        out = cq.ContentQuality().grammar_check(text)
+    finally:
+        cq.get_client = original
+
+    assert out["issues"] == 1
+    sample = out["samples"][0]
+    assert sample["found"] == "are"                  # the text objected to
+    assert "agreement" in sample["message"]          # why
+    assert sample["suggestion"].startswith("is")     # what to put instead
+    assert sample["rule"] == "Grammar"
+
+
+def test_score_breakdown_shows_every_step_to_the_final_number():
+    """"User Experience 36/100" arrived with nothing behind it - no way to see what
+    produced it or which fix would move it."""
+    from app.services.seo_report_builder import _score_breakdown
+
+    steps = _score_breakdown(81, [
+        {"title": "LCP is 4.1s for real users", "severity": "critical"},
+        {"title": "CLS is 0.19 for real users", "severity": "warning"},
+        {"title": "Reduce unused JavaScript", "severity": "warning"},
+    ])
+    assert steps[0] == {"label": "Starting score", "delta": None, "running": 81}
+    assert [s["delta"] for s in steps[1:-1]] == [-14, -7, -7]
+    assert steps[-1]["running"] == 53
+    # The arithmetic has to actually add up.
+    assert steps[0]["running"] + sum(s["delta"] for s in steps[1:-1]) == steps[-1]["running"]
+
+
+def test_breakdown_is_attached_to_each_measured_category():
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), None, [])
+    for cat in bundle["executive_preview"]["categories"]:
+        if cat["id"] == "overall" or cat["score"] is None:
+            continue
+        steps = cat.get("breakdown") or []
+        if steps:
+            assert steps[-1]["running"] == cat["score"]
