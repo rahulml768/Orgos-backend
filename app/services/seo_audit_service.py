@@ -263,26 +263,64 @@ class SeoAuditService:
 
     @staticmethod
     def _representative_urls(urls: list[str], limit: int) -> list[str]:
-        """Sample page types, not merely the first N sitemap rows."""
+        """Sample ACROSS the site's sections, not merely the first N sitemap rows.
+
+        Stepping evenly through the sitemap samples whatever the sitemap is mostly made of.
+        Measured on a real 222-URL site whose sitemap is blog-heavy: 13 of 20 sampled pages
+        were articles, /services appeared once and several sections not at all - so an
+        audit of a marketing agency barely looked at its service pages, and every "N pages
+        affected" count was really "N of the blog".
+
+        Sections are the first path segment. Slots are dealt round-robin so each section is
+        represented before any section gets a second page, and big sections still end up
+        with proportionally more. Pages that are the only one in their segment (top-level
+        articles, one-off landing pages) share a single pooled section so a site with 200
+        of them cannot squeeze the real sections out.
+        """
         if len(urls) <= limit:
             return urls
+
+        groups: dict[str, list[str]] = {}
+        for u in urls:
+            parts = [p for p in urlparse(u).path.split("/") if p]
+            groups.setdefault(parts[0].lower() if parts else "", []).append(u)
+
+        # Sections proper vs the long tail of one-off pages, pooled together.
+        sections = {k: v for k, v in groups.items() if len(v) > 1}
+        pooled = [u for k, v in groups.items() if len(v) <= 1 for u in v]
+        if pooled:
+            sections.setdefault("_other", []).extend(pooled)
+        if not sections:
+            return urls[:limit]
+
+        # Deal one page per section per pass, so every section is seen before any is
+        # deepened. Within a section, step across it rather than taking a contiguous run.
         picked: list[str] = []
-        patterns = (
-            "/about", "/contact", "/service", "/seo", "/blog", "/case",
-            "/faq", "/pricing", "/location", "/author",
-        )
-        for pattern in patterns:
-            match = next((u for u in urls if pattern in urlparse(u).path.lower()), None)
-            if match and match not in picked:
-                picked.append(match)
-        remaining = limit - len(picked)
-        if remaining > 0:
-            step = max(1, len(urls) // remaining)
-            for u in urls[::step]:
-                if u not in picked:
-                    picked.append(u)
+        cursors = {k: 0 for k in sections}
+        order = sorted(sections, key=lambda k: -len(sections[k]))
+        while len(picked) < limit and any(cursors[k] < len(sections[k]) for k in order):
+            for k in order:
                 if len(picked) >= limit:
                     break
+                items = sections[k]
+                i = cursors[k]
+                if i >= len(items):
+                    continue
+                picked.append(items[i])
+                # Spread within a large section instead of walking it front-to-back.
+                cursors[k] = i + max(1, len(items) // max(1, limit // max(1, len(order))))
+        # Stepping inside big sections can exhaust the cursors before the quota is filled
+        # (80 blog posts stepped 13 at a time yield 7 picks, not 20), which would silently
+        # audit fewer pages than asked for. Top up from whatever is still unused, in
+        # sitemap order, so the count is always the quota when the site can supply it.
+        if len(picked) < limit:
+            seen = set(picked)
+            for u in urls:
+                if u not in seen:
+                    picked.append(u)
+                    seen.add(u)
+                    if len(picked) >= limit:
+                        break
         return picked[:limit]
 
     @staticmethod
