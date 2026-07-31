@@ -473,6 +473,14 @@ class ResearchEngine:
         # dossier reported only 10. Giving each result its own header line removes the
         # guesswork entirely.
         items = out.get("items") or []
+        # The search backend's own AI summary of the query is not a search result: it has
+        # no URL and can be flatly wrong (asked for Ahrefs' founding year it answered 2018;
+        # the real one is 2010). It is flagged `unsourced` at the source and ranked last so
+        # nothing would cite it - but nothing enforced that, and the dossier cited it three
+        # times, printing "Unsourced AI summary of the query" as the source under an
+        # OFFICIAL badge at HIGH confidence, because source_type is assigned per search
+        # rather than per result. It never becomes evidence now; it stays available for
+        # conversational answers, which is what it is good for.
         hits = [
             EvidenceHit(
                 angle_key="web",
@@ -483,7 +491,7 @@ class ResearchEngine:
                 title=(it.get("title") or "").strip() or None,
             )
             for it in items
-            if (it.get("content") or "").strip()
+            if (it.get("content") or "").strip() and not it.get("unsourced")
         ]
         if hits:
             return hits

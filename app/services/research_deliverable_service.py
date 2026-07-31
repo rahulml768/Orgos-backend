@@ -475,20 +475,57 @@ class ResearchDeliverableService:
             old = {headline_of(i).lower(): headline_of(i) for i in old_items if headline_of(i)}
             new = {headline_of(i).lower(): i for i in new_items if headline_of(i)}
 
+            # A fact whose VALUE moved is the only thing here that is certainly a change at
+            # the company: "Starter plan costs $29" becoming "$32" is a price rise, and it
+            # is what this diff exists to catch. Matching on the wording with the numbers
+            # stripped pairs those two up; everything else is a difference in what the two
+            # runs happened to find, which is a weaker claim and is labelled as one.
+            old_stems = {cls._value_stem(h): h for h in old.values()}
+            paired: set[str] = set()
             for key, item in new.items():
-                if key in old:
+                head = headline_of(item)
+                stem = cls._value_stem(head)
+                prior = old_stems.get(stem)
+                if prior and prior.lower() != key:
+                    paired.add(prior.lower())
+                    alerts.append({
+                        "kind": "changed", "section": label, "headline": head,
+                        "detail": f"Was: {prior}",
+                        "sources": [cls._source_item(s)
+                                    for s in (getattr(item, "sources", None) or [])],
+                    })
+
+            for key, item in new.items():
+                if key in old or cls._value_stem(headline_of(item)) in old_stems:
                     continue
                 alerts.append({
                     "kind": "new", "section": label, "headline": headline_of(item),
-                    "detail": getattr(item, "detail", "") or "",
+                    "detail": (getattr(item, "detail", "") or "")
+                              + " (First recorded in this run - it may be genuinely new, or "
+                                "simply not covered by the previous run.)",
                     "sources": [cls._source_item(s) for s in (getattr(item, "sources", None) or [])],
                 })
             for key, headline in old.items():
-                if key not in new:
+                if key not in new and key not in paired:
                     alerts.append({"kind": "removed", "section": label, "headline": headline,
                                     "detail": "Present in the previous dossier, absent now - "
                                               "either it changed or this run did not find it."})
+        # Value changes first: they are the verified ones, and the reason to read this list.
+        alerts.sort(key=lambda a: {"changed": 0, "removed": 1, "new": 2}.get(a["kind"], 3))
         return alerts[:12]
+
+    @staticmethod
+    def _value_stem(headline: str) -> str:
+        """A headline with its numbers removed, so two statements of the same fact match.
+
+        "Starter plan costs $29 per month" and "...$32 per month" share a stem, which is how
+        a price change is told apart from a fact that merely appeared or vanished between
+        runs.
+        """
+        import re as _re
+        stem = _re.sub(r"[\d.,]+", "", (headline or "").lower())
+        stem = _re.sub(r"[$£€%]", "", stem)
+        return " ".join(stem.split())
 
     @classmethod
     def _timeline_item(cls, t: Any) -> dict:

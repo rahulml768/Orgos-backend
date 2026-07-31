@@ -174,8 +174,12 @@ def test_alerts_are_computed_by_diffing_the_previous_dossier(tmp_path, monkeypat
     pub(now)
 
     kinds = {(a.kind, a.section, a.headline) for a in now.alerts}
-    assert ("new", "Pricing", "Starter is $39/mo") in kinds
-    assert ("removed", "Pricing", "Starter is $29/mo") in kinds
+    # A moved price is ONE confirmed change carrying its previous value - not a "new" and a
+    # "removed" that the reader has to pair up themselves.
+    assert ("changed", "Pricing", "Starter is $39/mo") in kinds
+    assert not any(a.kind == "removed" and "$29" in a.headline for a in now.alerts)
+    price = next(a for a in now.alerts if a.kind == "changed")
+    assert "$29" in (price.detail or "")
     assert ("new", "Product", "Shipped an MCP server") in kinds
     # Unchanged entries must stay quiet, or the panel is noise.
     assert not any(a.headline == "Site Explorer" for a in now.alerts)

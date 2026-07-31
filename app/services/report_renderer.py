@@ -740,7 +740,11 @@ def _alerts(alerts: list) -> str:
     alerts = [a for a in (alerts or []) if isinstance(a, dict) and a.get("headline")]
     if not alerts:
         return ""
-    tone = {"new": ("#16A34A", "New"), "removed": ("#DC2626", "Gone"),
+    # "New" and "Gone" state that something happened at the company. Only a changed VALUE
+    # is known to be that; the other two say what the two runs found, and a run that did
+    # not reach the pricing page reported six plans "Gone", while Site Explorer - shipped
+    # over a decade ago - was announced as "New". The labels say which kind each one is.
+    tone = {"new": ("#16A34A", "First seen"), "removed": ("#DC2626", "Not found"),
             "changed": ("#D97706", "Changed")}
     rows = ""
     for a in alerts:
@@ -750,9 +754,15 @@ def _alerts(alerts: list) -> str:
         rows += (f'<div class="alitem"><span class="alkind" style="background:{col}">{lbl}</span>'
                  f'<div class="albody"><div class="altext">{_e(a["headline"])}{where}</div>'
                  f'{detail}{_source_links(a.get("sources"))}</div></div>')
-    n = len(alerts)
+    changed = sum(1 for a in alerts if str(a.get("kind") or "").lower() == "changed")
+    other = len(alerts) - changed
+    parts = []
+    if changed:
+        parts.append(f'{changed} confirmed change{"" if changed == 1 else "s"}')
+    if other:
+        parts.append(f'{other} difference{"" if other == 1 else "s"} in what this run found')
     return (f'<section class="alerts"><div class="alhead">&#128276; '
-            f'{n} change{"" if n == 1 else "s"} since the last dossier</div>{rows}</section>')
+            f'{" · ".join(parts)} vs the last dossier</div>{rows}</section>')
 
 
 def _takeaways(points: list) -> str:
