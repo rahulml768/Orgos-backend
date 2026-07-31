@@ -790,6 +790,9 @@ class EmployeeAgent:
             return all_tools
         if not getattr(self, "_open_families", None):
             self._open_families = self._pick_families(task, families)
+            # What this task was judged to be, kept separate from what ends up open, so
+            # open_toolkit can tell a capability the work needs from one it drifted into.
+            self._planned_families = set(self._open_families)
             log.info(f"Agent[{self.node.get('role')}] toolkit scoped to "
                      f"{sorted(self._open_families)} of {sorted(families)}")
         keep = set(self._LEAN_CORE) | set(self._scope_always())
@@ -825,6 +828,35 @@ class EmployeeAgent:
                     {"type": "error", "tool": "open_toolkit"})
         if not getattr(self, "_open_families", None):
             self._open_families = set()
+
+        # Asked to optimise a page's content, the agent opened AUDIT and published a full
+        # site audit next to the answer. Telling it in this tool's description to stay in
+        # scope did not hold - a description is read once among thirty others, while the
+        # pull to be thorough is present at every step. So the first request for a
+        # capability the task was NOT classified as needing is answered with that fact and
+        # nothing else. It is a question, not a wall: ask again and it opens, because a
+        # scoping call this agent disagrees with must never be what stops the real work.
+        planned = getattr(self, "_planned_families", None)
+        if planned is None:
+            planned = self._planned_families = set(self._open_families)
+        refused = getattr(self, "_toolkit_refused", None)
+        if refused is None:
+            refused = self._toolkit_refused = set()
+        if match not in planned and match not in refused:
+            refused.add(match)
+            log.info(f"Agent[{self.node.get('role')}] queried on out-of-scope capability {match}")
+            return ({
+                "opened": False,
+                "scope": f"This task was read as {', '.join(sorted(planned)) or 'unscoped'} "
+                         f"work, not {match}.",
+                "instruction": (
+                    f"Before opening {match}: is it needed for what was actually asked, or "
+                    f"would it add a separate deliverable nobody requested? Finishing the "
+                    f"requested work and offering the rest is usually the better answer. If "
+                    f"you do need it, call open_toolkit again for {match} and it will open."),
+            }, {"type": "toolkit_scope_query", "capability": match,
+                "agent": self.node.get("role")})
+
         self._open_families.add(match)
         names = list(families[match][1])
         log.info(f"Agent[{self.node.get('role')}] opened capability {match}")
