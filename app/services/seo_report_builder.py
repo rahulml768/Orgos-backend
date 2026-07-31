@@ -496,7 +496,7 @@ def build_seo_audit_bundle(
     enriched: list[dict] = []
     for i, raw in enumerate(raw_issues):
         sev = (raw.get("severity") or "info").lower()
-        title = raw.get("issue") or raw.get("title") or "Issue"
+        title = _strip_leaked_fields(raw.get("issue") or raw.get("title") or "Issue")
         # Drop invented international targeting unless the crawl shows multi-locale signals.
         if _looks_like_invented_intl(title):
             multi = any(p.get("hreflang") for p in pages) or bool(facts.get("hreflang_found"))
@@ -908,9 +908,14 @@ def build_seo_audit_bundle(
     tw_ok = sum(1 for p in pages if p.get("twitter_card"))
     social_base = _pct(((og_ok / n) * 0.6 + (tw_ok / n) * 0.4)) if pages else 35
 
-    # Off-page: crawl can only prove outbound links exist — never invent DA.
+    # Off-page SEO is inbound authority: referring domains and the trust they carry. A
+    # crawl sees none of that - it can only count links pointing OUT, which say nothing
+    # about who links in. Scoring the category from outbound links produced a confident
+    # 52/100 for something the report states two lines later it did not measure, and that
+    # invented number averaged into the site's overall grade. It is unmeasured until a
+    # backlink tool is connected; the outbound count stays as an observation.
     ext = sum(p.get("external_links") or 0 for p in pages)
-    offpage_base = 55 if ext >= 3 else 48 if ext >= 1 else 42
+    offpage_base = None
 
     local = facts.get("local_signals") or {}
     local_base = (
@@ -956,7 +961,9 @@ def build_seo_audit_bundle(
         content_score = min(content_score, 60)
     schema_score = _apply_penalties(schema_base, by_cat["schema"])
     social_score = _apply_penalties(social_base, by_cat["social"])
-    offpage_score = _apply_penalties(offpage_base, by_cat["offpage"])
+    offpage_score = (
+        _apply_penalties(offpage_base, by_cat["offpage"]) if offpage_base is not None else None
+    )
     perf_score = (
         _apply_penalties(perf_base, by_cat["performance"]) if perf_base is not None else None
     )
@@ -982,7 +989,10 @@ def build_seo_audit_bundle(
     add_score("User Experience", perf_score)
     add_score("Local SEO", local_score)
     add_score("Keyword Targeting", keyword_score)
-    add_score("vs. Competitors", competitor_score)
+    # Named for what it measures. "vs. Competitors" promised a comparison the section
+    # never makes - it scores this site against crawlable SEO hygiene, with no competitor
+    # fetched, and the report says so in its own subtitle.
+    add_score("SEO Best-Practice Readiness", competitor_score)
 
     # Overall = average of Monday category scores (not inflated Lighthouse SEO/A11y chips).
     overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else 0
@@ -1190,8 +1200,36 @@ def build_seo_audit_bundle(
 # tell which to believe, and the model's phrasing leaked raw field names into the report.
 _AGENT_OWNED_PAGE_SIGNALS = (
     "hero_image", "hero_preloaded", "images_without_dimensions",
-    "lcp_element_measured",
+    "lcp_element_measured", "has_visible_date",
 )
+
+
+# An internal field name and its value, left in prose the founder reads: "(has_visible_date
+# = false)", "(hero_preloaded = false, lazy = false)". Withholding the signal above is the
+# real fix and removes the cause; this catches the leak for any field still in the JSON,
+# because an instruction not to quote identifiers has now failed twice.
+_BRACKETED = re.compile(r"\s*[(\[]([^()\[\]]*)[)\]]")
+# Every clause inside must be `name = value`, and at least one name snake_case - the shape
+# of a field dump, not of prose. "(target ≤2.5s)" and "(222 URLs share 2 value(s))" have no
+# assignment and are left alone.
+_ASSIGNMENT = re.compile(r"^\s*[a-z][a-z0-9_]*\s*[:=]\s*[^,]+\s*$", re.I)
+_SNAKE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+
+
+def _strip_leaked_fields(text: str) -> str:
+    """Remove `snake_case = value` fragments from text meant for a person."""
+    if not text or "_" not in text:
+        return text
+
+    def drop(m: re.Match) -> str:
+        inner = m.group(1)
+        clauses = inner.split(",")
+        if clauses and all(_ASSIGNMENT.match(c) for c in clauses) and _SNAKE.search(inner):
+            return ""
+        return m.group(0)
+
+    cleaned = re.sub(r"\s{2,}", " ", _BRACKETED.sub(drop, text)).strip(" -–—,;")
+    return cleaned or text
 
 
 # The Core Web Vitals, by every name a finding is likely to call them. These are measured
@@ -1706,9 +1744,20 @@ def _build_categories(
     if isinstance(perf, int) and perf >= 75:
         perf_present.append({"title": "Solid Performance Score",
                              "detail": f"Lighthouse performance {perf}/100 (mobile)."})
-    elif psi and psi.get("lcp"):
-        perf_present.append({"title": "PageSpeed data available",
-                             "detail": f"Mobile LCP {psi.get('lcp')} · CLS {psi.get('cls')}."})
+    elif psi and (psi.get("field_lcp_ms") or psi.get("lcp")):
+        # Quote the same source the findings judge on. This line used to print the lab
+        # numbers unconditionally, so the section showed "CLS 0" as a verified fact directly
+        # above "CLS is 0.19 for real users" - one reading from a throttled load, the other
+        # from 28 days of real sessions, with nothing saying which was which.
+        fl, fc = psi.get("field_lcp_ms"), psi.get("field_cls")
+        if isinstance(fl, (int, float)):
+            detail = f"Real-user (CrUX) LCP {fl / 1000:.1f} s"
+            detail += f" · CLS {fc:g}" if isinstance(fc, (int, float)) else ""
+            detail += f" · lab LCP {psi.get('lcp')}" if psi.get("lcp") else ""
+        else:
+            detail = (f"Mobile lab LCP {psi.get('lcp')} · CLS {psi.get('cls')} "
+                      f"(single throttled load; no field data for this URL yet)")
+        perf_present.append({"title": "PageSpeed data available", "detail": detail + "."})
     add("performance", "User Experience", "🖥️", 7, perf_present)
 
     local_present = []
@@ -1737,7 +1786,7 @@ def _build_categories(
         {"title": "Best-practice readiness scored",
          "detail": "Compared against crawlable SEO hygiene — not invented competitor DA."},
     ]
-    add("competitor", "vs. Competitors", "⚔️", 10, comp_present)
+    add("competitor", "SEO Best-Practice Readiness", "⚔️", 10, comp_present)
 
     # Average only what was measured. Including an unmeasured category as a flat 50 meant
     # a PageSpeed call that merely timed out dragged the headline grade down, and the

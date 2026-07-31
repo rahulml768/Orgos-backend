@@ -127,7 +127,7 @@ def test_monday_html_has_cwv_and_issue_cards():
     assert "Off-Page SEO" in html
     assert "Local SEO" in html
     assert "Keyword Targeting" in html
-    assert "vs. Competitors" in html
+    assert "SEO Best-Practice Readiness" in html   # named for what it measures
     # Honest: do not invent DA numbers
     assert "Domain Authority" in html
     assert "Not measured" in html
@@ -747,3 +747,62 @@ def test_no_page_copy_means_no_model_call():
 
     assert _Watch()._eeat_remediation(["x (Trust)"], "", {}) == ["E-E-A-T gap: add x (Trust)."]
     assert not called
+
+
+# ── Honest labels and scores ───────────────────────────────────────────────────
+
+def test_internal_field_names_never_reach_the_reader():
+    """"(has_visible_date = false)" and "(hero_preloaded = false, lazy = false)" were
+    printed in findings. Withholding the signal is the real fix; this catches the rest."""
+    from app.services.seo_report_builder import _strip_leaked_fields as strip
+
+    assert strip("No visible publication dates (has_visible_date = false)") == \
+        "No visible publication dates"
+    assert strip("Hero not preloaded (hero_preloaded = false, lazy = false)") == \
+        "Hero not preloaded"
+    # Prose that merely uses brackets or numbers must survive untouched.
+    for keep in (
+        "Sitemap lastmod dates are build timestamps (222 URLs share 2 value(s))",
+        "Largest Contentful Paint (LCP) is 4.1s for real users (target ≤2.5s)",
+        "Heavy client-side rendering (only 279 words server-rendered vs 1241 client-rendered)",
+        "127 images served without explicit width/height",
+    ):
+        assert strip(keep) == keep
+
+
+def test_off_page_is_unmeasured_rather_than_scored_from_outbound_links():
+    """Off-page SEO is inbound authority. The crawl counts links pointing OUT, which say
+    nothing about who links in - yet that produced a confident 52/100 for a category the
+    report states two lines later it did not measure."""
+    facts = _facts()
+    facts["pages"][0]["external_links"] = 40
+    bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
+    cats = {c["id"]: c for c in bundle["executive_preview"]["categories"]}
+
+    assert cats["offpage"]["score"] is None
+    assert cats["offpage"]["status"] == "Not measured"
+    # The observation itself is still shown.
+    assert any("Outbound links" in p["title"] for p in cats["offpage"]["present"])
+    # And an unmeasured category cannot move the headline grade.
+    scored = [c["score"] for c in cats.values()
+              if c["id"] != "overall" and c["score"] is not None]
+    assert bundle["overall"] == round(sum(scored) / len(scored))
+
+
+def test_competitor_section_is_named_for_what_it_measures():
+    """It fetches no competitor; it scores this site against crawlable SEO hygiene."""
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), None, [])
+    names = {c["name"] for c in bundle["executive_preview"]["categories"]}
+    assert "SEO Best-Practice Readiness" in names
+    assert "vs. Competitors" not in names
+
+
+def test_verified_line_quotes_the_source_the_findings_judge_on():
+    """The section showed "CLS 0" as verified directly above "CLS is 0.19 for real users"."""
+    psi = {"performance_score": 60, "lcp": "2.4 s", "cls": "0.0",
+           "field_lcp_ms": 4068, "field_cls": 0.19}
+    bundle = build_seo_audit_bundle("https://example.com/", _facts(), psi, [])
+    perf = next(c for c in bundle["executive_preview"]["categories"] if c["id"] == "performance")
+    detail = " ".join(p["detail"] for p in perf["present"])
+    assert "0.19" in detail and "Real-user" in detail
+    assert "lab LCP 2.4 s" in detail          # lab kept, but labelled as lab
