@@ -382,6 +382,53 @@ def test_passing_vitals_produce_no_vitals_findings():
     assert "largest contentful paint (lcp)" not in titles
 
 
+def test_reconcile_removes_signals_the_measurement_overruled():
+    """The model reads the facts and reports what is in them. Leaving an overruled crawl
+    guess in place produced a section that advised preloading the hero image directly
+    above a note saying the LCP is a paragraph."""
+    from app.services.seo_report_builder import reconcile_with_measurement
+
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/herobg.webp", "has_dimensions": True,
+                       "fetchpriority": True, "lazy": False},
+        "hero_preloaded": False,
+        "images_without_dimensions": 60,
+    })
+    psi = {"lcp_element": {"selector": "div.heroText > p", "snippet": "<p>",
+                           "is_image": False}, "unsized_images": 0}
+
+    out = reconcile_with_measurement(facts, psi)
+    page = out["pages"][0]
+    assert "hero_image" not in page and "hero_preloaded" not in page
+    assert "images_without_dimensions" not in page
+    # Absent, but with the reason left readable rather than silently dropped.
+    assert "Not an image" in page["lcp_element_measured"]
+    assert out["unsized_images_measured"].startswith("0")
+    assert facts["pages"][0]["hero_preloaded"] is False      # input untouched
+
+
+def test_reconcile_keeps_the_hero_when_the_lcp_really_is_an_image():
+    from app.services.seo_report_builder import reconcile_with_measurement
+
+    facts = _facts()
+    facts["pages"][0].update({
+        "hero_image": {"src": "https://example.com/hero.webp"}, "hero_preloaded": False,
+    })
+    out = reconcile_with_measurement(
+        facts, {"lcp_element": {"selector": "img.hero", "snippet": "<img>", "is_image": True}})
+    assert out["pages"][0]["hero_image"]["src"] == "https://example.com/hero.webp"
+    assert out["pages"][0]["hero_preloaded"] is False
+
+
+def test_reconcile_is_a_noop_without_a_measurement():
+    from app.services.seo_report_builder import reconcile_with_measurement
+
+    facts = _facts()
+    facts["pages"][0]["hero_preloaded"] = False
+    assert reconcile_with_measurement(facts, None)["pages"][0]["hero_preloaded"] is False
+
+
 def test_real_edit_history_is_not_flagged():
     """Dates spread over months are genuine, and must not be called build timestamps."""
     from app.services.seo_audit_service import _lastmod_span_seconds

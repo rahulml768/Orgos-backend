@@ -825,16 +825,34 @@ class SeoSpecialist(ContentBaseAgent):
                     f" DESKTOP: LCP={desk.get('lcp')}, CLS={desk.get('cls')}, "
                     f"TTFB={desk.get('ttfb')}, INP={desk.get('inp')}."
                 )
+            el = psi.get("lcp_element") or {}
+            if el:
+                psi_evidence += (
+                    f"\nMEASURED LCP ELEMENT: {el.get('snippet') or el.get('selector')}"
+                    f" ({'an image' if el.get('is_image') else 'NOT an image'})."
+                    + ("" if el.get("is_image") else
+                       " Preloading or re-compressing any image therefore cannot improve "
+                       "this page's LCP - the work is the font and CSS that block this "
+                       "element from painting. Do not recommend image preloading here.")
+                )
             psi_evidence += (
                 " Top opportunities: "
                 + "; ".join(f"{o['issue']} (~{o['savings_ms']}ms)" for o in psi.get("top_opportunities", [])[:4])
-                + "\nGround your audit in THESE measured numbers, don't guess speed."
+                + "\nGround your audit in THESE measured numbers, don't guess speed. Where "
+                  "a measurement above and a crawled signal disagree, the measurement is "
+                  "what the site does - report that and drop the inference."
             )
 
         from app.services.seo_audit_service import SeoAuditService
         import json as _json
         try:
             facts = SeoAuditService().gather(url)
+            # The crawl guesses at things PageSpeed measures (which element is the LCP,
+            # which images shift layout). Where they disagree the measurement wins, and it
+            # has to win HERE - before the model reads the facts - or it faithfully reports
+            # the overruled guess and the report contradicts itself.
+            from app.services.seo_report_builder import reconcile_with_measurement
+            facts = reconcile_with_measurement(facts, psi if psi_ok else None)
         except Exception as e:
             log.warning(f"seo fact gather failed: {e}")
             facts = {"error": str(e)[:160]}

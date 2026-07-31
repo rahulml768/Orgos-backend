@@ -1174,6 +1174,49 @@ def build_seo_audit_bundle(
     }
 
 
+def reconcile_with_measurement(facts: dict, psi: dict | None) -> dict:
+    """Strike crawl heuristics that a real measurement has overruled.
+
+    The crawl can only nominate a hero image and count tags missing width/height. Both are
+    guesses about things Lighthouse measures directly, and on a live site both were wrong:
+    the LCP belonged to a paragraph, and images sized in CSS shift no layout. Left in the
+    facts they are not inert - whoever reads them next reports them. That is how one
+    section ended up advising a hero preload directly above a note saying the LCP is text.
+
+    So the correction happens once, at the source, and everything downstream - the model's
+    prompt and the deterministic findings alike - sees a single reconciled set of facts.
+    Nothing is silently deleted: each overruled signal is replaced by what was measured, so
+    the reason it is absent stays legible.
+    """
+    if not psi:
+        return facts
+    out = dict(facts)
+    pages = [dict(p) for p in (out.get("pages") or [])]
+
+    el = psi.get("lcp_element") or {}
+    if el and not el.get("is_image"):
+        for p in pages:
+            if p.pop("hero_preloaded", None) is not None or p.get("hero_image"):
+                p["lcp_element_measured"] = (
+                    f"Not an image - PageSpeed measured the LCP as "
+                    f"{el.get('snippet') or el.get('selector')}. Preloading the hero image "
+                    f"cannot improve this page's LCP."
+                )
+                p.pop("hero_image", None)
+
+    measured_unsized = psi.get("unsized_images")
+    if measured_unsized is not None:
+        for p in pages:
+            p.pop("images_without_dimensions", None)
+        out["unsized_images_measured"] = (
+            f"{measured_unsized} - PageSpeed's unsized-images audit, which counts only "
+            f"images that actually shift layout (dimensions set in CSS pass)."
+        )
+    if pages:
+        out["pages"] = pages
+    return out
+
+
 def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
     *, score_hit: int, pages: list[str], schema_hint: bool = False,

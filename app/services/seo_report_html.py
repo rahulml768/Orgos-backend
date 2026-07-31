@@ -150,19 +150,29 @@ def _render_executive(spec: dict) -> str:
     meta = preview.get("meta") or {}
     counts = preview.get("counts") or {}
 
+    # An empty box rendered as a bare dash, which reads as "not filled in" rather than as
+    # the finding it is - a site with no critical issues has been told nothing. Each box
+    # says what its own emptiness means.
     boxes = [
-        ("Key Strengths", "#15803D", "#F0FDF4", "#BBF7D0", preview.get("strengths") or []),
-        ("Critical Gaps", "#B91C1C", "#FEF2F2", "#FECACA", preview.get("gaps") or []),
+        ("Key Strengths", "#15803D", "#F0FDF4", "#BBF7D0", preview.get("strengths") or [],
+         "No verified strengths recorded in this crawl"),
+        ("Critical Gaps", "#B91C1C", "#FEF2F2", "#FECACA", preview.get("gaps") or [],
+         "None — no critical issues found in this crawl"),
         ("Quick Wins", "#B45309", "#FFFBEB", "#FDE68A",
-         [q.get("title") if isinstance(q, dict) else q for q in (preview.get("quick_wins") or [])]),
-        ("Long-Term Wins", "#1D4ED8", "#EFF6FF", "#BFDBFE", preview.get("long_term_wins") or []),
+         [q.get("title") if isinstance(q, dict) else q for q in (preview.get("quick_wins") or [])],
+         "None — every open issue needs more than a week"),
+        # Outstanding issues that take more than a week - not achievements. Titled
+        # "Long-Term Wins" this box listed "Lighthouse performance score 84/100" and
+        # "CLS is 0.246" as things the site had won.
+        ("Longer-Term Fixes", "#1D4ED8", "#EFF6FF", "#BFDBFE", preview.get("long_term_wins") or [],
+         "Nothing outstanding beyond the items above"),
     ]
     box_html = "".join(
         f'<div class="ebox" style="background:{bg};border-color:{bd}">'
         f'<div class="ebox-t" style="color:{fg}">{_e(title)}</div><ul>'
-        + "".join(f"<li>{_e(i)}</li>" for i in (items or ["—"]))
+        + "".join(f"<li>{_e(i)}</li>" for i in (items or [empty]))
         + "</ul></div>"
-        for title, fg, bg, bd, items in boxes
+        for title, fg, bg, bd, items, empty in boxes
     )
     toc = "".join(
         f'<a class="toc-a" href="#exec-{_e(c.get("id"))}">'
