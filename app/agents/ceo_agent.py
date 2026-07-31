@@ -7668,10 +7668,17 @@ class CeoAgent:
                         continue
                     display_text = strip_embedded_tool_markup(msg.content) or msg.content
                     if not display_text.strip():
-                        display_text = (
-                            self._fallback_reply_from_actions(actions)
-                            or "Hey! How can I help you today?"
-                        )
+                        # The greeting is only right when nothing ran. Reached after a
+                        # delegation it answered five completed specialists with "How can I
+                        # help you today?" - which reads as the request never having been
+                        # heard, and sends the founder to ask again for work already done.
+                        display_text = self._fallback_reply_from_actions(actions)
+                        if not display_text.strip():
+                            display_text = (
+                                "Hey! How can I help you today?" if not actions else
+                                "Something went wrong writing that up - the work ran but I "
+                                "have nothing to show for it. Please try again."
+                            )
                     # If it came off the live stream the user already watched it arrive -
                     # re-chunking it here would print the whole answer a second time.
                     if not live_streamed:

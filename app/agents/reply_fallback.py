@@ -35,4 +35,32 @@ def fallback_reply_from_actions(actions: list[dict]) -> str:
                 f"{prov.title()} isn't connected yet - use the Connect button below, "
                 "then I'll build your slides."
             )
-    return ""
+
+    # Work ran but produced no text to show. The caller's last resort is a greeting, and a
+    # greeting after five specialists have just finished tells the founder their request was
+    # never heard - the one thing that certainly did not happen. Say what ran instead: it is
+    # true, and the files are on the message either way.
+    return _ran_but_said_nothing(actions)
+
+
+_WORK_TYPES = (
+    "department_delegated", "cross_department_coordinated", "workflow_started",
+    "site_audit", "seo_audit_deep_dive", "deliverable_created", "research_done",
+)
+
+
+def _ran_but_said_nothing(actions: list[dict]) -> str:
+    work = [a for a in (actions or []) if a.get("type") in _WORK_TYPES]
+    if not work:
+        return ""
+    who = sorted({(a.get("agent") or a.get("department") or "").strip()
+                  for a in work if a.get("agent") or a.get("department")})
+    files = sorted({f.get("name") for a in work for f in (a.get("files") or [])
+                    if f.get("name")})
+    lead = (f"{', '.join(who)} finished this" if who else "The team finished this")
+    if files:
+        return (f"{lead}, but the write-up came back empty - the files are attached below "
+                f"and are unaffected: {', '.join(files[:6])}. Ask me to summarise them, or "
+                f"re-run to get the written answer.")
+    return (f"{lead}, but nothing came back to show for it. That is a failure on my side, "
+            f"not an empty result - please re-run it.")
