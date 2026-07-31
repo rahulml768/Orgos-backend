@@ -518,9 +518,31 @@ class DemandGenSpecialist(ContentBaseAgent):
             target_url and own_site and not hosts_match(target_url, own_site)
         ) or bool(target_url and not own_site)
 
+        # An offer and an audience nobody stated get invented, and they get invented from
+        # the brand name: "nucleoanalytics.com" produced "free 30-day trial" for "BI pros
+        # and data analysts", and a digital marketing agency was handed a dashboard-product
+        # page - hero, trial signup and all. The site evidence was correct and complete the
+        # whole time; the invented offer simply outranked it, because the prompt admits
+        # commercial terms "present in the site evidence OR the user's explicit offer" and
+        # the tool cannot see that this one was not the user's.
+        assumed = [n for n, v in (("offer", offer), ("audience", audience))
+                   if not self._founder_supplied(v)]
+        offer_note = ""
+        if assumed and target_ctx.get("site_content"):
+            offer_note = (
+                "\n\nTHE OFFER AND AUDIENCE BELOW WERE NOT GIVEN BY THE FOUNDER - "
+                f"{' and '.join(assumed)} " + ("was" if len(assumed) == 1 else "were")
+                + " chosen for this run. Take them from the site evidence instead: build the "
+                  "page around what this business actually sells, to whom it actually sells "
+                  "it, in its own words. Do NOT state a trial, a price, a guarantee or a "
+                  "timeframe that the site does not - an offer we invented is one the "
+                  "founder has to honour or retract after it is live."
+            )
+
         evidence_parts = [
             f"Offer: {offer}\nAudience: {audience}\nGoal: {args.get('goal', 'demo')}\n"
-            f"Proof points provided: {', '.join(args.get('proof_points') or []) or '(none given)'}",
+            f"Proof points provided: {', '.join(args.get('proof_points') or []) or '(none given)'}"
+            + offer_note,
         ]
         if target_ctx.get("url"):
             evidence_parts.append(format_target_evidence(target_ctx))
@@ -530,9 +552,16 @@ class DemandGenSpecialist(ContentBaseAgent):
             "evidence. Use a real narrative (hero, problem, differentiated value, how it works, "
             "use cases/outcomes, objections, final CTA, form) with 5-8 substantive sections. "
             "Each section needs a heading, body, and concrete bullets that carry meaning — "
-            "never empty placeholder content. Ground vocabulary and commercial terms in the "
-            "site evidence / explicit offer only.\n"
-            "Return JSON exactly shaped as: "
+            "never empty placeholder content. "
+            # The escape hatch has to close when the "explicit offer" is our own invention,
+            # or the instruction keeps licensing exactly what went wrong. Stated once at the
+            # top, where a note further down was losing to it.
+            + ("Ground vocabulary and commercial terms in the SITE EVIDENCE ONLY - the offer "
+               "and audience arguments were assumed, not given, so they carry no authority "
+               "over what this business sells or promises.\n" if assumed else
+               "Ground vocabulary and commercial terms in the site evidence / explicit "
+               "offer only.\n")
+            + "Return JSON exactly shaped as: "
             '{"site_audit":{"positioning":"","audience":"","primary_offer":"","current_cta":"",'
             '"visual_direction":"","strengths":[""],"conversion_gaps":[""],"pages_reviewed":[""]},'
             '"eyebrow":"","headline":"","subhead":"","cta":"","secondary_cta":"",'

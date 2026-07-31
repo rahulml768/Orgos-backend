@@ -351,6 +351,23 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
+    def _founder_supplied(self, value: str) -> bool:
+        """Did the founder actually say this, or did we fill it in for them?
+
+        Tool arguments arrive the same way whether a person typed them or the model chose
+        them, and treating both as instructions is how a request becomes a different
+        request. "Optimize the homepage" produced the keyword "data analytics platform" from
+        the brand name; "write a landing page for nucleoanalytics.com" produced the offer
+        "free 30-day trial" and the audience "BI pros" the same way, and a digital marketing
+        agency got a dashboard-product page. What the founder wrote is a decision to build
+        on; what we chose is an assumption to check against the evidence first.
+        """
+        v = " ".join((value or "").lower().split())
+        if not v:
+            return False
+        task = " ".join(str(getattr(self, "_task", "") or "").lower().split())
+        return v in task
+
     def _is_foreign_site(self, url: str) -> bool:
         """True when `url` is a live site that is not ours.
 
