@@ -54,6 +54,51 @@ _URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
 _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
 
 
+_SCRIPTS = re.compile(r"<script[^>]*>(.*?)</script>", re.I | re.S)
+# A quoted string long enough, and spaced enough, to be prose rather than a class name,
+# a URL, a module id or a CSS rule. Framework payloads are mostly the latter.
+_PROSE_LITERAL = re.compile(r'"((?:[^"\\]|\\.){40,600})"')
+
+
+def _hydration_text(html: str, already_visible: str) -> str:
+    """Copy a JS-rendering crawler would see that this HTML does not paint on its own.
+
+    A page built on a streaming framework ships most of its copy as hydration data inside
+    script tags, not as markup. Counting only the markup called a 4,000-word homepage
+    "thin content at 279 words" - a verdict about the site that was really a fact about
+    our fetcher. Googlebot renders JavaScript, so it reads the whole page; a report that
+    does not cannot tell a genuinely empty page from a client-rendered one.
+
+    Nothing here is framework-specific: Next.js, Nuxt, SvelteKit and Remix all embed their
+    copy as JSON string literals, so long spaced literals are extracted and counted. Text
+    already painted in the markup is excluded, so the two counts never overlap.
+    """
+    payload = " ".join(_SCRIPTS.findall(html or ""))
+    if not payload:
+        return ""
+    payload = (payload.replace("\\u003c", "<").replace("\\u003e", ">")
+               .replace('\\"', '"').replace("\\n", " ").replace("\\/", "/"))
+    seen = already_visible.lower()
+    out, taken = [], set()
+    for lit in _PROSE_LITERAL.findall(payload):
+        # Prose has spaces and is mostly letters; ids, URLs and CSS are neither.
+        if lit.count(" ") < 5 or "://" in lit:
+            continue
+        letters = sum(c.isalpha() or c.isspace() for c in lit)
+        if letters / len(lit) < 0.85:
+            continue
+        key = lit[:40].lower()
+        if key in seen or key in taken:       # already painted, or already collected
+            continue
+        taken.add(key)
+        out.append(_unescape(lit))
+    return " ".join(out)
+
+
+def _hydration_words(html: str, already_visible: str) -> int:
+    return len(_hydration_text(html, already_visible).split())
+
+
 def _hero_image(html: str, page_url: str) -> dict | None:
     """The page's likely LCP image, read off the served HTML.
 
@@ -208,6 +253,9 @@ class SeoAuditService:
         img_with_alt = sum(1 for v in alt_values if v)
         host = _urlparse(str(r.url)).netloc
         hero = _hero_image(html, str(r.url))
+        _visible = _text(_NONTEXT.sub(" ", html))
+        visible_words = len(_visible.split())
+        hydrated_words = _hydration_words(html, _visible)
         preloaded = {
             (m.group(1) or "").split("?")[0]
             for m in re.finditer(r'<link[^>]+rel=["\']preload["\'][^>]*href=["\']([^"\']+)', html, re.I)
@@ -270,7 +318,15 @@ class SeoAuditService:
             # Measured, not estimated. This is the number a content brief is built on
             # ("how long to beat them"), and it was previously the model's guess about a
             # page it had never opened.
-            "word_count": len(_text(_NONTEXT.sub(" ", html)).split()),
+            #
+            # `word_count` is what Googlebot reads, which means markup PLUS the copy a
+            # streaming framework ships as hydration data - Googlebot renders JavaScript.
+            # The server-only figure is kept beside it because the two differing is itself
+            # worth knowing: it means the text depends on JS executing.
+            "word_count": visible_words + hydrated_words,
+            "server_rendered_word_count": visible_words,
+            "client_rendered_word_count": hydrated_words,
+            "client_rendered": hydrated_words > visible_words,
             "jsonld_types": sorted(set(jsonld_types)),
             "html_bytes": len(html),
         }

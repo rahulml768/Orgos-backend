@@ -1237,8 +1237,14 @@ class SeoSpecialist(ContentBaseAgent):
     def _fetch_page_text(url: str, cap: int = 6000) -> str:
         """Clean reading text of a page, scripts/styles removed. Shared by every tool
         that needs to read what a page actually says (entities, refresh, optimisation),
-        so the fetch behaves the same everywhere."""
-        from app.services.seo_audit_service import _text, _NONTEXT
+        so the fetch behaves the same everywhere.
+
+        Includes the copy a streaming framework ships as hydration data. On markup alone a
+        4,000-word homepage read as 279 words, so every tool downstream judged a page it
+        had barely seen: E-E-A-T called it short of depth, the entity pass missed most of
+        its subjects, and the refresh scan called it thin. Googlebot renders JavaScript and
+        reads all of it, so this has to as well."""
+        from app.services.seo_audit_service import _text, _NONTEXT, _hydration_text
         from app.core.http_client import get_client
         try:
             target = url if url.lower().startswith("http") else "https://" + url
@@ -1247,7 +1253,9 @@ class SeoSpecialist(ContentBaseAgent):
                                  follow_redirects=True)
             if r.status_code != 200:
                 return ""
-            return _text(_NONTEXT.sub(" ", r.text))[:cap]
+            visible = _text(_NONTEXT.sub(" ", r.text))
+            hydrated = _hydration_text(r.text, visible)
+            return (f"{visible} {hydrated}".strip() if hydrated else visible)[:cap]
         except Exception as e:
             log.debug(f"page text fetch failed [{url}]: {e}")
             return ""

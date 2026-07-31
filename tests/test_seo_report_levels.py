@@ -493,3 +493,59 @@ def test_real_edit_history_is_not_flagged():
     })
     bundle = build_seo_audit_bundle("https://example.com/", facts, None, [])
     assert not [i for i in bundle["issues"] if "lastmod" in i["title"].lower()]
+
+
+# ── Client-rendered copy ────────────────────────────────────────────────────────
+
+def test_hydration_text_recovers_copy_the_markup_does_not_paint():
+    """A streaming framework ships most of its copy as JSON in script tags. Counting
+    markup alone read a 1,500-word homepage as 279 words and called it thin - a verdict
+    about the site that was really a fact about our fetcher. Googlebot renders JS."""
+    from app.services.seo_audit_service import _hydration_text, _hydration_words
+
+    html = (
+        "<html><body><p>Short server-rendered intro.</p>"
+        '<script>self.__next_f.push([1,"'
+        'We help you win the race for search visibility with steady organic traffic'
+        '"])</script>'
+        '<script>self.__next_f.push([1,"'
+        'Our team builds custom software that fits your operational workflow exactly'
+        '"])</script>'
+        "</body></html>"
+    )
+    visible = "Short server-rendered intro."
+    text = _hydration_text(html, visible)
+    assert "win the race for search visibility" in text
+    assert "custom software that fits" in text
+    assert _hydration_words(html, visible) > 15
+
+
+def test_hydration_ignores_ids_urls_and_css():
+    """Script payloads are mostly module ids, class names and URLs. Counting those as
+    copy would inflate every page and hide genuinely thin ones."""
+    from app.services.seo_audit_service import _hydration_words
+
+    noise = (
+        "<html><body><script>"
+        '{"src":"https://cdn.example.com/static/chunks/4832-a9f3e21b8c7d.js",'
+        '"className":"hero-module__yMfO4W__heroText grid-item flex col gap-4",'
+        '"id":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"}'
+        "</script></body></html>"
+    )
+    assert _hydration_words(noise, "") == 0
+
+
+def test_hydration_does_not_double_count_text_already_in_markup():
+    from app.services.seo_audit_service import _hydration_words
+
+    shared = "Nucleo Analytics helps businesses grow through strategic digital marketing"
+    html = f"<html><body><p>{shared}</p><script>[1,\"{shared}\"]</script></body></html>"
+    assert _hydration_words(html, shared) == 0
+
+
+def test_static_page_word_count_is_unchanged():
+    """A page with no hydration payload must count exactly as before."""
+    from app.services.seo_audit_service import _hydration_words
+
+    html = "<html><body><p>" + " ".join(["word"] * 200) + "</p></body></html>"
+    assert _hydration_words(html, "") == 0
