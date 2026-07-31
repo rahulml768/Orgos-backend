@@ -38,15 +38,28 @@ def _sev_border(sev: str) -> str:
 
 
 def _metric_tone(label: str, value: str) -> tuple[str, str]:
-    """Return (status_label, color) from a PSI string like '2.9 s' or '0.18'."""
+    """Return (status_label, color) from a PSI string like '2.9 s' or '0.18'.
+
+    The unit has to be read, not assumed. PageSpeed reports the same metric either way -
+    "0.3 s" here, "Root document took 30 ms" there - and taking the bare number as seconds
+    rated a 30 ms server response POOR, which is about as fast as a response gets, and
+    would have sent someone optimising the one thing already working.
+    """
     import re
 
     lab = (label or "").upper()
     raw = (value or "").strip().lower().replace(",", "")
-    m = re.search(r"([\d.]+)", raw)
+    m = re.search(r"([\d.]+)\s*(ms|s\b)?", raw)
     if not m:
         return ("INFO", "#64748B")
     n = float(m.group(1))
+    unit = m.group(2)
+    # Time metrics are judged in seconds below, blocking metrics in milliseconds.
+    if "CLS" not in lab:
+        if unit == "ms" and ("LCP" in lab or "FCP" in lab or "TTFB" in lab):
+            n /= 1000
+        elif unit == "s" and ("INP" in lab or "TBT" in lab):
+            n *= 1000
     if "LCP" in lab or "FCP" in lab or "TTFB" in lab:
         if "FCP" in lab:
             if n <= 1.8:

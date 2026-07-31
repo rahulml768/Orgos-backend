@@ -806,3 +806,62 @@ def test_verified_line_quotes_the_source_the_findings_judge_on():
     detail = " ".join(p["detail"] for p in perf["present"])
     assert "0.19" in detail and "Real-user" in detail
     assert "lab LCP 2.4 s" in detail          # lab kept, but labelled as lab
+
+
+# ── Units, and claims about competitors ────────────────────────────────────────
+
+def test_metric_tone_reads_the_unit_instead_of_assuming_seconds():
+    """PageSpeed reports the same metric either way - "0.3 s" here, "Root document took
+    30 ms" there. Taking the bare number as seconds rated a 30ms server response POOR."""
+    from app.services.seo_report_html import _metric_tone
+
+    assert _metric_tone("TTFB", "Root document took 30 ms")[0] == "GOOD"
+    assert _metric_tone("TTFB", "0.3 s")[0] == "GOOD"
+    assert _metric_tone("TTFB", "2.2 s")[0] == "POOR"
+    assert _metric_tone("LCP", "1200 ms")[0] == "GOOD"
+    assert _metric_tone("LCP", "4.5 s")[0] == "POOR"
+    # Blocking metrics are judged in ms and must survive a value given in seconds.
+    assert _metric_tone("TBT", "100 ms")[0] == "GOOD"
+    assert _metric_tone("INP", "0.8 s")[0] == "POOR"
+    # CLS is unitless and must not be rescaled by either branch.
+    assert _metric_tone("CLS", "0.19")[0] == "NEEDS IMPROVEMENT"
+    assert _metric_tone("CLS", "0.05")[0] == "GOOD"
+
+
+def test_entity_gaps_are_dropped_when_no_competitor_was_fetched():
+    """With nothing to compare against the model still filled `gap_entities`, and the
+    report presented invented rivals' coverage as observed fact."""
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    class _Stub(SeoSpecialist):
+        def __init__(self): pass
+        def analyze_entities(self, url):
+            return {"our_entities": [{"entity": "SEO", "type": "method", "salience": "primary"}],
+                    "gap_entities": [], "compared": []}
+
+    sec = _Stub()._entity_section("https://example.com")
+    assert "No competitor was fetched" in sec["note"]
+    assert not [r for r in sec["table"]["rows"] if "competitor covers it" in str(r)]
+
+
+def test_entity_gaps_name_the_competitors_they_were_measured_against():
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    class _Stub(SeoSpecialist):
+        def __init__(self): pass
+        def analyze_entities(self, url):
+            return {"our_entities": [{"entity": "SEO", "type": "method", "salience": "primary"}],
+                    "gap_entities": [{"entity": "PPC", "type": "method", "seen_on": "rival.com"}],
+                    "compared": ["rival.com"]}
+
+    assert "rival.com" in _Stub()._entity_section("https://example.com")["note"]
+
+
+def test_date_schema_snippet_carries_no_ready_to_paste_dates():
+    """The block sits under a Copy button beside a finding that the page has no date, so
+    the likeliest use is pasting it unchanged - which publishes a date that never was."""
+    from app.services.seo_report_builder import _schema_snippet_for
+
+    snippet = _schema_snippet_for("No visible publication date", "example.com", {}) or ""
+    assert "REPLACE-WITH-REAL-PUBLISH-DATE" in snippet
+    assert '"datePublished": "2026-01-15"' not in snippet

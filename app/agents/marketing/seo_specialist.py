@@ -3563,16 +3563,20 @@ class SeoSpecialist(ContentBaseAgent):
             return None
         ours = data.get("our_entities") or []
         gaps = data.get("gap_entities") or []
+        compared = data.get("compared") or []
         rows = [[str(e.get("entity") or ""), str(e.get("type") or ""),
                  str(e.get("salience") or ""), "covered"] for e in ours[:15]]
         rows += [[str(e.get("entity") or ""), str(e.get("type") or ""),
                   str(e.get("seen_on") or ""), "MISSING - competitor covers it"] for e in gaps[:10]]
         if not rows:
             return None
+        # Name the competitors the gaps were measured against. "Competitor covers it" with
+        # no competitor named is a claim the reader cannot check and we cannot support.
         note = (f"{len(ours)} entit(ies) found on the page"
-                + (f", {len(gaps)} covered by competitors but missing here - those are "
-                   "concrete additions for the next revision." if gaps else
-                   ". No competitor gap list: pass competitors to compare against."))
+                + (f", {len(gaps)} covered by {', '.join(compared)} but missing here - those "
+                   "are concrete additions for the next revision." if gaps and compared else
+                   ". No competitor was fetched in this run, so there is no gap list: pass "
+                   "competitors to compare against."))
         return {
             "heading": "Entity coverage",
             "icon": "🔎",
@@ -3623,24 +3627,32 @@ class SeoSpecialist(ContentBaseAgent):
             f"Extract named entities actually present in OUR PAGE below"
             f"{self._opt('topic', topic)}. An entity is a specific named thing - a product, "
             "technology, company, person, method or concept - not a generic word.\n"
+            # The gap field is only offered when competitor pages were actually fetched.
+            # Left in the schema with nothing to compare against, the model filled it
+            # anyway - Content Marketing, Email Marketing, PPC "covered by competitors" -
+            # and the report presented invented rivals' coverage as observed fact.
             + ("Also list entities that appear in the COMPETITOR pages but NOT in ours; "
                "those are coverage gaps.\n" if comp_text else "")
             + "Return JSON: {\"our_entities\": [{\"entity\": str, \"type\": str, "
               "\"salience\": str (primary/secondary/mention)}], "
-              "\"gap_entities\": [{\"entity\": str, \"type\": str, \"seen_on\": str}], "
-              "\"assessment\": str}",
+            + ("\"gap_entities\": [{\"entity\": str, \"type\": str, \"seen_on\": str}], "
+               if comp_text else "")
+            + "\"assessment\": str}",
             evidence=f"OUR PAGE ({url}):\n{our_text}" + comp_text,
             recall_query=f"entities {topic or url}",
             max_tokens=2200,
         )
         ours = data.get("our_entities") or []
-        gaps = data.get("gap_entities") or []
+        # Nothing was compared, so nothing can be a gap against a competitor - whatever
+        # came back is dropped rather than relabelled.
+        gaps = (data.get("gap_entities") or []) if comp_text else []
         if not ours:
             return self._empty_llm("entity_analysis")
 
         # Cached so the deep dive can fold these in without paying for a second fetch and
         # a second LLM read of the same page - see analyze_entities().
         self._entity_cache = {"url": url, "our_entities": ours, "gap_entities": gaps,
+                              "compared": [str(c) for c in competitors] if comp_text else [],
                               "assessment": data.get("assessment")}
 
         rows = [[e.get("entity"), e.get("type"), e.get("salience"), "ours"] for e in ours]

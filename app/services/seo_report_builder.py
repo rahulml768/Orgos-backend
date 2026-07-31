@@ -114,8 +114,13 @@ def _schema_snippet_for(title: str, host: str, facts: dict | None = None) -> str
             '  "@type": "BlogPosting",\n'
             f'  "headline": "{company} — Article Title",\n'
             f'  "url": "{base}/blog/article-slug",\n'
-            '  "datePublished": "2026-01-15",\n'
-            '  "dateModified": "2026-07-01",\n'
+            # Placeholders, not dates. Two plausible-looking timestamps sat here, and this
+            # block is offered with a Copy button next to a finding that says the page has
+            # no date - so the likeliest use is pasting it as-is, which publishes a
+            # publication date the article never had. Wrong freshness data is worse than
+            # none: it is the signal the finding was asking them to make truthful.
+            '  "datePublished": "REPLACE-WITH-REAL-PUBLISH-DATE",   // e.g. 2026-01-15\n'
+            '  "dateModified": "REPLACE-WITH-REAL-UPDATE-DATE",     // e.g. 2026-07-01\n'
             '  "author": {\n'
             '    "@type": "Organization",\n'
             f'    "name": "{company}"\n'
