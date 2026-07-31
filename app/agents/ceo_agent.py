@@ -304,6 +304,23 @@ def _slack_work_update(
     return header + preview + tail
 
 
+def _tool_refused_anywhere(result: dict) -> bool:
+    """Did the tool that was meant to build the thing fail or refuse, at any depth?
+
+    A specialist that lacks the facts refuses and says what it needs, and that refusal
+    reads as a long, confident paragraph - so judging "was anything built" by the length of
+    the prose counted it as a deliverable. The tool's own error action is the honest
+    signal, and it has to be looked for through the delegation chain because the specialist
+    sits two levels below the reply.
+    """
+    def walk(node: dict) -> bool:
+        if any((a or {}).get("type") == "error" for a in (node.get("actions") or [])):
+            return True
+        return any(walk(d) for d in (node.get("delegations") or []) if isinstance(d, dict))
+
+    return walk(result or {})
+
+
 def _delegation_user_instruction(
     *,
     result: dict,
@@ -339,6 +356,26 @@ def _delegation_user_instruction(
             "Nothing was created yet - the specialist needs one detail first. "
             "Ask the user the question from the deliverable in a friendly tone. "
             "Do NOT say anyone is working on it or ask if it's ready to publish."
+        )
+
+    # The specialist ran and published nothing. Asked for a case study with no client, no
+    # numbers and no permission to invent them, the writer correctly refused and listed
+    # what it needed - and this reply then wrote the case study anyway: a named client, a
+    # website, a twelve-month results table, and a testimonial signed by a VP of Sales who
+    # does not exist, all presented as "the draft Blake produced". The specialist's refusal
+    # is the deliverable in that case. Whether the parent may author one is settled by
+    # whether anything was actually built, which is a fact about the run, not a judgement
+    # about the wording.
+    if not artifacts and not generated_assets and _tool_refused_anywhere(result):
+        who = specialist_name or "The specialist"
+        return (
+            "NOTHING WAS PRODUCED - no file, no draft, nothing. Do NOT write the deliverable "
+            "yourself, and do not present anything as a draft, an example or a starting "
+            f"point. Relay what {who} actually said, in their words: if they asked for "
+            "details, put those questions to the user plainly and stop there. Never invent a "
+            "client name, a metric, a date or a quote to fill the gap - a fabricated "
+            "testimonial or results table is worse than no case study, because the founder "
+            "may send it to a real customer."
         )
 
     output_low = (result.get("output") or "").lower()
