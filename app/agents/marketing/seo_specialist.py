@@ -694,11 +694,20 @@ class SeoSpecialist(ContentBaseAgent):
                 import json as _json
                 svc = SeoAuditService()
                 target = page if page.lower().startswith("http") else "https://" + page
+                # The signals JSON carries counts and tags but no prose, so asked about the
+                # opening paragraph, the CTA or readability the model had nothing to read and
+                # answered "not detected" - which the reader takes as "the page has no CTA".
+                # Absent evidence is not evidence of absence, so send the copy too and let
+                # those judgements rest on the words actually on the page.
+                body = self._fetch_page_text(target, cap=6000)
                 page_facts = ("\n\nTHE LIVE PAGE (fetched just now):\n"
                               + _json.dumps(svc._page(target), indent=1)[:2500]
+                              + (f"\n\nITS VISIBLE COPY:\n{body}" if body else "")
                               + "\n\nFill `current_issue` ONLY from this. Quote the value you "
                                 "saw. Where it is already fine, say so instead of inventing a "
-                                "fault to have something to recommend.")
+                                "fault to have something to recommend. If the copy above is "
+                                "missing or truncated, say the element could not be checked - "
+                                "never turn 'not visible to me' into 'absent from the page'.")
             except Exception as e:
                 log.warning(f"on-page fetch failed: {e}")
         if not page_facts:
@@ -708,9 +717,24 @@ class SeoSpecialist(ContentBaseAgent):
                           "never as findings about what is currently wrong.")
 
         web = self._search_web(f"on-page SEO best practices {kw} 2026")
+        # The model kept returning the three or four things most obviously wrong and
+        # stopping, which reads as a spot-check rather than an audit - a reader cannot tell
+        # whether the rest of the page was judged and passed or was never looked at. So the
+        # unit of the checklist is the ELEMENT, not the fault: every on-page element the
+        # fetched page lets you judge earns a row, including the ones that are already fine.
         data = self._llm_json_ctx(
             f"Create an on-page SEO optimization checklist for '{page}' targeting '{kw}'"
             f"{self._opt_list('secondary', secondaries[:5])}.\n"
+            "Work through the WHOLE on-page surface, one row per element, not just the "
+            "obvious faults: cover at minimum the title, meta description, URL, H1, heading "
+            "hierarchy, opening paragraph, keyword placement and density, content depth and "
+            "coverage of the query, internal links, outbound citations, image alt text, "
+            "structured data, freshness signals, E-E-A-T signals, readability, and the "
+            "primary CTA. An element that is already in good shape still gets a row saying "
+            "so - a reader must be able to tell 'checked and fine' apart from 'not looked "
+            "at'. `recommendation` states the specific change to make, not a principle; "
+            "`example` is the actual rewritten text or markup for THIS page, using its real "
+            "wording, not a placeholder.\n"
             "Return JSON: {\"optimizations\": [{\"element\": str, \"current_issue\": str, "
             "\"recommendation\": str, \"priority\": str (high/medium/low), \"example\": str}]}",
             evidence=web + page_facts,
@@ -720,8 +744,16 @@ class SeoSpecialist(ContentBaseAgent):
         if not opts:
             return self._empty_llm("on_page_optimize")
 
-        rows = [[o.get("element"), o.get("current_issue"), o.get("recommendation"),
-                 o.get("priority"), o.get("example")] for o in opts]
+        # Rows where nothing needs doing come back with the field empty - and an empty JSON
+        # list renders into the sheet as a literal "[]", which reads like a broken cell.
+        def _cell(v):
+            if isinstance(v, (list, tuple)):
+                return "; ".join(str(x) for x in v if str(x).strip())
+            return "" if v is None else str(v)
+
+        rows = [[_cell(o.get("element")), _cell(o.get("current_issue")),
+                 _cell(o.get("recommendation")) or "no change needed",
+                 _cell(o.get("priority")), _cell(o.get("example"))] for o in opts]
         self._publish_table(
             f"On-page SEO - {kw}",
             ["element", "current_issue", "recommendation", "priority", "example"],
@@ -2732,7 +2764,7 @@ class SeoSpecialist(ContentBaseAgent):
 
         from app.services.seo_audit_service import SeoAuditService
         svc = SeoAuditService()
-        flagged = []
+        assessed = []
         for u in page_urls:
             p = svc._page(u)
             if p.get("status") != 200:
@@ -2766,32 +2798,78 @@ class SeoSpecialist(ContentBaseAgent):
                     reasons.append(f"'{kw}' fell {mv['from']}->{mv['to']} in tracked rankings")
                     break
 
-            if reasons:
-                flagged.append({"url": p["url"], "title": p.get("title"),
-                                "word_count": wc, "reasons": reasons,
-                                "priority": "high" if len(reasons) >= 2 else "medium"})
+            # On-page content faults worth fixing even when nothing is DECAYING. Scanning
+            # 20 pages and reporting one - because only one crossed a decay threshold -
+            # reads as "your content is fine" when several pages have a missing meta
+            # description or no H1. Every page gets assessed; decay reasons stay separate
+            # from these so the "why it's decaying" column keeps its meaning.
+            opportunities = []
+            tlen = len(p.get("title") or "")
+            if tlen == 0:
+                opportunities.append("no title tag")
+            elif tlen > 60:
+                opportunities.append(f"title {tlen} chars (over 60)")
+            elif tlen < 30:
+                opportunities.append(f"title only {tlen} chars")
+            mdlen = p.get("meta_description_length") or len(p.get("meta_description") or "")
+            if not (p.get("meta_description") or "").strip():
+                opportunities.append("no meta description")
+            elif mdlen < 70:
+                opportunities.append(f"meta description only {mdlen} chars")
+            h1n = p.get("h1_count") or 0
+            if h1n == 0:
+                opportunities.append("no H1")
+            elif h1n > 1:
+                opportunities.append(f"{h1n} H1s")
+            if (p.get("h2_count") or 0) == 0:
+                opportunities.append("no H2 structure")
+            if p.get("duplicate_alt_values"):
+                opportunities.append(f"duplicate image alt ({len(p['duplicate_alt_values'])})")
+            if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0):
+                opportunities.append(
+                    f"{(p.get('img_count') or 0) - (p.get('img_with_alt') or 0)} images without alt")
+            if p.get("has_visible_date") is False:
+                opportunities.append("no visible date")
 
-        flagged.sort(key=lambda f: (f["priority"] != "high", -len(f["reasons"])))
-        rows = [[f["title"] or f["url"], f["word_count"], "; ".join(f["reasons"]), f["priority"]]
-                for f in flagged]
+            if reasons or opportunities:
+                assessed.append({
+                    "url": p["url"], "title": p.get("title"), "word_count": wc,
+                    "reasons": reasons, "opportunities": opportunities,
+                    "priority": ("high" if (len(reasons) >= 2 or (reasons and opportunities))
+                                 else "medium" if reasons or len(opportunities) >= 2 else "low"),
+                })
+
+        rank = {"high": 0, "medium": 1, "low": 2}
+        assessed.sort(key=lambda f: (rank.get(f["priority"], 3),
+                                     -(len(f["reasons"]) + len(f["opportunities"]))))
+        flagged = [f for f in assessed if f["reasons"]]
+        rows = [[f["title"] or f["url"], f["word_count"],
+                 "; ".join(f["reasons"]) or "not decaying",
+                 "; ".join(f["opportunities"]) or "-",
+                 f["priority"]]
+                for f in assessed]
         if rows:
-            self._publish_table(f"Content refresh - {base}",
-                                ["page", "words", "why it's decaying", "priority"], rows)
-        self._auto_save(f"Content refresh scan of {base}: {len(flagged)}/{len(page_urls)} pages "
-                        f"flagged for update")
+            self._publish_table(
+                f"Content optimisation - {base}",
+                ["page", "words", "decay signals", "on-page fixes", "priority"], rows)
+        self._auto_save(f"Content scan of {base}: {len(flagged)} decaying, "
+                        f"{len(assessed)}/{len(page_urls)} pages with work to do")
         return (
             {"success": True, "base_url": base, "pages_scanned": len(page_urls),
-             "flagged": flagged[:15],
+             "flagged": flagged[:15], "pages": assessed[:20],
              "declining_keywords": [{"keyword": k, **v} for k, v in declining.items()],
-             "instruction": ("Present the pages that need refreshing, highest priority first, "
-                             "with the specific reason for each and what to update (bump the year, "
-                             "expand the thin page, re-optimise for the keyword it's losing). "
-                             "Every flag is a real signal read off the page or our rank history - "
-                             "if nothing was flagged, say the content is current rather than "
-                             "inventing work.") if flagged else
-                            "Nothing is decaying: no stale years, no thin pages, no tracked keyword "
-                            "losing ground. Say the content is current.",},
-            {"type": "content_refresh_scan", "flagged": len(flagged), "agent": self.ROLE},
+             "instruction": (
+                 "Present the pages needing work, highest priority first. For each, name the "
+                 "specific reason and what to change - decay signals (bump the year, expand the "
+                 "thin page, re-optimise the slipping keyword) and on-page fixes (write the "
+                 "missing meta description, add the H1, give images real alt text) are different "
+                 "kinds of work, so keep them apart. Every item is read off the page or our own "
+                 "rank history - do not add work that is not listed here."
+                 if assessed else
+                 "Every scanned page is clean: no decay signals and no on-page gaps. Say the "
+                 "content is current rather than inventing work."),},
+            {"type": "content_refresh_scan", "flagged": len(flagged),
+             "pages_with_work": len(assessed), "agent": self.ROLE},
         )
 
     # ── Content optimisation (page vs what ranks) ───────────────────────────────
