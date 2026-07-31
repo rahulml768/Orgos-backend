@@ -22,7 +22,11 @@ class Verdict(str, Enum):
 
 class SourceOrigin(str, Enum):
     OFFICIAL = "official"        # the subject's own domain (web_official evidence)
-    THIRD_PARTY = "third_party"  # independent web, news, or prior internal research
+    THIRD_PARTY = "third_party"  # independent web or news
+    # Our own earlier report. Filed under THIRD_PARTY it read as independent corroboration
+    # for something we had only said before, so a claim we got wrong once came back
+    # confirmed - by us - at high confidence on every run after.
+    PRIOR_WORK = "prior_work"
     INFERRED = "inferred"        # the model's own reasoning, not tied to one excerpt
 
 
@@ -244,8 +248,35 @@ OUTPUT_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+def _demote_prior_work_only(report: BaseModel) -> BaseModel:
+    """A claim resting only on our own earlier report is not high confidence.
+
+    Nothing about it was checked this run - it is what we said last time, carried forward.
+    Left at high confidence it hardens: a dossier cited itself as corroboration, so a claim
+    we got wrong once came back confirmed, by us, on every run after, and the badge said
+    the evidence was strong. The instruction to the model says this too; the rule lives
+    here as well because an instruction is a request and this is a guarantee.
+    """
+    for field in type(report).model_fields:
+        items = getattr(report, field, None)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            srcs = getattr(item, "sources", None)
+            if not isinstance(srcs, list) or not srcs:
+                continue
+            if all(getattr(s, "origin", None) == SourceOrigin.PRIOR_WORK for s in srcs):
+                if getattr(item, "confidence", None) == Confidence.HIGH:
+                    item.confidence = Confidence.MEDIUM
+                why = (getattr(item, "why_we_believe", "") or "").strip()
+                note = "carried over from earlier research; not re-verified in this run"
+                if note not in why.lower():
+                    item.why_we_believe = f"{why} ({note})".strip() if why else note.capitalize()
+    return report
+
+
 def parse_report(report_type: str, data: dict[str, Any]) -> BaseModel:
     model = OUTPUT_MODELS.get(report_type)
     if not model:
         raise ValueError(f"unknown report type: {report_type}")
-    return model.model_validate(data)
+    return _demote_prior_work_only(model.model_validate(data))

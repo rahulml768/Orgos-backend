@@ -64,6 +64,10 @@ _CONFIDENCE = {
 _ORIGIN = {
     "official":    ("Official",    "#2563EB"),
     "third_party": ("Third-party", "#475569"),
+    # Our own earlier report. It used to render as "Third-party", which read as independent
+    # corroboration for something we had merely said before - so a claim we got wrong once
+    # came back confirmed, by us, at high confidence, every run after.
+    "prior_work":  ("Our earlier report", "#B45309"),
     "inferred":    ("Inferred",    "#9333EA"),
 }
 _ACCENT = "#7C3AED"

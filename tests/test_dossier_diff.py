@@ -170,3 +170,42 @@ def test_headline_count_tracks_the_page_for_any_shape_of_dossier():
     ):
         spec = _dossier_spec(**groups)
         assert _stat(spec, "Findings") == _rendered(spec), groups
+
+
+# ── Our own earlier report is not a source ─────────────────────────────────────
+
+def _overview(sources, confidence="high"):
+    from app.agents.marketing.schemas import parse_report
+    report = parse_report("competitor_dossier", {"competitor": "Ahrefs", "overview": [
+        {"headline": "Bootstrapped, no external funding",
+         "confidence": confidence, "sources": sources}]})
+    return report.overview[0]
+
+
+def test_a_claim_resting_only_on_our_last_report_is_not_high_confidence():
+    """The dossier cited itself as independent corroboration, so a claim we got wrong once
+    came back confirmed - by us - at high confidence on every run after."""
+    f = _overview([{"label": "Competitor dossier: Ahrefs", "origin": "prior_work"}])
+    assert f.confidence.value == "medium"
+    assert "not re-verified" in f.why_we_believe.lower()
+
+
+def test_real_evidence_alongside_it_still_earns_high_confidence():
+    """Prior work is not poison - it just cannot be the whole basis."""
+    f = _overview([{"label": "Competitor dossier: Ahrefs", "origin": "prior_work"},
+                   {"label": "About Ahrefs", "origin": "official", "url": "https://ahrefs.com/about"}])
+    assert f.confidence.value == "high"
+
+
+def test_official_evidence_is_untouched():
+    f = _overview([{"label": "About Ahrefs", "origin": "official",
+                    "url": "https://ahrefs.com/about"}])
+    assert f.confidence.value == "high"
+    assert "not re-verified" not in (f.why_we_believe or "").lower()
+
+
+def test_prior_work_renders_as_our_own_report_not_as_third_party():
+    from app.services.report_renderer import _ORIGIN
+
+    assert _ORIGIN["prior_work"][0] == "Our earlier report"
+    assert _ORIGIN["prior_work"][0] != _ORIGIN["third_party"][0]
