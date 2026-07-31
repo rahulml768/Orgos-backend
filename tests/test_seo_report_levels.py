@@ -683,3 +683,67 @@ def test_code_appendix_never_invents_a_filename():
     joined = " ".join(f["code"] for f in fixes)
     assert "/hero.webp" not in joined
     assert "/logo.svg" not in joined
+
+
+# ── E-E-A-T remediation ────────────────────────────────────────────────────────
+
+def _remediator(payload):
+    """A specialist whose only live dependency - the model call - is replaced."""
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    class _Stub(SeoSpecialist):
+        def __init__(self): pass
+        def _llm_json_ctx(self, *a, **k): return payload
+    return _Stub()
+
+
+def test_eeat_fix_names_the_place_on_the_page_and_what_to_supply():
+    """The score used to arrive beside "E-E-A-T gap: add specific figures cited" - the name
+    of the check restated as an instruction, identical for every site."""
+    out = _remediator({"fixes": [{
+        "signal": "author credentials / bio",
+        "where": 'below the "Client Success Stories" section',
+        "change": "Add an author bio block with name, title and certifications",
+        "you_must_supply": "The real name and credentials of the author",
+    }]})._eeat_remediation(["author credentials / bio (Expertise)"], "page copy", {})
+
+    assert 'below the "Client Success Stories" section' in out[0]
+    assert "You need to supply: The real name" in out[0]
+    assert "In below" not in out[0]          # `where` carries its own preposition
+    assert "E-E-A-T gap" not in out[0]
+
+
+def test_nothing_to_supply_adds_no_trailing_clause():
+    out = _remediator({"fixes": [{
+        "signal": "breadcrumb", "where": "under the top nav",
+        "change": "Insert a breadcrumb trail", "you_must_supply": "",
+    }]})._eeat_remediation(["breadcrumb (Authoritativeness)"], "copy", {})
+    assert "You need to supply" not in out[0]
+
+
+def test_gap_is_still_reported_when_the_model_fails():
+    """A failed remediation call must not silently drop the finding."""
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    class _Boom(SeoSpecialist):
+        def __init__(self): pass
+        def _llm_json_ctx(self, *a, **k): raise RuntimeError("no llm")
+
+    assert _Boom()._eeat_remediation(["specific figures cited (Experience)"], "copy", {}) == [
+        "E-E-A-T gap: add specific figures cited (Experience)."]
+
+
+def test_no_page_copy_means_no_model_call():
+    """With nothing to read there is nothing page-specific to say, and guessing is worse."""
+    called = []
+
+    from app.agents.marketing.seo_specialist import SeoSpecialist
+
+    class _Watch(SeoSpecialist):
+        def __init__(self): pass
+        def _llm_json_ctx(self, *a, **k):
+            called.append(1)
+            return {}
+
+    assert _Watch()._eeat_remediation(["x (Trust)"], "", {}) == ["E-E-A-T gap: add x (Trust)."]
+    assert not called

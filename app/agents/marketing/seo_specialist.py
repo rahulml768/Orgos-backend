@@ -2407,6 +2407,77 @@ class SeoSpecialist(ContentBaseAgent):
         spw = total_syl / len(words)
         return round(206.835 - 1.015 * wps - 84.6 * spw, 1)
 
+    def _eeat_remediation(self, missing: list[str], text: str, page: dict | None) -> list[str]:
+        """Turn each missing E-E-A-T signal into the change to make on THIS page.
+
+        The score used to arrive with "E-E-A-T gap: add specific figures cited" beside it,
+        which is the name of the check restated as an instruction. It tells a founder
+        nothing they did not already read one line above, and every site gets the identical
+        sentence. What makes the score useful is knowing where on their own page the gap
+        is, and often the material already exists somewhere on the site and simply is not
+        on this page - a case study carrying real numbers, a team page with credentials.
+        That can only be written against the actual copy, so it is.
+        """
+        if not missing:
+            return []
+        body = (text or "")[:5000]
+        if not body:
+            return [f"E-E-A-T gap: add {m}." for m in missing]
+        try:
+            # Three fields, not one. Asked for a single "fix" string the model filled it
+            # with a paste-ready example and invented the facts to do so - a named author
+            # with a Fortune 500 history, "grew traffic 42%", "Featured in TechCrunch" -
+            # because a helpful-sounding answer needs specifics and it had none. Splitting
+            # out `you_must_supply` gives the unknowns somewhere honest to go, so the
+            # instruction can stay concrete without the report writing the founder's claims
+            # for them.
+            data = self._llm_json_ctx(
+                "A page was scored for E-E-A-T and these signals were NOT found:\n"
+                + "\n".join(f"- {m}" for m in missing)
+                + "\n\nFor each one, describe the change to make on THIS page.\n"
+                "Fields:\n"
+                "- `where`: the place on the page it goes, named in the page's own wording.\n"
+                "- `change`: what to add, structurally - the shape of it, not a filled-in "
+                "version. Never restate the signal's name as the instruction.\n"
+                "- `you_must_supply`: the real facts the business has to provide before "
+                "this can ship (a person's actual credentials, a client's actual numbers, "
+                "publications that genuinely covered them). Empty string if none.\n"
+                "Principles:\n"
+                "- Where the copy already contains material that satisfies the signal but "
+                "is not presented as such, point at it - surfacing what is there beats "
+                "writing something new, and needs nothing supplied.\n"
+                "- Invent nothing the founder would then have to make true. No example "
+                "names a real company or publication, and no example contains a metric you "
+                "made up: a founder who pastes 'Featured in Forbes' or 'grew traffic 45%' "
+                "has published a lie on their own site. If it is not on the page, it "
+                "belongs in `you_must_supply`.\n"
+                'Return JSON: {"fixes": [{"signal": str, "where": str, "change": str, '
+                '"you_must_supply": str}]}',
+                evidence=f"THE PAGE'S OWN COPY:\n{body}",
+                recall_query="E-E-A-T remediation",
+            )
+            out, seen = [], set()
+            for f in (data.get("fixes") or []):
+                sig = (f.get("signal") or "").strip()
+                where = (f.get("where") or "").strip()
+                change = (f.get("change") or "").strip()
+                need = (f.get("you_must_supply") or "").strip()
+                if not change or change.lower() in seen:
+                    continue
+                seen.add(change.lower())
+                # `where` already carries its own preposition ("below the headline",
+                # "within the Case Studies section"), so prefixing "In " reads as "In below".
+                line = f"{sig}: " if sig else ""
+                line += f"{where} - {change}" if where else change
+                if need and need.lower() not in ("none", "n/a", "-"):
+                    line += f" You need to supply: {need}"
+                out.append(line)
+            if out:
+                return out[:len(missing)]
+        except Exception as e:
+            log.debug(f"eeat remediation failed: {e}")
+        return [f"E-E-A-T gap: add {m}." for m in missing]
+
     @staticmethod
     def _score_eeat_pillars(page: dict, text: str) -> dict:
         """Score Experience, Expertise, Authoritativeness and Trust separately, 0-100.
@@ -2615,8 +2686,8 @@ class SeoSpecialist(ContentBaseAgent):
         if verified and ai_score > 60:
             recs.append({"priority": "high", "fix": f"A detector reads this as {ai_score}% AI - "
                          "rewrite the flattest sections in a real voice before publishing."})
-        for m in eeat_missing:
-            recs.append({"priority": "medium", "fix": f"E-E-A-T gap: add {m}."})
+        for fix in self._eeat_remediation(eeat_missing, text, page_signals):
+            recs.append({"priority": "medium", "fix": fix})
         recs.sort(key=lambda r: {"high": 0, "medium": 1, "low": 2}.get(r["priority"], 3))
 
         scores = {
