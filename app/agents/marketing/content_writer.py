@@ -738,14 +738,45 @@ class ContentWriter(ContentBaseAgent):
         client = (args.get("client_name") or "").strip()
         problem = (args.get("problem") or "").strip()
         solution = (args.get("solution") or "").strip()
-        if not client or not problem or not solution:
-            return self._err("write_case_study", "client_name, problem, and solution required")
+        # A slot is not a fact. Passing "[PLACEHOLDER - Trailer Manufacturer Name]"
+        # satisfied a presence check, so the refusal never ran and three thousand words of
+        # invented company history were written instead - a founding story, a dealer
+        # network, USDA certifications, 24-hour parts shipping. A placeholder is the model
+        # saying it does not know, so it is treated as the missing fact it stands for.
+        missing = [n for n, v in (("client_name", client), ("problem", problem),
+                                  ("solution", solution)) if self._is_placeholder(v)]
+        if missing:
+            return self._err(
+                "write_case_study",
+                f"{', '.join(missing)} came through as a placeholder, not a real value. A "
+                "case study is customer-facing proof, so ask the founder for the actual "
+                "client, what they came in with, and what we did - and do not write it "
+                "until they answer.")
         results = args.get("results") or ""
         industry = args.get("industry") or ""
 
         data = self._llm_json_ctx(
             f"Write a case study for {client}{f' ({industry})' if industry else ''}.\n"
-            f"Problem: {problem}\nSolution: {solution}\nResults: {results}\n"
+            f"Problem: {problem}\nSolution: {solution}\n"
+            f"Results: {results or '(none supplied)'}\n"
+            # Length was standing in for substance. With nothing but a client name it
+            # produced three thousand words about a founding workshop, teenage children
+            # sanding rust, USDA certifications and 24-hour parts shipping - none of it
+            # given, all of it stated as fact - and a Results section that said "grew
+            # noticeably" and "broadened substantially" because there were no numbers.
+            "\nEverything about this client comes from the four lines above. Do not invent "
+            "their history, their founding story, their dealer network, their "
+            "certifications, their delivery times or their product specifications: a case "
+            "study is customer-facing proof, and a prospect can check it. Where a detail "
+            "was not supplied, leave it out rather than filling the space.\n"
+            + ("The results were NOT supplied. Do not describe outcomes at all - not in "
+               "numbers and not in words like 'grew noticeably' or 'improved substantially', "
+               "which read as findings while saying nothing. Write the sections you can "
+               "support and put a single line where the results belong saying the figures "
+               "are still needed.\n" if not str(results).strip() else
+               "Use only the results given, exactly as given - never round them up, extend "
+               "the timeframe, or add a metric that was not provided.\n")
+            + "Write to the length the supplied facts support, and no further.\n"
             "Return JSON: {\"sections\": [{\"section\": str (overview/challenge/solution/results/"
             "testimonial/cta), \"heading\": str, \"content\": str}], "
             "\"headline\": str, \"summary\": str}",

@@ -351,6 +351,34 @@ class ContentBaseAgent(EmployeeAgent):
 
     # ── Context-aware LLM (company + memory + evidence) ───────────────────────
 
+    # A stand-in for a fact, not a fact. Bracketed slots, TBD, XXX and the word placeholder
+    # are typographic conventions rather than domain vocabulary, so recognising them needs
+    # no knowledge of what the value is meant to contain.
+    _PLACEHOLDER_RE = re.compile(
+        r"^\s*(?:[\[\{<(].*[\]\}>)]|tbd|tba|n/?a|xx+|\?+|"
+        r"(?:the\s+)?(?:client|company|customer|brand)(?:'s)?\s*name)\s*$",
+        re.I,
+    )
+
+    @classmethod
+    def _is_placeholder(cls, value: str) -> bool:
+        """True when a required argument was filled with a slot instead of a fact.
+
+        A required-argument check only asks whether something was passed. Asked for a case
+        study with no client on file, the model satisfied it with
+        "[PLACEHOLDER - Trailer Manufacturer Name]" and the refusal path never ran - so
+        instead of stopping to ask, it wrote three thousand words inventing that company's
+        history, its dealer network, its USDA certifications and its 24-hour parts
+        shipping. A placeholder is the model telling us it does not know; taking it as an
+        answer is how "I need the facts" turns into a fabricated company profile.
+        """
+        v = " ".join((value or "").split())
+        if not v:
+            return True
+        if cls._PLACEHOLDER_RE.match(v):
+            return True
+        return "placeholder" in v.lower()
+
     def _founder_supplied(self, value: str) -> bool:
         """Did the founder actually say this, or did we fill it in for them?
 
