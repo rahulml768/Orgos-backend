@@ -219,6 +219,17 @@ class SeoAuditService:
         facts["duplicate_titles"] = self._dupes(p.get("title") for p in ok)
         facts["duplicate_descriptions"] = self._dupes(p.get("meta_description") for p in ok)
         facts["pages_checked"] = len(facts["pages"])
+        # Nothing was reachable. A typo'd domain - "nucloeanalytics.com" for
+        # nucleoanalytics.com - was still graded 27/100 with an F, "HTTPS Enabled" and
+        # "Canonical Host Consistent" ticked off, category scores for On-Page, Content,
+        # Schema and Keywords, and three fixes to raise it to 33. All of it about a site
+        # that does not exist. There is nothing to audit and saying so is the whole answer.
+        if not ok:
+            reasons = sorted({str(p.get("error") or f"HTTP {p.get('status')}")
+                              for p in facts["pages"]})
+            return {"error": "site_unreachable", "base_url": base,
+                    "detail": f"No page at {base} could be fetched"
+                              + (f": {reasons[0][:120]}" if reasons else ".")}
         home_html = ""
         if ok:
             # Re-fetch homepage body only when we need NAP / stack signals (cheap, one page).

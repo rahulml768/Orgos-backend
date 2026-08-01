@@ -874,6 +874,19 @@ class SeoSpecialist(ContentBaseAgent):
         except Exception as e:
             log.warning(f"seo fact gather failed: {e}")
             facts = {"error": str(e)[:160]}
+
+        # Not a single page came back, so there is nothing to grade. Publishing anyway gave
+        # a typo'd domain a score of 27/100, an F, ticks beside "HTTPS Enabled" and
+        # "Canonical Host Consistent", and three suggested fixes - a full assessment of a
+        # site that does not exist.
+        if facts.get("error") == "site_unreachable":
+            hint = self._nearest_known_host(url)
+            return self._err(
+                "site_audit",
+                f"{facts.get('detail') or 'The site could not be reached'}. Nothing was "
+                f"crawled, so there is nothing to audit."
+                + (f" Did you mean {hint}?" if hint else
+                   " Check the spelling and that the site is live, then run it again."))
         # Signals the report builder turns into findings itself are withheld here, or the
         # same fault is reported twice in different words and different numbers.
         from app.services.seo_report_builder import facts_for_model
@@ -2053,6 +2066,41 @@ class SeoSpecialist(ContentBaseAgent):
         if own:
             self._site_was_assumed = own
         return own or ""
+
+    def _nearest_known_host(self, url: str) -> str:
+        """A host we have audited before that is one or two typos away from this one.
+
+        "nucloeanalytics.com" is a transposition of a site audited an hour ago. Telling
+        someone their domain does not resolve is correct but unhelpful when we can see what
+        they meant; guessing from nothing would not be, so only hosts already on file count.
+        """
+        import difflib
+        from urllib.parse import urlparse
+        target = (urlparse(url if "//" in url else f"//{url}").hostname or "").lower()
+        target = target.removeprefix("www.")
+        if not target:
+            return ""
+        known: set[str] = set()
+        try:
+            from app.services.research_deliverable_service import _STORAGE_ROOT
+            import json as _json
+            root = _STORAGE_ROOT / self.company_id
+            for d in (root.iterdir() if root.is_dir() else []):
+                side = d / "sidecar.json"
+                if not side.is_file():
+                    continue
+                blob = _json.loads(side.read_text(encoding="utf-8"))
+                if blob.get("kind") != "seo_audit":
+                    continue
+                h = (urlparse(blob.get("url") or "").hostname or "").lower().removeprefix("www.")
+                if h and h != target:
+                    known.add(h)
+        except Exception as e:
+            log.debug(f"known-host lookup failed: {e}")
+            return ""
+        # Tight cutoff: a near-miss is worth offering, a different site is not.
+        match = difflib.get_close_matches(target, sorted(known), n=1, cutoff=0.9)
+        return match[0] if match else ""
 
     def _url_in_task(self) -> str:
         """The site this task is actually about, read from the task text - so an audit the
