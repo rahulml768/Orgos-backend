@@ -208,6 +208,60 @@ def _text(html: str) -> str:
     return _WRAPPED.sub(" ", text)
 
 
+def _own_places(pages: list[dict], contact: dict | None) -> set[str]:
+    """The places this site says it is in, from its own address - never a list of cities.
+
+    Whether a title carries a geo modifier was decided against a fixed
+    india|usa|uk|delhi|mumbai|london pattern, which answers the question only for the
+    handful of places on it. A firm in Ahmedabad, Toronto or Lyon was told none of its
+    titles named a location while its address sat in its own footer and its own
+    LocalBusiness schema. What a geo modifier means is "the place this business serves",
+    and the site is the authority on that.
+
+    Schema first, because addressLocality/Region/Country are declared, not inferred. The
+    visible address is the fallback: its last components before the postcode are the
+    locality and region in every common address format.
+    """
+    places: set[str] = set()
+    for p in pages:
+        places |= {str(v).strip() for v in (p.get("jsonld_places") or []) if str(v).strip()}
+    hint = ((contact or {}).get("address_hint") or "").strip()
+    if hint:
+        # Drop the postcode and any building/street number, then keep the named components
+        # - "Sahibzada Ajit Singh Nagar", "Punjab".
+        cleaned = re.sub(r"\b\d[\d\s-]{2,}\b", " ", hint)
+        for part in re.split(r"[,\n]", cleaned):
+            part = part.strip(" .-")
+            if len(part) >= 4 and re.search(r"[A-Za-z]", part):
+                places.add(part)
+    # addressCountry is an ISO 3166 code by specification - "IN", not "India" - so the
+    # country a site declares never matched a title that spells it out. Resolved through the
+    # standard rather than a hand-written table, so it holds for every country.
+    out: set[str] = set()
+    for place in places:
+        if re.fullmatch(r"[A-Za-z]{2}", place):
+            try:
+                from babel import Locale
+                name = Locale("en").territories.get(place.upper())
+            except Exception:
+                name = None
+            if name:
+                out.add(name)
+            continue
+        out.add(place)
+    # A place has to be distinctive enough to match on: a street component like "Sector 82"
+    # or "Industrial Area" appears in addresses everywhere and would credit any title that
+    # happened to contain the word.
+    return {p for p in out if len(p) >= 4 and not re.search(r"\d", p)}
+
+
+def _titles_name_a_place(title: str | None, places: set[str]) -> bool:
+    t = (title or "").lower()
+    if not t or not places:
+        return False
+    return any(re.search(rf"\b{re.escape(p.lower())}\b", t) for p in places)
+
+
 def _line(html: str) -> str:
     """`_text` for a value that is one line by definition - a title, a heading.
 
@@ -295,11 +349,18 @@ class SeoAuditService:
                 or "ProfessionalService" in (p.get("jsonld_types") or [])
                 for p in ok
             ),
+            "places_served": sorted(_own_places(ok, facts["contact"])),
             "location_in_titles": any(
-                re.search(r"\b(india|usa|uk|mohali|delhi|mumbai|bangalore|london|new york)\b",
-                          (p.get("title") or ""), re.I)
+                _titles_name_a_place(p.get("title"), _own_places(ok, facts["contact"]))
                 for p in ok
             ),
+            # Per page, so the report can say WHICH titles carry it rather than reducing the
+            # whole site to one yes/no - a single geo title made "Location in titles:
+            # Present" while nineteen other pages were each told to add one.
+            "titles_with_location": [
+                p.get("url") for p in ok
+                if _titles_name_a_place(p.get("title"), _own_places(ok, facts["contact"]))
+            ],
         }
         return facts
 
@@ -319,8 +380,19 @@ class SeoAuditService:
             hrefs = _HREF.findall(cm.group(0))
             canon = hrefs[0] if hrefs else ""
         jsonld_types: list[str] = []
+        # The place names the site publishes about ITSELF, taken from its own PostalAddress
+        # rather than from a list of cities someone thought to write down. A hardcoded
+        # india|delhi|mumbai|london list answers "does this title name a location" only for
+        # the handful of places on it: a firm in Ahmedabad, Toronto or Lyon was told none of
+        # its titles carried a geo modifier while its address sat in the footer. Schema is
+        # the site's own declaration, so it works wherever the business is.
+        jsonld_places: list[str] = []
         for block in _JSONLD.findall(html):
             jsonld_types += [t for t in re.findall(r'"@type"\s*:\s*"([^"]+)"', block)]
+            jsonld_places += [
+                v.strip() for v in re.findall(
+                    r'"address(?:Locality|Region|Country)"\s*:\s*"([^"]{2,60})"', block)
+            ]
         desc = metas.get("description", "")
         # Image alt coverage + link split (internal vs external) - the signals monday's
         # audit reports, computed off the real HTML here so the report can show them.
@@ -408,6 +480,7 @@ class SeoAuditService:
             "client_rendered_word_count": hydrated_words,
             "client_rendered": hydrated_words > visible_words,
             "jsonld_types": sorted(set(jsonld_types)),
+            "jsonld_places": sorted({p for p in jsonld_places if p}),
             "html_bytes": len(html),
         }
 

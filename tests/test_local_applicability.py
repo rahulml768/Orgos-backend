@@ -34,7 +34,7 @@ def test_it_is_not_told_to_put_a_city_in_its_titles():
     """A global product narrowing its own titles to satisfy a check that was never about
     it."""
     issues = build_seo_audit_bundle("https://x.com/", _facts(), None, [])["issues"]
-    assert not [i for i in issues if "location modifier" in i["title"].lower()]
+    assert not [i for i in issues if "names a location" in i["title"].lower()]
 
 
 def test_a_business_with_an_address_is_still_graded_and_advised():
@@ -43,7 +43,7 @@ def test_a_business_with_an_address_is_still_graded_and_advised():
     assert isinstance(cats["local"]["score"], int)
 
     issues = build_seo_audit_bundle("https://x.com/", facts, None, [])["issues"]
-    assert [i for i in issues if "location modifier" in i["title"].lower()]
+    assert [i for i in issues if "names a location" in i["title"].lower()]
 
 
 def test_a_single_local_signal_is_enough_to_grade_it():

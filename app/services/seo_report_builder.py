@@ -290,6 +290,10 @@ def _effort_for(sev: str | None, cat_id: str | None = None, page_count: int = 0)
         # calling it High buried it below work that takes weeks.
         return "Low–Medium" if page_count <= 1 else "High"
     if cat in ("content", "keyword", "onpage"):
+        # page_count here is the number of DISTINCT changes, not of pages reporting the
+        # problem - see _fact_issue. Twenty pages carrying the same three alt values are one
+        # template and three edits; counting pages rated that High and the roadmap filed a
+        # find-and-replace under "90+ days", below work that genuinely takes weeks.
         return "High" if page_count > 5 else "Medium"   # written page by page
     return {"critical": "Low–Medium", "warning": "Medium", "info": "Low"}.get(
         (sev or "").lower(), "Medium"
@@ -315,6 +319,20 @@ _STEP_VERB = re.compile(
 )
 
 
+def _is_placeholder_evidence(text: str | None) -> bool:
+    """Evidence that names no observation - the line written when nothing was located.
+
+    "Observed during live crawl of X (20 pages)" says the crawl happened, not that anything
+    was seen. Printed under a heading reading "Measured:", it asserts a measurement that was
+    never taken - which is how a model's guess about resources that "might reside" under a
+    disallowed path came to be presented as a finding with evidence behind it.
+    """
+    t = (text or "").strip()
+    return (not t
+            or t.startswith("Observed during live crawl")
+            or t.startswith("Confirmed from live crawl"))
+
+
 def _merge_evidence(raw_ev: str | None, located: str, clean: str, n_pages: int) -> str:
     """Combine the audit's own evidence with the located per-page evidence.
 
@@ -324,9 +342,7 @@ def _merge_evidence(raw_ev: str | None, located: str, clean: str, n_pages: int) 
     to it, and only REPLACE the line when it is that boilerplate. Never drop detail.
     """
     raw_ev = (raw_ev or "").strip()
-    boiler = (not raw_ev
-              or raw_ev.startswith("Observed during live crawl")
-              or raw_ev.startswith("Confirmed from live crawl"))
+    boiler = _is_placeholder_evidence(raw_ev)
     if located and boiler:
         return located
     if located and raw_ev:
@@ -625,7 +641,8 @@ def build_seo_audit_bundle(
             "No structured data / schema markup detected", "Schema", "critical",
             "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
             "Rich results and entity understanding depend on schema.",
-            score_hit=8, pages=[_short(p.get("url")) for p in schema_missing[:6]],
+            score_hit=8,
+            per_page={_short(p.get("url")): "no JSON-LD found" for p in schema_missing},
             schema_hint=True, facts=facts,
         ))
     og_missing = [p for p in pages if not (p.get("og_title") or p.get("og_image"))]
@@ -634,7 +651,8 @@ def build_seo_audit_bundle(
             "Open Graph / social meta tags incomplete", "Social", "critical",
             "Add og:title, og:description, og:image, twitter:card on key pages.",
             "Shares on LinkedIn/Facebook/WhatsApp show as bare links without OG tags.",
-            score_hit=6, pages=[_short(p.get("url")) for p in og_missing[:6]],
+            score_hit=6,
+            per_page={_short(p.get("url")): "no og:title / og:image" for p in og_missing},
             facts=facts,
         ))
 
@@ -645,7 +663,8 @@ def build_seo_audit_bundle(
             "On-Page", "critical" if len(meta_missing) >= max(2, len(pages) // 2) else "warning",
             "Write a unique, intent-matched meta description for every affected page.",
             "Missing descriptions leave search snippets to Google's automatic extraction.",
-            score_hit=6, pages=[_short(p.get("url")) for p in meta_missing[:8]],
+            score_hit=6,
+            per_page={_short(p.get("url")): "no meta description" for p in meta_missing},
             evidence=f"Live HTML crawl: {len(meta_missing)}/{len(pages)} pages had no meta description.",
         ))
     h1_bad = [p for p in pages if (p.get("h1_count") or 0) != 1]
@@ -774,7 +793,8 @@ def build_seo_audit_bundle(
             "On-Page", "warning",
             "Add visible breadcrumbs to inner pages and mirror them with BreadcrumbList JSON-LD.",
             "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
-            score_hit=4, pages=[_short(p.get("url")) for p in no_breadcrumbs[:8]],
+            score_hit=4,
+            per_page={_short(p.get("url")): "no breadcrumb marker" for p in no_breadcrumbs},
             evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
             facts=facts, schema_hint=True,
         ))
@@ -790,7 +810,8 @@ def build_seo_audit_bundle(
             "Content", "critical",
             "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
             "Readers and search engines need explicit freshness and authorship context.",
-            score_hit=6, pages=[_short(p.get("url")) for p in undated_articles[:8]],
+            score_hit=6,
+            per_page={_short(p.get("url")): "no visible date" for p in undated_articles},
             evidence="No visible published/updated date marker was found in served article HTML.",
             facts=facts, schema_hint=True,
         ))
@@ -889,13 +910,21 @@ def build_seo_audit_bundle(
             "A skipped level puts a subsection under a heading that was never opened, so the "
             "document outline a crawler builds does not match the one a reader sees.",
             score_hit=3,
-            pages=[_short(p.get("url")) for p, _ in _skips[:6]],
-            evidence="; ".join(f"{_short(p.get('url'))}: {', '.join(j)}"
-                               for p, j in _skips[:4]),
+            # The title counted 13 pages and the evidence named four, so nine of them had
+            # no address anywhere in the report - the reader was told a number they could
+            # not act on. The breakdown carries every page and says how many it hid.
+            per_page={_short(p.get("url")): ", ".join(j) for p, j in _skips},
         ))
+    # Site-wide, deliberately. A blog post answering "what is user intent in SEO" does not
+    # want a city in its title, so per-page this asks twenty pages to do something wrong to
+    # nineteen of them. The contradiction it was fixing - a table recommending a geo modifier
+    # on every row while the section reported no issue - belongs to the table, and is fixed
+    # there: the recommendation now stops once the site-wide check passes.
+    _titles_with_loc = {str(u) for u in (local.get("titles_with_location") or [])}
+    _titles_without = [p for p in pages if p.get("title") and str(p.get("url")) not in _titles_with_loc]
     if pages and _serves_a_place and not local.get("location_in_titles"):
         fact_issues.append(_fact_issue(
-            "Missing location modifiers in page titles", "Keyword", "warning",
+            "No page title names a location the business serves", "Keyword", "warning",
             "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
             "Location-qualified queries need on-page title signals.",
             score_hit=4,
@@ -904,7 +933,7 @@ def build_seo_audit_bundle(
             # gave no way to check the call, since the place the site serves is what makes
             # the finding apply at all.
             per_page={_short(p.get("url")): f'title reads "{(p.get("title") or "")[:60]}"'
-                      for p in pages if p.get("title")},
+                      for p in _titles_without},
             evidence="Place signals found on the site: " + (", ".join(
                 label for label, found in (
                     ("phone number", local.get("has_phone") or contact.get("phone")),
@@ -912,7 +941,9 @@ def build_seo_audit_bundle(
                     ("map link", local.get("has_maps_link")),
                     ("LocalBusiness schema", local.get("has_localbusiness_schema")),
                 ) if found
-            ) or "contact details") + " - but no crawled title names a location.",
+            ) or "contact details") + ". Places the site names for itself: " + (
+                ", ".join(local.get("places_served") or []) or "none declared"
+            ) + ".",
         ))
     # Client-side rendering is how every App Router site works - server shell, hydration,
     # client render - so the split on its own is not a fault, and calling it one warns
@@ -1155,6 +1186,81 @@ def build_seo_audit_bundle(
     ]
     competitor_base = _pct(sum(1 for c in bp_checks if c) / max(1, len(bp_checks)))
 
+    # What set each starting score, before any issue took points off it.
+    #
+    # Three sections came back reading "Content SEO 82/100" and "No issue detected in the
+    # sampled evidence" - a number, a clean bill of health, and eighteen missing points with
+    # nothing anywhere on the page to attribute them to. The reader can only trust it or
+    # dismiss it. The bases are formulas over crawl facts, and some carry a ceiling on
+    # purpose (content depth alone never earns full marks), so the inputs are recorded here
+    # and shown, rather than the arithmetic starting from a number nobody can source.
+    base_parts: dict[str, list[dict]] = {
+        "technical": [
+            {"label": "HTTPS", "detail": "yes" if url.lower().startswith("https") else "no",
+             "points": 25 if url.lower().startswith("https") else 0},
+            {"label": "robots.txt reachable", "detail": "yes" if rb.get("exists") else "no",
+             "points": 25 if rb.get("exists") else 0},
+            {"label": "XML sitemap reachable", "detail": "yes" if sm.get("reachable") else "no",
+             "points": 25 if sm.get("reachable") else 0},
+            {"label": "Canonical host consistent", "detail": "yes" if canon_ok else "no",
+             "points": 25 if canon_ok else 0},
+        ],
+        "content": [
+            {"label": "Average words per crawled page", "detail": f"{avg_w:,}"},
+            {"label": "Depth band reached",
+             "detail": ("800+ words - the highest band, which caps at 82: depth alone is "
+                        "not content quality" if avg_w >= 800 else
+                        "400+ words" if avg_w >= 400 else
+                        "250+ words" if avg_w >= 250 else "under 250 words")},
+        ],
+        "schema": [
+            {"label": "Core schema types found",
+             "detail": f"{schema_hits} of 8 (Organization, LocalBusiness, ProfessionalService, "
+                       f"WebSite, Article, BlogPosting, FAQPage, BreadcrumbList)"},
+        ],
+        "keyword": [
+            {"label": "Location modifier in any crawled title",
+             "detail": "yes" if loc_titles else "no", "points": loc_titles * 20},
+            {"label": "Average page depth 400+ words",
+             "detail": "yes" if avg_w >= 400 else "no", "points": 10 if avg_w >= 400 else 0},
+        ],
+        "competitor": [
+            {"label": label, "detail": "pass" if ok else "fail"}
+            for label, ok in zip(
+                ("Every crawled page has a title", "Structured data present",
+                 "Open Graph coverage", "Location modifier in titles",
+                 "Mobile performance 75+ or unmeasured", "BreadcrumbList schema"),
+                bp_checks,
+            )
+        ],
+    }
+    if pages:
+        base_parts["onpage"] = [
+            {"label": "Pages with a meta description", "detail": f"{round(meta_cov * 100)}%"},
+            {"label": "Pages with a title", "detail": f"{round(title_cov * 100)}%"},
+            {"label": "Pages with exactly one H1", "detail": f"{round(h1_ok * 100)}%"},
+        ]
+        base_parts["social"] = [
+            {"label": "Pages with og:title or og:image", "detail": f"{og_ok} of {n}"},
+            {"label": "Pages with twitter:card", "detail": f"{tw_ok} of {n}"},
+        ]
+    if local_base is not None:
+        base_parts["local"] = [
+            {"label": label, "detail": "found" if found else "not found",
+             "points": pts if found else 0}
+            for label, found, pts in (
+                ("Phone number", local.get("has_phone"), 20),
+                ("Email address", local.get("has_email"), 15),
+                ("Postal address", local.get("has_address_hint"), 20),
+                ("Map link", local.get("has_maps_link"), 15),
+                ("LocalBusiness schema", local.get("has_localbusiness_schema"), 30),
+            )
+        ]
+    if perf_base is not None:
+        base_parts["performance"] = [
+            {"label": "Lighthouse performance score (mobile)", "detail": f"{perf_base}/100"},
+        ]
+
     by_cat = {
         "technical": [e for e in enriched if e.get("category_id") == "technical"],
         "onpage": [e for e in enriched if e.get("category_id") == "onpage"],
@@ -1271,6 +1377,7 @@ def build_seo_audit_bundle(
             "performance": perf_base, "local": local_base, "keyword": keyword_base,
             "competitor": competitor_base,
         },
+        base_parts_map=base_parts,
     )
     # Keep the header overall identical to the category-strip overall chip.
     overall = next(
@@ -1607,7 +1714,13 @@ def _fact_issue(
         "why_matters": why,
         "evidence": evidence or "Confirmed from live crawl facts in this audit run.",
         "fix_steps": _steps_from_recommendation(recommendation),
-        "effort": _effort_for(severity, cat_id, len(pages)),
+        # Sized by how many DIFFERENT changes there are, not by how many pages report the
+        # problem. Where every affected page shows the same measurement the fault lives in
+        # one template and is edited once, however many pages inherit it.
+        "effort": _effort_for(
+            severity, cat_id,
+            len(set(per_page.values())) if per_page else len(pages),
+        ),
         "affected_pages": pages,
         # A record of what this audit did NOT examine, rather than something wrong with the
         # site. It stays in the issue list so the limit is disclosed, but it is not site
@@ -1871,17 +1984,30 @@ def _projected_wins(categories: list[dict], bases: dict[str, int | None],
     }
 
 
-def _score_breakdown(base: int | None, issues: list[dict]) -> list[dict]:
+def _score_breakdown(base: int | None, issues: list[dict],
+                     base_parts: list[dict] | None = None) -> list[dict]:
     """Every step from the starting score to the final one.
 
     A category score arrived with nothing behind it: "User Experience 36/100" and no way
     to tell what produced it or which fix would move it. A reader who cannot see the
     arithmetic has to either trust the number or dismiss it, and neither is useful. Each
     row names the issue that cost points and what it cost.
+
+    "Starting score" was itself unsourced, and that was the larger hole: a section reading
+    "Content SEO 82/100" beside "No issue detected in the sampled evidence" hands the reader
+    eighteen missing points with nothing to attribute them to, and no fix that would recover
+    them. The base is a formula over crawl facts - and some of them cap on purpose, because
+    average word count is not content quality - so the inputs are listed above the starting
+    score. Where nothing was ever deducted, those inputs are the whole explanation.
     """
     if base is None:
         return []
-    steps = [{"label": "Starting score", "delta": None, "running": base}]
+    steps = [
+        {"label": p.get("label"), "detail": p.get("detail"), "delta": p.get("points"),
+         "running": None, "is_input": True}
+        for p in (base_parts or [])
+    ]
+    steps.append({"label": "Starting score", "delta": None, "running": base})
     running = base
     for issue in issues:
         cost = _penalty(issue.get("severity"))
@@ -2096,6 +2222,7 @@ def _build_categories(
     n: int,
     scores_map: dict[str, int | None],
     bases_map: dict[str, int | None] | None = None,
+    base_parts_map: dict[str, list[dict]] | None = None,
     facts: dict | None = None,
 ) -> list[dict]:
     """Monday 10-section category cards: score + What's Present + Issues Found."""
@@ -2119,7 +2246,8 @@ def _build_categories(
             # How this score was reached, step by step, so it can be checked rather than
             # taken on trust - and so the reader can see which fix buys back the most.
             "breakdown": _score_breakdown(
-                base, [e for e in enriched if e.get("category_id") == cid]) if measured else [],
+                base, [e for e in enriched if e.get("category_id") == cid],
+                (base_parts_map or {}).get(score_key or cid)) if measured else [],
             "present": present, "issues": _issues_for_id(enriched, cid),
         })
 
@@ -2231,8 +2359,13 @@ def _build_categories(
 
     kw_present = []
     if local.get("location_in_titles"):
+        # The count, not "at least one". A single geo title made this read as a verified
+        # strength while the table beside it told nineteen other pages to add one, and the
+        # section closed with "no issue detected".
+        _with_loc = len(local.get("titles_with_location") or [])
         kw_present.append({"title": "Location modifiers in titles",
-                           "detail": "Geo terms detected in at least one crawled title."})
+                           "detail": f"Found on {_with_loc} of {n} crawled title(s): "
+                                     f"{', '.join(local.get('places_served') or []) or 'geo terms'}."})
     else:
         kw_present.append({"title": "Title keyword review needed",
                            "detail": "No clear geo modifiers in crawled titles."})
@@ -2500,21 +2633,32 @@ def _build_deep_dive_tables(
          "status": "Present" if local.get("has_localbusiness_schema") else "Missing",
          "notes": "Critical for Local Pack"},
         {"signal": "Location in titles",
-         "status": "Present" if local.get("location_in_titles") else "Missing",
-         "notes": "Geo modifiers in crawled titles"},
+         "status": ("Present" if len(local.get("titles_with_location") or []) == len(pages)
+                    else "Partial" if local.get("location_in_titles") else "Missing"),
+         "notes": (f"{len(local.get('titles_with_location') or [])} of {len(pages)} crawled "
+                   f"titles name a place the site serves")},
     ]
 
     keyword_table = []
+    # Read off the crawl, which resolved this against the places the SITE declares - not a
+    # fixed list of cities, which reported "No" for every title of a business anywhere the
+    # list did not cover. And a title only needs a geo modifier where the business serves a
+    # place at all: telling a global product to name a city narrows its own reach.
+    with_location = {str(u) for u in (local.get("titles_with_location") or [])}
+    serves_a_place = bool(local.get("places_served"))
     for p in pages[:10]:
         title = p.get("title") or ""
-        has_geo = bool(re.search(
-            r"\b(india|usa|uk|mohali|delhi|mumbai|bangalore|london|new york)\b", title, re.I,
-        ))
+        has_geo = str(p.get("url")) in with_location
         keyword_table.append({
             "page": _short(p.get("url")),
             "title_signal": title[:60] or "—",
-            "location_modifier": "Yes" if has_geo else "No",
-            "action": "—" if has_geo else "Add geo/service keyword to title where relevant",
+            "location_modifier": "Yes" if has_geo else ("No" if serves_a_place else "n/a"),
+            # Recommend only while NO title names a place. Once some do, the site has made
+            # the call about where geo belongs, and a blog post explaining what user intent
+            # is does not want a city in its title - printing the advice on every row
+            # contradicted the section's own "no issue detected" verdict.
+            "action": ("—" if has_geo or not serves_a_place or with_location
+                       else "Add the location to service and location page titles"),
         })
 
     og_ok = sum(1 for p in pages if p.get("og_title") or p.get("og_image"))

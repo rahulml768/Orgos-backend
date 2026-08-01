@@ -11,6 +11,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from app.services.seo_report_builder import _is_placeholder_evidence
+
 
 def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
@@ -380,7 +382,18 @@ def _issue_cards(issues: list[dict]) -> str:
         pages = ", ".join(all_pages[:4])
         if len(all_pages) > 4:
             pages += f" +{len(all_pages) - 4} more"
+        # "Measured:" has to be true. The line the audit writes when it located nothing -
+        # "Observed during live crawl of X (20 pages)" - records that a crawl ran, not that
+        # anything was seen, and printing it under that heading turned a model's guess about
+        # resources that "might reside" under a disallowed path into a measured finding.
         evidence = e.get("evidence") or ""
+        if _is_placeholder_evidence(evidence):
+            evidence = ""
+            unverified = ('<p class="iunverified">Not measured - raised by the audit model '
+                          'from the page content, with no crawl signal isolating it. '
+                          'Confirm before scheduling work.</p>')
+        else:
+            unverified = ""
         out.append(
             f'<article class="icard" style="border-left-color:{border}">'
             f'<div class="icard-h"><h3>{_e(e.get("title"))}</h3>'
@@ -388,6 +401,7 @@ def _issue_cards(issues: list[dict]) -> str:
             f'<p class="ibody">{_e(e.get("why_matters") or evidence)}</p>'
             + (f'<p class="ievidence"><b>Measured:</b> {_e(evidence)}</p>'
                if evidence and e.get("why_matters") else "")
+            + unverified
             + f'<p class="imeta">{_e(e.get("category") or "")}'
             f'{" · " + _e(e.get("priority")) if e.get("priority") else ""}'
             f'{" · Owner: " + _e(e.get("owner") or e.get("ready_for") or "")}'
@@ -502,11 +516,26 @@ def _breakdown_block(c: dict) -> str:
     """Show the arithmetic. A bare "36/100" can only be trusted or dismissed; the
     steps let a reader check it and see which fix buys back the most."""
     steps = c.get("breakdown") or []
-    if len(steps) < 3:          # start + at least one penalty + final
+    # Open whenever there is anything to show. Requiring a penalty meant the sections that
+    # most needed the explanation - a score under 100 with no findings at all - were the
+    # only ones that never got one.
+    if len(steps) < 2:
+        return ""
+    if not any(s.get("is_input") for s in steps) and len(steps) < 3:
         return ""
     rows = ""
     for s in steps:
         delta = s.get("delta")
+        if s.get("is_input"):
+            # What the starting score was read off, not a deduction from it.
+            shown = f"{delta:+d}" if isinstance(delta, int) else _e(s.get("detail") or "")
+            rows += (
+                f'<tr><td style="padding:3px 10px 3px 0;color:#94A3B8">'
+                f'{_e(s.get("label"))}</td>'
+                f'<td colspan="2" style="padding:3px 0;text-align:right;color:#94A3B8;'
+                f'font-variant-numeric:tabular-nums">{_e(shown)}</td></tr>'
+            )
+            continue
         if delta is None:
             weight, colour, shown = "600", "#0F172A", ""
         else:
@@ -757,6 +786,8 @@ def _shell(*, title: str, body: str) -> str:
 .icard-h{{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}}
 .icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
 .ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
+.iunverified{{margin:0 0 8px;font-size:12px;color:#92400E;background:#FFFBEB;
+  border:1px solid #FDE68A;border-radius:8px;padding:8px 10px}}
 .ievidence{{margin:0 0 8px;font-size:12px;color:#475569;background:#F8FAFC;
   border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:break-word}}
 .ifix{{font-size:13px;margin:0 0 10px}}.iimpact{{margin:0;font-size:12px;color:#1D4ED8;font-weight:700}}

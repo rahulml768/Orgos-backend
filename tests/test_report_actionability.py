@@ -134,3 +134,77 @@ def test_the_executive_summary_names_a_location_too():
     cats = {c["id"]: c for c in _bundle(pages)["executive_preview"]["categories"]}
     detail = " ".join(i["detail"] for i in cats["onpage"]["issues"])
     assert "Where: x.com" in detail
+
+
+def test_a_counted_finding_can_name_every_page_it_counted():
+    """"Breadcrumb navigation absent on 19 sampled inner pages" carried eight URLs and
+    "Heading levels skipped on 13 pages" carried four. The reader was given a number and
+    then denied the addresses behind most of it."""
+    pages = [_page("https://x.com/")] + [
+        _page(f"https://x.com/p{n}", has_breadcrumb=False) for n in range(11)
+    ]
+    bc = next(i for i in _bundle(pages)["issues"] if "Breadcrumb" in i["title"])
+    assert "on 11 sampled inner pages" in bc["title"]
+    assert len(bc["affected_pages"]) == 11
+
+
+def test_the_starting_score_says_what_it_was_read_off():
+    """"Content SEO 82/100" sat beside "No issue detected in the sampled evidence" - a clean
+    bill of health and eighteen missing points with nothing anywhere to attribute them to.
+    The band caps at 82 on purpose, because average word count is not content quality, and
+    that has to be visible."""
+    pages = [_page("https://x.com/", word_count=1500), _page("https://x.com/a", word_count=1400)]
+    preview = _bundle(pages)["deep_dive_preview"]
+    content = next(c for c in preview["categories"] if c["id"] == "content")
+
+    assert content["score"] == 82 and not content["issues"]
+    inputs = [s for s in content["breakdown"] if s.get("is_input")]
+    assert inputs, "a score with no findings still has to explain itself"
+    assert any("caps at 82" in (s.get("detail") or "") for s in inputs)
+
+    html = render_seo_monday_html({"report_variant": "seo_deep_dive", "preview": preview})
+    assert "How this score was calculated" in html
+    assert "Average words per crawled page" in html
+
+
+def test_an_unlocated_observation_is_not_labelled_measured():
+    """"Observed during live crawl of X (20 pages)" records that a crawl ran, not that
+    anything was seen. Printed under "Measured:", it turned a model's guess about resources
+    that "might reside" under a disallowed path into a finding with evidence behind it."""
+    from app.services.seo_report_builder import _is_placeholder_evidence
+
+    assert _is_placeholder_evidence("Observed during live crawl of x.com (20 pages).")
+    assert _is_placeholder_evidence("Confirmed from live crawl facts in this audit run.")
+    assert _is_placeholder_evidence("")
+    assert not _is_placeholder_evidence("Per page: x.com - 22 image(s)")
+
+    issue = {"title": "Something might be wrong", "severity": "info",
+             "why_matters": "It could matter.", "category": "Technical",
+             "category_id": "technical",
+             "evidence": "Observed during live crawl of x.com (20 pages).",
+             "affected_pages": ["x.com"], "fix_steps": ["Check it."]}
+    html = render_seo_monday_html({
+        "report_variant": "seo_deep_dive",
+        "preview": {"categories": [{"id": "technical", "name": "Technical", "index": 1,
+                                    "score": 90}],
+                    "issues": [issue], "meta": {}, "counts": {}},
+    })
+    assert "Measured:" not in html
+    assert "Not measured" in html
+
+
+def test_effort_counts_changes_not_pages():
+    """Twenty pages carrying the same three alt values are one template and three edits.
+    Sized by pages, that rated High and the roadmap filed a find-and-replace under
+    "90+ days", below work that genuinely takes weeks."""
+    same = _fact_issue(
+        "Generic alt text", "On-Page", "warning", "Rewrite them.", "Because.", score_hit=4,
+        per_page={f"x.com/{n}": '"brand name"' for n in range(20)},
+    )
+    assert same["effort"] == "Medium"
+
+    different = _fact_issue(
+        "Thin content", "Content", "warning", "Expand them.", "Because.", score_hit=4,
+        per_page={f"x.com/{n}": f"{100 + n} words" for n in range(20)},
+    )
+    assert different["effort"] == "High"
