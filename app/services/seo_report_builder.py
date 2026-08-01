@@ -532,6 +532,7 @@ def build_seo_audit_bundle(
         located_pages, located_evidence = _locate_issue(title, cat_id, pages, clean)
         enriched.append({
             "id": f"issue-{i + 1}",
+            "measured": bool(raw.get("measured")),
             "title": title,
             "category": {
                 "technical": "Technical", "onpage": "On-Page", "content": "Content",
@@ -1544,6 +1545,12 @@ def _fact_issue(
         "code_label": code_label,
         "detected_by": {"name": "Reese", "role": "SEO Specialist"},
         "ready_for": "Development / Engineering",
+        # Read off the crawl rather than written by the model, so the wording is the same
+        # every run. Only these can be compared between audits: a model-authored finding
+        # comes back phrased differently each time ("The homepage lacks BreadcrumbList
+        # structured data" then "Missing BreadcrumbList structured data"), which a diff
+        # reads as one fixed and another appearing.
+        "measured": True,
     }
 
 
@@ -1678,8 +1685,45 @@ def diff_audits(previous: dict | None, current: dict) -> dict:
     """
     if not previous:
         return {}
-    prev_titles = {i.get("title") for i in (previous.get("issues") or []) if i.get("title")}
-    now_titles = {i.get("title") for i in (current.get("issues") or []) if i.get("title")}
+
+    def _titles(preview: dict) -> set[str]:
+        """Finding titles, from wherever this preview keeps them.
+
+        The executive preview has no top-level `issues` - they live inside each category -
+        so reading only the top level found nothing on both sides and the diff silently
+        did nothing on every run. Both shapes are read because the deep-dive preview does
+        carry the flat list, and a diff that works for one report and not the other is
+        worse than none.
+        """
+        rows = list(preview.get("issues") or [])
+        for cat in preview.get("categories") or []:
+            rows += list(cat.get("issues") or [])
+        # Measured findings only. A model-authored one is phrased differently on every run
+        # - "The homepage lacks BreadcrumbList structured data" one week, "Missing
+        # BreadcrumbList structured data" the next - and comparing those reports the same
+        # unchanged fault as one fixed and another appearing, which is worse than silence.
+        return {i.get("title") for i in rows if i.get("title") and i.get("measured")}
+
+    prev_titles = _titles(previous)
+    now_titles = _titles(current)
+
+    # A finding whose NUMBER moved is the same finding, not one cured and another born.
+    # Matched on the exact wording, "Lighthouse performance score 71/100" leaving and
+    # "...75/100" arriving read as a fix and a regression in the same breath, when the
+    # score had simply improved - and the founder is left to pair them up by eye.
+    def _stem(t: str) -> str:
+        return " ".join(re.sub(r"[\d.,]+", "", (t or "").lower()).split())
+
+    prev_by_stem = {_stem(t): t for t in prev_titles}
+    now_by_stem = {_stem(t): t for t in now_titles}
+    moved_values = [
+        {"was": prev_by_stem[s], "now": now_by_stem[s]}
+        for s in prev_by_stem.keys() & now_by_stem.keys()
+        if prev_by_stem[s] != now_by_stem[s]
+    ]
+    paired = {v["was"] for v in moved_values} | {v["now"] for v in moved_values}
+    prev_titles -= paired
+    now_titles -= paired
     prev_cats = {c.get("id"): c.get("score") for c in (previous.get("categories") or [])}
 
     moved = []
@@ -1693,9 +1737,12 @@ def diff_audits(previous: dict | None, current: dict) -> dict:
         "previous_at": previous.get("meta", {}).get("audit_date") or "",
         "fixed": sorted(prev_titles - now_titles)[:10],
         "new": sorted(now_titles - prev_titles)[:10],
+        "value_changed": moved_values[:6],
         "unchanged_count": len(prev_titles & now_titles),
         "categories_moved": moved[:6],
-    } if (prev_titles or now_titles) else {}
+        # Pairing a moved value empties both title sets, so a run whose ONLY change was a
+        # number improving reported nothing at all - the most encouraging result there is.
+    } if (prev_titles or now_titles or moved_values or moved) else {}
 
 
 def _projected_wins(categories: list[dict], bases: dict[str, int | None],
@@ -1785,6 +1832,9 @@ def _issues_for_id(enriched: list[dict], cat_id: str) -> list[dict]:
             "title": e["title"],
             "detail": e.get("why_matters") or e.get("recommendation") or "",
             "severity": e.get("severity") or "warning",
+            # Carried so a later audit can tell which findings are stable enough to
+            # compare - see diff_audits.
+            "measured": bool(e.get("measured")),
         })
     return out[:8]
 

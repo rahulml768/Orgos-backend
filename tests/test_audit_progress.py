@@ -47,33 +47,54 @@ def test_a_clean_site_is_promised_nothing():
 
 # ── The diff ───────────────────────────────────────────────────────────────────
 
-_PREV = {"issues": [{"title": "A"}, {"title": "B"}, {"title": "C"}],
-         "categories": [{"id": "onpage", "name": "On-Page SEO", "score": 59}],
-         "meta": {"audit_date": "01 Aug 2026"}}
-_NOW = {"issues": [{"title": "B"}, {"title": "D"}],
-        "categories": [{"id": "onpage", "name": "On-Page SEO", "score": 72}]}
+# Built from the real bundle, not hand-written. A fixture carrying a top-level "issues"
+# key passed while the executive preview - which keeps findings inside each category - was
+# read as having none, so the diff silently did nothing on every real run.
+
+def _preview(**over):
+    return build_seo_audit_bundle("https://x.com/", _facts(**over), None, [])["executive_preview"]
+
+
+def test_the_preview_shape_actually_carries_findings():
+    """The guard on the mistake above: if this stops finding titles, the diff is dead."""
+    from app.services.seo_report_builder import diff_audits as _d
+
+    before, after = _preview(), _preview(img_with_alt=4)
+    assert _d(before, after) or _d(after, before), "no difference detected between two real audits"
 
 
 def test_work_that_landed_is_shown():
     """Every run started from zero, so a founder who fixed twelve things saw a report that
     looked exactly like the one that told them to."""
-    d = diff_audits(_PREV, _NOW)
-    assert d["fixed"] == ["A", "C"]
-    assert d["unchanged_count"] == 1
+    before = _preview(img_with_alt=0)          # images missing alt
+    after = _preview(img_with_alt=4)           # ...now fixed
+    d = diff_audits(before, after)
+    assert any("alt" in t.lower() for t in d["fixed"]), d
 
 
 def test_a_regression_is_shown_too():
     """A page that loses its H1 in a deploy looked identical to one that never had it."""
-    assert diff_audits(_PREV, _NOW)["new"] == ["D"]
+    before = _preview(h1_count=1)
+    after = _preview(h1_count=0)
+    d = diff_audits(before, after)
+    assert any("h1" in t.lower() for t in d["new"]), d
 
 
 def test_score_movement_is_reported_with_both_numbers():
-    moved = diff_audits(_PREV, _NOW)["categories_moved"]
-    assert moved[0] == {"name": "On-Page SEO", "was": 59, "now": 72, "delta": 13}
+    d = diff_audits(_preview(img_with_alt=0), _preview(img_with_alt=4))
+    moved = d["categories_moved"]
+    assert moved and all({"name", "was", "now", "delta"} <= set(m) for m in moved)
+    assert all(m["now"] - m["was"] == m["delta"] for m in moved)
+
+
+def test_two_identical_audits_report_no_change():
+    d = diff_audits(_preview(), _preview())
+    assert d["fixed"] == [] and d["new"] == []
+    assert d["unchanged_count"] > 0
 
 
 def test_the_first_audit_of_a_site_claims_no_history():
-    assert diff_audits(None, _NOW) == {}
+    assert diff_audits(None, _preview()) == {}
 
 
 def test_nothing_is_rendered_when_there_is_nothing_to_report():
@@ -81,3 +102,37 @@ def test_nothing_is_rendered_when_there_is_nothing_to_report():
 
     assert _since_last_block({}) == ""
     assert _projection_block({}) == ""
+
+
+def test_only_measured_findings_are_compared_across_runs():
+    """A model-authored finding is phrased differently every run - "The homepage lacks
+    BreadcrumbList structured data" one week, "Missing BreadcrumbList structured data" the
+    next - and comparing those reported the same unchanged fault as one fixed and another
+    appearing."""
+    llm = [{"category": "Schema", "issue": "The homepage lacks BreadcrumbList markup",
+            "severity": "warning", "recommendation": "Add it", "impact": "Rich results"}]
+    reworded = [{"category": "Schema", "issue": "Missing BreadcrumbList structured data",
+                 "severity": "warning", "recommendation": "Add it", "impact": "Rich results"}]
+
+    before = build_seo_audit_bundle("https://x.com/", _facts(), None, llm)["executive_preview"]
+    after = build_seo_audit_bundle("https://x.com/", _facts(), None, reworded)["executive_preview"]
+    d = diff_audits(before, after)
+
+    assert d["fixed"] == [] and d["new"] == []
+    assert d["unchanged_count"] > 0        # the measured findings still track
+
+
+def test_a_moved_number_is_one_finding_not_two():
+    """"Lighthouse performance score 71/100" leaving and "...75/100" arriving read as a fix
+    and a regression in the same breath, when the score had simply improved."""
+    from app.services.seo_report_builder import diff_audits as _d
+
+    before = {"issues": [{"title": "Thin content detected on 4 crawled pages",
+                          "measured": True}], "categories": []}
+    after = {"issues": [{"title": "Thin content detected on 2 crawled pages",
+                         "measured": True}], "categories": []}
+    d = _d(before, after)
+
+    assert d["fixed"] == [] and d["new"] == []
+    assert d["value_changed"][0]["was"].endswith("4 crawled pages")
+    assert d["value_changed"][0]["now"].endswith("2 crawled pages")

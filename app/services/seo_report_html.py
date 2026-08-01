@@ -408,6 +408,9 @@ def _since_last_block(preview: dict) -> str:
         colour = "#16A34A" if m["delta"] > 0 else "#DC2626"
         parts.append(f'<li style="color:{colour}">{arrow} {_e(m["name"])} '
                      f'{_e(m["was"])} &rarr; {_e(m["now"])}</li>')
+    for v in (d.get("value_changed") or [])[:6]:
+        parts.append(f'<li style="color:#334155">&#8644; {_e(v["now"])} '
+                     f'<span style="color:#94A3B8">(was: {_e(v["was"])})</span></li>')
     for t in (d.get("fixed") or [])[:6]:
         parts.append(f'<li style="color:#16A34A">&check; Fixed: {_e(t)}</li>')
     for t in (d.get("new") or [])[:6]:
