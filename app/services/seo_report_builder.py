@@ -1290,6 +1290,15 @@ def build_seo_audit_bundle(
             for e in quick_wins
         ],
         "long_term_wins": long_term,
+        # What the three highest-value fixes are worth, so the list can be acted on rather
+        # than only read.
+        "projected_wins": _projected_wins(
+            categories,
+            {"technical": tech_base, "onpage": onpage_base, "content": content_base,
+             "schema": schema_base, "social": social_base, "offpage": offpage_base,
+             "performance": perf_base, "local": local_base, "keyword": keyword_base,
+             "competitor": competitor_base},
+            enriched),
         "strengths": strengths,
         "gaps": gaps,
         "meta": meta,
@@ -1654,6 +1663,92 @@ def _apply_penalties(base: int, issues: list[dict]) -> int:
     for issue in issues:
         score -= _penalty(issue.get("severity"))
     return max(0, min(100, score))
+
+
+def diff_audits(previous: dict | None, current: dict) -> dict:
+    """What moved between the last audit of this site and this one.
+
+    Every run started from zero, so a founder who fixed twelve things saw a report that
+    looked exactly like the one that told them to. Nothing showed the work had landed, and
+    a regression - a page that lost its H1 in a deploy - looked identical to one that never
+    had one.
+
+    Computed by comparing the two stored reports, never written by a model: "what changed"
+    is the one question a model will answer confidently from nothing.
+    """
+    if not previous:
+        return {}
+    prev_titles = {i.get("title") for i in (previous.get("issues") or []) if i.get("title")}
+    now_titles = {i.get("title") for i in (current.get("issues") or []) if i.get("title")}
+    prev_cats = {c.get("id"): c.get("score") for c in (previous.get("categories") or [])}
+
+    moved = []
+    for c in current.get("categories") or []:
+        was, now = prev_cats.get(c.get("id")), c.get("score")
+        if isinstance(was, int) and isinstance(now, int) and was != now:
+            moved.append({"name": c.get("name"), "was": was, "now": now, "delta": now - was})
+    moved.sort(key=lambda m: -abs(m["delta"]))
+
+    return {
+        "previous_at": previous.get("meta", {}).get("audit_date") or "",
+        "fixed": sorted(prev_titles - now_titles)[:10],
+        "new": sorted(now_titles - prev_titles)[:10],
+        "unchanged_count": len(prev_titles & now_titles),
+        "categories_moved": moved[:6],
+    } if (prev_titles or now_titles) else {}
+
+
+def _projected_wins(categories: list[dict], bases: dict[str, int | None],
+                    issues: list[dict], top: int = 3) -> dict:
+    """What the score becomes if the highest-value fixes land.
+
+    The report says what is wrong and how hard each fix is, and stops there - so a founder
+    reading ten findings has no way to tell which three are worth Monday morning. Every
+    penalty is already known, so the answer is arithmetic rather than an opinion: returning
+    a finding's penalty to its category and re-taking the mean gives the score afterwards.
+
+    Only measured categories move, and a category cannot exceed the base it started from -
+    fixing every issue restores the base, it does not invent points beyond it.
+    """
+    measured = {c["id"]: c for c in categories
+                if c.get("id") != "overall" and c.get("score") is not None}
+    if not measured:
+        return {}
+    actionable = [e for e in issues
+                  if not e.get("coverage_note") and e.get("category_id") in measured]
+    if not actionable:
+        return {}
+
+    # Points per unit of work, not points alone. Ranked on the penalty by itself this
+    # picked three High-effort rewrites - technically the biggest movers, and the opposite
+    # of what "worth starting on Monday" means. A cheap fix worth four points beats an
+    # expensive one worth seven.
+    _cost = {"low": 1.0, "low–medium": 1.5, "low-medium": 1.5, "medium": 2.5, "high": 5.0}
+    ranked = sorted(
+        actionable,
+        key=lambda e: -_penalty(e.get("severity")) / _cost.get(
+            str(e.get("effort") or "medium").strip().lower(), 2.5),
+    )[:top]
+    regained: dict[str, int] = {}
+    for e in ranked:
+        regained[e["category_id"]] = regained.get(e["category_id"], 0) + _penalty(e.get("severity"))
+
+    after = []
+    for cid, cat in measured.items():
+        base = bases.get(cid)
+        score = cat["score"] + regained.get(cid, 0)
+        after.append(min(score, base if base is not None else 100, 100))
+    projected = round(sum(after) / len(after))
+    now = round(sum(c["score"] for c in measured.values()) / len(measured))
+    if projected <= now:
+        return {}
+    return {
+        "now": now, "projected": projected,
+        "items": [{"title": e["title"], "category": e["category"],
+                   "effort": e.get("effort"),
+                   "points": round(_penalty(e.get("severity")) / len(measured), 1)}
+                  for e in ranked],
+    }
 
 
 def _score_breakdown(base: int | None, issues: list[dict]) -> list[dict]:

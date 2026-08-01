@@ -920,11 +920,25 @@ class SeoSpecialist(ContentBaseAgent):
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")
 
         # Two-level reporting: Executive first; Deep Dive saved for on-demand publish.
-        from app.services.seo_report_builder import build_seo_audit_bundle
+        from app.services.seo_report_builder import build_seo_audit_bundle, diff_audits
         bundle = build_seo_audit_bundle(url, facts if not facts.get("error") else {},
                                         psi if psi_ok else None, issues)
         host = url.replace("https://", "").replace("http://", "").rstrip("/")
         exec_preview = bundle["executive_preview"]
+
+        # Read BEFORE publishing - a moment later the latest audit of this site is this
+        # one, and the report would diff against itself. Every run used to start from zero,
+        # so a founder who had fixed twelve things got a report that looked exactly like
+        # the one that told them to.
+        try:
+            from app.services.research_deliverable_service import ResearchDeliverableService
+            prior = ResearchDeliverableService().find_latest_seo_sidecar(self.company_id, url)
+            changes = diff_audits((prior or {}).get("executive_preview"), exec_preview)
+            if changes:
+                exec_preview["since_last_audit"] = changes
+                bundle["deep_dive_preview"]["since_last_audit"] = changes
+        except Exception as e:
+            log.debug(f"audit diff skipped: {e}")
         manifest = self._publish_report(
             f"SEO Executive Report - {host}",
             bundle["executive_spec"],
@@ -2743,21 +2757,39 @@ class SeoSpecialist(ContentBaseAgent):
         # False every time. The report then scored Trust 30/100 for "missing contact email,
         # phone number, physical address" while its own Local SEO section listed all three
         # as present, from the same crawl.
+        has_email = bool(page.get("has_email")
+                         or _re.search(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", body))
+        has_phone = bool(page.get("has_phone") or _re.search(
+            r"(?:\+\d{1,3}[\s-]?)?(?:\(?\d{3,5}\)?[\s.-]?){2,3}\d{3,4}", body))
+        has_address = bool(
+            page.get("has_address_hint")
+            or _re.search(r"\b\d{5,6}\b.{0,40}\b(india|usa|uk|canada|australia)\b", body, _re.I)
+            or _re.search(r"\b(street|road|avenue|sector|suite|floor|industrial area)\b",
+                          body, _re.I))
+        # Some route to a human, of any kind. A phone number and a street address are the
+        # right bar for a business people visit; asked of a self-serve product they are the
+        # wrong one, and the audit scored a global SaaS 30/100 on Trust for not printing a
+        # postal address. What E-E-A-T is actually asking is whether a stranger can reach
+        # whoever is behind the site, and a contact or demo page answers that.
+        reachable = has_email or has_phone or bool(
+            _re.search(r"\b(contact us|book a demo|request a demo|talk to (us|sales)|"
+                       r"get in touch|support)\b", body, _re.I))
+        local_business = has_phone or has_address
+
         trust_sig = {
             "secure (HTTPS)": str(page.get("url") or "").startswith("https://"),
-            "contact email published": bool(
-                page.get("has_email") or _re.search(r"[\w.+-]+@[\w-]+\.[\w.]{2,}", body)),
-            "phone number published": bool(
-                page.get("has_phone")
-                or _re.search(r"(?:\+\d{1,3}[\s-]?)?(?:\(?\d{3,5}\)?[\s.-]?){2,3}\d{3,4}", body)),
-            "physical address": bool(
-                page.get("has_address_hint")
-                or _re.search(r"\b\d{5,6}\b.{0,40}\b(india|usa|uk|canada|australia)\b", body, _re.I)
-                or _re.search(r"\b(street|road|avenue|sector|suite|floor|industrial area)\b",
-                              body, _re.I)),
+            "a way to reach a human": reachable,
+            "contact email published": has_email,
         }
-        trust_w = {"secure (HTTPS)": 3, "contact email published": 3,
-                   "phone number published": 2, "physical address": 2}
+        trust_w = {"secure (HTTPS)": 3, "a way to reach a human": 3,
+                   "contact email published": 2}
+        # Only judged where they are the point. A business with a phone or an address is
+        # telling us it serves people somewhere, and then a complete NAP is a real signal.
+        if local_business:
+            trust_sig["phone number published"] = has_phone
+            trust_sig["physical address"] = has_address
+            trust_w["phone number published"] = 2
+            trust_w["physical address"] = 2
 
         return {
             "Experience": {"score": pct(exp_sig, exp_w), "signals": exp_sig},

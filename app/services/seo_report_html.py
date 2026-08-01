@@ -239,6 +239,8 @@ def _render_executive(spec: dict) -> str:
   </div>
 </section>
 {_breakdown_block(_overall_cat(preview))}
+{_projection_block(preview)}
+{_since_last_block(preview)}
 <section class="pills">{_pills(cats)}</section>
 <section class="eboxes">{box_html}</section>
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
@@ -393,6 +395,56 @@ def _extra_sections_html(sections: list) -> str:
             + _table(headers, rows) + "</section>"
         )
     return "".join(out)
+
+
+def _since_last_block(preview: dict) -> str:
+    """Movement since the previous audit of this site - fixed, new, and score changes."""
+    d = preview.get("since_last_audit") or {}
+    if not (d.get("fixed") or d.get("new") or d.get("categories_moved")):
+        return ""
+    parts = []
+    for m in d.get("categories_moved") or []:
+        arrow = "&uarr;" if m["delta"] > 0 else "&darr;"
+        colour = "#16A34A" if m["delta"] > 0 else "#DC2626"
+        parts.append(f'<li style="color:{colour}">{arrow} {_e(m["name"])} '
+                     f'{_e(m["was"])} &rarr; {_e(m["now"])}</li>')
+    for t in (d.get("fixed") or [])[:6]:
+        parts.append(f'<li style="color:#16A34A">&check; Fixed: {_e(t)}</li>')
+    for t in (d.get("new") or [])[:6]:
+        parts.append(f'<li style="color:#B45309">&plus; New: {_e(t)}</li>')
+    still = d.get("unchanged_count") or 0
+    if still:
+        parts.append(f'<li style="color:#64748B">{still} finding(s) unchanged</li>')
+    return (
+        '<section class="alerts" style="border-color:#BFDBFE;border-left-color:#2563EB">'
+        '<div class="alhead">&#128260; Since the last audit of this site</div>'
+        f'<ul style="margin:8px 0 0;padding-left:18px;line-height:1.7">{"".join(parts)}</ul>'
+        '</section>'
+    )
+
+
+def _projection_block(preview: dict) -> str:
+    """What the score becomes if the best-value fixes land.
+
+    The report listed what was wrong and how hard each fix was and stopped there, so ten
+    findings gave no answer to the only question a founder actually has: which three are
+    worth this week.
+    """
+    w = preview.get("projected_wins") or {}
+    if not w.get("items"):
+        return ""
+    rows = "".join(
+        f'<li><b>+{_e(i.get("points"))}</b> &nbsp;{_e(i.get("title"))}'
+        f'<span style="color:#64748B"> · {_e(i.get("effort"))} effort</span></li>'
+        for i in w["items"]
+    )
+    return (
+        '<section class="alerts" style="border-color:#BBF7D0;border-left-color:#16A34A">'
+        f'<div class="alhead">&#127919; Fix these {len(w["items"])} and the score goes '
+        f'{_e(w.get("now"))} &rarr; {_e(w.get("projected"))}</div>'
+        f'<ul style="margin:8px 0 0;padding-left:18px;line-height:1.7">{rows}</ul>'
+        '</section>'
+    )
 
 
 def _overall_cat(preview: dict) -> dict:
@@ -582,6 +634,8 @@ def _render_deep_dive(spec: dict) -> str:
   </div>
 </section>
 {_breakdown_block(_overall_cat(preview))}
+{_projection_block(preview)}
+{_since_last_block(preview)}
 <section class="pills">{_pills(cats)}</section>
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
 {cat_blocks}
