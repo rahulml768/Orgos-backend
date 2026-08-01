@@ -5,6 +5,8 @@ reader to work out which pages it meant, how the count split between them, and w
 page they were about to open had even been looked at.
 """
 
+import re
+
 from app.services.seo_report_builder import build_seo_audit_bundle, _fact_issue
 from app.services.seo_report_html import render_seo_monday_html
 
@@ -102,7 +104,7 @@ def test_the_measured_detail_reaches_the_page_a_developer_opens():
     preview = _bundle(pages)["deep_dive_preview"]
     html = render_seo_monday_html({"report_variant": "seo_deep_dive", "preview": preview})
 
-    assert "Measured:" in html
+    assert "Measured" in html
     assert "9 H5 + 4 H6" in html
     # And the reason it matters is still there - the evidence is added, not swapped in.
     assert "obscure the document" in html
@@ -123,7 +125,12 @@ def test_a_long_page_list_says_how_many_it_did_not_show():
                                     "score": 50}],
                     "issues": [issue], "meta": {}, "counts": {}},
     })
-    assert "+8 more" in html                       # 4 shown on the card
+    # The card hides nothing: it says how many pages are affected, and lists all of them
+    # behind the disclosure.
+    assert "12 page(s) affected" in html
+    assert "Affected URLs (12)" in html
+    for n in range(12):
+        assert f"x.com/{n}" in html
 
 
 def test_the_executive_summary_names_a_location_too():
@@ -208,3 +215,51 @@ def test_effort_counts_changes_not_pages():
         per_page={f"x.com/{n}": f"{100 + n} words" for n in range(20)},
     )
     assert different["effort"] == "High"
+
+
+def test_one_card_serves_the_founder_and_the_engineer_separately():
+    """Both were handed the same block of text. A founder deciding whether this matters had
+    to read past twenty URLs, a per-page measurement and a JSON-LD snippet to reach the one
+    sentence they needed; an engineer had to read the business rationale again on every card
+    to reach the addresses."""
+    pages = [_page(f"https://x.com/p{n}", duplicate_alt_values=["brand"]) for n in range(9)]
+    preview = _bundle(pages)["deep_dive_preview"]
+    html = render_seo_monday_html({"report_variant": "seo_deep_dive", "preview": preview})
+
+    card = re.search(r'<article class="icard".*?</article>', html, re.S).group(0)
+    summary, sep, detail = card.partition('<details class="devbox">')
+    assert sep, "the working detail has to sit behind a disclosure"
+
+    # Open by default: the verdict, why it matters, and how much of the site it touches.
+    assert "Show technical details" in detail
+    assert "page(s) affected" in summary
+    # Behind the toggle: every URL - not a truncated sample - plus what was measured.
+    assert "Affected URLs" in detail
+    assert "Measured" in detail
+    assert summary.count("https://x.com/p") == 0
+    for n in range(9):
+        assert f"x.com/p{n}" in detail
+
+
+def test_the_summary_does_not_say_the_same_thing_twice():
+    """Impact repeated why_matters verbatim on most findings, so the part a founder reads
+    was twice as long and said one thing."""
+    issue = {"title": "Something", "severity": "warning", "category_id": "onpage",
+             "category": "On-Page", "why_matters": "It costs you clicks.",
+             "impact": "It costs you clicks.", "evidence": "Per page: x.com - 3",
+             "affected_pages": ["x.com"], "fix_steps": ["Fix it."]}
+    html = render_seo_monday_html({
+        "report_variant": "seo_deep_dive",
+        "preview": {"categories": [{"id": "onpage", "name": "On-Page", "index": 1, "score": 70}],
+                    "issues": [issue], "meta": {}, "counts": {}},
+    })
+    assert html.count("It costs you clicks.") == 1
+
+    # A genuinely different impact line is still shown.
+    html2 = render_seo_monday_html({
+        "report_variant": "seo_deep_dive",
+        "preview": {"categories": [{"id": "onpage", "name": "On-Page", "index": 1, "score": 70}],
+                    "issues": [dict(issue, impact="Roughly 4% of sessions.")], "meta": {},
+                    "counts": {}},
+    })
+    assert "Roughly 4% of sessions." in html2

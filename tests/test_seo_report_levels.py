@@ -117,8 +117,11 @@ def test_monday_html_has_cwv_and_issue_cards():
     html = render_seo_monday_html(bundle["deep_dive_spec"])
     assert "Core Web Vitals" in html
     assert "icard" in html
-    assert "Fix:" in html
-    assert "Impact:" in html
+    # The fix and the affected URLs moved behind "Show technical details" so the founder's
+    # half of the card is the verdict alone - they still have to reach the reader.
+    assert "Show technical details" in html
+    assert "Add ProfessionalService JSON-LD" in html
+    assert "Local pack eligibility" in html
     assert "4.2" in html
     assert "🖥️ DESKTOP" in html
     assert "Report Sections" in html

@@ -366,6 +366,15 @@ def _cwv_block(psi: dict | None) -> str:
 
 
 def _issue_cards(issues: list[dict]) -> str:
+    """One card, two readers.
+
+    The founder and the engineer were handed the same block of text. A founder deciding
+    whether this matters has to read past a list of twenty URLs, a per-page measurement and
+    a JSON-LD snippet to reach the sentence they needed; an engineer has to read the
+    business rationale again on every card to reach the addresses. Neither audience is
+    served by the other's half, so the verdict stays open and the working detail - where,
+    what was measured, the fix, the code - sits behind one disclosure.
+    """
     out = []
     for e in issues or []:
         sev = (e.get("severity") or "info").lower()
@@ -379,9 +388,6 @@ def _issue_cards(issues: list[dict]) -> str:
         # page a developer opens. All that survived was the general reason the issue matters,
         # which is the one part they do not need in order to fix it.
         all_pages = e.get("affected_pages") or []
-        pages = ", ".join(all_pages[:4])
-        if len(all_pages) > 4:
-            pages += f" +{len(all_pages) - 4} more"
         # "Measured:" has to be true. The line the audit writes when it located nothing -
         # "Observed during live crawl of X (20 pages)" - records that a crawl ran, not that
         # anything was seen, and printing it under that heading turned a model's guess about
@@ -394,22 +400,44 @@ def _issue_cards(issues: list[dict]) -> str:
                           'Confirm before scheduling work.</p>')
         else:
             unverified = ""
+        # What the founder reads without opening anything: the verdict, why it matters, who
+        # owns it. `impact` is the same sentence as `why_matters` on most findings, so
+        # printing both made the summary read twice as long and say the same thing.
+        summary = e.get("why_matters") or evidence
+        extra_impact = (f'<p class="iimpact">☑ Impact: {_e(impact)}</p>'
+                        if impact and impact.strip() != (summary or "").strip() else "")
+
+        # What the engineer opens: every affected URL - not the first four - plus what was
+        # measured on them, the fix, and any snippet to paste.
+        dev_rows = ""
+        if all_pages:
+            links = "".join(f"<li>{_e(u)}</li>" for u in all_pages)
+            dev_rows += (f'<div class="devrow"><b>Affected URLs ({len(all_pages)})</b>'
+                         f'<ol class="devurls">{links}</ol></div>')
+        if evidence:
+            dev_rows += f'<div class="devrow"><b>Measured</b><p>{_e(evidence)}</p></div>'
+        if fix:
+            dev_rows += f'<div class="devrow"><b>Fix</b><p>{_e(fix)}</p></div>'
+        if code_html:
+            dev_rows += f'<div class="devrow">{code_html}</div>'
+        dev_block = (
+            '<details class="devbox"><summary>&#128295; Show technical details</summary>'
+            f'<div class="devbody">{dev_rows}</div></details>'
+        ) if dev_rows else ""
+
         out.append(
             f'<article class="icard" style="border-left-color:{border}">'
             f'<div class="icard-h"><h3>{_e(e.get("title"))}</h3>'
             f'<span class="sev" style="background:{border}">{sev.upper()}</span></div>'
-            f'<p class="ibody">{_e(e.get("why_matters") or evidence)}</p>'
-            + (f'<p class="ievidence"><b>Measured:</b> {_e(evidence)}</p>'
-               if evidence and e.get("why_matters") else "")
+            f'<p class="ibody">{_e(summary)}</p>'
             + unverified
+            + extra_impact
             + f'<p class="imeta">{_e(e.get("category") or "")}'
             f'{" · " + _e(e.get("priority")) if e.get("priority") else ""}'
             f'{" · Owner: " + _e(e.get("owner") or e.get("ready_for") or "")}'
-            f'{" · " + _e(pages) if pages else ""}</p>'
-            f'<p class="ifix"><b>Fix:</b> {_e(fix)}</p>'
-            f'{code_html}'
-            f'<p class="iimpact">☑ Impact: {_e(impact)}</p>'
-            f"</article>"
+            f'{" · " + str(len(all_pages)) + " page(s) affected" if all_pages else ""}</p>'
+            + dev_block
+            + "</article>"
         )
     return "".join(out) or '<p class="muted" style="padding:0 20px 16px">No issues flagged in this section.</p>'
 
@@ -786,6 +814,19 @@ def _shell(*, title: str, body: str) -> str:
 .icard-h{{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}}
 .icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
 .ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
+.devbox{{border:1px solid var(--line);border-radius:10px;background:#F8FAFC;margin:0 0 10px}}
+.devbox>summary{{cursor:pointer;padding:9px 12px;font-size:12px;font-weight:700;
+  color:#334155;list-style:none;user-select:none}}
+.devbox>summary::-webkit-details-marker{{display:none}}
+.devbox>summary::after{{content:"BC";float:right;font-size:9px;opacity:.5}}
+.devbox[open]>summary::after{{content:"B2"}}
+.devbox[open]>summary{{border-bottom:1px solid var(--line)}}
+.devbody{{padding:10px 12px 12px;display:grid;gap:10px}}
+.devrow>b{{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--muted);margin-bottom:4px}}
+.devrow>p{{margin:0;font-size:12px;color:#334155;word-break:break-word}}
+.devurls{{margin:0;padding-left:20px;display:grid;gap:3px;font-size:12px;color:#334155;
+  word-break:break-all}}
 .iunverified{{margin:0 0 8px;font-size:12px;color:#92400E;background:#FFFBEB;
   border:1px solid #FDE68A;border-radius:8px;padding:8px 10px}}
 .ievidence{{margin:0 0 8px;font-size:12px;color:#475569;background:#F8FAFC;
