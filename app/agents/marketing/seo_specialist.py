@@ -1331,7 +1331,14 @@ class SeoSpecialist(ContentBaseAgent):
                 return ""
             visible = _text(_NONTEXT.sub(" ", r.text))
             hydrated = _hydration_text(r.text, visible)
-            return (f"{visible} {hydrated}".strip() if hydrated else visible)[:cap]
+            body = (f"{visible}\n{hydrated}".strip() if hydrated else visible)
+            if len(body) <= cap:
+                return body
+            # Cut at a word boundary. Slicing mid-word left "rac" and "icks" in the text,
+            # and whatever reads it next - a grammar checker, an entity pass, an LLM -
+            # takes them for something the page says.
+            cut = body[:cap]
+            return cut[:cut.rfind(" ")] if " " in cut else cut
         except Exception as e:
             log.debug(f"page text fetch failed [{url}]: {e}")
             return ""

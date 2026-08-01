@@ -11,7 +11,35 @@ def test_tag_stripping_does_not_become_the_sites_grammar_problem():
     html = "<nav><a>One</a><a>Two</a><a>Three</a></nav><p>Real   copy here.</p>"
     out = _text(html)
     assert "  " not in out
-    assert out == "One Two Three Real copy here."
+    # Each link is its own block, so they stay separate lines rather than running together
+    # into a sentence nobody wrote. Runs of spaces are still ours to remove.
+    assert out == "One\nTwo\nThree\nReal copy here."
+
+
+def test_a_block_that_only_opens_still_ends_the_line_above():
+    """<span>Did</span><h4>Drafted a summary</h4> has no closing block tag between the badge
+    and the heading, so breaking only on closes glued them into "Did Drafted a summary" - and
+    the checker reported "after the auxiliary verb 'do', use the base form of a verb" about a
+    sentence the page never contained."""
+    out = _text("<div><span>Did</span><h4>Drafted a 1-page summary</h4></div>")
+    assert out == "Did\nDrafted a 1-page summary"
+
+
+def test_a_line_wrapped_mid_sentence_is_put_back_together():
+    """A <br> inside a sentence is a layout break, not a sentence break. Split there,
+    "It doesn't wait / to be asked." became two paragraphs and the second was reported for
+    not starting with a capital letter."""
+    assert _text("<p>It doesn't wait<br>to be asked.</p>") == "It doesn't wait to be asked."
+    # A real new block that happens to follow an unpunctuated one is NOT joined.
+    assert _text("<li>Services</li><h2>Services</h2>") == "Services\nServices"
+
+
+def test_a_heading_stays_one_line():
+    """Block boundaries are prose structure; inside a single heading they are just markup,
+    and a stored title carrying a line break puts one through every export made from it."""
+    from app.services.seo_audit_service import _line
+
+    assert _line("Your command<br>centre") == "Your command centre"
 
 
 def test_robots_dollar_anchor_is_respected():
@@ -135,3 +163,79 @@ def test_the_address_capture_starts_at_a_word():
     addr = SeoAuditService._detect_contact(html)["address_hint"]
     assert addr and not addr.lower().startswith("licy")
     assert addr.startswith("1688")
+
+
+def test_an_emoji_does_not_shift_every_offset_after_it():
+    """LanguageTool is Java and counts UTF-16 units; Python counts code points. One emoji in
+    a heading and every offset after it arrives one too high, so samples come back sliced a
+    character late - "uesday" for "Tuesday", "o " for "on " - and the proper-noun filter
+    compares characters that are not the flagged word at all."""
+    from app.services.content_quality import ContentQuality
+
+    text = "Ship it 🚀 on Tuesday, July 8"
+    word = "Tuesday"
+    u16 = len(text[:text.index(word)].encode("utf-16-le")) // 2   # what the checker reports
+    assert u16 != text.index(word)                                # the two genuinely disagree
+    m = {"offset": u16, "length": len(word), "rule": {"issueType": "misspelling"}}
+    fixed = ContentQuality._to_codepoint_offsets(text, [m])[0]
+    assert text[fixed["offset"]:fixed["offset"] + fixed["length"]] == word
+
+    # Text with no astral characters is passed through untouched.
+    plain = "Ship it on Tuesday"
+    assert ContentQuality._to_codepoint_offsets(plain, [m]) == [m]
+
+
+def test_a_word_another_english_spells_that_way_is_not_a_mistake(monkeypatch):
+    """The checker resolves to one variant and reports the other as wrong: under en-US a site
+    is told "centre" is a spelling mistake, under en-GB the same page is told "organization"
+    is. Neither is a mistake - it is us asserting a dialect the site never claimed. Answered
+    by asking the other dictionary rather than by a table of -ise/-ize pairs, so it holds for
+    words nobody thought to list."""
+    from app.services import content_quality as cq_mod
+    from app.services.content_quality import ContentQuality
+
+    text = "Our centre is open. We recieve orders."
+    spell = {"issueType": "misspelling", "id": "MORFOLOGIK_RULE_EN_US"}
+    matches = [
+        {"offset": text.index("centre"), "length": 6, "rule": spell},
+        {"offset": text.index("recieve"), "length": 7, "rule": spell},
+        {"offset": 0, "length": 3, "rule": {"issueType": "grammar", "id": "EN_A_VS_AN"}},
+    ]
+
+    asked = {}
+
+    class _Res:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            # The other dictionary knows "centre" and does not know "recieve".
+            probe = asked["text"]
+            return {"matches": [{"offset": probe.index("recieve"), "length": 7, "rule": spell}]}
+
+    class _Client:
+        @staticmethod
+        def post(url, data=None, timeout=None):
+            asked.update(data or {})
+            return _Res()
+
+    monkeypatch.setattr(cq_mod, "get_client", lambda: _Client())
+    kept = ContentQuality._drop_other_variant_spellings(text, matches, "en-US")
+
+    assert asked["language"] == "en-GB"          # asked the OTHER variant
+    assert asked["enabledOnly"] == "true"        # its dictionary, not its preferences
+    found = [text[m["offset"]:m["offset"] + m["length"]] for m in kept]
+    assert "centre" not in found                 # spelt that way on purpose elsewhere
+    assert "recieve" in found                    # in no variant's dictionary - still a typo
+    assert len(kept) == 2                        # the grammar flag is untouched
+
+
+def test_the_variant_probe_is_skipped_when_it_cannot_apply():
+    """No spelling flags, or a page checked in another language, means there is nothing to
+    ask and no second English to ask about."""
+    from app.services.content_quality import ContentQuality
+
+    grammar = [{"offset": 0, "length": 3, "rule": {"issueType": "grammar", "id": "X"}}]
+    assert ContentQuality._drop_other_variant_spellings("abc", grammar, "en-US") == grammar
+    spell = [{"offset": 0, "length": 3, "rule": {"issueType": "misspelling"}}]
+    assert ContentQuality._drop_other_variant_spellings("abc", spell, "es") == spell

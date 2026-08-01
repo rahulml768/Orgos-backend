@@ -54,6 +54,21 @@ _ALT_VALUE = re.compile(r'alt=["\']([^"\']*)["\']', re.I)
 _NONTEXT = re.compile(r"<(script|style|noscript|svg|template)[^>]*>.*?</\1>", re.I | re.S)
 _JSONLD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
 _TAGS = re.compile(r"<[^>]+>")
+# Where one block of text ends and the next begins. Everything a browser renders on its
+# own line: replacing these with a space is what glued a nav label to the heading under it.
+_BLOCKS = (r"p|div|li|ul|ol|h[1-6]|section|article|header|footer|nav|aside|main|"
+           r"td|th|tr|table|blockquote|figcaption|label|button")
+# A block boundary is where a block ENDS or where the next one BEGINS. Closing tags alone
+# missed the common badge-then-heading shape - <span>Did</span><h4>Drafted a summary</h4>
+# has no closing block tag between the two, so they arrived as one sentence and came back
+# as "after the auxiliary verb 'do', use the base form of a verb". The page never wrote
+# that sentence; our stripping did.
+_BLOCK_END = re.compile(
+    rf"</(?:{_BLOCKS}|a)\s*>|<(?:{_BLOCKS})\b[^>]*>|<br\s*/?>", re.I,
+)
+# A break the markup made mid-sentence: the line above did not close a sentence and the
+# line below opens lower-case, so the two are one sentence that a <br> happened to wrap.
+_WRAPPED = re.compile(r"(?<=[^.!?:•\-–—\n])\n(?=[a-z])")
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
 _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
@@ -172,8 +187,36 @@ def _text(html: str) -> str:
     grammar checker that text produced 242 "you repeated a whitespace" and "too many
     consecutive spaces" findings, which were reported to the founder as their own copy
     needing 364 corrections. We were grading our own tag-stripping.
+
+    Block boundaries survive as line breaks for the same reason. Flattened to spaces, a nav
+    item and the heading below it become one sentence - "Services Services" was reported as
+    a repeated word, and text that never touches on the page ran together into sentences
+    nobody wrote, which is also what a readability score was being computed from. The
+    boundary between two blocks is a fact about the page, so it is kept.
+
+    Kept, but not trusted blindly: a <br> or a wrapping link inside a sentence is a LAYOUT
+    break, not a sentence break, and splitting there left "It doesn't wait" / "to be asked."
+    as two paragraphs - the second of which a grammar checker duly reported for not starting
+    with a capital. English says which it was: a line that opens lower-case continues the
+    line above unless that line already closed a sentence. That is a property of the prose,
+    so it holds for any page and any markup, where a list of inline tags would not.
     """
-    return re.sub(r"\s+", " ", _unescape(_TAGS.sub(" ", html or ""))).strip()
+    text = _BLOCK_END.sub("\n", html or "")
+    text = _unescape(_TAGS.sub(" ", text))
+    text = re.sub(r"[^\S\n]+", " ", text)          # runs of spaces, but not the newlines
+    text = re.sub(r"\s*\n\s*", "\n", text).strip()
+    return _WRAPPED.sub(" ", text)
+
+
+def _line(html: str) -> str:
+    """`_text` for a value that is one line by definition - a title, a heading.
+
+    Block boundaries matter when reading a page as prose; inside a single heading they are
+    just markup. A heading written <h2>Your command<br>centre</h2> is one heading, and
+    storing it as two lines would put a line break through a title in the report and in
+    every export made from it.
+    """
+    return re.sub(r"\s*\n\s*", " ", _text(html))
 
 
 def _metas(html: str) -> dict:
@@ -269,7 +312,7 @@ class SeoAuditService:
             return {"url": url, "status": None, "error": str(e)[:120]}
         html = r.text if r.status_code == 200 else ""
         metas = _metas(html)
-        title = _text((_TITLE.search(html) or [None, ""])[1]) if _TITLE.search(html) else ""
+        title = _line((_TITLE.search(html) or [None, ""])[1]) if _TITLE.search(html) else ""
         canon = ""
         cm = _CANONICAL.search(html)
         if cm:
@@ -321,13 +364,13 @@ class SeoAuditService:
             "og_image": bool(metas.get("og:image")),
             "twitter_card": bool(metas.get("twitter:card")),
             "h1_count": len(_H1.findall(html)),
-            "h1_text": _text((_H1.findall(html) or [""])[0])[:180],
+            "h1_text": _line((_H1.findall(html) or [""])[0])[:180],
             "h2_count": len(_H2.findall(html)),
             "h3_count": len(_H3.findall(html)),
             "h4_count": len(_H4.findall(html)),
             "h5_count": len(_H5.findall(html)),
             "h6_count": len(_H6.findall(html)),
-            "h2_sample": [_text(h)[:70] for h in _H2.findall(html)[:8]],
+            "h2_sample": [_line(h)[:70] for h in _H2.findall(html)[:8]],
             # Levels in document order, so a skipped one can be seen. Capped because the
             # first few dozen headings settle the outline and the rest only repeat it.
             "heading_order": [int(m) for m in _H_ANY.findall(html)[:60]],

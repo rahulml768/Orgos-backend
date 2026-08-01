@@ -203,29 +203,51 @@ class ContentQuality:
     def grammar_check(self, text: str) -> dict:
         if not text:
             return {"issues": 0, "corrected": text, "samples": []}
+        # A single newline reads as ordinary whitespace to the checker, so two separate
+        # blocks still ran together and a nav label above a matching heading came back as
+        # "Services Services - you repeated a word". A blank line is the boundary it
+        # honours. And the send is cut at a word boundary: slicing mid-word handed it
+        # "rac" and "icks", which it dutifully reported as the page's spelling mistakes.
+        prepared = re.sub(r"\n+", "\n\n", text)[:18000]
+        prepared = prepared[:prepared.rfind(" ") or None] if len(prepared) == 18000 else prepared
         try:
-            res = get_client().post(_LT_URL, data={"text": text[:18000], "language": "en-US"}, timeout=15)
+            # `auto`, not a pinned language: a page written in Spanish was being checked
+            # against English and reported as thousands of misspellings. Let the copy say
+            # what it is. (Plain "en" would dodge the dialect question but disables the
+            # dictionary altogether - "recieve" and "teh" both come back clean - so the
+            # variant question is answered further down instead.)
+            res = get_client().post(
+                _LT_URL, data={"text": prepared, "language": "auto"}, timeout=15,
+            )
             if res.status_code >= 400:
                 return {"issues": 0, "corrected": text, "samples": [], "error": f"HTTP {res.status_code}"}
-            matches = res.json().get("matches", [])
+            payload = res.json()
+            matches = payload.get("matches", [])
+            checked_as = str((payload.get("language") or {}).get("code") or "")
         except Exception as e:
             log.warning(f"grammar check failed: {e}")
             return {"issues": 0, "corrected": text, "samples": []}
 
+        matches = self._to_codepoint_offsets(prepared, matches)
+        matches = self._drop_other_variant_spellings(prepared, matches, checked_as)
         # A spelling flag on a word the page uses over and over is the checker meeting the
         # site's own vocabulary, not a mistake: "Zavorik" was reported as a possible
         # spelling error with "Avoid, Favor, Favorite" offered as corrections. Told to fix
         # 364 issues, a founder who opens the list and finds their company name at the top
         # stops trusting the number - so the dictionary comes from the page itself.
-        matches = [m for m in matches if not self._is_own_vocabulary(m, text)]
-        corrected = self._apply(text, matches)
+        # Against `prepared`, not `text`: every offset the checker returned indexes the
+        # string that was sent, and reading them out of the original sliced the wrong
+        # characters entirely - "usines", "alytic", "oana" - so nothing matched and nothing
+        # was filtered.
+        matches = [m for m in matches if not self._is_own_vocabulary(m, prepared)]
+        corrected = self._apply(prepared, matches)
         # A count alone cannot be acted on - "89 grammar issues" invites "show me" and has
         # no answer. Each example carries the text the checker objected to, what it said,
         # and its suggested replacement, so the reader can judge it rather than trust it.
         samples = []
         for m in matches[:10]:
             off, ln = m.get("offset"), m.get("length")
-            found = text[off:off + ln] if isinstance(off, int) and ln else ""
+            found = prepared[off:off + ln] if isinstance(off, int) and ln else ""
             reps = [r.get("value", "") for r in (m.get("replacements") or [])[:3]]
             ctx = (m.get("context") or {}).get("text") or ""
             samples.append({
@@ -238,13 +260,118 @@ class ContentQuality:
         return {"issues": len(matches), "corrected": corrected, "samples": samples}
 
     @staticmethod
-    def _is_own_vocabulary(match: dict, text: str) -> bool:
-        """A spelling flag on a term this page uses as its own word.
+    def _is_spelling_flag(match: dict) -> bool:
+        rule = match.get("rule") or {}
+        issue = str(rule.get("issueType") or "").lower()
+        rule_id = str(rule.get("id") or "").upper()
+        return "misspelling" in issue or "SPELL" in rule_id or "TYPO" in rule_id
 
-        Grounded in repetition rather than a list of brands: a real misspelling appears
-        once or twice, while a product, a person or a company name recurs throughout the
-        copy that names it. Only spelling rules are considered - grammar and style flags
-        stand however often the wording repeats.
+    @classmethod
+    def _drop_other_variant_spellings(cls, text: str, matches: list, checked_as: str) -> list:
+        """Drop spelling flags on words that another English spells that way on purpose.
+
+        The checker resolves to one variant and then reports the other as wrong: under
+        en-US a site is told "centre" and "colour" are possible spelling mistakes, and under
+        en-GB the very same page is told "organization" and "analyze" are. Both readings are
+        us asserting a dialect the site never claimed - and it is not a judgement the checker
+        can make, because it is not looking at a mistake.
+
+        Decided by evidence rather than by a table of -ise/-ize pairs, which would only ever
+        cover the pairs someone thought to write down: the flagged words are simply sent back
+        under the other variant, and whatever that dictionary accepts was never misspelt. A
+        genuine typo is not in any variant's dictionary, so it survives both passes.
+        """
+        if not matches or not checked_as.lower().startswith("en"):
+            return matches
+        other = "en-GB" if checked_as.lower() != "en-gb" else "en-US"
+        words: dict[str, str] = {}
+        for m in matches:
+            off, ln = m.get("offset"), m.get("length")
+            if cls._is_spelling_flag(m) and isinstance(off, int) and ln:
+                w = text[off:off + ln].strip()
+                if w:
+                    words[w] = w
+        if not words:
+            return matches
+        try:
+            res = get_client().post(
+                _LT_URL,
+                # The other variant's DICTIONARY only. Left to its full rule set it answers
+                # a different question and asserts its own preferences right back - en-GB
+                # replies that "organisation" should be the Oxford "organization" - which is
+                # taste, not a word it failed to find.
+                data={"text": "\n\n".join(words), "language": other, "enabledOnly": "true",
+                      "enabledRules": f"MORFOLOGIK_RULE_{other.replace('-', '_').upper()}"},
+                timeout=15,
+            )
+            if res.status_code >= 400:
+                return matches
+            probe = res.json().get("matches", [])
+        except Exception as e:  # the other dictionary is unreachable - report what we have
+            log.warning(f"variant probe failed: {e}")
+            return matches
+        joined = "\n\n".join(words)
+        probe = cls._to_codepoint_offsets(joined, probe)
+        still_wrong = {
+            joined[m["offset"]:m["offset"] + m["length"]].strip()
+            for m in probe
+            if cls._is_spelling_flag(m) and isinstance(m.get("offset"), int) and m.get("length")
+        }
+        return [
+            m for m in matches
+            if not cls._is_spelling_flag(m)
+            or text[m.get("offset", 0):m.get("offset", 0) + (m.get("length") or 0)].strip() in still_wrong
+        ]
+
+    @staticmethod
+    def _to_codepoint_offsets(text: str, matches: list) -> list:
+        """Re-index the checker's offsets from UTF-16 units into code points.
+
+        LanguageTool is Java, and Java counts a string in UTF-16 code units. Python counts
+        code points. The two agree until the page contains one character outside the basic
+        plane - an emoji in a heading, a rare CJK glyph - and from that character onward
+        every offset it returns is one too high per astral character seen. The samples then
+        come back sliced a character late ("uesday" for "Tuesday", "o " for "on ") and the
+        proper-noun filter compares characters that are not the flagged word at all, so it
+        silences nothing. It reads as a site-specific quirk because only pages carrying such
+        a character are affected.
+        """
+        if not any(ord(c) > 0xFFFF for c in text):
+            return matches
+        # unit index -> code point index; an astral char owns two units, both pointing at it
+        units: list[int] = []
+        for i, ch in enumerate(text):
+            units.append(i)
+            if ord(ch) > 0xFFFF:
+                units.append(i)
+        units.append(len(text))
+        last = len(units) - 1
+        out = []
+        for m in matches:
+            off, ln = m.get("offset"), m.get("length")
+            if isinstance(off, int) and isinstance(ln, int) and 0 <= off <= last:
+                start = units[off]
+                end = units[min(off + ln, last)]
+                m = dict(m, offset=start, length=max(end - start, 0))
+            out.append(m)
+        return out
+
+    @staticmethod
+    def _is_own_vocabulary(match: dict, text: str) -> bool:
+        """A spelling flag on a name, which a dictionary cannot judge either way.
+
+        A general spellchecker holds common words. People, places, companies and products
+        are not in it, so its failing to find one proves nothing: "Sahibzada", "Ajit" and
+        "Marinder" were reported as spelling mistakes on a page that names a district, a
+        city and a person, with "AIT, Alit, AJI" offered as corrections. Told to fix eight
+        issues and finding three of them are the founder's own address, a reader stops
+        believing the other five.
+
+        Recognised by position rather than by any list of names: a capitalised word that is
+        not opening a sentence is a proper noun in English, whether it appears once or a
+        hundred times. Repetition still counts on its own, because a brand can legitimately
+        open a sentence. Only spelling rules are silenced - grammar and style flags stand
+        however the word is cased.
         """
         rule = (match.get("rule") or {})
         issue = str(rule.get("issueType") or "").lower()
@@ -257,7 +384,14 @@ class ContentQuality:
         word = text[off:off + ln].strip()
         if len(word) < 3 or not word[:1].isupper():
             return False
-        return text.count(word) >= 3
+        if text.count(word) >= 3:
+            return True
+        # What comes before it: sentence-initial capitals carry no information, mid-sentence
+        # ones do. A line break opens a block, so it counts as a sentence start too.
+        before = text[:off].rstrip()
+        if not before:
+            return False
+        return before[-1] not in ".!?\n:•-–—"
 
     @staticmethod
     def _apply(text: str, matches: list) -> str:
