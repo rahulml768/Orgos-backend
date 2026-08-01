@@ -523,7 +523,19 @@ class IntentRouter:
 
         # A pending gate changes what an "approve"/"reject" message means, so it's part
         # of the memo key - the same words route differently with vs without a gate open.
+        # A SHORT message is keyed on the conversation as well as the words. "Yes",
+        # "30 days", "do it" and "show the Deep Dive report" mean whatever the turn before
+        # them asked, so caching on the message alone let one chat's answer decide
+        # another's - the deep-dive route was reused in a conversation that had never run
+        # an audit. A longer message carries its own meaning and is keyed on the words
+        # alone, which is also what keeps the cache useful: fingerprinting every message
+        # made almost every lookup a miss, and a miss is a live classification call.
         key = f"{int(bool(has_pending_approval))}|{message.lower()}"
+        if len(message.strip()) <= 80:
+            last_assistant = next(
+                (h.get("content", "") for h in reversed(history or [])
+                 if h.get("role") == "assistant"), "")
+            key += f"|{hash(last_assistant[:400])}"
         cached = self._memo.get(key)
         if cached is not None:
             return cached
@@ -542,8 +554,24 @@ class IntentRouter:
         # "SEO" in it, so leaving this to the router LLM is how "yes, show the deep dive"
         # became a company research brief plus an unrelated competitor dossier.
         hist = history or []
-        if hist and hist[-1].get("role") == "assistant" and \
-                _is_deep_dive_offer(hist[-1].get("content", "")) and _accepts_deep_dive(message):
+        # Looked for the offer in the LAST assistant turn only, and it is not there. The
+        # deterministic hand-back replaced the model's wording with a summary of the
+        # published report, and the "Want the Deep Dive report?" prompt lives in the card
+        # the chat renders beside it - so the guard never fired, the router read "Yes, show
+        # the Deep Dive report" as a research request, and it went to the research analyst
+        # as a brief. The offer is looked for across the recent assistant turns, where an
+        # audit that mentions its own deep dive still counts.
+        recent_assistant = [h.get("content", "") for h in hist[-6:]
+                            if h.get("role") == "assistant"]
+        # The offer itself, or the audit it was offered beside. The hand-back text names
+        # the published report ("SEO Executive Report - <host>") and nothing else, so that
+        # is the signal that survives when the offer wording does not.
+        offered = any(
+            _is_deep_dive_offer(t)
+            or (re.search(r"\bseo\b", t, re.I) and re.search(r"\b(audit|report)\b", t, re.I))
+            for t in recent_assistant
+        )
+        if recent_assistant and offered and _accepts_deep_dive(message):
             url = ""
             for h in reversed(hist):
                 m = re.search(r"https?://[^\s,)\]}\"']+|\b[a-z0-9-]+\.[a-z]{2,}(?:/[^\s,)\]}\"']*)?",
