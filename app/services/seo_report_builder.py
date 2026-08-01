@@ -578,6 +578,39 @@ def build_seo_audit_bundle(
             "Googlebot may not know what to crawl or block.",
             score_hit=8, pages=[clean],
         ))
+    # Whether robots blocks anything the site itself asks to have indexed. The report
+    # previously reasoned about this from a COUNT - "26 paths disallowed, many likely
+    # public-facing (e.g. /product, /pricing)" - and neither path was in the list; they
+    # were app routes like /dashboard and /login, blocked on purpose. Comparing the two
+    # lists answers it exactly, and says nothing when there is nothing to say.
+    def _robots_blocks(path: str, rule: str) -> bool:
+        """robots.txt matching: a trailing "$" anchors the rule to the end of the path.
+
+        Without it, "Disallow: /marketplace$" - which blocks that one page - reads as a
+        prefix and swallows /marketplace-agents, a page the site does want indexed.
+        """
+        if rule.endswith("$"):
+            return path == rule[:-1]
+        return path.startswith(rule)
+
+    _blocked = [
+        u for u in (sm.get("sample_urls") or [])
+        if any(_robots_blocks(urlparse(u).path or "/", p)
+               for p in (rb.get("disallow_paths") or []) if p and p != "/")
+    ]
+    if _blocked:
+        fact_issues.append(_fact_issue(
+            f"robots.txt blocks {len(_blocked)} URL(s) the sitemap asks to have indexed",
+            "Technical", "critical",
+            "Either remove the Disallow rule covering these paths, or drop them from the "
+            "sitemap - right now the site is asking for them to be indexed and refusing "
+            "the crawl in the same breath.",
+            "A URL in the sitemap is a request to index it; a Disallow on the same path "
+            "refuses the crawl, so the page can neither be read nor ranked.",
+            score_hit=8, pages=[_short(u) for u in _blocked[:6]],
+            evidence=f"Sitemap lists {', '.join(_short(u) for u in _blocked[:3])}; "
+                     f"robots.txt disallows {', '.join((rb.get('disallow_paths') or [])[:6])}.",
+        ))
     if not sm.get("reachable"):
         fact_issues.append(_fact_issue(
             "XML sitemap not reachable", "Technical", "critical",
@@ -732,18 +765,39 @@ def build_seo_audit_bundle(
             "wait behind untouched ones.",
             score_hit=4, pages=[_short(sm.get("url"))], evidence=_ev,
         ))
-    for duplicate, label in (
-        (facts.get("duplicate_titles") or [], "title tags"),
-        (facts.get("duplicate_descriptions") or [], "meta descriptions"),
+    # Which pages share the value, not just that some do. "Duplicate title tags found
+    # across sampled pages" with the site's own domain as the only location leaves the
+    # reader to diff eight pages by hand to find the two that clash - the crawl already
+    # knows, so it is named here.
+    for duplicate, label, field in (
+        (facts.get("duplicate_titles") or [], "title tags", "title"),
+        (facts.get("duplicate_descriptions") or [], "meta descriptions", "meta_description"),
     ):
-        if duplicate:
-            fact_issues.append(_fact_issue(
-                f"Duplicate {label} found across sampled pages", "On-Page", "warning",
-                f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
-                f"Duplicate {label} make similar URLs harder to distinguish in search.",
-                score_hit=4, pages=[clean],
-                evidence="Duplicate values: " + "; ".join(duplicate[:5]),
-            ))
+        if not duplicate:
+            continue
+        dupe_set = {" ".join(str(d).split()).lower() for d in duplicate}
+        culprits = [p for p in pages
+                    if " ".join(str(p.get(field) or "").split()).lower() in dupe_set]
+        pairs = "; ".join(
+            f'"{(str(d)[:60])}" on ' + ", ".join(
+                _short(p.get("url")) for p in culprits
+                if " ".join(str(p.get(field) or "").split()).lower()
+                == " ".join(str(d).split()).lower())
+            for d in duplicate[:3]
+        )
+        # Naming a count only when the pages were actually matched. A duplicate needs two
+        # sides, so "Duplicate title tags on 1 pages" is both ungrammatical and impossible -
+        # it meant the value was known but the second page had not been paired to it.
+        fact_issues.append(_fact_issue(
+            f"Duplicate {label} on {len(culprits)} pages" if len(culprits) >= 2 else
+            f"Duplicate {label} found across sampled pages",
+            "On-Page", "warning",
+            f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
+            f"Duplicate {label} make similar URLs harder to distinguish in search.",
+            score_hit=4,
+            pages=[_short(p.get("url")) for p in culprits[:8]] or [clean],
+            evidence=pairs or ("Duplicate values: " + "; ".join(duplicate[:5])),
+        ))
 
     local = facts.get("local_signals") or {}
     contact = facts.get("contact") or {}

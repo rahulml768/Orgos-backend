@@ -212,6 +212,12 @@ class ContentQuality:
             log.warning(f"grammar check failed: {e}")
             return {"issues": 0, "corrected": text, "samples": []}
 
+        # A spelling flag on a word the page uses over and over is the checker meeting the
+        # site's own vocabulary, not a mistake: "Zavorik" was reported as a possible
+        # spelling error with "Avoid, Favor, Favorite" offered as corrections. Told to fix
+        # 364 issues, a founder who opens the list and finds their company name at the top
+        # stops trusting the number - so the dictionary comes from the page itself.
+        matches = [m for m in matches if not self._is_own_vocabulary(m, text)]
         corrected = self._apply(text, matches)
         # A count alone cannot be acted on - "89 grammar issues" invites "show me" and has
         # no answer. Each example carries the text the checker objected to, what it said,
@@ -230,6 +236,28 @@ class ContentQuality:
                 "rule": ((m.get("rule") or {}).get("category") or {}).get("name", "")[:40],
             })
         return {"issues": len(matches), "corrected": corrected, "samples": samples}
+
+    @staticmethod
+    def _is_own_vocabulary(match: dict, text: str) -> bool:
+        """A spelling flag on a term this page uses as its own word.
+
+        Grounded in repetition rather than a list of brands: a real misspelling appears
+        once or twice, while a product, a person or a company name recurs throughout the
+        copy that names it. Only spelling rules are considered - grammar and style flags
+        stand however often the wording repeats.
+        """
+        rule = (match.get("rule") or {})
+        issue = str(rule.get("issueType") or "").lower()
+        rule_id = str(rule.get("id") or "").upper()
+        if "misspelling" not in issue and "SPELL" not in rule_id and "TYPO" not in rule_id:
+            return False
+        off, ln = match.get("offset"), match.get("length")
+        if not isinstance(off, int) or not ln:
+            return False
+        word = text[off:off + ln].strip()
+        if len(word) < 3 or not word[:1].isupper():
+            return False
+        return text.count(word) >= 3
 
     @staticmethod
     def _apply(text: str, matches: list) -> str:

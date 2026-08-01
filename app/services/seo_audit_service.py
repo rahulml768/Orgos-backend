@@ -161,8 +161,14 @@ def _text(html: str) -> str:
     "Digital Marketing &amp; Technology Company". Decoding here rather than at each
     consumer keeps one clean value everywhere; the HTML report re-escapes on render, which
     is the correct direction (store text, escape at output).
+
+    Runs of whitespace are collapsed because they are ours, not the site's: every tag is
+    replaced by a space, so a nav of twenty links leaves twenty spaces in a row. Fed to a
+    grammar checker that text produced 242 "you repeated a whitespace" and "too many
+    consecutive spaces" findings, which were reported to the founder as their own copy
+    needing 364 corrections. We were grading our own tag-stripping.
     """
-    return _unescape(_TAGS.sub(" ", html or "")).strip()
+    return re.sub(r"\s+", " ", _unescape(_TAGS.sub(" ", html or ""))).strip()
 
 
 def _metas(html: str) -> dict:
@@ -346,6 +352,15 @@ class SeoAuditService:
             "exists": True,
             "sitemaps": re.findall(r"(?im)^\s*sitemap:\s*(\S+)", body),
             "disallow_count": len(re.findall(r"(?im)^\s*disallow:\s*\S+", body)),
+            # The actual rules, not just how many. Given only a count, the report said the
+            # list "likely" blocked public pages and named /product and /pricing as
+            # examples - neither of which appears in it. A disallow list is a short, exact
+            # thing; there is no reason to reason about it from a number.
+            # Kept verbatim, "$" and all: that character anchors the rule to the end of the
+            # path, so "Disallow: /marketplace$" blocks /marketplace and nothing else.
+            # Stripping it turned the rule into a prefix and reported /marketplace-agents
+            # as blocked when it is not.
+            "disallow_paths": re.findall(r"(?im)^\s*disallow:\s*(\S+)", body),
             # Only the rules that would stop rendering matter here; a Disallow on an app
             # route is intentional and must not be reported as a fault.
             "blocks_assets": bool(re.search(r"(?im)^\s*disallow:\s*/?(_next|static|assets|.*\.(css|js))",
