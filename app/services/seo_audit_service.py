@@ -199,7 +199,19 @@ class SeoAuditService:
 
         pages_to_check = [base] + [u for u in (facts["sitemap"].get("sample_urls") or [])
                                    if u != base][: max_pages - 1]
-        facts["pages"] = [self._page(u) for u in pages_to_check]
+        # Deduplicated on the FINAL url, after redirects. The entry url and the sitemap
+        # entry for the same page differ by a "www." that a redirect then resolves, so the
+        # homepage was fetched twice and appeared twice in the results - which made its
+        # title and meta description duplicates of themselves, and the audit reported
+        # "duplicate title tags" and "duplicate meta descriptions" on a site that has
+        # neither. It also inflated the page count and skewed every per-page average.
+        fetched: dict[str, dict] = {}
+        for u in pages_to_check:
+            page = self._page(u)
+            key = (page.get("url") or u).rstrip("/").lower()
+            if key not in fetched:
+                fetched[key] = page
+        facts["pages"] = list(fetched.values())
 
         # Duplicate titles/descriptions across pages are the classic on-page fault, and
         # they can only be seen by comparing pages, not by inspecting one.

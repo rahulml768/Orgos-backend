@@ -740,7 +740,8 @@ def build_seo_audit_bundle(
     undated_articles = [p for p in article_pages if not p.get("has_visible_date")]
     if undated_articles:
         fact_issues.append(_fact_issue(
-            f"Visible publication/update dates missing on {len(undated_articles)} sampled articles",
+            f"Visible publication/update dates missing on {len(undated_articles)} sampled "
+            f"article{'' if len(undated_articles) == 1 else 's'}",
             "Content", "critical",
             "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
             "Readers and search engines need explicit freshness and authorship context.",
@@ -779,12 +780,15 @@ def build_seo_audit_bundle(
         dupe_set = {" ".join(str(d).split()).lower() for d in duplicate}
         culprits = [p for p in pages
                     if " ".join(str(p.get(field) or "").split()).lower() in dupe_set]
+        def _where(d: str) -> str:
+            """Pages carrying this exact value - empty when none could be paired, which
+            must read as nothing rather than as a sentence ending in "on "."""
+            key = " ".join(str(d).split()).lower()
+            return ", ".join(_short(p.get("url")) for p in culprits
+                             if " ".join(str(p.get(field) or "").split()).lower() == key)
+
         pairs = "; ".join(
-            f'"{(str(d)[:60])}" on ' + ", ".join(
-                _short(p.get("url")) for p in culprits
-                if " ".join(str(p.get(field) or "").split()).lower()
-                == " ".join(str(d).split()).lower())
-            for d in duplicate[:3]
+            f'"{str(d)[:60]}" on {w}' for d in duplicate[:3] if (w := _where(d))
         )
         # Naming a count only when the pages were actually matched. A duplicate needs two
         # sides, so "Duplicate title tags on 1 pages" is both ungrammatical and impossible -
@@ -1804,7 +1808,18 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
         if not title:
             continue
         savings = opp.get("savings_ms")
-        detail = opp.get("detail") or ""
+        # Lighthouse writes its descriptions in markdown, and this field is rendered as
+        # plain text - so the fix read "...page can be loaded. [Learn how to avoid page
+        # redirects](https://developer.chrome.com/docs/lighthouse/performan" with the URL
+        # cut off mid-word by the length cap. The link text is the useful half; the target
+        # is Lighthouse documentation the reader did not ask for.
+        detail = re.sub(r"\[([^\]]+)\]\((https?://[^)]*)\)?", r"\1", opp.get("detail") or "")
+        # The source text is capped upstream, so a link can arrive already cut - "[Learn
+        # how to reduce unused" with no closing bracket at all, which the pattern above
+        # cannot match. A dangling opener is dropped with whatever follows it.
+        detail = re.sub(r"\[[^\]]*$", "", detail)
+        detail = re.sub(r"\s{2,}", " ", detail).strip(" .")
+        detail = f"{detail}." if detail else ""      # never a lone full stop
         rows.append({
             "category": "Performance",
             "issue": title,
