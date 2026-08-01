@@ -263,3 +263,21 @@ def test_the_summary_does_not_say_the_same_thing_twice():
                     "counts": {}},
     })
     assert "Roughly 4% of sessions." in html2
+
+
+def test_the_developer_half_survives_leaving_the_browser():
+    """A closed disclosure is not copied and does not print, so pasting the report into a
+    ticket or saving it as a PDF dropped exactly the half it was written for. Paper has no
+    toggle, and a developer reading a printout needs the URLs and the fix."""
+    pages = [_page("https://x.com/", duplicate_alt_values=["brand"]),
+             _page("https://x.com/a", duplicate_alt_values=["brand"])]
+    html = render_seo_monday_html({"report_variant": "seo_deep_dive",
+                                   "preview": _bundle(pages)["deep_dive_preview"]})
+
+    # One control opens every finding at once, for reading or for printing.
+    assert 'data-expand' in html
+    assert "Expand all technical details" in html
+    # And print does not depend on anyone having pressed it.
+    assert "@media print" in html
+    printed = html.split("@media print", 1)[1][:400]
+    assert ".devbox>.devbody{display:block!important}" in printed.replace(" ", "").replace("\n", "")

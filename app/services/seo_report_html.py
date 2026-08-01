@@ -127,6 +127,15 @@ document.querySelectorAll('[data-copy]').forEach(function(btn){
     }
   });
 });
+document.querySelectorAll('[data-expand]').forEach(function(btn){
+  btn.addEventListener('click', function(){
+    var boxes = document.querySelectorAll('details.devbox');
+    var opening = Array.prototype.some.call(boxes, function(d){ return !d.open; });
+    Array.prototype.forEach.call(boxes, function(d){ d.open = opening; });
+    btn.textContent = (opening ? '🔧 Collapse all technical details'
+                               : '🔧 Expand all technical details');
+  });
+});
 document.querySelectorAll('a.toc-a[href^="#"]').forEach(function(a){
   a.addEventListener('click', function(e){
     var id = a.getAttribute('href'); if (!id || id === '#') return;
@@ -246,7 +255,9 @@ def _render_executive(spec: dict) -> str:
 <section class="pills">{_pills(cats)}</section>
 <section class="eboxes">{box_html}</section>
 {_scope_block(meta)}
-<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
+<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div>
+  <button type="button" class="expand-all" data-expand>🔧 Expand all technical details</button>
+</section>
 {category_html}
 <footer class="foot">Executive Report · Detected by Reese · SEO Specialist</footer>
 """,
@@ -734,7 +745,9 @@ def _render_deep_dive(spec: dict) -> str:
 {_since_last_block(preview)}
 <section class="pills">{_pills(cats)}</section>
 {_scope_block(meta)}
-<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
+<section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div>
+  <button type="button" class="expand-all" data-expand>🔧 Expand all technical details</button>
+</section>
 {cat_blocks}
 {extra_html}
 {plan_html}
@@ -814,6 +827,17 @@ def _shell(*, title: str, body: str) -> str:
 .icard-h{{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}}
 .icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
 .ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
+.expand-all{{margin-top:10px;border:1px solid var(--line);background:#fff;border-radius:999px;
+  padding:6px 12px;font-size:11px;font-weight:700;color:#334155;cursor:pointer}}
+.expand-all:hover{{background:#F8FAFC}}
+@media print{{
+  /* A closed disclosure prints as nothing, so a printed or PDF'd report loses exactly the
+     half it was written for - the URLs, the measurement and the fix. Paper has no toggle. */
+  .expand-all{{display:none}}
+  .devbox>summary{{display:none}}
+  .devbox>.devbody{{display:block!important}}
+  .devbox{{background:#fff}}
+}}
 .devbox{{border:1px solid var(--line);border-radius:10px;background:#F8FAFC;margin:0 0 10px}}
 .devbox>summary{{cursor:pointer;padding:9px 12px;font-size:12px;font-weight:700;
   color:#334155;list-style:none;user-select:none}}
