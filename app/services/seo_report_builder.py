@@ -654,10 +654,10 @@ def build_seo_audit_bundle(
             f"H1 structure invalid on {len(h1_bad)} crawled pages", "On-Page", "warning",
             "Use one descriptive H1 per page and move subordinate headings to H2/H3.",
             "A missing or repeated H1 weakens the page's primary topic signal.",
-            score_hit=4, pages=[_short(p.get("url")) for p in h1_bad[:8]],
-            evidence="Live HTML H1 counts: " + ", ".join(
-                f"{_short(p.get('url'))}={p.get('h1_count') or 0}" for p in h1_bad[:6]
-            ),
+            score_hit=4,
+            per_page={_short(p.get("url")): f"{p.get('h1_count') or 0} H1 tag(s)"
+                      for p in h1_bad},
+            evidence="H1 counts read from the served HTML.",
         ))
     bad_titles = [
         p for p in pages
@@ -670,10 +670,10 @@ def build_seo_audit_bundle(
             "On-Page", "warning",
             "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
             "Very short titles waste relevance space; long titles are likely to truncate.",
-            score_hit=4, pages=[_short(p.get("url")) for p in bad_titles[:8]],
-            evidence="Measured title lengths: " + ", ".join(
-                f"{_short(p.get('url'))}={p.get('title_length')}" for p in bad_titles[:6]
-            ),
+            score_hit=4,
+            per_page={_short(p.get("url")): f"{p.get('title_length')} chars"
+                      for p in bad_titles},
+            evidence="Title lengths measured from the served HTML.",
         ))
     alt_gaps = [
         p for p in pages if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0)
@@ -686,7 +686,13 @@ def build_seo_audit_bundle(
             f"{missing_alt_total} images missing descriptive alt text", "On-Page", "warning",
             "Add concise, contextual alt text to meaningful images; keep decorative images empty.",
             "Image accessibility and image-search context depend on accurate alt attributes.",
-            score_hit=4, pages=[_short(p.get("url")) for p in alt_gaps[:8]],
+            score_hit=4,
+            per_page={
+                _short(p.get("url")):
+                    f"{(p.get('img_count') or 0) - (p.get('img_with_alt') or 0)}"
+                    f" of {p.get('img_count') or 0} images"
+                for p in alt_gaps
+            },
             evidence=f"Live HTML crawl counted {missing_alt_total} images without non-empty alt text.",
         ))
     # "Generic" was never tested - only repetition was, so a testimonial card reused across
@@ -720,7 +726,17 @@ def build_seo_audit_bundle(
             "rather than repeating the brand name or a placeholder.",
             "An alt that names the site rather than the picture gives a screen reader and "
             "an image crawler nothing to work with, however many images carry it.",
-            score_hit=4, pages=[_short(p.get("url")) for p in pages[:8]],
+            score_hit=4,
+            # Only the pages that actually carry one of these values. Listing every crawled
+            # page sent a developer to open files that were never affected, and made the
+            # finding look site-wide when two templates were responsible.
+            per_page={
+                _short(p.get("url")): ", ".join(
+                    f'"{v}"' for v in sorted(set(p.get("duplicate_alt_values") or [])
+                                             & set(generic_alts))[:4])
+                for p in pages
+                if set(p.get("duplicate_alt_values") or []) & set(generic_alts)
+            },
             evidence="Values repeated across images: " + ", ".join(f'"{v}"' for v in generic_alts[:6]),
         ))
     thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < 300]
@@ -729,10 +745,10 @@ def build_seo_audit_bundle(
             f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
             "Expand pages only where search intent needs more explanation, proof, FAQs, or examples.",
             "Pages with little substantive copy may not fully satisfy their target intent.",
-            score_hit=4, pages=[_short(p.get("url")) for p in thin_pages[:8]],
-            evidence="Measured word counts: " + ", ".join(
-                f"{_short(p.get('url'))}={p.get('word_count')}" for p in thin_pages[:6]
-            ),
+            score_hit=4,
+            per_page={_short(p.get("url")): f"{p.get('word_count')} words"
+                      for p in thin_pages},
+            evidence="Word counts measured from the served HTML.",
         ))
     deep_heading_pages = [
         p for p in pages if (p.get("h5_count") or 0) + (p.get("h6_count") or 0) >= 8
@@ -742,8 +758,13 @@ def build_seo_audit_bundle(
             "Excessive H5/H6 heading depth on key pages", "On-Page", "warning",
             "Simplify the hierarchy to H1 → H2 → H3; use styled text for minor labels.",
             "Overly deep heading levels obscure the document's semantic structure.",
-            score_hit=4, pages=[_short(p.get("url")) for p in deep_heading_pages[:8]],
-            evidence="Affected pages contain 8+ combined H5/H6 elements in served HTML.",
+            score_hit=4,
+            per_page={
+                _short(p.get("url")):
+                    f"{p.get('h5_count') or 0} H5 + {p.get('h6_count') or 0} H6"
+                for p in deep_heading_pages
+            },
+            evidence="Combined H5/H6 elements counted in the served HTML.",
         ))
     non_home = [p for p in pages if _short(p.get("url")).rstrip("/") != clean]
     no_breadcrumbs = [p for p in non_home if not p.get("has_breadcrumb")]
@@ -877,7 +898,21 @@ def build_seo_audit_bundle(
             "Missing location modifiers in page titles", "Keyword", "warning",
             "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
             "Location-qualified queries need on-page title signals.",
-            score_hit=4, pages=[clean],
+            score_hit=4,
+            # The titles as they stand, page by page. Named only as a site-wide fault, this
+            # left a developer to open every page and work out which titles were meant - and
+            # gave no way to check the call, since the place the site serves is what makes
+            # the finding apply at all.
+            per_page={_short(p.get("url")): f'title reads "{(p.get("title") or "")[:60]}"'
+                      for p in pages if p.get("title")},
+            evidence="Place signals found on the site: " + (", ".join(
+                label for label, found in (
+                    ("phone number", local.get("has_phone") or contact.get("phone")),
+                    ("postal address", local.get("has_address_hint") or contact.get("address_hint")),
+                    ("map link", local.get("has_maps_link")),
+                    ("LocalBusiness schema", local.get("has_localbusiness_schema")),
+                ) if found
+            ) or "contact details") + " - but no crawled title names a location.",
         ))
     # Client-side rendering is how every App Router site works - server shell, hydration,
     # client render - so the split on its own is not a fault, and calling it one warns
@@ -987,9 +1022,18 @@ def build_seo_audit_bundle(
              else "Set width and height attributes on every <img> so the box is reserved before load."),
             "Without dimensions the browser cannot reserve space, so surrounding content moves "
             "when each image arrives - the layout shift CLS measures.",
-            score_hit=3, pages=[_short(p.get("url")) for p in pages[:6]],
+            score_hit=3,
+            # A PageSpeed run measures one URL, so its number belongs to that URL alone -
+            # spreading it over every crawled page would put a count on pages the run never
+            # opened. The crawl figure is a per-page tally and is reported as one.
+            per_page=(
+                {_short(url): f"{_unsized} image(s) flagged by PageSpeed"}
+                if _psi_unsized is not None else
+                {_short(p.get("url")): f"{p.get('images_without_dimensions')} image(s)"
+                 for p in pages if (p.get("images_without_dimensions") or 0) > 0}
+            ),
             evidence=(f"PageSpeed's unsized-images audit flags {_unsized} image(s) as causing "
-                      f"layout shift." if _psi_unsized is not None else
+                      f"layout shift on the audited URL." if _psi_unsized is not None else
                       f"{_unsized} <img> tag(s) across {len(pages)} crawled page(s) lack both "
                       f"width and height attributes (not confirmed against a PageSpeed run)."),
         ))
@@ -1250,6 +1294,16 @@ def build_seo_audit_bundle(
         "tech_stack": facts.get("tech_stack"),
         "industry": facts.get("industry"),  # only if caller supplies — never invent
         "platform_hint": facts.get("tech_stack"),
+        # Which pages this run actually opened. Every finding is a statement about these
+        # URLs and no others, and without the list a developer cannot tell "no breadcrumbs
+        # anywhere" from "no breadcrumbs on the seven pages we happened to sample" - nor
+        # check whether the page they were about to fix was even looked at. "8 pages
+        # audited" out of a 222-URL sitemap is a coverage figure the reader is entitled to.
+        "crawled_pages": [_short(p.get("url")) for p in pages],
+        "crawl_coverage": (
+            f"{len(pages)} of {sm.get('url_count')} URLs in the sitemap"
+            if sm.get("url_count") else f"{len(pages)} pages reached by crawling links"
+        ),
     }
 
     tables = _build_deep_dive_tables(
@@ -1511,10 +1565,24 @@ def reconcile_with_measurement(facts: dict, psi: dict | None) -> dict:
 
 def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
-    *, score_hit: int, pages: list[str], schema_hint: bool = False,
+    *, score_hit: int, pages: list[str] | None = None, schema_hint: bool = False,
     evidence: str | None = None, facts: dict | None = None,
-    coverage_note: bool = False,
+    coverage_note: bool = False, per_page: dict[str, str] | None = None,
 ) -> dict:
+    # A finding that counts something across the site has to say where the count came from.
+    # "61 images served without explicit width/height" listed six URLs and left the split
+    # between them unknown, so a developer could not tell whether one template was
+    # responsible or every page carried a few - and had to re-crawl to find out. Passing the
+    # per-page measurement writes it into the evidence for every such finding at once,
+    # instead of each one deciding for itself whether to mention it.
+    if per_page:
+        pages = pages or list(per_page)
+        breakdown = "; ".join(f"{u} - {v}" for u, v in list(per_page.items())[:8])
+        if len(per_page) > 8:
+            breakdown += f"; +{len(per_page) - 8} more"
+        evidence = f"{evidence.rstrip('. ')}. Per page: {breakdown}" if evidence else \
+                   f"Per page: {breakdown}"
+    pages = pages or []
     cat_id = _normalize_issue_category(category, title)
     host = _host(str(pages[0])) if pages else "example.com"
     schema, code_label = None, None
@@ -1833,9 +1901,19 @@ def _issues_for_id(enriched: list[dict], cat_id: str) -> list[dict]:
     for e in enriched:
         if e.get("category_id") != cat_id:
             continue
+        # Where, on the summary too. The executive view carried the title and the reason and
+        # nothing about location, so the first question it produced - "which page?" - could
+        # only be answered by opening the deep dive, and a reader without one had a list of
+        # faults with no address attached to any of them.
+        locs = e.get("affected_pages") or []
+        where = ""
+        if locs:
+            where = f" Where: {', '.join(locs[:2])}"
+            if len(locs) > 2:
+                where += f" +{len(locs) - 2} more"
         out.append({
             "title": e["title"],
-            "detail": e.get("why_matters") or e.get("recommendation") or "",
+            "detail": (e.get("why_matters") or e.get("recommendation") or "") + where,
             "severity": e.get("severity") or "warning",
             # Carried so a later audit can tell which findings are stable enough to
             # compare - see diff_audits.

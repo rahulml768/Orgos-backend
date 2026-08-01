@@ -243,6 +243,7 @@ def _render_executive(spec: dict) -> str:
 {_since_last_block(preview)}
 <section class="pills">{_pills(cats)}</section>
 <section class="eboxes">{box_html}</section>
+{_scope_block(meta)}
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
 {category_html}
 <footer class="foot">Executive Report · Detected by Reese · SEO Specialist</footer>
@@ -265,6 +266,30 @@ def _hero(preview: dict, meta: dict, counts: dict, clean: str) -> str:
     <div><span>Issues</span><b>{_e(counts.get("critical", 0))} critical · {_e(counts.get("warnings", 0))} warnings</b></div>
   </div>
 </header>
+"""
+
+
+def _scope_block(meta: dict) -> str:
+    """The exact URLs this run opened.
+
+    "Pages Crawled: 8" against a 222-URL sitemap tells a reader the audit was a sample but
+    not which sample, and every finding underneath is a statement about those eight pages
+    and no others. Without the list, "breadcrumbs absent on 7 inner pages" cannot be
+    distinguished from "absent site-wide", a developer cannot check whether the page they
+    were about to open was even examined, and a second run over different pages looks like
+    the site changed. It is the first thing an engineer receiving this needs.
+    """
+    urls = meta.get("crawled_pages") or []
+    if not urls:
+        return ""
+    items = "".join(f"<li>{_e(u)}</li>" for u in urls)
+    return f"""
+<section class="scope">
+  <h3>🧭 Pages examined in this audit</h3>
+  <p class="scope-note">{_e(meta.get("crawl_coverage") or f"{len(urls)} pages")} ·
+     every finding below refers to these pages only.</p>
+  <ol class="scope-list">{items}</ol>
+</section>
 """
 
 
@@ -346,13 +371,24 @@ def _issue_cards(issues: list[dict]) -> str:
         fix = " → ".join(e.get("fix_steps") or []) or (e.get("recommendation") or "")
         impact = e.get("impact") or e.get("why_matters") or ""
         code_html = _code_block(e.get("schema_code") or "", e.get("code_label"))
-        pages = ", ".join((e.get("affected_pages") or [])[:4])
+        # Where to go and what was seen there. The card printed why_matters and fell back to
+        # the evidence only when there was no why_matters - so on every finding that had
+        # both, the measured detail (which page, how many, which values) never reached the
+        # page a developer opens. All that survived was the general reason the issue matters,
+        # which is the one part they do not need in order to fix it.
+        all_pages = e.get("affected_pages") or []
+        pages = ", ".join(all_pages[:4])
+        if len(all_pages) > 4:
+            pages += f" +{len(all_pages) - 4} more"
+        evidence = e.get("evidence") or ""
         out.append(
             f'<article class="icard" style="border-left-color:{border}">'
             f'<div class="icard-h"><h3>{_e(e.get("title"))}</h3>'
             f'<span class="sev" style="background:{border}">{sev.upper()}</span></div>'
-            f'<p class="ibody">{_e(e.get("why_matters") or e.get("evidence") or "")}</p>'
-            f'<p class="imeta">{_e(e.get("category") or "")}'
+            f'<p class="ibody">{_e(e.get("why_matters") or evidence)}</p>'
+            + (f'<p class="ievidence"><b>Measured:</b> {_e(evidence)}</p>'
+               if evidence and e.get("why_matters") else "")
+            + f'<p class="imeta">{_e(e.get("category") or "")}'
             f'{" · " + _e(e.get("priority")) if e.get("priority") else ""}'
             f'{" · Owner: " + _e(e.get("owner") or e.get("ready_for") or "")}'
             f'{" · " + _e(pages) if pages else ""}</p>'
@@ -640,6 +676,7 @@ def _render_deep_dive(spec: dict) -> str:
 {_projection_block(preview)}
 {_since_last_block(preview)}
 <section class="pills">{_pills(cats)}</section>
+{_scope_block(meta)}
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
 {cat_blocks}
 {extra_html}
@@ -682,6 +719,11 @@ def _shell(*, title: str, body: str) -> str:
 .eboxes{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;padding:0 28px 24px}}
 .ebox{{border:1px solid;border-radius:14px;padding:14px}}.ebox-t{{font-size:12px;font-weight:800;margin-bottom:8px}}
 .ebox ul{{margin:0;padding-left:16px;font-size:12px;color:#334155}}
+.scope{{margin:0 28px 16px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px 18px}}
+.scope h3{{margin:0 0 4px;font-size:14px}}
+.scope-note{{margin:0 0 10px;color:var(--muted);font-size:12px}}
+.scope-list{{margin:0;padding-left:22px;display:grid;gap:4px;font-size:12px;color:#334155;
+  word-break:break-all}}
 .toc{{margin:0 28px 16px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px 18px}}
 .toc h3{{margin:0 0 10px;font-size:14px}}.toc-row{{display:flex;flex-wrap:wrap;gap:8px}}
 .toc-a{{display:inline-block;padding:6px 10px;border-radius:999px;background:#F8FAFC;border:1px solid var(--line);
@@ -715,6 +757,8 @@ def _shell(*, title: str, body: str) -> str:
 .icard-h{{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}}
 .icard-h h3{{margin:0;font-size:15px}}.sev{{color:#fff;border-radius:999px;padding:3px 8px;font-size:10px;font-weight:800}}
 .ibody{{margin:10px 0 6px;font-size:13px;color:#334155}}.imeta{{font-size:11px;color:var(--muted);margin:0 0 10px}}
+.ievidence{{margin:0 0 8px;font-size:12px;color:#475569;background:#F8FAFC;
+  border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:break-word}}
 .ifix{{font-size:13px;margin:0 0 10px}}.iimpact{{margin:0;font-size:12px;color:#1D4ED8;font-weight:700}}
 .code-lab{{font-size:10px;letter-spacing:.08em;color:var(--muted);font-weight:800}}
 .code-wrap{{margin:12px 0 10px;border:1px solid #1E293B;border-radius:12px;overflow:hidden}}
