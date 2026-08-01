@@ -174,6 +174,22 @@ def _is_window_answer(msg: str) -> bool:
 
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
+# Roles whose deliverable is measured OVER A DATE RANGE, and so the only ones a reporting
+# window can apply to. Kept beside the catalog because it is the same kind of statement:
+# what each role's work actually is.
+#
+# The router LLM decides ask_report_window from the request, and it keeps firing on the
+# word "report" - "can you give me seo audit report of my website" got answered with "which
+# window - 30 days, 90 days, 12 months?" for a live crawl, which has no period at all. The
+# instruction says so in plain words and has not held, so the question is now also checked
+# against who would do the work.
+WINDOWED_ROLES: frozenset[str] = frozenset({
+    "marketing_analyst",      # GA4 / Search Console / channel performance
+    "sales_analyst",          # pipeline, forecasts, quota attainment
+    "google_ads_manager",     # ad spend and performance over a period
+    "meta_ads_manager",
+})
+
 ROLE_CATALOG: dict[str, str] = {
     # ── Marketing ──
     "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
@@ -621,6 +637,16 @@ class IntentRouter:
         # consequence: the turn becomes plain "chat" so the nudge can ask that single question
         # before any work runs. Without this a delegate/workflow action would start the report
         # in the same turn it asked what period to cover.
+        # Only work that is measured over a date range can need a window. A role outside
+        # WINDOWED_ROLES settles it: an SEO audit is a crawl of the site as it stands right
+        # now, and asking which period to cover stalls the request for an answer that
+        # cannot change the result. An unset role is left alone - the question is harmless
+        # when we do not yet know who is doing the work, and asking beats guessing a period.
+        if decision.ask_report_window and decision.role and decision.role not in WINDOWED_ROLES:
+            log.info(f"IntentRouter: dropping window ask - '{decision.role}' work is not "
+                     f"measured over a period")
+            decision = replace(decision, ask_report_window=False)
+
         if decision.ask_report_window and decision.action != "chat":
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
