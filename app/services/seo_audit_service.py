@@ -548,8 +548,11 @@ class SeoAuditService:
         # fragment at the reader: a","addressLocality":"Sahibzada Ajit Singh Nagar",...
         addr = None
         visible = _text(_NONTEXT.sub(" ", html or ""))
+        # Anchored to a word boundary, so the capture cannot start mid-word: it was
+        # reporting "licy Contact Info 1688 Sector 82..." - the tail of "Policy" from the
+        # footer link above the address.
         am = re.search(
-            r'(?:address|office|hq)?[^.]{0,40}?([A-Za-z0-9][^.]{15,90}\d{5,6})',
+            r'(?:address|office|hq)?[^.]{0,40}?\b(\d{1,6}[^.]{15,90}\d{5,6})',
             visible, re.I,
         )
         if am:

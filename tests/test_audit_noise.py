@@ -88,3 +88,50 @@ def test_a_duplicate_needs_two_pages_before_it_claims_a_count():
     dup = next(i for i in two if "duplicate title" in i["title"].lower())
     assert "on 2 pages" in dup["title"]
     assert "/a" in " ".join(dup["affected_pages"]) and "/b" in " ".join(dup["affected_pages"])
+
+
+def test_partial_field_data_is_not_reported_as_none():
+    """CrUX reports each vital separately and needs enough samples for each, so a URL can
+    have real-user CLS and no real-user LCP. Testing only for field LCP printed "no field
+    data for this URL yet" directly beneath a card headed "Real-World CrUX" showing CLS."""
+    from app.services.seo_report_builder import build_seo_audit_bundle
+
+    facts = {"pages_checked": 1, "robots": {"exists": True},
+             "sitemap": {"reachable": True, "url_count": 1},
+             "pages": [{"url": "https://x.com/", "status": 200, "title": "A Fine Title Here",
+                        "title_length": 17, "meta_description": "d",
+                        "meta_description_length": 1, "h1_count": 1, "h2_count": 2,
+                        "word_count": 500, "jsonld_types": [], "canonical": "https://x.com/"}],
+             "duplicate_titles": [], "duplicate_descriptions": []}
+    psi = {"performance_score": 82, "lcp": "2.6 s", "cls": "0.246",
+           "field_lcp_ms": None, "field_cls": 0.22}
+
+    cats = {c["id"]: c for c in
+            build_seo_audit_bundle("https://x.com/", facts, psi, [])["executive_preview"]["categories"]}
+    detail = " ".join(p["detail"] for p in cats["performance"]["present"])
+    assert "0.22" in detail
+    assert "no field data for this URL yet" not in detail
+    assert "no real-user LCP" in detail
+
+
+def test_the_alt_signal_is_not_handed_to_the_model_as_well():
+    """Reported twice at two severities otherwise - once measured, once model-written -
+    and the reader has to work out they are the same fault."""
+    from app.services.seo_report_builder import facts_for_model
+
+    facts = {"pages": [{"url": "https://x.com/", "duplicate_alt_values": ["brand"],
+                        "word_count": 400}]}
+    assert "duplicate_alt_values" not in facts_for_model(facts)["pages"][0]
+    assert "word_count" in facts_for_model(facts)["pages"][0]
+
+
+def test_the_address_capture_starts_at_a_word():
+    """It was reporting "licy Contact Info 1688 Sector 82..." - the tail of "Policy" from
+    the footer link above the address."""
+    from app.services.seo_audit_service import SeoAuditService
+
+    html = ("<a>Privacy Policy</a><p>Contact Info 1688 Sector 82, JLPL Industrial Area, "
+            "Sahibzada Ajit Singh Nagar, Punjab 140308</p>")
+    addr = SeoAuditService._detect_contact(html)["address_hint"]
+    assert addr and not addr.lower().startswith("licy")
+    assert addr.startswith("1688")

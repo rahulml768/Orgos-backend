@@ -1390,6 +1390,11 @@ _AGENT_OWNED_PAGE_SIGNALS = (
     "hero_image", "hero_preloaded", "images_without_dimensions",
     "lcp_element_measured", "has_visible_date",
     "server_rendered_word_count", "client_rendered_word_count", "client_rendered",
+    # Reported twice otherwise, at two severities: 'Generic image alt text repeated across
+    # images' (warning, measured) beside 'All 13 images have alt attributes, but the alt
+    # text "nucleo analytics" is duplicated across multiple images' (info, model-written).
+    # One fault, and the reader has to work out they are the same one.
+    "duplicate_alt_values",
 )
 
 
@@ -2120,6 +2125,13 @@ def _build_categories(
             detail = f"Real-user (CrUX) LCP {fl / 1000:.1f} s"
             detail += f" · CLS {fc:g}" if isinstance(fc, (int, float)) else ""
             detail += f" · lab LCP {psi.get('lcp')}" if psi.get("lcp") else ""
+        elif isinstance(fc, (int, float)):
+            # CrUX reports each vital separately and needs enough samples for each, so a
+            # URL can have real-user CLS and no real-user LCP. Testing only for field LCP
+            # printed "no field data for this URL yet" directly beneath a card headed
+            # "Real-World CrUX" showing that CLS.
+            detail = (f"Real-user (CrUX) CLS {fc:g} · lab LCP {psi.get('lcp')} "
+                      f"(no real-user LCP for this URL yet)")
         else:
             detail = (f"Mobile lab LCP {psi.get('lcp')} · CLS {psi.get('cls')} "
                       f"(single throttled load; no field data for this URL yet)")
