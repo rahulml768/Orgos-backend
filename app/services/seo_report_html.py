@@ -238,6 +238,7 @@ def _render_executive(spec: dict) -> str:
     <p>{_e(preview.get("summary_blurb") or "")}</p>
   </div>
 </section>
+{_breakdown_block(_overall_cat(preview))}
 <section class="pills">{_pills(cats)}</section>
 <section class="eboxes">{box_html}</section>
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
@@ -394,6 +395,46 @@ def _extra_sections_html(sections: list) -> str:
     return "".join(out)
 
 
+def _overall_cat(preview: dict) -> dict:
+    """The overall-score entry, which the category strip deliberately leaves out.
+
+    The headline number is the one repeated to a team, and it arrived with nothing behind
+    it - asked "how is it 60?" there was no answer anywhere on the page.
+    """
+    for c in preview.get("categories") or []:
+        if c.get("id") == "overall":
+            return c
+    return {}
+
+
+def _breakdown_block(c: dict) -> str:
+    """Show the arithmetic. A bare "36/100" can only be trusted or dismissed; the
+    steps let a reader check it and see which fix buys back the most."""
+    steps = c.get("breakdown") or []
+    if len(steps) < 3:          # start + at least one penalty + final
+        return ""
+    rows = ""
+    for s in steps:
+        delta = s.get("delta")
+        if delta is None:
+            weight, colour, shown = "600", "#0F172A", ""
+        else:
+            weight, colour, shown = "400", "#DC2626", f"{delta:+d}"
+        rows += (
+            f'<tr><td style="padding:3px 10px 3px 0;color:#475569">{_e(s.get("label"))}</td>'
+            f'<td style="padding:3px 10px;text-align:right;color:{colour};'
+            f'font-variant-numeric:tabular-nums">{_e(shown)}</td>'
+            f'<td style="padding:3px 0;text-align:right;font-weight:{weight};'
+            f'font-variant-numeric:tabular-nums">{int(s.get("running") or 0)}</td></tr>'
+        )
+    return (
+        '<details style="padding:0 20px 10px"><summary style="cursor:pointer;'
+        'font-size:12px;color:#64748B">How this score was calculated</summary>'
+        '<div style="overflow-x:auto"><table style="font-size:12px;margin-top:8px;'
+        f'border-collapse:collapse">{rows}</table></div></details>'
+    )
+
+
 def _render_deep_dive(spec: dict) -> str:
     preview = spec.get("preview") or spec
     clean = (preview.get("meta") or {}).get("host") or "site"
@@ -472,32 +513,6 @@ def _render_deep_dive(spec: dict) -> str:
             f'<ul class="present-list">{items}</ul></div>'
         )
 
-    def breakdown_block(c: dict) -> str:
-        """Show the arithmetic. A bare "36/100" can only be trusted or dismissed; the
-        steps let a reader check it and see which fix buys back the most."""
-        steps = c.get("breakdown") or []
-        if len(steps) < 3:          # start + at least one penalty + final
-            return ""
-        rows = ""
-        for s in steps:
-            delta = s.get("delta")
-            if delta is None:
-                weight, colour, shown = "600", "#0F172A", ""
-            else:
-                weight, colour, shown = "400", "#DC2626", f"{delta:+d}"
-            rows += (
-                f'<tr><td style="padding:3px 10px 3px 0;color:#475569">{_e(s.get("label"))}</td>'
-                f'<td style="padding:3px 10px;text-align:right;color:{colour};'
-                f'font-variant-numeric:tabular-nums">{_e(shown)}</td>'
-                f'<td style="padding:3px 0;text-align:right;font-weight:{weight};'
-                f'font-variant-numeric:tabular-nums">{int(s.get("running") or 0)}</td></tr>'
-            )
-        return (
-            '<details style="padding:0 20px 10px"><summary style="cursor:pointer;'
-            'font-size:12px;color:#64748B">How this score was calculated</summary>'
-            '<div style="overflow-x:auto"><table style="font-size:12px;margin-top:8px;'
-            f'border-collapse:collapse">{rows}</table></div></details>'
-        )
 
     cat_blocks = ""
     for c in cats:
@@ -514,7 +529,7 @@ def _render_deep_dive(spec: dict) -> str:
     <span class="badge" style="background:{badge_colour}22;color:{badge_colour}">{badge}</span>
   </div>
   {f'<div class="cat-head" style="border:0"><h3 style="margin:0;font-size:14px">⚡ Core Web Vitals</h3></div>{cwv}' if cwv else ""}
-  {breakdown_block(c)}
+  {_breakdown_block(c)}
   <div style="padding:4px 20px 8px">{section_table(cid)}</div>
   {present_block(c)}
   {_issue_cards(owned)}
@@ -566,6 +581,7 @@ def _render_deep_dive(spec: dict) -> str:
     <p>{_e(preview.get("summary_blurb") or "")}</p>
   </div>
 </section>
+{_breakdown_block(_overall_cat(preview))}
 <section class="pills">{_pills(cats)}</section>
 <section class="toc"><h3>📋 Report Sections</h3><div class="toc-row">{toc}</div></section>
 {cat_blocks}

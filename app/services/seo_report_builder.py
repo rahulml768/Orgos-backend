@@ -664,7 +664,8 @@ def build_seo_audit_bundle(
     ]
     if bad_titles:
         fact_issues.append(_fact_issue(
-            f"Title length outside 30–65 characters on {len(bad_titles)} pages",
+            f"Title length outside 30–65 characters on {len(bad_titles)} "
+            f"page{'' if len(bad_titles) == 1 else 's'}",
             "On-Page", "warning",
             "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
             "Very short titles waste relevance space; long titles are likely to truncate.",
@@ -810,7 +811,40 @@ def build_seo_audit_bundle(
             "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
             score_hit=8, pages=[clean], schema_hint=True, facts=facts,
         ))
-    if pages and not local.get("location_in_titles"):
+    # Only worth raising for a business that serves a place. Told to "add geo modifiers
+    # (e.g. country/city)" to its titles, a global SaaS product would be narrowing its own
+    # reach to satisfy a check that was never about it - and the site had already answered
+    # the question by publishing no phone, no address, no map and no LocalBusiness schema.
+    _serves_a_place = any((
+        local.get("has_phone"), local.get("has_address_hint"), local.get("has_maps_link"),
+        local.get("has_localbusiness_schema"), contact.get("phone"), contact.get("address_hint"),
+    ))
+    # An outline that skips a level: H2 followed by H4 says the H4 belongs to a section
+    # that was never opened. Counts cannot show this - a page that skips has the same six
+    # counts as one that does not - and H3 and H4 were not examined at all, so only a
+    # missing H1 or H2 was ever caught.
+    _skips = []
+    for p in pages:
+        order = p.get("heading_order") or []
+        jumps = [f"H{a}→H{b}" for a, b in zip(order, order[1:]) if b - a > 1]
+        if jumps:
+            _skips.append((p, sorted(set(jumps))))
+    if _skips:
+        fact_issues.append(_fact_issue(
+            f"Heading levels skipped on {len(_skips)} page"
+            f"{'' if len(_skips) == 1 else 's'}",
+            "On-Page", "warning",
+            "Step heading levels one at a time - an H2 section opens with an H3, not an H4. "
+            "Where a level was skipped for the way it looks, keep the correct tag and style "
+            "it instead.",
+            "A skipped level puts a subsection under a heading that was never opened, so the "
+            "document outline a crawler builds does not match the one a reader sees.",
+            score_hit=3,
+            pages=[_short(p.get("url")) for p, _ in _skips[:6]],
+            evidence="; ".join(f"{_short(p.get('url'))}: {', '.join(j)}"
+                               for p, j in _skips[:4]),
+        ))
+    if pages and _serves_a_place and not local.get("location_in_titles"):
         fact_issues.append(_fact_issue(
             "Missing location modifiers in page titles", "Keyword", "warning",
             "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
@@ -1022,8 +1056,18 @@ def build_seo_audit_bundle(
         + (15 if local.get("has_maps_link") else 0)
         + (30 if local.get("has_localbusiness_schema") else 0)
     )
-    if local_base == 0:
-        local_base = 40  # unknown / not a local business signal set
+    # A site with no phone, no address, no map, no LocalBusiness schema and no geo in any
+    # title is not a local business, and scoring it 40/100 for Local SEO reads as a failing
+    # grade on something it never set out to do - then recommends adding a city to the
+    # titles of a global SaaS product. Not applicable is the honest verdict, and it is a
+    # fact about the site rather than a judgement about its market.
+    local_signals_absent = not any((
+        local.get("has_phone"), local.get("has_email"), local.get("has_address_hint"),
+        local.get("has_maps_link"), local.get("has_localbusiness_schema"),
+        local.get("location_in_titles"),
+    ))
+    if local_signals_absent:
+        local_base = None
 
     loc_titles = 1 if local.get("location_in_titles") else 0
     keyword_base = 45 + loc_titles * 20 + (10 if avg_w >= 400 else 0)
@@ -1064,7 +1108,9 @@ def build_seo_audit_bundle(
     perf_score = (
         _apply_penalties(perf_base, by_cat["performance"]) if perf_base is not None else None
     )
-    local_score = _apply_penalties(local_base, by_cat["local"])
+    local_score = (
+        _apply_penalties(local_base, by_cat["local"]) if local_base is not None else None
+    )
     keyword_score = _apply_penalties(keyword_base, by_cat["keyword"])
     competitor_score = _apply_penalties(competitor_base, by_cat["competitor"])
 
@@ -1930,10 +1976,23 @@ def _build_categories(
     # founder saw a worse site rather than a thinner audit.
     scored = [c["score"] for c in cats if c.get("score") is not None]
     overall = round(sum(scored) / len(scored)) if scored else 0
+    # The headline number is the one a founder repeats to their team, and it arrived with
+    # nothing behind it: asked "how is it 60?" there was no answer on the page. It is the
+    # mean of the measured categories, so that is shown - each contributor, and which
+    # categories were left out for having nothing to measure.
+    contributors = [{"label": c["name"], "delta": None, "running": c["score"]}
+                    for c in cats if c.get("score") is not None]
+    skipped = [c["name"] for c in cats if c.get("score") is None]
+    breakdown = contributors + [{
+        "label": (f"Mean of {len(scored)} measured categor"
+                  f"{'y' if len(scored) == 1 else 'ies'}"
+                  + (f" ({', '.join(skipped)} not measured)" if skipped else "")),
+        "delta": None, "running": overall,
+    }] if contributors else []
     cats.append({
         "id": "overall", "name": "Overall Score", "icon": "📊", "index": 11,
         "score": overall, "status": _score_label(overall), "measured": bool(scored),
-        "present": [], "issues": [],
+        "breakdown": breakdown, "present": [], "issues": [],
     })
     return cats
 
@@ -2086,8 +2145,22 @@ def _build_deep_dive_tables(
                    ((psi or {}).get("desktop") or {}).get("lcp") or "Desktop PSI not fetched"),
     ]
 
+    # The Issues column tested three things - a missing meta description, an H1 count that
+    # is not one, a title under 20 characters - so a site clear of those three showed a
+    # dash on every row while the section scored 59 and listed real problems underneath: 35
+    # images with no alt text, duplicate titles, titles outside the length range. The
+    # findings already name the pages they apply to, so the column is filled from them and
+    # the score can be traced to the rows that caused it.
+    by_page: dict[str, list[str]] = {}
+    for e in enriched:
+        if e.get("category_id") not in ("onpage", "content", "schema"):
+            continue
+        for loc in (e.get("affected_pages") or []):
+            by_page.setdefault(str(loc), []).append(e["title"])
+
     onpage_table = []
     for p in pages[:12]:
+        short = _short(p.get("url"))
         issues = []
         if not p.get("meta_description"):
             issues.append("Missing meta description")
@@ -2095,6 +2168,7 @@ def _build_deep_dive_tables(
             issues.append(f"H1 count={p.get('h1_count')}")
         if (p.get("title_length") or 0) < 20:
             issues.append("Short title")
+        issues += [t for t in by_page.get(short, []) if t not in issues][:3]
         onpage_table.append({
             "page": _short(p.get("url")),
             "title": (p.get("title") or "")[:70],

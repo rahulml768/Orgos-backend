@@ -42,6 +42,11 @@ _H3 = re.compile(r"<h3[^>]*>(.*?)</h3>", re.I | re.S)
 _H4 = re.compile(r"<h4[^>]*>(.*?)</h4>", re.I | re.S)
 _H5 = re.compile(r"<h5[^>]*>(.*?)</h5>", re.I | re.S)
 _H6 = re.compile(r"<h6[^>]*>(.*?)</h6>", re.I | re.S)
+# The heading levels in the order they appear. Counts alone cannot see an outline that
+# skips a level - a page going H2 straight to H4 has the same six counts as one that does
+# not - and the skip is the fault: it tells a crawler the H4 sits under a section that was
+# never opened. H1 and H2 presence were checked, H3 and H4 not at all.
+_H_ANY = re.compile(r"<h([1-6])\b[^>]*>", re.I)
 _IMG = re.compile(r"<img\b[^>]*>", re.I)
 _ALT_VALUE = re.compile(r'alt=["\']([^"\']*)["\']', re.I)
 # Everything that carries no reading copy. Counting words without stripping these first
@@ -300,6 +305,9 @@ class SeoAuditService:
             "h5_count": len(_H5.findall(html)),
             "h6_count": len(_H6.findall(html)),
             "h2_sample": [_text(h)[:70] for h in _H2.findall(html)[:8]],
+            # Levels in document order, so a skipped one can be seen. Capped because the
+            # first few dozen headings settle the outline and the rest only repeat it.
+            "heading_order": [int(m) for m in _H_ANY.findall(html)[:60]],
             "img_count": len(imgs),
             "img_with_alt": img_with_alt,
             "duplicate_alt_values": self._dupes(alt_values),
