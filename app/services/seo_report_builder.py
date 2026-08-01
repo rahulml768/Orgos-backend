@@ -688,16 +688,39 @@ def build_seo_audit_bundle(
             score_hit=4, pages=[_short(p.get("url")) for p in alt_gaps[:8]],
             evidence=f"Live HTML crawl counted {missing_alt_total} images without non-empty alt text.",
         ))
+    # "Generic" was never tested - only repetition was, so a testimonial card reused across
+    # the site put "Austin Patton", "Jamil Gonzales" and "Tom Sawyer" under a heading
+    # calling them generic labels that "provide little context", with the advice to write
+    # alt text from the image's subject. On a photograph of Austin Patton, "Austin Patton"
+    # IS the subject. What is actually wrong is the other kind in the same list: "_",
+    # "_backg", and the brand name pasted onto every image.
     duplicate_alts = sorted({
         value for p in pages for value in (p.get("duplicate_alt_values") or [])
     })
-    if duplicate_alts:
+    # The brand compared with its spacing removed: a site at nucleoanalytics.com writes its
+    # own name as "Nucleo Analytics", and matching word-by-word missed it entirely - so the
+    # brand pasted onto every image, which is the clearest case of all, went unreported.
+    _brand_host = clean.split("/")[0].lower()
+    _brand = re.sub(r"\W+", "", _brand_host.rsplit(".", 1)[0].replace("www.", ""))
+
+    def _is_generic(value: str) -> bool:
+        v = " ".join((value or "").split())
+        if len(v) < 4 or not re.search(r"[a-z]", v, re.I):
+            return True                                   # "_", "--", "»"
+        if re.match(r"^[\W_]", v):
+            return True                                   # "_backg" - a filename fragment
+        return re.sub(r"\W+", "", v.lower()) == _brand     # the brand, however it is spaced
+
+    generic_alts = [v for v in duplicate_alts if _is_generic(v)]
+    if generic_alts:
         fact_issues.append(_fact_issue(
-            "Repeated generic image alt text detected", "On-Page", "warning",
-            "Generate image alt text from each image's actual subject or linked content.",
-            "Repeated generic labels provide little accessibility or search context.",
+            "Generic image alt text repeated across images", "On-Page", "warning",
+            "Describe what each image shows. Where an image is decorative, leave alt empty "
+            "rather than repeating the brand name or a placeholder.",
+            "An alt that names the site rather than the picture gives a screen reader and "
+            "an image crawler nothing to work with, however many images carry it.",
             score_hit=4, pages=[_short(p.get("url")) for p in pages[:8]],
-            evidence="Repeated alt values include: " + ", ".join(duplicate_alts[:6]),
+            evidence="Values repeated across images: " + ", ".join(f'"{v}"' for v in generic_alts[:6]),
         ))
     thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < 300]
     if thin_pages:
