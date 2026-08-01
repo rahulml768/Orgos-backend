@@ -34,17 +34,48 @@ class SeoSpecialist(ContentBaseAgent):
             "full implementation report",
         )):
             return "deep"
-        narrow = any(p in text for p in (
-            "technical seo audit", "e-e-a-t audit", "eeat audit",
-            "ai search audit", "ecommerce seo audit", "e-commerce seo audit",
-        ))
-        if not narrow and "audit" in text and any(p in text for p in (
-            "seo", "site", "website", "url",
-        )):
+        # An audit needs a subject, and naming a domain IS naming one. Requiring the words
+        # seo/site/website/url meant "audit nucleoanalytics.com" - which says exactly what
+        # is wanted - missed the gate entirely and fell through to general routing.
+        subject = any(p in text for p in ("seo", "site", "website", "url")) or bool(
+            re.search(r"\b(?:https?://|www\.)|\b[a-z0-9-]+\.[a-z]{2,}\b", text)
+        )
+        if "audit" in text and subject:
             return "executive"
         return None
 
+    @staticmethod
+    def _tool_named_in(all_tools: list, task: str) -> str | None:
+        """The tool the request asks for BY NAME, read off the toolkit itself.
+
+        This was a hand-written list of the narrow audits - "technical seo audit",
+        "e-e-a-t audit", "ai search audit". It recognised them correctly and then did
+        nothing with the answer: a named narrow request fell through to general scoping,
+        which opens the whole audit family, and "technical seo audit karo" came back with a
+        technical audit AND a full executive SEO report nobody asked for. Every tool added
+        since would have had to be typed into that list to behave, and none were.
+
+        A tool's own name is the phrase a founder uses for it - "technical_seo_audit" is
+        "technical seo audit" - so the toolkit answers this question about itself, for the
+        tools that exist today and the ones added tomorrow. Only an unambiguous single
+        match scopes the turn: naming two tools is a request for both, and naming none
+        leaves the usual routing alone.
+        """
+        text = re.sub(r"\s+", " ", (task or "").lower())
+        squashed = re.sub(r"[^a-z0-9]", "", text)
+        hits = set()
+        for t in all_tools:
+            name = t.get("function", {}).get("name") or ""
+            if len(name) < 8:                      # too short to be named unambiguously
+                continue
+            if name.replace("_", " ") in text or name.replace("_", "") in squashed:
+                hits.add(name)
+        return next(iter(hits)) if len(hits) == 1 else None
+
     def _scope_tools(self, all_tools: list, task: str) -> list:
+        named = self._tool_named_in(all_tools, task)
+        if named:
+            return [t for t in all_tools if t["function"]["name"] == named]
         mode = self._audit_turn_mode(task)
         if mode:
             wanted = "site_audit" if mode == "executive" else "seo_audit_deep_dive"
@@ -1262,8 +1293,40 @@ class SeoSpecialist(ContentBaseAgent):
             recall_query=f"technical SEO {url}",
         )
         checks = data.get("checks") or []
+        # The findings the crawl facts produce on their own, which this tool was throwing
+        # away. Asked for a technical audit, it returned four green ticks - robots.txt
+        # reachable, sitemap reachable, HTTPS, viewport - while the same facts, read by the
+        # audit builder, showed that all 222 sitemap URLs carried the same build timestamp
+        # and mobile LCP was 4.4s. Whichever tool the founder happens to name, the same
+        # facts have to yield the same findings, or the two reports disagree about one site.
+        try:
+            from app.services.seo_report_builder import build_seo_audit_bundle
+
+            measured = [
+                i for i in build_seo_audit_bundle(url, facts, None, [])["issues"]
+                if i.get("measured") and i.get("category_id") in ("technical", "performance")
+            ]
+        except Exception as e:                       # a checklist is still worth returning
+            log.warning(f"technical audit could not read measured findings: {e}")
+            measured = []
+        seen = {re.sub(r"\W+", "", str(c.get("check") or "").lower()) for c in checks}
+        for m in measured:
+            if re.sub(r"\W+", "", m["title"].lower()) in seen:
+                continue
+            checks.append({
+                "area": "Performance" if m.get("category_id") == "performance" else "Technical",
+                "check": m["title"],
+                "status": "fail" if m.get("severity") == "critical" else (
+                    "warning" if m.get("severity") == "warning" else "observation"),
+                "detail": m.get("evidence") or "",
+                "fix": " → ".join(m.get("fix_steps") or []) or m.get("recommendation") or "",
+            })
         if not checks:
             return self._empty_llm("technical_seo_audit")
+        # Problems first: a checklist that opens with four passes reads as a clean bill of
+        # health, and the summary quoted from the top of it said exactly that.
+        _order = {"fail": 0, "warning": 1, "observation": 2, "not checked": 3, "pass": 4}
+        checks.sort(key=lambda c: _order.get(str(c.get("status") or "").lower(), 3))
         rows = [[c.get("area"), c.get("check"), c.get("status"),
                  c.get("detail"), c.get("fix")] for c in checks]
         if rows:
@@ -1271,7 +1334,13 @@ class SeoSpecialist(ContentBaseAgent):
         self._auto_save(f"Technical SEO for '{url}': {len(checks)} checks, "
                         f"fails={sum(1 for c in checks if c.get('status')=='fail')}")
         return (
-            {"success": True, "url": url, "checks_count": len(checks), "checks": self._sample(checks)},
+            {"success": True, "url": url, "checks_count": len(checks),
+             # Counted, so the reply leads with what is wrong rather than with whatever
+             # happened to be sampled first. Four passes at the top read as "all clear".
+             "failed": sum(1 for c in checks if str(c.get("status")).lower() == "fail"),
+             "warnings": sum(1 for c in checks if str(c.get("status")).lower() == "warning"),
+             "passed": sum(1 for c in checks if str(c.get("status")).lower() == "pass"),
+             "checks": self._sample(checks)},
             {"type": "technical_seo_audit", "url": url, "agent": self.ROLE},
         )
 

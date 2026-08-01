@@ -210,9 +210,15 @@ def test_audit_turns_do_not_auto_publish_deep_dive():
     assert SeoSpecialist._audit_turn_mode(
         "Yes, show the Deep Dive report"
     ) == "deep"
-    assert SeoSpecialist._audit_turn_mode(
-        "Run a technical SEO audit"
-    ) is None
+    # A named narrow audit stays narrow. This used to be enforced by _audit_turn_mode
+    # returning None for a hand-written list of phrases - which recognised the request and
+    # then let it fall through to general scoping, so "technical seo audit" came back with a
+    # technical audit AND a full executive report. The decision belongs where the tools are
+    # chosen, and reads the request against the toolkit's own names.
+    tools = SeoSpecialist._extra_tools(SeoSpecialist.__new__(SeoSpecialist))
+    scoped = SeoSpecialist._scope_tools(
+        SeoSpecialist.__new__(SeoSpecialist), tools, "Run a technical SEO audit")
+    assert [t["function"]["name"] for t in scoped] == ["technical_seo_audit"]
 
 
 def test_gsc_site_hint_never_falls_back_to_unrelated_property():
