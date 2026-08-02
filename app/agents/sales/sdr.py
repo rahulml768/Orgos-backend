@@ -165,8 +165,13 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
             "STRICT: only companies actually present in the evidence. Skip any you can't "
             "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
-            "Return JSON: {\"leads\": [{\"company\": str, \"why_fit\": str (the signal from "
-            "evidence), \"buyer_role\": str, \"entry_angle\": str, \"priority\": str}]}",
+            "Include the company's own website domain where the evidence shows it - it is "
+            "how the same company is recognised next time, since a name is not: 'Acme', "
+            "'Acme Ltd' and 'ACME Trailers' are three strings and one business. Leave it "
+            "out rather than guess one.\n"
+            "Return JSON: {\"leads\": [{\"company\": str, \"domain\": str (or omit), "
+            "\"why_fit\": str (the signal from evidence), \"buyer_role\": str, "
+            "\"entry_angle\": str, \"priority\": str}]}",
             evidence,
             recall_query=f"lead list {segment}",
             max_tokens=2800,
@@ -179,13 +184,51 @@ class SalesDevelopmentRep(ContentBaseAgent):
                  l.get("entry_angle"), l.get("priority")] for l in leads]
         self._publish_table(f"Lead list - {segment}",
                             ["company", "why_fit", "buyer_role", "entry_angle", "priority"], rows)
+        # The list becomes leads, not just a spreadsheet.
+        #
+        # Fifty companies were researched, published as a table and forgotten - so nothing
+        # could answer "of the leads we found last week, how many were emailed, how many
+        # replied". Each one is now a row carrying its own stage from here to won, and a
+        # company found twice is recognised rather than duplicated.
+        stored = already_known = unstorable = 0
+        try:
+            from app.repositories.lead_repository import LeadRepository
+
+            repo = LeadRepository()
+            for l in leads:
+                row = repo.upsert_researched(
+                    self.company_id,
+                    {"company": l.get("company"), "target_domain": l.get("domain"),
+                     "why_fit": l.get("why_fit"), "source_detail": f"lead list: {segment}"},
+                    by=self.ROLE,
+                )
+                if row is None:
+                    unstorable += 1
+                elif row.get("_already_known"):
+                    already_known += 1
+                else:
+                    stored += 1
+        except Exception as e:                     # the research is worth keeping either way
+            log.warning(f"lead list not stored: {e}")
+            unstorable = len(leads)
+
         self._auto_save(f"Lead list '{segment}': {len(leads)} researched leads")
-        return (
-            {"success": True, "segment": segment, "lead_count": len(leads),
-             "leads": self._sample(leads),
-             "note": "Roles given, not personal emails - enrich via connected tools before sending."},
-            {"type": "lead_list_built", "segment": segment, "agent": self.ROLE},
-        )
+        result = {"success": True, "segment": segment, "lead_count": len(leads),
+                  "leads": self._sample(leads),
+                  "new_leads": stored, "already_known": already_known,
+                  "note": "Roles given, not personal emails - enrich via connected tools "
+                          "before sending."}
+        # A write that failed silently looks exactly like one that worked, and the founder
+        # would go on believing these leads are being tracked.
+        if unstorable:
+            result["not_stored"] = unstorable
+            result["instruction"] = (
+                f"Say plainly that {unstorable} of these {len(leads)} leads could NOT be "
+                "saved to the pipeline, so they exist only in this spreadsheet and nothing "
+                "will track what happens to them."
+            )
+        return (result, {"type": "lead_list_built", "segment": segment,
+                         "new_leads": stored, "agent": self.ROLE})
 
     def _research_prospect(self, args: dict):
         company = (args.get("company_name") or "").strip()
