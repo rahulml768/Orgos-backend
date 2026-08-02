@@ -245,10 +245,32 @@ class OutreachSpecialist(ContentBaseAgent):
         self._publish_table(f"Cold email sequence - {target[:40]}",
                             ["touch", "send_day", "subject", "body", "goal"], rows)
         self._auto_save(f"Cold sequence for '{target[:60]}': {len(emails)} touches, angle={angle}")
+        # Where this copy actually goes, said out loud.
+        #
+        # No cold-email platform exposes a create-campaign action, so a sequence cannot be
+        # built from here - the campaign and its steps live in Instantly or Lemlist and are
+        # set up once, by hand. A founder handed five polished emails with no idea what to
+        # do with them will assume the sequence is running, and find out three weeks later
+        # that nothing was ever sent.
+        from app.services.outreach_send_service import OutreachSendService
+
+        route = OutreachSendService().route(self.company_id)
+        platform = route.get("provider") if route.get("route") == "sequence" else None
+        where_it_runs = (
+            f"These are the steps for a {platform} campaign - paste them into the campaign "
+            f"there, then launch_campaign adds people to it. {platform} runs the timing, the "
+            "follow-ups and the stop-on-reply; we do not."
+            if platform else
+            "No cold-email platform is connected yet, so nothing can run this sequence. "
+            "Instantly, Lemlist, Reply.io or Apollo would - they own warmup, inbox rotation "
+            "and stopping when someone replies."
+        )
         return (
             {"success": True, "target": target[:80], "touches": len(emails),
              "emails": self._sample(emails),
-             "status": "DRAFT - needs human approval before any send"},
+             "runs_on": platform,
+             "status": "DRAFT - needs human approval before any send",
+             "instruction": "Show the sequence, then say plainly: " + where_it_runs},
             {"type": "cold_sequence_written", "target": target[:60], "agent": self.ROLE},
         )
 
@@ -784,6 +806,15 @@ class OutreachSpecialist(ContentBaseAgent):
                    "excluded." if unverified and verified_only else "") + ".",
             )
 
+        # Mirror the platform's campaign locally, so every message can say which campaign
+        # produced it. The platform owns the campaign and its steps; this row exists only so
+        # a reply arriving in three weeks can still be traced back to what was sent.
+        from app.repositories.conversation_repository import SalesCampaignRepository
+
+        campaign = SalesCampaignRepository().upsert(
+            self.company_id, name=f"{route['provider']} campaign {campaign_id}",
+            provider=route["provider"], provider_campaign_id=campaign_id, status="active")
+
         from app.services.approval_service import ApprovalService
         people = [{"to": r["email"], "name": r.get("name"),
                    "company_name": r.get("company_name"), "lead_id": r["id"],
@@ -803,16 +834,25 @@ class OutreachSpecialist(ContentBaseAgent):
 
         for r in ready:
             self._record_outbound(r, f"campaign {campaign_id}",
-                                  "queued into the sending platform's campaign", sent=False)
+                                  "queued into the sending platform's campaign", sent=False,
+                                  campaign_id=(campaign or {}).get("id"))
 
         result = {"success": True, "status": "pending_approval",
                   "approval_id": approval["id"], "provider": route["provider"],
                   "queued": len(people), "campaign_id": campaign_id,
                   "message": f"{len(people)} lead(s) queued for approval - nothing has been "
                              f"added to the {route['provider']} campaign yet.",
-                  "instruction": "Say how many are waiting on approval, name the platform "
-                                 "that will do the sending, and be clear nothing has gone "
-                                 "out. Show a few of the companies by name."}
+                  "campaign_row_id": (campaign or {}).get("id"),
+                  "sequence_owner": route["provider"],
+                  "instruction": (
+                      "Say how many are waiting on approval, name the platform that will do "
+                      "the sending, and be clear nothing has gone out. Show a few of the "
+                      f"companies by name. Also make clear that {route['provider']} runs the "
+                      "sequence itself from here - the follow-up emails, the timing between "
+                      "them, and stopping when someone replies are all its job, not ours. "
+                      "The steps have to exist in that campaign already; we add people to "
+                      "it, we do not build it."
+                  )}
         if no_contact:
             result["without_contact"] = no_contact
             result["instruction"] += (

@@ -176,8 +176,12 @@ class MessageRepository(BaseRepository):
         return "\n\n".join(lines)
 
 
-class CampaignRepository(BaseRepository):
+class SalesCampaignRepository(BaseRepository):
     """A mirror of the sending platform's campaign, not the source of truth.
+
+    Named for the table it owns, because `CampaignRepository` already exists for marketing's
+    `campaigns` - two classes with one name and different tables is a mistake waiting for
+    somebody to import the wrong one and wonder why their rows vanished.
 
     Smartlead, Instantly, Lemlist and Apollo own the sending. This row exists so a message
     can say which campaign produced it, and so a provider's id can be found again after a

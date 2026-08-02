@@ -78,3 +78,34 @@ def test_the_meeting_is_still_recorded_without_a_calendar():
     # booking happens after the invite attempt, and does not depend on it
     assert book.index("_create_calendar_invite") < book.index("MeetingRepository().book")
     assert 'provider="google_calendar" if invite.get("created") else "manual"' in book
+
+
+def test_the_sequence_says_where_it_will_actually_run():
+    """No cold-email platform exposes a create-campaign action, so a sequence cannot be built
+    from here - the campaign and its steps live in Instantly or Lemlist and are set up by
+    hand. A founder handed five polished emails with no idea what to do with them will assume
+    the sequence is running, and find out three weeks later that nothing was ever sent."""
+    src = inspect.getsource(OutreachSpecialist._write_cold_email_sequence)
+    assert "paste them into the campaign" in src.replace('"\n            f"', "")
+    assert "runs the timing, the" in src
+    # and when nothing is connected, it says that instead of implying it works
+    assert "No cold-email platform is connected yet" in src
+
+
+def test_a_message_can_name_the_campaign_that_produced_it():
+    """A reply arriving in three weeks still has to be traceable to what was sent."""
+    src = inspect.getsource(OutreachSpecialist._launch_campaign)
+    assert "SalesCampaignRepository" in src
+    assert "campaign_id=(campaign or {}).get(\"id\")" in src
+
+
+def test_the_two_campaign_repositories_do_not_share_a_name():
+    """`CampaignRepository` already existed for marketing's `campaigns`. Two classes with one
+    name and different tables is a mistake waiting for somebody to import the wrong one and
+    wonder why their rows vanished."""
+    from app.repositories.campaign_repository import CampaignRepository
+    from app.repositories.conversation_repository import SalesCampaignRepository
+
+    assert CampaignRepository is not SalesCampaignRepository
+    assert SalesCampaignRepository()._table == "sales_campaigns"
+    assert CampaignRepository()._table == "campaigns"
