@@ -166,10 +166,21 @@ class SalesAnalyst(ContentBaseAgent):
 
         # Reached, not sitting-at: a lead that replied was also contacted, and a funnel that
         # counts only current stages shows contacted dropping as things go well.
-        reached, running = {}, 0
-        for stage in reversed(self.FUNNEL):
-            running += counts[stage]
-            reached[stage] = running
+        #
+        # Counted from each lead's own trail rather than by summing the stages ahead of it,
+        # because summing loses every lead that ended. Three companies researched and one
+        # disqualified came out as "researched: 2" - the drop-off from research to qualified,
+        # which is the first thing a founder looks at, was invisible.
+        reached = {stage: 0 for stage in self.FUNNEL}
+        for lead in leads:
+            trail = {step.get("stage") for step in (lead.get("pipeline") or [])}
+            status = lead.get("status") or "new"
+            here = self.FUNNEL.index(status) if status in self.FUNNEL else -1
+            for i, stage in enumerate(self.FUNNEL):
+                # In its trail, or implied by where it sits now - a lead moved straight to
+                # `contacted` was researched whether or not anything wrote that down.
+                if stage in trail or (here >= i) or stage == "researched":
+                    reached[stage] += 1
 
         rows = [[stage, counts[stage], reached[stage],
                  f"{round(100 * reached[stage] / max(reached['researched'], 1))}%"]

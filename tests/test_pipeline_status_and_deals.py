@@ -23,7 +23,8 @@ def test_a_lead_that_replied_is_still_counted_as_contacted():
     """A funnel that counts only where a lead is sitting shows `contacted` DROPPING as
     things go well, because everyone who replied left that bucket."""
     src = inspect.getsource(SalesAnalyst._pipeline_status)
-    assert "reversed(self.FUNNEL)" in src
+    # Reached is cumulative backwards - a lead at `replied` counts in contacted too.
+    assert "here >= i" in src
     assert "reached" in src
     assert SalesAnalyst.FUNNEL == ("researched", "qualified", "contacted", "replied",
                                    "meeting", "proposal", "won")
@@ -102,3 +103,22 @@ def test_a_proposal_opens_a_deal_and_moves_the_lead():
     src = inspect.getsource(AccountExecutive._open_deal_for)
     assert "DealRepository().open" in src
     assert 'advance_stage(lead["id"], self.company_id, "proposal"' in src
+
+
+def test_a_lead_that_ended_still_counted_where_it_got_to():
+    """Three companies researched and one disqualified came out as "researched: 2" - the
+    drop-off from research to qualified, which is the first thing a founder looks at, was
+    invisible. Summing the stages ahead of a lead loses every lead that ended, so the count
+    reads each lead's own trail instead."""
+    src = inspect.getsource(SalesAnalyst._pipeline_status)
+    assert 'lead.get("pipeline")' in src
+    assert "reached[stage] += 1" in src
+    # ...and the old sum is gone
+    assert "running += counts[stage]" not in src
+
+
+def test_the_funnel_never_reports_fewer_researched_than_leads():
+    """Every lead was researched, whatever became of it. A funnel whose first number is
+    smaller than the number of rows is describing a different set."""
+    src = inspect.getsource(SalesAnalyst._pipeline_status)
+    assert 'stage == "researched"' in src
