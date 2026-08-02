@@ -68,6 +68,11 @@ class SalesDirector(EmployeeAgent):
 
     def _extra_tools(self) -> list:
         return [
+            tool("sales_readiness",
+                 "What this sales team can do RIGHT NOW, and what connecting something "
+                 "would unlock. Use it when the founder is new, asks what the team can do, "
+                 "asks why something was refused, or asks what they need to set up.",
+                 {}, []),
             tool("prospect_market_research",
                  "Research a market/segment from multiple angles at once. Pass 2-5 specific "
                  "questions; returns synthesised live findings. Use before choosing a target "
@@ -104,6 +109,8 @@ class SalesDirector(EmployeeAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "sales_readiness":
+            return self._sales_readiness(args)
         if name == "prospect_market_research":
             return self._prospect_market_research(args)
         if name == "buyer_insight":
@@ -241,3 +248,116 @@ class SalesDirector(EmployeeAgent):
             risk_level="high",
             created_by=self.node.get("name"),
         )
+
+    #: What each connection buys, and what it costs to try. Ordered by how much it unlocks
+    #: per unit of effort, because a founder who is told to buy a $97/mo sender before
+    #: connecting the free mailbox they already own will do neither.
+    #:
+    #: The point of this tool is that 27 of the department's 31 tools need nothing at all -
+    #: and nobody could discover that. A new company would run find_contacts, get a refusal,
+    #: and conclude the whole thing needs setup before it does anything.
+    UNLOCKS = (
+        ("gmail", "Gmail", "free, about two minutes",
+         "the team can actually send the emails it writes, and a lead moves to contacted "
+         "on its own"),
+        ("hunter", "Hunter", "has a free tier",
+         "a researched company becomes a named person with an address we verified, instead "
+         "of a company and a job title you look up yourself"),
+        ("apollo", "Apollo", "paid",
+         "the same, plus finding people by role at scale"),
+        ("instantly", "Instantly or Lemlist", "around $97/mo",
+         "outreach at volume with warmup, inbox rotation and follow-ups that stop when "
+         "somebody replies - which is what stops a sending domain getting burnt"),
+        ("google_calendar", "Google Calendar", "free if you have Google",
+         "a booked meeting creates the real invite, so the prospect actually knows about it"),
+    )
+
+    #: Tools that cannot run without one of the above. Everything else in the department -
+    #: research, ICP, lead lists, qualification, every piece of copy, proposals, the pipeline
+    #: and the forecast - runs on our own research and models, so it works from day one.
+    BLOCKED_WITHOUT = {
+        "find_contacts": ("hunter", "apollo"),
+        "launch_campaign": ("instantly", "lemlist", "reply_io", "apollo"),
+        "add_to_outreach_campaign": ("instantly", "lemlist", "reply_io", "apollo"),
+    }
+
+    def _sales_readiness(self, _args: dict):
+        """What works now, what does not, and what each connection would change.
+
+        A refusal is only honest if the founder can see what it costs them and what to do
+        about it. Without this they meet the limits one at a time, as errors.
+        """
+        connected, missing = [], []
+        for slug, name, cost, unlocks in self.UNLOCKS:
+            try:
+                on = self.provider_connected(slug)
+            except Exception as e:
+                log.warning(f"connection check failed for {slug}: {e}")
+                on = False
+            (connected if on else missing).append(
+                {"provider": slug, "name": name, "cost": cost, "unlocks": unlocks})
+
+        # Every provider a blocked tool would accept, not just the ones worth SHOWING.
+        #
+        # UNLOCKS is a display list - Instantly stands in for four interchangeable senders,
+        # because naming all of them turns a two-line answer into a menu. Calculating what is
+        # blocked from that list told a founder on Lemlist that launch_campaign needed
+        # connecting when it was already working.
+        have = {c["provider"] for c in connected}
+        for options in self.BLOCKED_WITHOUT.values():
+            for slug in options:
+                if slug in have:
+                    continue
+                try:
+                    if self.provider_connected(slug):
+                        have.add(slug)
+                except Exception as e:
+                    log.warning(f"connection check failed for {slug}: {e}")
+        blocked = [tool for tool, options in self.BLOCKED_WITHOUT.items()
+                   if not (set(options) & have)]
+
+        # Counted from the department itself rather than written down, so this cannot drift
+        # into claiming tools that were removed or missing ones that were added.
+        working = self._department_tool_count() - len(blocked)
+
+        rows = [[c["name"], "connected", c["unlocks"]] for c in connected]
+        rows += [[m["name"], f"not connected ({m['cost']})", m["unlocks"]] for m in missing]
+        self._publish_table("Sales setup", ["tool", "status", "what it changes"], rows)
+
+        result = {"success": True,
+                  "working_now": working, "blocked": blocked,
+                  "connected": [c["name"] for c in connected],
+                  "would_unlock": missing,
+                  "instruction": (
+                      f"Lead with what already works: {working} of this team's tools need "
+                      "nothing connected - market and buyer research, the ICP, researched "
+                      "lead lists, qualification, every piece of copy, proposals, and the "
+                      "pipeline with its funnel and forecast. Then name what is blocked and "
+                      "what would unlock it, cheapest first. Do not present this as a setup "
+                      "checklist to finish before starting - the team is useful today."
+                  )}
+        if not connected:
+            result["instruction"] += (
+                " Nothing is connected yet, so say the honest limitation in one line: the "
+                "team will research, qualify, write and track everything, and the founder "
+                "presses send themselves until Gmail is connected - which is free and takes "
+                "about two minutes."
+            )
+        return (result, {"type": "sales_readiness", "blocked": len(blocked),
+                         "agent": self.ROLE})
+
+    def _department_tool_count(self) -> int:
+        """How many tools this department actually has, asked of the department."""
+        total = 0
+        try:
+            from app.agents.sales.account_executive import AccountExecutive
+            from app.agents.sales.outreach_specialist import OutreachSpecialist
+            from app.agents.sales.sales_analyst import SalesAnalyst
+            from app.agents.sales.sdr import SalesDevelopmentRep
+
+            for cls in (SalesDevelopmentRep, OutreachSpecialist, AccountExecutive,
+                        SalesAnalyst, type(self)):
+                total += len(cls._extra_tools(cls.__new__(cls)))
+        except Exception as e:
+            log.warning(f"tool count failed: {e}")
+        return total
