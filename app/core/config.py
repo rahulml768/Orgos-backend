@@ -3,6 +3,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Shared secret a sending platform includes when it calls our webhook. A public URL that
+# writes rows is a public URL that fills a table; when this is unset the endpoint still
+# works, so local testing is not blocked, and the log says it is running open.
+SALES_WEBHOOK_SECRET = os.getenv("SALES_WEBHOOK_SECRET", "").strip()
+
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
