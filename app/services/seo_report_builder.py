@@ -602,7 +602,8 @@ def _duplicate_value_issue(c: "RuleContext", dupes: list, label: str, field: str
         f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
         f"Duplicate {label} make similar URLs harder to distinguish in search.",
         pages=[_short(p.get("url")) for p in culprits[:8]] or [c.clean],
-        evidence=pairs or ("Duplicate values: " + "; ".join(dupes[:5])),
+        evidence=pairs or ("Duplicate values: "
+                           + "; ".join(str(d)[:90] for d in dupes[:5])),
     )
 
 

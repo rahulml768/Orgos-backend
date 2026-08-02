@@ -573,7 +573,16 @@ class SeoAuditService:
             v = (v or "").strip()
             if v:
                 seen[v] = seen.get(v, 0) + 1
-        return [v[:90] for v, n in seen.items() if n > 1]
+        # The whole value, not a 90-character prefix.
+        #
+        # Pages store the description as served (up to 300 chars) and the report pairs a
+        # duplicate to its pages by comparing the two. Truncating here meant any description
+        # longer than 90 characters could never match one - and a meta description is
+        # typically 150-160 - so every duplicate description was reported as "found across
+        # sampled pages" with the site's own domain as the only location, and the two pages
+        # that actually clash were never named. Truncation belongs at display, where it is
+        # about line length rather than identity.
+        return [v for v, n in seen.items() if n > 1]
 
     @staticmethod
     def _representative_urls(urls: list[str], limit: int) -> list[str]:

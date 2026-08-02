@@ -339,3 +339,37 @@ def test_a_measured_row_owns_the_metrics_named_in_its_evidence():
         {"issue": "Meta description length is 183 characters"},
     ])
     assert [c["issue"] for c in kept] == ["Meta description length is 183 characters"]
+
+
+def test_a_duplicate_description_can_still_be_paired_to_its_pages():
+    """_dupes truncated the value it reported at 90 characters while pages store the
+    description as served, so the report could never match one to the other - and a meta
+    description is typically 150-160. Every duplicate description came back as "found across
+    sampled pages" with the site's own domain as the only location, and the two pages that
+    actually clash were never named."""
+    from app.services.seo_audit_service import SeoAuditService
+    from app.services.seo_report_builder import build_seo_audit_bundle
+
+    desc = ("Trusted by millions, Basecamp puts everything you need to get work done in one "
+            "place. It is the calm, organized way to manage projects and communicate.")
+    assert len(desc) > 90, "the case only exists past the old cut"
+    dupes = SeoAuditService._dupes([desc, desc])
+    assert dupes == [desc]
+
+    page = lambda u: {"url": u, "status": 200, "title": "A Perfectly Fine Title Here Now",
+                      "title_length": 31, "meta_description": desc,
+                      "meta_description_length": len(desc), "h1_count": 1, "h2_count": 2,
+                      "word_count": 900, "jsonld_types": [], "canonical": u,
+                      "img_count": 0, "img_with_alt": 0, "has_breadcrumb": True}
+    facts = {"pages_checked": 2,
+             "pages": [page("https://x.com/a"), page("https://x.com/b")],
+             "robots": {"exists": True}, "sitemap": {"reachable": True, "url_count": 2},
+             "duplicate_titles": [], "duplicate_descriptions": dupes}
+
+    found = next(i for i in build_seo_audit_bundle("https://x.com/", facts, None, [])["issues"]
+                 if "Duplicate" in i["title"])
+    assert "on 2 pages" in found["title"]
+    assert set(found["affected_pages"]) == {"x.com/a", "x.com/b"}
+    assert "x.com/a, x.com/b" in found["evidence"]
+    # The value is still cut for display - that is about line length, not identity.
+    assert len(found["evidence"]) < len(desc) + 60
