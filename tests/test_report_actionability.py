@@ -185,9 +185,12 @@ def test_an_unlocated_observation_is_not_labelled_measured():
     assert _is_placeholder_evidence("")
     assert not _is_placeholder_evidence("Per page: x.com - 22 image(s)")
 
+    # verified=False is what the builder sets when no crawl signal could be matched to a
+    # model finding - and it is that flag, not the wording of the evidence, that the label
+    # now reads.
     issue = {"title": "Something might be wrong", "severity": "info",
              "why_matters": "It could matter.", "category": "Technical",
-             "category_id": "technical",
+             "category_id": "technical", "verified": False,
              "evidence": "Observed during live crawl of x.com (20 pages).",
              "affected_pages": ["x.com"], "fix_steps": ["Check it."]}
     html = render_seo_monday_html({
@@ -336,3 +339,26 @@ def test_the_composite_pagespeed_score_is_not_a_third_penalty():
     alone = _psi_issue_rows({"performance_score": 75, "lcp": "1.2 s", "cls": "0.01",
                              "tbt": "30 ms"})
     assert [r["issue"] for r in alone if "Lighthouse performance score" in r["issue"]]
+
+
+def test_our_own_coverage_note_is_not_blamed_on_the_model():
+    """Reading the evidence and inferring from it put "Not measured - raised by the audit
+    model from the page content" on "Off-page authority not measured in this crawl" - a
+    deterministic note we write ourselves, about the audit's own reach. The finding already
+    carries the answer."""
+    note = _fact_issue("Off-page authority not measured in this crawl", "Off-Page", "info",
+                       "Connect a backlink tool.", "Link equity was not queried.",
+                       pages=["x.com/"], coverage_note=True)
+    assert note["verified"] is True and note["coverage_note"] is True
+
+    render = lambda issue: render_seo_monday_html({
+        "report_variant": "seo_deep_dive",
+        "preview": {"categories": [{"id": "offpage", "name": "Off-Page", "index": 1,
+                                    "score": 50}],
+                    "issues": [dict(issue, category_id="offpage")], "meta": {}, "counts": {}},
+    })
+    assert "raised by the audit model" not in render(note)
+
+    # A model finding nothing could be matched to still says so.
+    guess = dict(note, verified=False, coverage_note=False, title="Something might be wrong")
+    assert "raised by the audit model" in render(guess)

@@ -413,18 +413,22 @@ def _issue_cards(issues: list[dict]) -> str:
         # page a developer opens. All that survived was the general reason the issue matters,
         # which is the one part they do not need in order to fix it.
         all_pages = e.get("affected_pages") or []
-        # "Measured:" has to be true. The line the audit writes when it located nothing -
-        # "Observed during live crawl of X (20 pages)" - records that a crawl ran, not that
-        # anything was seen, and printing it under that heading turned a model's guess about
-        # resources that "might reside" under a disallowed path into a measured finding.
+        # Whether this was measured is decided by the builder, not re-guessed from the text.
+        #
+        # Reading the evidence and inferring from it put "Not measured - raised by the audit
+        # model from the page content" on "Off-page authority not measured in this crawl" -
+        # a deterministic coverage note we write ourselves, about the audit's own reach. The
+        # finding already carries the answer: `verified` is False only for a model finding
+        # no crawl signal could be matched to, and a coverage note is measuring nothing on
+        # purpose.
         evidence = e.get("evidence") or ""
         if _is_placeholder_evidence(evidence):
             evidence = ""
-            unverified = ('<p class="iunverified">Not measured - raised by the audit model '
-                          'from the page content, with no crawl signal isolating it. '
-                          'Confirm before scheduling work.</p>')
-        else:
-            unverified = ""
+        unverified = (
+            '<p class="iunverified">Not measured - raised by the audit model from the page '
+            'content, with no crawl signal isolating it. Confirm before scheduling work.</p>'
+            if e.get("verified") is False and not e.get("coverage_note") else ""
+        )
         # What the founder reads without opening anything: the verdict, why it matters, who
         # owns it. `impact` is the same sentence as `why_matters` on most findings, so
         # printing both made the summary read twice as long and say the same thing.
@@ -867,8 +871,6 @@ def _shell(*, title: str, body: str) -> str:
   word-break:break-all}}
 .iunverified{{margin:0 0 8px;font-size:12px;color:#92400E;background:#FFFBEB;
   border:1px solid #FDE68A;border-radius:8px;padding:8px 10px}}
-.ievidence{{margin:0 0 8px;font-size:12px;color:#475569;background:#F8FAFC;
-  border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:break-word}}
 .ifix{{font-size:13px;margin:0 0 10px}}.iimpact{{margin:0;font-size:12px;color:#1D4ED8;font-weight:700}}
 .code-lab{{font-size:10px;letter-spacing:.08em;color:var(--muted);font-weight:800}}
 .code-wrap{{margin:12px 0 10px;border:1px solid #1E293B;border-radius:12px;overflow:hidden}}
