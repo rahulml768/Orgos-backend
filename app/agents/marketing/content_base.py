@@ -379,6 +379,51 @@ class ContentBaseAgent(EmployeeAgent):
             return True
         return "placeholder" in v.lower()
 
+    # Commercial specifics: the parts of a page a founder has to honour once it is live.
+    # Money, quantities that read as plan limits, and countable social proof.
+    _CLAIM_PATTERNS = (
+        re.compile(r"[₹$€£]\s?\d[\d,]*(?:\.\d+)?(?:\s?/\s?\w+)?"),
+        re.compile(r"\b\d[\d,]*(?:\.\d+)?\s?(?:USD|INR|EUR|GBP)\b", re.I),
+        re.compile(r"\b\d[\d,]*\s?(?:GB|TB|MB|seats?|users?|projects?|licen[cs]es?)\b", re.I),
+        re.compile(r"\b\d[\d,]*[-\s]?(?:day|month|year|week)s?\b", re.I),
+        re.compile(r"\b(?:thousands|hundreds|millions|dozens)\s+of\s+\w+", re.I),
+        re.compile(r"\b\d[\d,]*(?:\.\d+)?\s?%", re.I),
+        re.compile(r"\b24\s?/\s?7\b"),
+    )
+
+    @classmethod
+    def unconfirmed_claims(cls, copy: str, *sources: str) -> list[str]:
+        """Commercial specifics in generated copy that no source we read actually states.
+
+        Asked to rewrite an existing pricing page, the page was fetched and its own words
+        were in hand - "the Starter plan is free forever, no credit card" - and the draft
+        that came back priced Starter at $19/mo with 5 GB of storage, 24/7 support and
+        "thousands of teams". A founder is one click from publishing prices their product
+        does not charge, and the prompt forbidding this had already been written twice.
+
+        Instruction cannot be the only guard here, because the failure IS the model
+        overriding it. What we can check is arithmetic: every commercial specific in the
+        output either appears in something we read, or it is ours. The ones that are ours
+        are returned so they can be labelled as proposals rather than published as fact.
+        """
+        haystack = " ".join(s or "" for s in sources)
+
+        def _norm(t: str) -> str:
+            return re.sub(r"[\s,]", "", (t or "").lower())
+
+        hay = _norm(haystack)
+        found, seen = [], set()
+        for pat in cls._CLAIM_PATTERNS:
+            for m in pat.finditer(copy or ""):
+                token = m.group(0).strip()
+                key = _norm(token)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                if key not in hay:
+                    found.append(token)
+        return found
+
     def _founder_supplied(self, value: str) -> bool:
         """Did the founder actually say this, or did we fill it in for them?
 

@@ -592,11 +592,36 @@ class DemandGenSpecialist(ContentBaseAgent):
 
         self._auto_save(f"Landing page written for '{offer[:40]}': {spec.get('headline','')[:60]}")
         audit = spec.get("site_audit") or {}
+        # Commercial specifics the page states that nothing we read supports.
+        #
+        # Asked to rewrite this site's own pricing page, the page WAS fetched and its own
+        # words were in the evidence - "the Starter plan is free forever, no credit card" -
+        # and the draft came back pricing Starter at $19/mo with 5 GB of storage, 24/7
+        # support and "thousands of teams", ending "ready for publishing". Instruction alone
+        # cannot hold here: the failure is the model overriding the instruction, and it had
+        # already been written twice above. So the claims are checked against what we read,
+        # and whatever is ours gets labelled as a proposal instead of shipped as fact.
+        import json as _json
+        _unconfirmed = self.unconfirmed_claims(
+            _json.dumps(spec, ensure_ascii=False),
+            target_ctx.get("site_content") or "",
+            " ".join(str(p) for p in (args.get("proof_points") or [])),
+            offer, audience,
+        )
         instruction = (
             "Present the completed professional page and briefly state that it was based on "
             f"an audit of {target_url or 'the company website'}. Note that the form posts to "
             "the lead capture endpoint so submissions become real leads."
         )
+        if _unconfirmed:
+            instruction = (
+                "BEFORE anything else, tell the founder plainly that this draft states "
+                "commercial specifics the site does not: " + ", ".join(_unconfirmed[:8])
+                + ". These were written by us, not read from the page, so they are PROPOSALS "
+                "the founder must confirm or correct - list them and ask which are right. Do "
+                "NOT describe the page as ready to publish or offer to push it live while "
+                "they stand. Then present the rest of the page normally. " + instruction
+            )
         if target_ctx.get("audit_coverage") == "limited_html_shell":
             instruction += (
                 " Be transparent that the target is JavaScript-rendered, so the automated "
@@ -608,6 +633,10 @@ class DemandGenSpecialist(ContentBaseAgent):
                             "file - point the founder to it as a real, open-able preview page, "
                             "not just copy in chat.")
         return ({"success": True, "page": spec, "site_audit": audit,
+                 # Surfaced on the result too, so a caller that never reads `instruction`
+                 # still cannot treat the page as finished.
+                 "unconfirmed_claims": _unconfirmed,
+                 "ready_to_publish": not _unconfirmed,
                  "target_website": target_url,
                  "audit_coverage": target_ctx.get("audit_coverage"),
                  "instruction": instruction},
