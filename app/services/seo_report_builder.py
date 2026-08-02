@@ -7,8 +7,10 @@ traffic/ROI. The split is presentation: decide fast, then dig in on demand.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -1903,8 +1905,38 @@ def build_seo_audit_bundle(
     violations = self_check(bundle)
     if violations:
         log.warning("SEO report self-check on %s: %s", clean, "; ".join(violations))
+        _record_self_check(clean, violations)
     bundle["self_check"] = violations
     return bundle
+
+
+#: Where failing runs accumulate. Not a log line - those are written and never read - and
+#: not a database table, which would need a migration to answer a question we can answer
+#: with a file.
+_LEDGER = Path(__file__).resolve().parents[2] / "storage" / "self_check.jsonl"
+
+
+def _record_self_check(host: str, violations: list[str]) -> None:
+    """Append a failing run to the ledger, so the long tail reports itself.
+
+    There are more sites than anyone can write a test for, and the useful question is not
+    "does this site work" but "which SHAPE of site keeps breaking". A rule that fires on
+    thirty different hosts in a week is a structure we have not handled - a sitemap index, a
+    sitemap of PDFs, a locale redirect - and one fix covers every site built that way.
+    Counting them is what turns real usage into the test suite we cannot write.
+    """
+    try:
+        _LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        # The rule that fired, not the specific numbers, so violations group.
+        rows = [{"at": datetime.now(timezone.utc).isoformat(), "host": host,
+                 "rule": re.sub(r"['\"][^'\"]*['\"]|\d+", "", v).strip()[:90],
+                 "detail": v[:200]}
+                for v in violations]
+        with _LEDGER.open("a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:                    # a ledger must never break an audit
+        log.debug(f"self-check ledger write skipped: {e}")
 
 
 def self_check(bundle: dict) -> list[str]:
