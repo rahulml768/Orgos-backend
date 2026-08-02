@@ -517,29 +517,69 @@ def _steps_from_recommendation(rec: str) -> list[str]:
     return [p[0].upper() + p[1:] if p else p for p in parts][:8]
 
 
-def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: dict,
-                        psi: dict | None, facts: dict) -> list[dict]:
-    """Findings read straight off the crawl - the half of the report a model never writes.
+class RuleContext:
+    """Everything a rule may look at, computed once and shared.
 
-    Split out of build_seo_audit_bundle, which had grown to 1,095 lines and fifty branches
-    doing five separate jobs. This is the detector stage: it observes, and decides nothing
-    about scoring or presentation. Every finding here names a value that was measured, which
-    is why these are the ones the report is allowed to grade a site on.
+    A rule reads facts and returns what it saw. It never reaches for anything else, which is
+    what lets the registry below be a list of declarations rather than five hundred lines of
+    procedure with shared locals threaded through it.
     """
-    fact_issues: list[dict] = []
-    if not rb.get("exists"):
-        fact_issues.append(_fact_issue(
-            "robots.txt missing or inaccessible", "Technical", "critical",
-            "Ensure /robots.txt is reachable and includes a Sitemap: directive.",
-            "Googlebot may not know what to crawl or block.",
-            pages=[clean],
-        ))
-    # Whether robots blocks anything the site itself asks to have indexed. The report
-    # previously reasoned about this from a COUNT - "26 paths disallowed, many likely
-    # public-facing (e.g. /product, /pricing)" - and neither path was in the list; they
-    # were app routes like /dashboard and /login, blocked on purpose. Comparing the two
-    # lists answers it exactly, and says nothing when there is nothing to say.
-    def _robots_blocks(path: str, rule: str) -> bool:
+
+    __slots__ = ("url", "clean", "pages", "sm", "rb", "psi", "facts", "_memo")
+
+    def __init__(self, url: str, clean: str, pages: list[dict], sm: dict, rb: dict,
+                 psi: dict | None, facts: dict) -> None:
+        self.url, self.clean, self.pages = url, clean, pages
+        self.sm, self.rb, self.psi, self.facts = sm, rb, psi, facts
+        self._memo: dict = {}
+
+    # Derived values several rules share. Computed on first use so a rule that never runs
+    # never pays for them.
+    @property
+    def local(self) -> dict:
+        return self.facts.get("local_signals") or {}
+
+    @property
+    def contact(self) -> dict:
+        return self.facts.get("contact") or {}
+
+    @property
+    def generic_alts(self) -> list[str]:
+        """Repeated alt values that say nothing about the picture.
+
+        "Generic" was never tested - only repetition was - so a testimonial card reused
+        across a site put "Austin Patton", "Jamil Gonzales" and "Tom Sawyer" under a heading
+        calling them generic labels. On a photograph of Austin Patton, "Austin Patton" IS
+        the subject. What is actually wrong is the other kind in the same list: "_",
+        "_backg", and the brand name pasted onto every image.
+
+        The brand is compared with its spacing removed: a site at nucleoanalytics.com writes
+        its own name as "Nucleo Analytics", and matching word-by-word missed the clearest
+        case of all.
+        """
+        if "generic_alts" not in self._memo:
+            brand_host = self.clean.split("/")[0].lower()
+            brand = re.sub(r"\W+", "", brand_host.rsplit(".", 1)[0].replace("www.", ""))
+
+            def is_generic(value: str) -> bool:
+                v = " ".join((value or "").split())
+                if len(v) < 4 or not re.search(r"[a-z]", v, re.I):
+                    return True                              # "_", "--", "»"
+                if re.match(r"^[\W_]", v):
+                    return True                              # "_backg" - a filename fragment
+                return re.sub(r"\W+", "", v.lower()) == brand   # the brand, however spaced
+
+            values = sorted({v for pg in self.pages
+                             for v in (pg.get("duplicate_alt_values") or [])})
+            self._memo["generic_alts"] = [v for v in values if is_generic(v)]
+        return self._memo["generic_alts"]
+
+    @property
+    def non_home(self) -> list[dict]:
+        return [p for p in self.pages
+                if _short(p.get("url")).rstrip("/") != self.clean]
+
+    def robots_blocks(self, path: str, rule: str) -> bool:
         """robots.txt matching: a trailing "$" anchors the rule to the end of the path.
 
         Without it, "Disallow: /marketplace$" - which blocks that one page - reads as a
@@ -549,130 +589,163 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             return path == rule[:-1]
         return path.startswith(rule)
 
-    _blocked = [
-        u for u in (sm.get("sample_urls") or [])
-        if any(_robots_blocks(urlparse(u).path or "/", p)
-               for p in (rb.get("disallow_paths") or []) if p and p != "/")
-    ]
-    if _blocked:
-        fact_issues.append(_fact_issue(
-            f"robots.txt blocks {len(_blocked)} URL(s) the sitemap asks to have indexed",
+
+class Rule:
+    """One thing the audit knows how to notice.
+
+    `when` looks at the context and returns what it saw - a list of pages, a count, any
+    truthy evidence - or something falsy when there is nothing to report. `emit` turns that
+    into the finding. Splitting the two is the point: the condition is testable on its own,
+    the finding is uniform because every rule builds it the same way, and adding a check is
+    one entry rather than another branch in a function that had grown to fifty of them.
+
+    `when` stays a Python callable rather than a JSON expression on purpose. The real
+    conditions are things like "alt values that are generic, where generic means short OR
+    non-letter OR the brand with its spacing removed" and "prefer PageSpeed's count, fall
+    back to the crawl tally" - expressing those as data means inventing a small language and
+    then debugging its interpreter instead of Python, with no types and no tests.
+    """
+
+    __slots__ = ("id", "when", "emit")
+
+    def __init__(self, id: str, when, emit) -> None:
+        self.id, self.when, self.emit = id, when, emit
+
+
+FACT_RULES: list[Rule] = [
+    Rule(
+        "robots_missing",
+        when=lambda c: not c.rb.get("exists"),
+        emit=lambda c, _: _fact_issue(
+            "robots.txt missing or inaccessible", "Technical", "critical",
+            "Ensure /robots.txt is reachable and includes a Sitemap: directive.",
+            "Googlebot may not know what to crawl or block.",
+            pages=[c.clean],
+        ),
+    ),
+    # Whether robots blocks anything the site itself asks to have indexed. The report
+    # previously reasoned about this from a COUNT - "26 paths disallowed, many likely
+    # public-facing (e.g. /product, /pricing)" - and neither path was in the list; they
+    # were app routes like /dashboard and /login, blocked on purpose. Comparing the two
+    # lists answers it exactly, and says nothing when there is nothing to say.
+    Rule(
+        "robots_blocks_sitemap_urls",
+        when=lambda c: [
+            u for u in (c.sm.get("sample_urls") or [])
+            if any(c.robots_blocks(urlparse(u).path or "/", p)
+                   for p in (c.rb.get("disallow_paths") or []) if p and p != "/")
+        ],
+        emit=lambda c, blocked: _fact_issue(
+            f"robots.txt blocks {len(blocked)} URL(s) the sitemap asks to have indexed",
             "Technical", "critical",
             "Either remove the Disallow rule covering these paths, or drop them from the "
             "sitemap - right now the site is asking for them to be indexed and refusing "
             "the crawl in the same breath.",
             "A URL in the sitemap is a request to index it; a Disallow on the same path "
             "refuses the crawl, so the page can neither be read nor ranked.",
-            pages=[_short(u) for u in _blocked[:6]],
-            evidence=f"Sitemap lists {', '.join(_short(u) for u in _blocked[:3])}; "
-                     f"robots.txt disallows {', '.join((rb.get('disallow_paths') or [])[:6])}.",
-        ))
-    if not sm.get("reachable"):
-        fact_issues.append(_fact_issue(
+            pages=[_short(u) for u in blocked[:6]],
+            evidence=f"Sitemap lists {', '.join(_short(u) for u in blocked[:3])}; "
+                     f"robots.txt disallows {', '.join((c.rb.get('disallow_paths') or [])[:6])}.",
+        ),
+    ),
+    Rule(
+        "sitemap_unreachable",
+        when=lambda c: not c.sm.get("reachable"),
+        emit=lambda c, _: _fact_issue(
             "XML sitemap not reachable", "Technical", "critical",
             "Publish a valid sitemap.xml and reference it from robots.txt.",
             "Discovery of deep pages is slower without a sitemap.",
-            pages=[clean],
-        ))
-    schema_missing = [p for p in pages if not (p.get("jsonld_types") or [])]
-    if schema_missing and len(schema_missing) == len(pages):
-        fact_issues.append(_fact_issue(
+            pages=[c.clean],
+        ),
+    ),
+    Rule(
+        "no_structured_data",
+        when=lambda c: ([p for p in c.pages if not (p.get("jsonld_types") or [])]
+                        if c.pages and all(not (p.get("jsonld_types") or []) for p in c.pages)
+                        else None),
+        emit=lambda c, hits: _fact_issue(
             "No structured data / schema markup detected", "Schema", "critical",
             "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
             "Rich results and entity understanding depend on schema.",
-            per_page={_short(p.get("url")): "no JSON-LD found" for p in schema_missing},
-            schema_hint=True, facts=facts,
-        ))
-    og_missing = [p for p in pages if not (p.get("og_title") or p.get("og_image"))]
-    if og_missing and len(og_missing) >= max(1, len(pages) // 2):
-        fact_issues.append(_fact_issue(
+            per_page={_short(p.get("url")): "no JSON-LD found" for p in hits},
+            schema_hint=True, facts=c.facts,
+        ),
+    ),
+    Rule(
+        "open_graph_incomplete",
+        when=lambda c: (lambda miss: miss if miss and len(miss) >= max(1, len(c.pages) // 2)
+                        else None)(
+            [p for p in c.pages if not (p.get("og_title") or p.get("og_image"))]),
+        emit=lambda c, hits: _fact_issue(
             "Open Graph / social meta tags incomplete", "Social", "critical",
             "Add og:title, og:description, og:image, twitter:card on key pages.",
             "Shares on LinkedIn/Facebook/WhatsApp show as bare links without OG tags.",
-            per_page={_short(p.get("url")): "no og:title / og:image" for p in og_missing},
-            facts=facts,
-        ))
-
-    meta_missing = [p for p in pages if not p.get("meta_description")]
-    if meta_missing:
-        fact_issues.append(_fact_issue(
-            f"Meta descriptions missing on {len(meta_missing)} of {len(pages)} crawled pages",
-            "On-Page", "critical" if len(meta_missing) >= max(2, len(pages) // 2) else "warning",
+            per_page={_short(p.get("url")): "no og:title / og:image" for p in hits},
+            facts=c.facts,
+        ),
+    ),
+    Rule(
+        "meta_description_missing",
+        when=lambda c: [p for p in c.pages if not p.get("meta_description")],
+        emit=lambda c, hits: _fact_issue(
+            f"Meta descriptions missing on {len(hits)} of {len(c.pages)} crawled pages",
+            "On-Page", "critical" if len(hits) >= max(2, len(c.pages) // 2) else "warning",
             "Write a unique, intent-matched meta description for every affected page.",
             "Missing descriptions leave search snippets to Google's automatic extraction.",
-            per_page={_short(p.get("url")): "no meta description" for p in meta_missing},
-            evidence=f"Live HTML crawl: {len(meta_missing)}/{len(pages)} pages had no meta description.",
-        ))
-    h1_bad = [p for p in pages if (p.get("h1_count") or 0) != 1]
-    if h1_bad:
-        fact_issues.append(_fact_issue(
-            f"H1 structure invalid on {len(h1_bad)} crawled pages", "On-Page", "warning",
+            per_page={_short(p.get("url")): "no meta description" for p in hits},
+            evidence=f"Live HTML crawl: {len(hits)}/{len(c.pages)} pages had no meta description.",
+        ),
+    ),
+    Rule(
+        "h1_structure_invalid",
+        when=lambda c: [p for p in c.pages if (p.get("h1_count") or 0) != 1],
+        emit=lambda c, hits: _fact_issue(
+            f"H1 structure invalid on {len(hits)} crawled pages", "On-Page", "warning",
             "Use one descriptive H1 per page and move subordinate headings to H2/H3.",
             "A missing or repeated H1 weakens the page's primary topic signal.",
             per_page={_short(p.get("url")): f"{p.get('h1_count') or 0} H1 tag(s)"
-                      for p in h1_bad},
+                      for p in hits},
             evidence="H1 counts read from the served HTML.",
-        ))
-    bad_titles = [
-        p for p in pages
-        if p.get("title") and not 30 <= int(p.get("title_length") or 0) <= 65
-    ]
-    if bad_titles:
-        fact_issues.append(_fact_issue(
-            f"Title length outside 30–65 characters on {len(bad_titles)} "
-            f"page{'' if len(bad_titles) == 1 else 's'}",
+        ),
+    ),
+    Rule(
+        "title_length_outside_range",
+        when=lambda c: [p for p in c.pages if p.get("title")
+                        and not TITLE_MIN_CHARS <= int(p.get("title_length") or 0) <= TITLE_MAX_CHARS],
+        emit=lambda c, hits: _fact_issue(
+            f"Title length outside {TITLE_MIN_CHARS}–{TITLE_MAX_CHARS} characters on "
+            f"{len(hits)} page{'' if len(hits) == 1 else 's'}",
             "On-Page", "warning",
             "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
             "Very short titles waste relevance space; long titles are likely to truncate.",
-            per_page={_short(p.get("url")): f"{p.get('title_length')} chars"
-                      for p in bad_titles},
+            per_page={_short(p.get("url")): f"{p.get('title_length')} chars" for p in hits},
             evidence="Title lengths measured from the served HTML.",
-        ))
-    alt_gaps = [
-        p for p in pages if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0)
-    ]
-    if alt_gaps:
-        missing_alt_total = sum(
-            (p.get("img_count") or 0) - (p.get("img_with_alt") or 0) for p in alt_gaps
-        )
-        fact_issues.append(_fact_issue(
-            f"{missing_alt_total} images missing descriptive alt text", "On-Page", "warning",
+        ),
+    ),
+    Rule(
+        "images_missing_alt",
+        when=lambda c: [p for p in c.pages
+                        if (p.get("img_count") or 0) > (p.get("img_with_alt") or 0)],
+        emit=lambda c, hits: _fact_issue(
+            f"{sum((p.get('img_count') or 0) - (p.get('img_with_alt') or 0) for p in hits)}"
+            f" images missing descriptive alt text", "On-Page", "warning",
             "Add concise, contextual alt text to meaningful images; keep decorative images empty.",
             "Image accessibility and image-search context depend on accurate alt attributes.",
             per_page={
                 _short(p.get("url")):
                     f"{(p.get('img_count') or 0) - (p.get('img_with_alt') or 0)}"
                     f" of {p.get('img_count') or 0} images"
-                for p in alt_gaps
+                for p in hits
             },
-            evidence=f"Live HTML crawl counted {missing_alt_total} images without non-empty alt text.",
-        ))
-    # "Generic" was never tested - only repetition was, so a testimonial card reused across
-    # the site put "Austin Patton", "Jamil Gonzales" and "Tom Sawyer" under a heading
-    # calling them generic labels that "provide little context", with the advice to write
-    # alt text from the image's subject. On a photograph of Austin Patton, "Austin Patton"
-    # IS the subject. What is actually wrong is the other kind in the same list: "_",
-    # "_backg", and the brand name pasted onto every image.
-    duplicate_alts = sorted({
-        value for p in pages for value in (p.get("duplicate_alt_values") or [])
-    })
-    # The brand compared with its spacing removed: a site at nucleoanalytics.com writes its
-    # own name as "Nucleo Analytics", and matching word-by-word missed it entirely - so the
-    # brand pasted onto every image, which is the clearest case of all, went unreported.
-    _brand_host = clean.split("/")[0].lower()
-    _brand = re.sub(r"\W+", "", _brand_host.rsplit(".", 1)[0].replace("www.", ""))
-
-    def _is_generic(value: str) -> bool:
-        v = " ".join((value or "").split())
-        if len(v) < 4 or not re.search(r"[a-z]", v, re.I):
-            return True                                   # "_", "--", "»"
-        if re.match(r"^[\W_]", v):
-            return True                                   # "_backg" - a filename fragment
-        return re.sub(r"\W+", "", v.lower()) == _brand     # the brand, however it is spaced
-
-    generic_alts = [v for v in duplicate_alts if _is_generic(v)]
-    if generic_alts:
-        fact_issues.append(_fact_issue(
+            evidence=f"Live HTML crawl counted "
+                     f"{sum((p.get('img_count') or 0) - (p.get('img_with_alt') or 0) for p in hits)}"
+                     f" images without non-empty alt text.",
+        ),
+    ),
+    Rule(
+        "generic_alt_text",
+        when=lambda c: c.generic_alts,
+        emit=lambda c, generic: _fact_issue(
             "Generic image alt text repeated across images", "On-Page", "warning",
             "Describe what each image shows. Where an image is decorative, leave alt empty "
             "rather than repeating the brand name or a placeholder.",
@@ -682,76 +755,83 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             # page sent a developer to open files that were never affected, and made the
             # finding look site-wide when two templates were responsible.
             per_page={
-                _short(p.get("url")): ", ".join(
-                    f'"{v}"' for v in sorted(set(p.get("duplicate_alt_values") or [])
-                                             & set(generic_alts))[:4])
-                for p in pages
-                if set(p.get("duplicate_alt_values") or []) & set(generic_alts)
+                _short(pg.get("url")): ", ".join(
+                    '"' + v + '"'
+                    for v in sorted(set(pg.get("duplicate_alt_values") or []) & set(generic))[:4])
+                for pg in c.pages
+                if set(pg.get("duplicate_alt_values") or []) & set(generic)
             },
-            evidence="Values repeated across images: " + ", ".join(f'"{v}"' for v in generic_alts[:6]),
-        ))
-    thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < THIN_CONTENT_WORDS]
-    if thin_pages:
-        fact_issues.append(_fact_issue(
-            f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
+            evidence="Values repeated across images: "
+                     + ", ".join('"' + v + '"' for v in generic[:6]),
+        ),
+    ),
+    Rule(
+        "thin_content",
+        when=lambda c: [pg for pg in c.pages
+                        if 0 < (pg.get("word_count") or 0) < THIN_CONTENT_WORDS],
+        emit=lambda c, hits: _fact_issue(
+            f"Thin content detected on {len(hits)} crawled pages", "Content", "warning",
             "Expand pages only where search intent needs more explanation, proof, FAQs, or examples.",
             "Pages with little substantive copy may not fully satisfy their target intent.",
-            per_page={_short(p.get("url")): f"{p.get('word_count')} words"
-                      for p in thin_pages},
+            per_page={_short(pg.get("url")): f"{pg.get('word_count')} words" for pg in hits},
             evidence="Word counts measured from the served HTML.",
-        ))
-    deep_heading_pages = [
-        p for p in pages if (p.get("h5_count") or 0) + (p.get("h6_count") or 0) >= 8
-    ]
-    if deep_heading_pages:
-        fact_issues.append(_fact_issue(
+        ),
+    ),
+    Rule(
+        "excessive_heading_depth",
+        when=lambda c: [pg for pg in c.pages
+                        if (pg.get("h5_count") or 0) + (pg.get("h6_count") or 0) >= 8],
+        emit=lambda c, hits: _fact_issue(
             "Excessive H5/H6 heading depth on key pages", "On-Page", "warning",
             "Simplify the hierarchy to H1 → H2 → H3; use styled text for minor labels.",
             "Overly deep heading levels obscure the document's semantic structure.",
-            per_page={
-                _short(p.get("url")):
-                    f"{p.get('h5_count') or 0} H5 + {p.get('h6_count') or 0} H6"
-                for p in deep_heading_pages
-            },
+            per_page={_short(pg.get("url")):
+                      f"{pg.get('h5_count') or 0} H5 + {pg.get('h6_count') or 0} H6"
+                      for pg in hits},
             evidence="Combined H5/H6 elements counted in the served HTML.",
-        ))
-    non_home = [p for p in pages if _short(p.get("url")).rstrip("/") != clean]
-    no_breadcrumbs = [p for p in non_home if not p.get("has_breadcrumb")]
-    if no_breadcrumbs and len(no_breadcrumbs) >= max(1, len(non_home) // 2):
-        fact_issues.append(_fact_issue(
-            f"Breadcrumb navigation absent on {len(no_breadcrumbs)} sampled inner pages",
+        ),
+    ),
+    Rule(
+        "breadcrumbs_absent",
+        when=lambda c: (lambda missing: missing
+                        if missing and len(missing) >= max(1, len(c.non_home) // 2) else None)(
+            [pg for pg in c.non_home if not pg.get("has_breadcrumb")]),
+        emit=lambda c, hits: _fact_issue(
+            f"Breadcrumb navigation absent on {len(hits)} sampled inner pages",
             "On-Page", "warning",
             "Add visible breadcrumbs to inner pages and mirror them with BreadcrumbList JSON-LD.",
             "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
-            per_page={_short(p.get("url")): "no breadcrumb marker" for p in no_breadcrumbs},
-            evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
-            facts=facts, schema_hint=True,
-        ))
-    article_pages = [
-        p for p in pages
-        if any(part in (p.get("url") or "").lower() for part in ("/blog", "/article", "/news", "/insight"))
-    ]
-    undated_articles = [p for p in article_pages if not p.get("has_visible_date")]
-    if undated_articles:
-        fact_issues.append(_fact_issue(
-            f"Visible publication/update dates missing on {len(undated_articles)} sampled "
-            f"article{'' if len(undated_articles) == 1 else 's'}",
+            per_page={_short(pg.get("url")): "no breadcrumb marker" for pg in hits},
+            evidence=f"Live crawl found no breadcrumb marker on {len(hits)} inner pages.",
+            facts=c.facts, schema_hint=True,
+        ),
+    ),
+    Rule(
+        "articles_without_dates",
+        when=lambda c: [
+            pg for pg in c.pages
+            if any(part in (pg.get("url") or "").lower()
+                   for part in ("/blog", "/article", "/news", "/insight"))
+            and not pg.get("has_visible_date")
+        ],
+        emit=lambda c, hits: _fact_issue(
+            f"Visible publication/update dates missing on {len(hits)} sampled "
+            f"article{'' if len(hits) == 1 else 's'}",
             "Content", "critical",
             "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
             "Readers and search engines need explicit freshness and authorship context.",
-            per_page={_short(p.get("url")): "no visible date" for p in undated_articles},
+            per_page={_short(pg.get("url")): "no visible date" for pg in hits},
             evidence="No visible published/updated date marker was found in served article HTML.",
-            facts=facts, schema_hint=True,
-        ))
-    if sm.get("lastmods_build_generated") and (sm.get("url_count") or 0) > 1:
-        _uniq = sm.get("lastmod_unique_count") or 0
-        _span = sm.get("lastmod_span_seconds")
-        _ev = f"All {sm.get('url_count')} sitemap URLs carry a lastmod, but only {_uniq} distinct value(s)"
-        if isinstance(_span, (int, float)):
-            _ev += f" spanning {_span:.0f}s - one build run, not {sm.get('url_count')} edits"
-        fact_issues.append(_fact_issue(
+            facts=c.facts, schema_hint=True,
+        ),
+    ),
+    Rule(
+        "sitemap_lastmod_is_build_time",
+        when=lambda c: bool(c.sm.get("lastmods_build_generated")
+                            and (c.sm.get("url_count") or 0) > 1),
+        emit=lambda c, _: _fact_issue(
             f"Sitemap lastmod dates are build timestamps, not edit dates "
-            f"({sm.get('url_count')} URLs share {_uniq} value(s))",
+            f"({c.sm.get('url_count')} URLs share {c.sm.get('lastmod_unique_count') or 0} value(s))",
             "Technical", "warning",
             "Emit each URL's actual content modification date from the CMS or source record. "
             "On Next.js, return real updatedAt values from app/sitemap.ts instead of letting "
@@ -759,8 +839,36 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "Crawlers use lastmod to decide what to re-crawl. Dates that all move whenever the "
             "site is rebuilt tell them nothing changed meaningfully, so genuinely updated pages "
             "wait behind untouched ones.",
-            pages=[_short(sm.get("url"))], evidence=_ev,
-        ))
+            pages=[_short(c.sm.get("url"))],
+            evidence=(
+                f"All {c.sm.get('url_count')} sitemap URLs carry a lastmod, but only "
+                f"{c.sm.get('lastmod_unique_count') or 0} distinct value(s)"
+                + (f" spanning {c.sm.get('lastmod_span_seconds'):.0f}s - one build run, "
+                   f"not {c.sm.get('url_count')} edits"
+                   if isinstance(c.sm.get("lastmod_span_seconds"), (int, float)) else "")
+            ),
+        ),
+    ),
+]
+
+
+def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: dict,
+                        psi: dict | None, facts: dict) -> list[dict]:
+    """Findings read straight off the crawl - the half of the report a model never writes.
+
+    Split out of build_seo_audit_bundle, which had grown to 1,095 lines and fifty branches
+    doing five separate jobs. This is the detector stage: it observes, and decides nothing
+    about scoring or presentation. Every finding here names a value that was measured, which
+    is why these are the ones the report is allowed to grade a site on.
+    """
+    ctx = RuleContext(url, clean, pages, sm, rb, psi, facts)
+    # Declared rules first, in registry order; the checks still written procedurally below
+    # follow. Rules migrate from the top down, so the order the reader sees never changes.
+    fact_issues: list[dict] = []
+    for _rule in FACT_RULES:
+        _hits = _rule.when(ctx)
+        if _hits:
+            fact_issues.append(_rule.emit(ctx, _hits))
     # Which pages share the value, not just that some do. "Duplicate title tags found
     # across sampled pages" with the site's own domain as the only location leaves the
     # reader to diff eight pages by hand to find the two that clash - the crawl already
