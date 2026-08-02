@@ -109,6 +109,18 @@ def _harvest_assets(agent_result: dict) -> list[dict]:
     return out
 
 
+#: Formats that hold prose someone could publish as a post or a page. Everything else a
+#: run produces - a spreadsheet of recommendations, a rendered audit, a data export - is
+#: something the founder acts on, not something a publishing platform can take.
+_PUBLISHABLE_FORMATS = {"markdown", "md", "doc", "docx", "txt", "text"}
+
+
+def _has_publishable_draft(artifacts: list[dict]) -> bool:
+    """Did this turn produce content a publishing platform could actually take?"""
+    return any(str(a.get("format") or "").lower() in _PUBLISHABLE_FORMATS
+               for a in (artifacts or []))
+
+
 def _harvest_artifacts(agent_result: dict) -> list[dict]:
     """Collect downloadable deliverable files (blog .md, CSV/xlsx tables) from a
     department/specialist run, incl. nested delegations. Builds download URLs the
@@ -3866,19 +3878,31 @@ class CeoAgent:
         # finished draft, so the work still lands and the user simply learns they'd need
         # the connection for us to publish it for them.
         _seen = {normalize_provider(cs.get("provider") or "") for cs in connect_suggestions}
-        for _p in missing_integrations:
-            _np = normalize_provider(_p)
-            if not _np or _np in _seen:
-                continue
-            _seen.add(_np)
-            connect_suggestions.append({
-                "type": "connect_tool_suggestion",
-                "provider": _np,
-                "reason": f"Connect {_p.replace('_', ' ')} if you want it published automatically - "
-                          "the draft is ready either way.",
-            })
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
+        # Offer the connection only when this turn actually produced something that platform
+        # could publish. Asked to optimise an existing page for a keyword, the founder got an
+        # on-page checklist and a content brief - two spreadsheets - under a banner reading
+        # "Connect WordPress if you want it published automatically - the draft is ready
+        # either way". There was no draft, and a checklist is not a post. The claim was
+        # false, and the setup it asked for was for a step nobody had reached.
+        #
+        # Whether a publish target is relevant is not a property of the request's wording -
+        # which is what the classifier reads, and why it saw a website in "optimise this
+        # page" - but of what came back. Prose is publishable; a spreadsheet of
+        # recommendations and a rendered audit are things you act on, not things you post.
+        if _has_publishable_draft(artifacts):
+            for _p in missing_integrations:
+                _np = normalize_provider(_p)
+                if not _np or _np in _seen:
+                    continue
+                _seen.add(_np)
+                connect_suggestions.append({
+                    "type": "connect_tool_suggestion",
+                    "provider": _np,
+                    "reason": f"Connect {_p.replace('_', ' ')} if you want it published "
+                              "automatically - the draft is ready either way.",
+                })
         # Register deliverables in the company-wide documents registry.
         if artifacts:
             try:
