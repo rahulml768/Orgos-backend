@@ -1,0 +1,99 @@
+"""The report checking itself, so a broken one does not wait to be read.
+
+Every bug fixed in the report builder was found the same way: someone opened a finished
+report and noticed it contradicting itself. That does not scale - there is always another
+site, and the next contradiction is on one nobody thought to open. These rules compare the
+report with itself, on every run, and each one is a contradiction that actually shipped.
+
+A checker nobody tests is a checker that quietly returns nothing, so every rule here is
+proved to fire on the shape that broke, and to stay quiet on a clean report.
+"""
+
+from app.services.seo_report_builder import build_seo_audit_bundle, self_check
+
+
+def _page(url, **over):
+    p = {"url": url, "status": 200, "title": "A Perfectly Reasonable Title Here",
+         "title_length": 33, "meta_description": "d", "meta_description_length": 1,
+         "h1_count": 1, "h2_count": 2, "word_count": 900, "jsonld_types": [],
+         "canonical": url, "img_count": 0, "img_with_alt": 0,
+         "images_without_dimensions": 0, "duplicate_alt_values": [],
+         "h5_count": 0, "h6_count": 0, "has_breadcrumb": True}
+    p.update(over)
+    return p
+
+
+def _bundle(pages, **facts_over):
+    facts = {"pages_checked": len(pages), "pages": pages,
+             "robots": {"exists": True},
+             "sitemap": {"reachable": True, "url_count": 12},
+             "duplicate_titles": [], "duplicate_descriptions": []}
+    facts.update(facts_over)
+    return build_seo_audit_bundle("https://x.com/", facts, None, [])
+
+
+def test_a_real_report_passes_its_own_rules():
+    """If the clean case tripped a rule, the check would be noise and get ignored."""
+    pages = [_page("https://x.com/")] + [_page(f"https://x.com/p{n}") for n in range(4)]
+    assert _bundle(pages)["self_check"] == []
+
+
+def test_it_catches_a_count_with_no_addresses_behind_it():
+    """"Breadcrumb navigation absent on 19 sampled inner pages" carried eight URLs."""
+    b = _bundle([_page("https://x.com/")])
+    issue = dict(b["issues"][0], title="Breadcrumbs absent on 9 sampled inner pages",
+                 affected_pages=["x.com/"])
+    assert any("counts 9 pages but names 1" in v
+               for v in self_check(dict(b, issues=[issue])))
+
+
+def test_it_catches_a_finding_about_a_page_nobody_opened():
+    b = _bundle([_page("https://x.com/")])
+    issue = dict(b["issues"][0], title="Something", affected_pages=["x.com/never-crawled"])
+    assert any("not crawled" in v for v in self_check(dict(b, issues=[issue])))
+
+
+def test_a_site_wide_disclosure_is_not_a_page_reference():
+    """Where the entry URL redirects - notion.so to /en-us, gov.uk to www.gov.uk - the bare
+    host is not among the crawled pages, and "off-page authority not measured" is about the
+    property, not a page."""
+    b = _bundle([_page("https://x.com/en-us")])
+    issue = dict(b["issues"][0], title="Off-page authority not measured", affected_pages=["x.com"])
+    assert not [v for v in self_check(dict(b, issues=[issue])) if "not crawled" in v]
+
+
+def test_it_catches_an_unmeasured_finding_that_was_scheduled():
+    """"Significant unused JavaScript (~300 ms)" headed Quick Wins under its own line saying
+    the audit had not measured it."""
+    b = _bundle([_page("https://x.com/")])
+    guess = dict(b["issues"][0], title="Unused JavaScript", verified=False)
+    prev = dict(b["deep_dive_preview"],
+                roadmap={"quick": [{"action": "Unused JavaScript"}], "medium": [], "long": []})
+    assert any("scheduled as work" in v
+               for v in self_check(dict(b, issues=[guess], deep_dive_preview=prev)))
+
+
+def test_it_catches_a_score_with_nothing_behind_it():
+    """"Content SEO 82/100" beside "No issue detected in the sampled evidence"."""
+    b = _bundle([_page("https://x.com/")])
+    prev = dict(b["deep_dive_preview"],
+                categories=[{"id": "content", "name": "Content SEO", "score": 82,
+                             "breakdown": []}])
+    assert any("nothing behind it" in v
+               for v in self_check(dict(b, deep_dive_preview=prev)))
+
+
+def test_it_catches_one_measurement_reported_twice():
+    """The model's "Mobile Largest Contentful Paint is 20.2 seconds" beside the measured row."""
+    b = _bundle([_page("https://x.com/")])
+    base = b["issues"][0]
+    two = [dict(base, title="Largest Contentful Paint (LCP) is 4.5s", affected_pages=["x.com/"]),
+           dict(base, title="Mobile LCP is 20.2 seconds", affected_pages=["x.com/"])]
+    assert any("LCP reported twice" in v for v in self_check(dict(b, issues=two)))
+
+
+def test_it_catches_a_sample_that_did_not_resolve():
+    """basecamp.com: a 171-URL sitemap of relative paths, every sampled page failing, and an
+    audit of the one page that worked."""
+    b = _bundle([_page("https://x.com/")], sitemap={"reachable": True, "url_count": 171})
+    assert any("did not resolve" in v for v in self_check(b))

@@ -13,6 +13,10 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
 
 def _host(url: str) -> str:
     try:
@@ -1558,7 +1562,7 @@ def build_seo_audit_bundle(
         ],
     }
 
-    return {
+    bundle = {
         "overall": overall,
         "scores": scores,
         "pages": pages,
@@ -1569,6 +1573,96 @@ def build_seo_audit_bundle(
         "deep_dive_spec": deep_dive_spec,
         "meta": meta,
     }
+    violations = self_check(bundle)
+    if violations:
+        log.warning("SEO report self-check on %s: %s", clean, "; ".join(violations))
+    bundle["self_check"] = violations
+    return bundle
+
+
+def self_check(bundle: dict) -> list[str]:
+    """Rules this report has to obey, whatever site it is about.
+
+    Every bug in this file was found the same way: someone read a finished report and
+    noticed it contradicting itself. That does not scale - there is always another site,
+    and the next contradiction is on a site nobody thought to open. What DOES scale is
+    checking the report against its own rules, on every run, so a broken one announces
+    itself instead of waiting to be read.
+
+    Each rule here is a bug that actually shipped. None of them looks at the site: they
+    compare the report with itself.
+    """
+    out: list[str] = []
+    issues = bundle.get("issues") or []
+    preview = bundle.get("deep_dive_preview") or {}
+    meta = preview.get("meta") or {}
+    crawled = set(meta.get("crawled_pages") or [])
+
+    # A title that counts pages has to be able to name that many.
+    for i in issues:
+        m = re.search(r"\bon (\d+)\s+(?:sampled\s+)?(?:inner\s+)?(?:crawled\s+)?pages?\b",
+                      i.get("title") or "", re.I)
+        if m and len(i.get("affected_pages") or []) < int(m.group(1)):
+            out.append(f"'{i['title'][:60]}' counts {m.group(1)} pages but names "
+                       f"{len(i.get('affected_pages') or [])}")
+
+    # A finding may only point at pages this run actually opened. Compared without the
+    # trailing slash, because "zavorik.com" and "zavorik.com/" are the same page written two
+    # ways - a real inconsistency in the report, but not a page nobody visited.
+    if crawled:
+        _key = lambda p: str(p).rstrip("/").lower()
+        # The site itself is not a page reference: a site-wide disclosure ("off-page
+        # authority not measured") is about the whole property, and where the entry URL
+        # redirects - notion.so to /en-us, gov.uk to www.gov.uk - the bare host is not among
+        # the crawled pages at all. Sitemap findings name the sitemap for the same reason.
+        crawled_keys = {_key(p) for p in crawled} | {_key(meta.get("host") or "")}
+        for i in issues:
+            stray = [p for p in (i.get("affected_pages") or [])
+                     if _key(p) not in crawled_keys and "sitemap" not in str(p).lower()]
+            if stray:
+                out.append(f"'{i['title'][:60]}' points at pages that were not crawled: "
+                           f"{stray[:2]}")
+
+    # An unmeasured observation cannot be graded or scheduled.
+    unverified = [i for i in issues if not i.get("verified", True)]
+    counts = preview.get("counts") or {}
+    graded = [i for i in issues if i.get("verified", True)]
+    if counts.get("critical") is not None and counts["critical"] != sum(
+            1 for i in graded if i.get("severity") == "critical"):
+        out.append("critical count does not match the graded findings")
+    planned = {r.get("action") for tier in ("quick", "medium", "long")
+               for r in ((preview.get("roadmap") or {}).get(tier) or [])}
+    for i in unverified:
+        if i.get("title") in planned:
+            out.append(f"unmeasured finding scheduled as work: '{i['title'][:60]}'")
+
+    # A score below 100 has to be explainable - by a penalty or by its inputs.
+    for c in preview.get("categories") or []:
+        if c.get("id") == "overall" or c.get("score") is None:
+            continue
+        if int(c["score"]) < 100 and len(c.get("breakdown") or []) < 2:
+            out.append(f"{c.get('name')} scores {c['score']} with nothing behind it")
+
+    # One measurement, one finding.
+    seen_vitals: dict[str, str] = {}
+    for i in issues:
+        blob = f"{i.get('title', '')} {i.get('evidence', '')}".lower()
+        for vital, names in _VITAL_ALIASES.items():
+            if any(n in (i.get("title") or "").lower() for n in names):
+                if vital in seen_vitals:
+                    out.append(f"{vital.upper()} reported twice: "
+                               f"'{seen_vitals[vital][:40]}' and '{i['title'][:40]}'")
+                seen_vitals[vital] = i.get("title") or ""
+        del blob
+
+    # A sample of one page from a sitemap of many means the sample failed, not that the
+    # site has one page - which is how a 171-URL site was audited on its homepage alone.
+    pages_n = len(bundle.get("pages") or [])
+    sitemap_n = (meta.get("sitemap_urls") or 0)
+    if sitemap_n > 5 and pages_n <= 1:
+        out.append(f"only {pages_n} page(s) crawled from a {sitemap_n}-URL sitemap - "
+                   f"the sample did not resolve")
+    return out
 
 
 # Page signals this module turns into findings itself. Handed to the model as well, they
