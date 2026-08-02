@@ -177,3 +177,37 @@ def test_a_coverage_note_may_measure_nothing():
     note = next(i for i in b["issues"] if i.get("coverage_note"))
     assert not [v for v in self_check(dict(b, issues=[note]))
                 if "states no measurement" in v]
+
+
+def test_a_rule_withholds_the_signal_it_reports_on():
+    """A signal the audit model can see is one it will write its own finding about, in its
+    own words and often with its own number: shown img_count and img_with_alt it reported
+    "6 out of 19 images lack alt text" beside the measured "13 images missing descriptive
+    alt text", and shown title_length it reported "homepage title is only 8 characters long"
+    beside "title length outside 30-65 characters on 1 page"."""
+    from app.services.seo_report_builder import (
+        _AGENT_OWNED_PAGE_SIGNALS, FACT_RULES, facts_for_model)
+
+    # Every signal a rule claims is withheld - derived, so a rule added tomorrow is covered
+    # without anyone remembering a second list.
+    for rule in FACT_RULES:
+        for signal in rule.owns:
+            assert signal in _AGENT_OWNED_PAGE_SIGNALS, f"{rule.id} owns {signal}"
+    assert {"img_count", "img_with_alt", "title_length", "h1_count",
+            "has_breadcrumb", "heading_order"} <= set(_AGENT_OWNED_PAGE_SIGNALS)
+
+    page = {"url": "https://x.com/", "title": "A Title", "title_length": 8, "h1_count": 0,
+            "h1_text": "Hi", "word_count": 900, "img_count": 19, "img_with_alt": 13,
+            "og_title": "x", "has_breadcrumb": False, "jsonld_types": ["WebSite"],
+            "meta_description": "d", "meta_description_length": 183}
+    seen = facts_for_model({"pages": [page]})["pages"][0]
+
+    for hidden in ("img_count", "img_with_alt", "title_length", "h1_count",
+                   "og_title", "has_breadcrumb"):
+        assert hidden not in seen, hidden
+    # What the model still needs to reason about things no rule covers stays visible: the
+    # title text for keyword work, the copy length, the schema types, and the description
+    # length - which nothing deterministic reports on.
+    for kept in ("title", "h1_text", "word_count", "jsonld_types",
+                 "meta_description", "meta_description_length"):
+        assert kept in seen, kept

@@ -748,12 +748,19 @@ class Rule:
     non-letter OR the brand with its spacing removed" and "prefer PageSpeed's count, fall
     back to the crawl tally" - expressing those as data means inventing a small language and
     then debugging its interpreter instead of Python, with no types and no tests.
+
+    `owns` names the page signals this rule reports on. Anything a rule owns is withheld
+    from the audit model, because a signal it can see is one it will write its own finding
+    about: shown img_count and img_with_alt, the model reported "6 out of 19 images lack alt
+    text" beside the measured "13 images missing descriptive alt text" - two numbers, one
+    fault, and the reader left to work out which is right. Declaring it here rather than in
+    a list somewhere else means the withheld set cannot drift as rules are added.
     """
 
-    __slots__ = ("id", "when", "emit")
+    __slots__ = ("id", "when", "emit", "owns")
 
-    def __init__(self, id: str, when, emit) -> None:
-        self.id, self.when, self.emit = id, when, emit
+    def __init__(self, id: str, when, emit, owns: tuple[str, ...] = ()) -> None:
+        self.id, self.when, self.emit, self.owns = id, when, emit, owns
 
 
 FACT_RULES: list[Rule] = [
@@ -837,6 +844,7 @@ FACT_RULES: list[Rule] = [
             per_page={_short(p.get("url")): "no og:title / og:image" for p in hits},
             facts=c.facts,
         ),
+        owns=("og_title", "og_image", "twitter_card"),
     ),
     Rule(
         "meta_description_missing",
@@ -861,6 +869,7 @@ FACT_RULES: list[Rule] = [
                       for p in hits},
             evidence="H1 counts read from the served HTML.",
         ),
+        owns=("h1_count",),
     ),
     Rule(
         "title_length_outside_range",
@@ -875,6 +884,7 @@ FACT_RULES: list[Rule] = [
             per_page={_short(p.get("url")): f"{p.get('title_length')} chars" for p in hits},
             evidence="Title lengths measured from the served HTML.",
         ),
+        owns=("title_length",),
     ),
     Rule(
         "images_missing_alt",
@@ -895,6 +905,7 @@ FACT_RULES: list[Rule] = [
                      f"{sum((p.get('img_count') or 0) - (p.get('img_with_alt') or 0) for p in hits)}"
                      f" images without non-empty alt text.",
         ),
+        owns=("img_count", "img_with_alt"),
     ),
     Rule(
         "generic_alt_text",
@@ -944,6 +955,7 @@ FACT_RULES: list[Rule] = [
                       for pg in hits},
             evidence="Combined H5/H6 elements counted in the served HTML.",
         ),
+        owns=("h5_count", "h6_count"),
     ),
     Rule(
         "breadcrumbs_absent",
@@ -959,6 +971,7 @@ FACT_RULES: list[Rule] = [
             evidence=f"Live crawl found no breadcrumb marker on {len(hits)} inner pages.",
             facts=c.facts, schema_hint=True,
         ),
+        owns=("has_breadcrumb",),
     ),
     Rule(
         "articles_without_dates",
@@ -1066,6 +1079,7 @@ FACT_RULES: list[Rule] = [
             # act on. The breakdown carries every page and says how many it hid.
             per_page={_short(pg.get("url")): ", ".join(j) for pg, j in skips},
         ),
+        owns=("heading_order",),
     ),
     # Site-wide, deliberately. A blog post answering "what is user intent in SEO" does not
     # want a city in its title, so per-page this asks twenty pages to do something wrong to
@@ -2005,7 +2019,19 @@ def self_check(bundle: dict) -> list[str]:
 # lazy-loaded (hero_preloaded = false, lazy = false)", and the unsized-image count landed
 # in the same section as both "One image" and "127 images". Neither reader nor writer can
 # tell which to believe, and the model's phrasing leaked raw field names into the report.
-_AGENT_OWNED_PAGE_SIGNALS = (
+#: Page signals the deterministic rules report on, which the audit model therefore never
+#: sees. A signal the model can see is one it will write its own finding about, in its own
+#: words and often with its own number: shown img_count and img_with_alt it reported "6 out
+#: of 19 images lack alt text" beside the measured "13 images missing descriptive alt text",
+#: and shown title_length it reported "homepage title is only 8 characters long" beside
+#: "title length outside 30-65 characters on 1 page". Two findings, one fault, and a reader
+#: left to decide which number to believe.
+#:
+#: Derived from the registry rather than maintained beside it, so a rule added tomorrow
+#: withholds what it reports without anyone remembering to update a second list. The few
+#: below are signals no single rule owns outright - the hero pair is read by three, the
+#: render split by one that reports it twice under different titles.
+_AGENT_OWNED_PAGE_SIGNALS = tuple(sorted({
     "hero_image", "hero_preloaded", "images_without_dimensions",
     "lcp_element_measured", "has_visible_date",
     "server_rendered_word_count", "client_rendered_word_count", "client_rendered",
@@ -2014,7 +2040,7 @@ _AGENT_OWNED_PAGE_SIGNALS = (
     # text "nucleo analytics" is duplicated across multiple images' (info, model-written).
     # One fault, and the reader has to work out they are the same one.
     "duplicate_alt_values",
-)
+} | {signal for rule in FACT_RULES for signal in rule.owns}))
 
 
 # An internal field name and its value, left in prose the founder reads: "(has_visible_date
