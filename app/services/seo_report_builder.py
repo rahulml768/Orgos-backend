@@ -517,6 +517,95 @@ def _steps_from_recommendation(rec: str) -> list[str]:
     return [p[0].upper() + p[1:] if p else p for p in parts][:8]
 
 
+def _is_starved(page: dict) -> bool:
+    """The server sent so little that a crawler which does not execute JS sees nothing."""
+    return (page.get("server_rendered_word_count", 0) < 200
+            and page.get("client_rendered_word_count", 0) > 1000
+            and (page.get("h1_count") or 0) == 0)
+
+
+def _client_rendering_issue(page: dict) -> dict:
+    srv = page.get("server_rendered_word_count")
+    cli = page.get("client_rendered_word_count")
+    no_h1 = (page.get("h1_count") or 0) == 0
+    starved = _is_starved(page)
+    return _fact_issue(
+        (f"Server response carries almost no content ({srv} words) while {cli} arrive "
+         f"via JavaScript" if starved else
+         f"Content is mostly client-rendered ({srv} words server-side, {cli} hydrated)"),
+        "Technical", "warning" if starved else "info",
+        ("Server-render the headline, H1 and opening copy so the page says what it is "
+         "before any JavaScript runs." if starved else
+         "No action needed unless the numbers move: Googlebot renders JavaScript and "
+         "reads the hydrated copy. Worth knowing because other crawlers and AI answer "
+         "engines often do not."),
+        ("The served markup has no H1 and almost no text, so a crawler that does not "
+         "execute JavaScript sees an effectively empty page." if starved else
+         "This is how a streaming framework normally works and is not a fault on its "
+         "own; it is listed so the split is visible."),
+        pages=[_short(page.get("url"))],
+        evidence=(f"{srv} words in the served markup, {cli} recovered from the hydration "
+                  f"payload; H1 in markup: {'no' if no_h1 else 'yes'}."),
+        coverage_note=not starved,
+    )
+
+
+def _hero_path(home: dict) -> str:
+    hero = home["hero_image"]
+    return urlparse(hero.get("src") or "").path or hero.get("src") or ""
+
+
+def _hero_preload_issue(c: "RuleContext", home: dict) -> dict:
+    hero = home["hero_image"]
+    path = _hero_path(home)
+    is_next = (c.facts.get("tech_stack") or "").lower().startswith("next")
+    missing = [n for n, ok in (('fetchpriority="high"', hero.get("fetchpriority")),
+                               ("explicit width/height", hero.get("has_dimensions")))
+               if not ok]
+    already = ", ".join(n for n, ok in (("fetchpriority", hero.get("fetchpriority")),
+                                        ("width/height", hero.get("has_dimensions"))) if ok)
+    return _fact_issue(
+        f"Hero image {path} is not preloaded", "Performance", "warning",
+        ("Render it through next/image with `priority`, which emits the preload link "
+         "itself." if is_next else
+         f'Add <link rel="preload" as="image" href="{path}"> to the document head.')
+        + (f" Also add {' and '.join(missing)} to the tag." if missing else ""),
+        "The browser only discovers the hero after parsing the markup around it, so the "
+        "largest paint starts late even when the file itself is small and well compressed.",
+        pages=[_short(home.get("url"))], schema_hint=True, facts=c.facts,
+        evidence=(f"{path} is the first non-icon image in the served HTML and no "
+                  f"<link rel=preload> references it."
+                  + (f" Already set on the tag: {already}." if already else "")),
+    )
+
+
+def _duplicate_value_issue(c: "RuleContext", dupes: list, label: str, field: str) -> dict:
+    dupe_set = {" ".join(str(d).split()).lower() for d in dupes}
+    culprits = [p for p in c.pages
+                if " ".join(str(p.get(field) or "").split()).lower() in dupe_set]
+
+    def where(d: str) -> str:
+        """Pages carrying this exact value - empty when none could be paired, which must
+        read as nothing rather than as a sentence ending in "on "."""
+        key = " ".join(str(d).split()).lower()
+        return ", ".join(_short(p.get("url")) for p in culprits
+                         if " ".join(str(p.get(field) or "").split()).lower() == key)
+
+    pairs = "; ".join(f'"{str(d)[:60]}" on {w}' for d in dupes[:3] if (w := where(d)))
+    # Naming a count only when the pages were actually matched. A duplicate needs two sides,
+    # so "Duplicate title tags on 1 pages" is both ungrammatical and impossible - it meant
+    # the value was known but the second page had not been paired to it.
+    return _fact_issue(
+        f"Duplicate {label} on {len(culprits)} pages" if len(culprits) >= 2 else
+        f"Duplicate {label} found across sampled pages",
+        "On-Page", "warning",
+        f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
+        f"Duplicate {label} make similar URLs harder to distinguish in search.",
+        pages=[_short(p.get("url")) for p in culprits[:8]] or [c.clean],
+        evidence=pairs or ("Duplicate values: " + "; ".join(dupes[:5])),
+    )
+
+
 class RuleContext:
     """Everything a rule may look at, computed once and shared.
 
@@ -575,6 +664,59 @@ class RuleContext:
         return self._memo["generic_alts"]
 
     @property
+    def serves_a_place(self) -> bool:
+        """Whether this business serves somewhere at all.
+
+        Told to "add geo modifiers (e.g. country/city)" to its titles, a global SaaS product
+        would be narrowing its own reach to satisfy a check that was never about it - and the
+        site had already answered the question by publishing no phone, no address, no map and
+        no LocalBusiness schema.
+        """
+        return any((self.local.get("has_phone"), self.local.get("has_address_hint"),
+                    self.local.get("has_maps_link"),
+                    self.local.get("has_localbusiness_schema"),
+                    self.contact.get("phone"), self.contact.get("address_hint")))
+
+    @property
+    def lcp_is_text(self) -> bool:
+        """Lighthouse measured the largest paint on something that is not an image.
+
+        The crawl can only offer a candidate - the first non-icon image - and on a real site
+        that guess was wrong: the largest paint belonged to a paragraph of hero copy, so
+        "preload the hero image" was work that could not move the metric.
+        """
+        el = (self.psi or {}).get("lcp_element")
+        return bool(el) and not el.get("is_image")
+
+    @property
+    def hero_page(self) -> dict | None:
+        """The page whose hero image is worth talking about - none when the LCP is text."""
+        if self.lcp_is_text:
+            return None
+        return next((p for p in self.pages if p.get("hero_image")), None)
+
+    @property
+    def unsized_images(self) -> int:
+        """Lighthouse decides this when it has run.
+
+        It flags an image only when the missing dimensions actually shift layout, so a
+        framework that sizes images in CSS passes. Counting tags without width/height called
+        127 images faulty on a site Lighthouse passes clean - a fabricated finding dressed in
+        a precise number.
+        """
+        measured = (self.psi or {}).get("unsized_images")
+        if measured is not None:
+            return measured
+        return sum(p.get("images_without_dimensions") or 0 for p in self.pages)
+
+    @property
+    def schema_types(self) -> set:
+        out: set = set()
+        for p in self.pages:
+            out |= set(p.get("jsonld_types") or [])
+        return out
+
+    @property
     def non_home(self) -> list[dict]:
         return [p for p in self.pages
                 if _short(p.get("url")).rstrip("/") != self.clean]
@@ -595,7 +737,9 @@ class Rule:
 
     `when` looks at the context and returns what it saw - a list of pages, a count, any
     truthy evidence - or something falsy when there is nothing to report. `emit` turns that
-    into the finding. Splitting the two is the point: the condition is testable on its own,
+    into the finding, or into several: duplicate titles and duplicate descriptions are one
+    check that reports twice, and a page can be both slow to render and missing its hero
+    preload. Splitting the two is the point: the condition is testable on its own,
     the finding is uniform because every rule builds it the same way, and adding a check is
     one entry rather than another branch in a function that had grown to fifty of them.
 
@@ -621,6 +765,9 @@ FACT_RULES: list[Rule] = [
             "Ensure /robots.txt is reachable and includes a Sitemap: directive.",
             "Googlebot may not know what to crawl or block.",
             pages=[c.clean],
+            evidence=(f"Requested {c.clean}/robots.txt"
+                      + (f" - HTTP {c.rb['status']}" if c.rb.get("status") else
+                         " - no readable response")),
         ),
     ),
     # Whether robots blocks anything the site itself asks to have indexed. The report
@@ -656,6 +803,11 @@ FACT_RULES: list[Rule] = [
             "Publish a valid sitemap.xml and reference it from robots.txt.",
             "Discovery of deep pages is slower without a sitemap.",
             pages=[c.clean],
+            evidence=(f"Requested {c.sm.get('url') or '/sitemap.xml'}"
+                      + (f" - HTTP {c.sm['status']}" if c.sm.get("status") else " - no response")
+                      + (f"; robots.txt declares {', '.join(c.sm['declared_in_robots'][:3])}"
+                         if c.sm.get("declared_in_robots") else
+                         "; robots.txt declares no Sitemap: line")),
         ),
     ),
     Rule(
@@ -667,6 +819,8 @@ FACT_RULES: list[Rule] = [
             "No structured data / schema markup detected", "Schema", "critical",
             "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
             "Rich results and entity understanding depend on schema.",
+            evidence=f"No <script type=\"application/ld+json\"> block on any of the "
+                     f"{len(c.pages)} crawled page(s).",
             per_page={_short(p.get("url")): "no JSON-LD found" for p in hits},
             schema_hint=True, facts=c.facts,
         ),
@@ -849,6 +1003,213 @@ FACT_RULES: list[Rule] = [
             ),
         ),
     ),
+    # Which pages share the value, not just that some do. "Duplicate title tags found
+    # across sampled pages" with the site's own domain as the only location leaves the
+    # reader to diff eight pages by hand to find the two that clash - the crawl already
+    # knows, so it is named here.
+    Rule(
+        "duplicate_values",
+        when=lambda c: [
+            (dupes, label, field) for dupes, label, field in (
+                (c.facts.get("duplicate_titles") or [], "title tags", "title"),
+                (c.facts.get("duplicate_descriptions") or [], "meta descriptions",
+                 "meta_description"),
+            ) if dupes
+        ],
+        emit=lambda c, groups: [_duplicate_value_issue(c, *g) for g in groups],
+    ),
+    Rule(
+        "localbusiness_schema_missing",
+        when=lambda c: bool((c.local.get("has_phone") or c.local.get("has_address_hint")
+                             or c.contact.get("phone"))
+                            and not c.local.get("has_localbusiness_schema")),
+        emit=lambda c, _: _fact_issue(
+            "LocalBusiness Schema \u2014 Missing or Unverified", "Local", "critical",
+            "Add ProfessionalService / LocalBusiness JSON-LD on the homepage and contact page.",
+            "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
+            pages=[c.clean], schema_hint=True, facts=c.facts,
+            evidence=("Place signals on the site: " + (", ".join(
+                label for label, found in (
+                    ("phone number", c.local.get("has_phone") or c.contact.get("phone")),
+                    ("postal address", c.local.get("has_address_hint")
+                     or c.contact.get("address_hint")),
+                    ("map link", c.local.get("has_maps_link")),
+                ) if found) or "contact details")
+                + ". JSON-LD found: " + (", ".join(sorted(c.schema_types)[:8]) or "none")
+                + " - no LocalBusiness or ProfessionalService among them."),
+        ),
+    ),
+    # An outline that skips a level: H2 followed by H4 says the H4 belongs to a section that
+    # was never opened. Counts cannot show this - a page that skips has the same six counts
+    # as one that does not - and H3 and H4 were not examined at all, so only a missing H1 or
+    # H2 was ever caught.
+    Rule(
+        "heading_levels_skipped",
+        when=lambda c: [
+            (pg, sorted({f"H{a}\u2192H{b}"
+                         for a, b in zip(pg.get("heading_order") or [],
+                                         (pg.get("heading_order") or [])[1:]) if b - a > 1}))
+            for pg in c.pages
+            if any(b - a > 1 for a, b in zip(pg.get("heading_order") or [],
+                                             (pg.get("heading_order") or [])[1:]))
+        ],
+        emit=lambda c, skips: _fact_issue(
+            f"Heading levels skipped on {len(skips)} page{'' if len(skips) == 1 else 's'}",
+            "On-Page", "warning",
+            "Step heading levels one at a time - an H2 section opens with an H3, not an H4. "
+            "Where a level was skipped for the way it looks, keep the correct tag and style "
+            "it instead.",
+            "A skipped level puts a subsection under a heading that was never opened, so the "
+            "document outline a crawler builds does not match the one a reader sees.",
+            # The title counted 13 pages and the evidence named four, so nine of them had no
+            # address anywhere in the report - the reader was told a number they could not
+            # act on. The breakdown carries every page and says how many it hid.
+            per_page={_short(pg.get("url")): ", ".join(j) for pg, j in skips},
+        ),
+    ),
+    # Site-wide, deliberately. A blog post answering "what is user intent in SEO" does not
+    # want a city in its title, so per-page this asks twenty pages to do something wrong to
+    # nineteen of them. The contradiction it was fixing - a table recommending a geo modifier
+    # on every row while the section reported no issue - belongs to the table, and is fixed
+    # there: the recommendation stops once the site-wide check passes.
+    Rule(
+        "no_title_names_a_location",
+        when=lambda c: bool(c.pages and c.serves_a_place
+                            and not c.local.get("location_in_titles")),
+        emit=lambda c, _: _fact_issue(
+            "No page title names a location the business serves", "Keyword", "warning",
+            "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
+            "Location-qualified queries need on-page title signals.",
+            # The titles as they stand, page by page. Named only as a site-wide fault, this
+            # left a developer to open every page and work out which titles were meant - and
+            # gave no way to check the call, since the place the site serves is what makes
+            # the finding apply at all.
+            per_page={_short(pg.get("url")): f'title reads "{(pg.get("title") or "")[:60]}"'
+                      for pg in c.pages
+                      if pg.get("title")
+                      and str(pg.get("url")) not in {str(u) for u in
+                                                     (c.local.get("titles_with_location") or [])}},
+            evidence="Place signals found on the site: " + (", ".join(
+                label for label, found in (
+                    ("phone number", c.local.get("has_phone") or c.contact.get("phone")),
+                    ("postal address", c.local.get("has_address_hint")
+                     or c.contact.get("address_hint")),
+                    ("map link", c.local.get("has_maps_link")),
+                    ("LocalBusiness schema", c.local.get("has_localbusiness_schema")),
+                ) if found
+            ) or "contact details") + ". Places the site names for itself: " + (
+                ", ".join(c.local.get("places_served") or []) or "none declared"
+            ) + ".",
+        ),
+    ),
+    # Client-side rendering is how every App Router site works - server shell, hydration,
+    # client render - so the split on its own is not a fault, and calling it one warns every
+    # modern site about its own architecture. It only matters when the server sends so little
+    # that a crawler which does not execute JS has nothing to work with. All three have to
+    # hold: almost no server copy, a large hydrated payload, and no H1 in the markup. Short
+    # of that it is recorded as an observation, not a warning.
+    Rule(
+        "server_rendered_content_starved",
+        when=lambda c: [
+            pg for pg in c.pages
+            if isinstance(pg.get("server_rendered_word_count"), int)
+            and isinstance(pg.get("client_rendered_word_count"), int)
+            and pg["client_rendered_word_count"] > pg["server_rendered_word_count"]
+            # Every starved page is worth naming; the harmless split is noted once, for the
+            # entry page, rather than repeated for all twenty.
+            and (_is_starved(pg) or pg is c.pages[0])
+        ],
+        emit=lambda c, hits: [_client_rendering_issue(pg) for pg in hits],
+    ),
+    Rule(
+        "lcp_is_a_text_block",
+        when=lambda c: bool(c.lcp_is_text and (c.psi or {}).get("lcp")),
+        emit=lambda c, _: _fact_issue(
+            "Largest Contentful Paint is a text block, not an image", "Performance", "info",
+            "Prioritise the font and CSS that block this text from painting - preloading "
+            "images will not move this metric.",
+            "Knowing which element owns the LCP decides where the work goes; optimising the "
+            "hero image cannot speed up a paint that belongs to a paragraph.",
+            pages=[_short(c.pages[0].get("url"))] if c.pages else [],
+            evidence="PageSpeed reports the LCP element as "
+                     + str((c.psi or {}).get("lcp_element", {}).get("snippet")
+                           or (c.psi or {}).get("lcp_element", {}).get("selector")) + ".",
+            coverage_note=True,
+        ),
+    ),
+    Rule(
+        "hero_image_not_preloaded",
+        when=lambda c: (c.hero_page
+                        if c.hero_page and not c.hero_page.get("hero_preloaded") else None),
+        emit=lambda c, home: _hero_preload_issue(c, home),
+    ),
+    Rule(
+        "hero_image_lazy_loaded",
+        when=lambda c: (c.hero_page
+                        if c.hero_page and c.hero_page["hero_image"].get("lazy") else None),
+        emit=lambda c, home: _fact_issue(
+            f'Hero image {_hero_path(home)} carries loading="lazy"', "Performance", "critical",
+            'Remove loading="lazy" from the hero image; lazy-load only below-the-fold images.',
+            "Lazy-loading the largest above-the-fold image defers the paint that LCP "
+            "measures, which delays the metric by the length of one extra round trip.",
+            pages=[_short(home.get("url"))],
+            evidence=f'The first non-icon image on the page, {_hero_path(home)}, has '
+                     f'loading="lazy".',
+        ),
+    ),
+    Rule(
+        "images_without_dimensions",
+        when=lambda c: c.unsized_images > 2,
+        emit=lambda c, _: _fact_issue(
+            f"{c.unsized_images} images served without explicit width/height",
+            "Performance", "warning",
+            ("Render images through next/image, which writes the intrinsic dimensions for you."
+             if (c.facts.get("tech_stack") or "").lower().startswith("next")
+             else "Set width and height attributes on every <img> so the box is reserved "
+                  "before load."),
+            "Without dimensions the browser cannot reserve space, so surrounding content "
+            "moves when each image arrives - the layout shift CLS measures.",
+            # A PageSpeed run measures one URL, so its number belongs to that URL alone -
+            # spreading it over every crawled page would put a count on pages the run never
+            # opened. The crawl figure is a per-page tally and is reported as one.
+            per_page=(
+                {_short(c.url): f"{c.unsized_images} image(s) flagged by PageSpeed"}
+                if (c.psi or {}).get("unsized_images") is not None else
+                {_short(pg.get("url")): f"{pg.get('images_without_dimensions')} image(s)"
+                 for pg in c.pages if (pg.get("images_without_dimensions") or 0) > 0}
+            ),
+            evidence=(f"PageSpeed's unsized-images audit flags {c.unsized_images} image(s) as "
+                      f"causing layout shift on the audited URL."
+                      if (c.psi or {}).get("unsized_images") is not None else
+                      f"{c.unsized_images} <img> tag(s) across {len(c.pages)} crawled page(s) "
+                      f"lack both width and height attributes (not confirmed against a "
+                      f"PageSpeed run)."),
+        ),
+    ),
+    # Off-page / competitor honesty markers - never invent DA or review counts.
+    Rule(
+        "offpage_not_measured",
+        when=lambda c: True,
+        emit=lambda c, _: _fact_issue(
+            "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",
+            "Connect Ahrefs, Moz, or similar for referring domains and domain authority.",
+            "This audit covers crawl + PageSpeed only; link equity was not queried.",
+            pages=[c.clean], coverage_note=True,
+        ),
+    ),
+    Rule(
+        "breadcrumblist_schema_missing",
+        when=lambda c: "BreadcrumbList" not in c.schema_types,
+        emit=lambda c, _: _fact_issue(
+            "BreadcrumbList schema \u2014 Missing", "Schema", "warning",
+            "Add visible breadcrumbs and BreadcrumbList JSON-LD on non-homepage URLs.",
+            "Breadcrumbs enable rich results and clearer site hierarchy.",
+            pages=[c.clean], schema_hint=True, facts=c.facts,
+            evidence=("JSON-LD found across crawled pages: "
+                      + (", ".join(sorted(c.schema_types)[:8]) or "none")
+                      + " - no BreadcrumbList among them."),
+        ),
+    ),
 ]
 
 
@@ -867,258 +1228,10 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
     fact_issues: list[dict] = []
     for _rule in FACT_RULES:
         _hits = _rule.when(ctx)
-        if _hits:
-            fact_issues.append(_rule.emit(ctx, _hits))
-    # Which pages share the value, not just that some do. "Duplicate title tags found
-    # across sampled pages" with the site's own domain as the only location leaves the
-    # reader to diff eight pages by hand to find the two that clash - the crawl already
-    # knows, so it is named here.
-    for duplicate, label, field in (
-        (facts.get("duplicate_titles") or [], "title tags", "title"),
-        (facts.get("duplicate_descriptions") or [], "meta descriptions", "meta_description"),
-    ):
-        if not duplicate:
+        if not _hits:
             continue
-        dupe_set = {" ".join(str(d).split()).lower() for d in duplicate}
-        culprits = [p for p in pages
-                    if " ".join(str(p.get(field) or "").split()).lower() in dupe_set]
-        def _where(d: str) -> str:
-            """Pages carrying this exact value - empty when none could be paired, which
-            must read as nothing rather than as a sentence ending in "on "."""
-            key = " ".join(str(d).split()).lower()
-            return ", ".join(_short(p.get("url")) for p in culprits
-                             if " ".join(str(p.get(field) or "").split()).lower() == key)
-
-        pairs = "; ".join(
-            f'"{str(d)[:60]}" on {w}' for d in duplicate[:3] if (w := _where(d))
-        )
-        # Naming a count only when the pages were actually matched. A duplicate needs two
-        # sides, so "Duplicate title tags on 1 pages" is both ungrammatical and impossible -
-        # it meant the value was known but the second page had not been paired to it.
-        fact_issues.append(_fact_issue(
-            f"Duplicate {label} on {len(culprits)} pages" if len(culprits) >= 2 else
-            f"Duplicate {label} found across sampled pages",
-            "On-Page", "warning",
-            f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
-            f"Duplicate {label} make similar URLs harder to distinguish in search.",
-            pages=[_short(p.get("url")) for p in culprits[:8]] or [clean],
-            evidence=pairs or ("Duplicate values: " + "; ".join(duplicate[:5])),
-        ))
-
-    local = facts.get("local_signals") or {}
-    contact = facts.get("contact") or {}
-    if (local.get("has_phone") or local.get("has_address_hint") or contact.get("phone")) and not local.get(
-        "has_localbusiness_schema"
-    ):
-        fact_issues.append(_fact_issue(
-            "LocalBusiness Schema — Missing or Unverified", "Local", "critical",
-            "Add ProfessionalService / LocalBusiness JSON-LD on the homepage and contact page.",
-            "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
-            pages=[clean], schema_hint=True, facts=facts,
-        ))
-    # Only worth raising for a business that serves a place. Told to "add geo modifiers
-    # (e.g. country/city)" to its titles, a global SaaS product would be narrowing its own
-    # reach to satisfy a check that was never about it - and the site had already answered
-    # the question by publishing no phone, no address, no map and no LocalBusiness schema.
-    _serves_a_place = any((
-        local.get("has_phone"), local.get("has_address_hint"), local.get("has_maps_link"),
-        local.get("has_localbusiness_schema"), contact.get("phone"), contact.get("address_hint"),
-    ))
-    # An outline that skips a level: H2 followed by H4 says the H4 belongs to a section
-    # that was never opened. Counts cannot show this - a page that skips has the same six
-    # counts as one that does not - and H3 and H4 were not examined at all, so only a
-    # missing H1 or H2 was ever caught.
-    _skips = []
-    for p in pages:
-        order = p.get("heading_order") or []
-        jumps = [f"H{a}→H{b}" for a, b in zip(order, order[1:]) if b - a > 1]
-        if jumps:
-            _skips.append((p, sorted(set(jumps))))
-    if _skips:
-        fact_issues.append(_fact_issue(
-            f"Heading levels skipped on {len(_skips)} page"
-            f"{'' if len(_skips) == 1 else 's'}",
-            "On-Page", "warning",
-            "Step heading levels one at a time - an H2 section opens with an H3, not an H4. "
-            "Where a level was skipped for the way it looks, keep the correct tag and style "
-            "it instead.",
-            "A skipped level puts a subsection under a heading that was never opened, so the "
-            "document outline a crawler builds does not match the one a reader sees.",
-            # The title counted 13 pages and the evidence named four, so nine of them had
-            # no address anywhere in the report - the reader was told a number they could
-            # not act on. The breakdown carries every page and says how many it hid.
-            per_page={_short(p.get("url")): ", ".join(j) for p, j in _skips},
-        ))
-    # Site-wide, deliberately. A blog post answering "what is user intent in SEO" does not
-    # want a city in its title, so per-page this asks twenty pages to do something wrong to
-    # nineteen of them. The contradiction it was fixing - a table recommending a geo modifier
-    # on every row while the section reported no issue - belongs to the table, and is fixed
-    # there: the recommendation now stops once the site-wide check passes.
-    _titles_with_loc = {str(u) for u in (local.get("titles_with_location") or [])}
-    _titles_without = [p for p in pages if p.get("title") and str(p.get("url")) not in _titles_with_loc]
-    if pages and _serves_a_place and not local.get("location_in_titles"):
-        fact_issues.append(_fact_issue(
-            "No page title names a location the business serves", "Keyword", "warning",
-            "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
-            "Location-qualified queries need on-page title signals.",
-            # The titles as they stand, page by page. Named only as a site-wide fault, this
-            # left a developer to open every page and work out which titles were meant - and
-            # gave no way to check the call, since the place the site serves is what makes
-            # the finding apply at all.
-            per_page={_short(p.get("url")): f'title reads "{(p.get("title") or "")[:60]}"'
-                      for p in _titles_without},
-            evidence="Place signals found on the site: " + (", ".join(
-                label for label, found in (
-                    ("phone number", local.get("has_phone") or contact.get("phone")),
-                    ("postal address", local.get("has_address_hint") or contact.get("address_hint")),
-                    ("map link", local.get("has_maps_link")),
-                    ("LocalBusiness schema", local.get("has_localbusiness_schema")),
-                ) if found
-            ) or "contact details") + ". Places the site names for itself: " + (
-                ", ".join(local.get("places_served") or []) or "none declared"
-            ) + ".",
-        ))
-    # Client-side rendering is how every App Router site works - server shell, hydration,
-    # client render - so the split on its own is not a fault, and calling it one warns
-    # every modern site about its own architecture. It only matters when the server sends
-    # so little that a crawler which does not execute JS has nothing to work with. All
-    # three have to hold: almost no server copy, a large hydrated payload, and no H1 in the
-    # markup. Short of that it is recorded as an observation, not a warning.
-    for p in pages:
-        srv = p.get("server_rendered_word_count")
-        cli = p.get("client_rendered_word_count")
-        if not isinstance(srv, int) or not isinstance(cli, int) or cli <= srv:
-            continue
-        no_h1 = (p.get("h1_count") or 0) == 0
-        starved = srv < 200 and cli > 1000 and no_h1
-        # Every starved page is worth naming; the harmless split is noted once, for the
-        # entry page, rather than repeated for all twenty.
-        if not starved and p is not pages[0]:
-            continue
-        fact_issues.append(_fact_issue(
-            (f"Server response carries almost no content ({srv} words) while {cli} arrive "
-             f"via JavaScript" if starved else
-             f"Content is mostly client-rendered ({srv} words server-side, {cli} hydrated)"),
-            "Technical", "warning" if starved else "info",
-            ("Server-render the headline, H1 and opening copy so the page says what it is "
-             "before any JavaScript runs." if starved else
-             "No action needed unless the numbers move: Googlebot renders JavaScript and "
-             "reads the hydrated copy. Worth knowing because other crawlers and AI answer "
-             "engines often do not."),
-            ("The served markup has no H1 and almost no text, so a crawler that does not "
-             "execute JavaScript sees an effectively empty page."
-             if starved else
-             "This is how a streaming framework normally works and is not a fault on its "
-             "own; it is listed so the split is visible."),
-            pages=[_short(p.get("url"))],
-            evidence=(f"{srv} words in the served markup, {cli} recovered from the hydration "
-                      f"payload; H1 in markup: {'no' if no_h1 else 'yes'}."),
-            coverage_note=not starved,
-        ))
-
-    # Hero / LCP findings, each naming the real file and asserting only what was observed.
-    #
-    # Gated on what Lighthouse actually MEASURED as the LCP element. The crawl can only
-    # offer a candidate - the first non-icon image - and on a real site that guess was
-    # wrong: the largest paint belonged to a paragraph of hero copy, so "preload the hero
-    # image" was work that could not move the metric. When PageSpeed has named the element
-    # and it is not an image, this whole block stays silent.
-    _lcp_el = (psi or {}).get("lcp_element")
-    _lcp_is_text = bool(_lcp_el) and not _lcp_el.get("is_image")
-    home = None if _lcp_is_text else next((p for p in pages if p.get("hero_image")), None)
-    if _lcp_is_text and (psi or {}).get("lcp"):
-        fact_issues.append(_fact_issue(
-            "Largest Contentful Paint is a text block, not an image", "Performance", "info",
-            "Prioritise the font and CSS that block this text from painting - preloading "
-            "images will not move this metric.",
-            "Knowing which element owns the LCP decides where the work goes; optimising the "
-            "hero image cannot speed up a paint that belongs to a paragraph.",
-            pages=[_short(pages[0].get("url"))] if pages else [],
-            evidence=f"PageSpeed reports the LCP element as "
-                     f"{_lcp_el.get('snippet') or _lcp_el.get('selector')}.",
-            coverage_note=True,
-        ))
-    if home:
-        _hero = home["hero_image"]
-        _path = urlparse(_hero.get("src") or "").path or _hero.get("src") or ""
-        _stack = facts.get("tech_stack") or ""
-        _next = _stack.lower().startswith("next")
-        if not home.get("hero_preloaded"):
-            _missing = [n for n, ok in (("fetchpriority=\"high\"", _hero.get("fetchpriority")),
-                                        ("explicit width/height", _hero.get("has_dimensions")))
-                        if not ok]
-            fact_issues.append(_fact_issue(
-                f"Hero image {_path} is not preloaded", "Performance", "warning",
-                (f"Render it through next/image with `priority`, which emits the preload link "
-                 f"itself." if _next else
-                 f'Add <link rel="preload" as="image" href="{_path}"> to the document head.')
-                + (f" Also add {' and '.join(_missing)} to the tag." if _missing else ""),
-                "The browser only discovers the hero after parsing the markup around it, so the "
-                "largest paint starts late even when the file itself is small and well compressed.",
-                pages=[_short(home.get("url"))], schema_hint=True, facts=facts,
-                evidence=(f"{_path} is the first non-icon image in the served HTML and no "
-                          f"<link rel=preload> references it."
-                          + (f" Already set on the tag: "
-                             f"{', '.join(n for n, ok in (('fetchpriority', _hero.get('fetchpriority')), ('width/height', _hero.get('has_dimensions'))) if ok)}."
-                             if (_hero.get("fetchpriority") or _hero.get("has_dimensions")) else "")),
-            ))
-        if _hero.get("lazy"):
-            fact_issues.append(_fact_issue(
-                f'Hero image {_path} carries loading="lazy"', "Performance", "critical",
-                'Remove loading="lazy" from the hero image; lazy-load only below-the-fold images.',
-                "Lazy-loading the largest above-the-fold image defers the paint that LCP "
-                "measures, which delays the metric by the length of one extra round trip.",
-                pages=[_short(home.get("url"))],
-                evidence=f'The first non-icon image on the page, {_path}, has loading="lazy".',
-            ))
-    # Lighthouse decides this when it has run: it flags an image only when the missing
-    # dimensions actually shift layout, so a framework that sizes images in CSS passes.
-    # Counting tags without width/height attributes called 127 images faulty on a site
-    # Lighthouse passes clean - a fabricated finding dressed in a precise number.
-    _psi_unsized = (psi or {}).get("unsized_images")
-    _unsized = (_psi_unsized if _psi_unsized is not None
-                else sum(p.get("images_without_dimensions") or 0 for p in pages))
-    if _unsized > 2:
-        fact_issues.append(_fact_issue(
-            f"{_unsized} images served without explicit width/height", "Performance", "warning",
-            ("Render images through next/image, which writes the intrinsic dimensions for you."
-             if (facts.get("tech_stack") or "").lower().startswith("next")
-             else "Set width and height attributes on every <img> so the box is reserved before load."),
-            "Without dimensions the browser cannot reserve space, so surrounding content moves "
-            "when each image arrives - the layout shift CLS measures.",
-            # A PageSpeed run measures one URL, so its number belongs to that URL alone -
-            # spreading it over every crawled page would put a count on pages the run never
-            # opened. The crawl figure is a per-page tally and is reported as one.
-            per_page=(
-                {_short(url): f"{_unsized} image(s) flagged by PageSpeed"}
-                if _psi_unsized is not None else
-                {_short(p.get("url")): f"{p.get('images_without_dimensions')} image(s)"
-                 for p in pages if (p.get("images_without_dimensions") or 0) > 0}
-            ),
-            evidence=(f"PageSpeed's unsized-images audit flags {_unsized} image(s) as causing "
-                      f"layout shift on the audited URL." if _psi_unsized is not None else
-                      f"{_unsized} <img> tag(s) across {len(pages)} crawled page(s) lack both "
-                      f"width and height attributes (not confirmed against a PageSpeed run)."),
-        ))
-
-    # Off-page / competitor honesty markers — never invent DA or review counts.
-    fact_issues.append(_fact_issue(
-        "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",
-        "Connect Ahrefs, Moz, or similar for referring domains and domain authority.",
-        "This audit covers crawl + PageSpeed only; link equity was not queried.",
-        pages=[clean], coverage_note=True,
-    ))
-    types_all = set()
-    for p in pages:
-        types_all |= set(p.get("jsonld_types") or [])
-    if "BreadcrumbList" not in types_all:
-        fact_issues.append(_fact_issue(
-            "BreadcrumbList schema — Missing", "Schema", "warning",
-            "Add visible breadcrumbs and BreadcrumbList JSON-LD on non-homepage URLs.",
-            "Breadcrumbs enable rich results and clearer site hierarchy.",
-            pages=[clean], schema_hint=True, facts=facts,
-        ))
-
+        _made = _rule.emit(ctx, _hits)
+        fact_issues.extend(_made if isinstance(_made, list) else [_made])
     return fact_issues
 
 
@@ -1834,6 +1947,18 @@ def self_check(bundle: dict) -> list[str]:
     for i in unverified:
         if i.get("title") in planned:
             out.append(f"unmeasured finding scheduled as work: '{i['title'][:60]}'")
+
+    # A measured finding can always say what it saw.
+    #
+    # Now that every fact rule is a declaration in one registry, this is checkable rather
+    # than a habit each rule kept or dropped on its own - which is how 7 of 23 came to fall
+    # back on "Confirmed from live crawl facts in this audit run", a line that records a
+    # crawl happened and names nothing it found. A coverage note is exempt: measuring
+    # nothing is precisely what it is disclosing.
+    for i in issues:
+        if (i.get("measured") and not i.get("coverage_note")
+                and _is_placeholder_evidence(i.get("evidence"))):
+            out.append(f"'{i.get('title', '')[:50]}' was measured but states no measurement")
 
     # The impact a finding reports is the impact the score took. Each rule used to declare
     # its own number beside its severity while the score subtracted _penalty(severity), and

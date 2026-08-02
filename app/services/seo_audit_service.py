@@ -689,3 +689,4 @@ class SeoAuditService:
             url = "https://" + url
         p = urlparse(url)
         return f"{p.scheme}://{p.netloc}" if p.netloc else ""
+ 

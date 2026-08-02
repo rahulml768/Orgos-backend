@@ -135,3 +135,45 @@ def test_a_coverage_note_costs_the_site_nothing():
                         pages=["x.com/"])
     assert fault["score_impact"] == 3
     assert _scoring([fault]) == [fault]
+
+
+def test_every_rule_is_a_declaration_in_one_place():
+    """Each check used to be a stanza in a 500-line procedure with shared locals threaded
+    between them, so adding one meant another branch and the drift was invisible. In a
+    registry it can be counted."""
+    from app.services.seo_report_builder import FACT_RULES
+
+    assert len(FACT_RULES) >= 20
+    ids = [r.id for r in FACT_RULES]
+    assert len(ids) == len(set(ids)), "rule ids must be unique"
+    for r in FACT_RULES:
+        assert callable(r.when) and callable(r.emit), r.id
+
+
+def test_a_measured_finding_always_states_its_measurement():
+    """7 of 23 rules fell back on "Confirmed from live crawl facts in this audit run" - a
+    line that records a crawl happened and names nothing it found. Now that the rules are
+    declarations, this is checkable rather than a habit each one kept or dropped."""
+    from app.services.seo_report_builder import _is_placeholder_evidence
+
+    # A site that trips the rules which used to be silent: no sitemap, no schema, no
+    # breadcrumbs, and an address with no LocalBusiness markup.
+    pages = [_page("https://x.com/", jsonld_types=[])]
+    b = _bundle(pages, sitemap={"reachable": False},
+                local_signals={"has_phone": True, "has_address_hint": True},
+                contact={"phone": "+1 555", "address_hint": "1 High St"})
+
+    silent = [i["title"] for i in b["issues"]
+              if i.get("measured") and not i.get("coverage_note")
+              and _is_placeholder_evidence(i.get("evidence"))]
+    assert not silent, silent
+    assert not [v for v in b["self_check"] if "states no measurement" in v]
+
+
+def test_a_coverage_note_may_measure_nothing():
+    """Measuring nothing is precisely what it discloses, so the rule above must not fire on
+    "off-page authority not measured in this crawl"."""
+    b = _bundle([_page("https://x.com/")])
+    note = next(i for i in b["issues"] if i.get("coverage_note"))
+    assert not [v for v in self_check(dict(b, issues=[note]))
+                if "states no measurement" in v]
