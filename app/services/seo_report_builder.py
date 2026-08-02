@@ -33,6 +33,39 @@ def _pct(x: float) -> int:
     return round(x * 100)
 
 
+# ─── Thresholds ──────────────────────────────────────────────────────────────
+#
+# Written down once, with the reason. `< 300` for thin content appeared at seven separate
+# call sites and `>= 400` at five: change one and six keep the old value, and the report
+# starts disagreeing with itself - the thin-content finding firing on a page the content
+# score still counts as adequate.
+#
+# The two groups below are NOT the same kind of number and are deliberately not merged into
+# one tunable config. The first are external standards - Google's Core Web Vitals
+# thresholds, the width a SERP truncates a title at. Moving those does not improve a site,
+# it only changes what we tell the founder about it, which is the failure mode this whole
+# module exists to prevent. The second are our own sampling and banding choices, and are
+# ours to revise.
+
+# --- External standards: what Google and the SERP actually do. Not ours to tune. ---
+TITLE_MIN_CHARS, TITLE_MAX_CHARS = 30, 65   # outside this a SERP pads or truncates the title
+INP_GOOD_MS = 200                           # Google's "good" threshold for Interaction to Next Paint
+TBT_GOOD_MS = 200                           # lab proxy for INP; above this the main thread blocks
+TBT_CRITICAL_MS = 600                       # 3x the threshold - the page is unresponsive, not slow
+PERF_SCORE_GOOD = 90                        # Lighthouse's own green band
+PERF_SCORE_PASSABLE = 75                    # its amber floor
+
+# --- Our own choices: sampling, banding, and what we call "thin". ---
+THIN_CONTENT_WORDS = 300          # below this a page is unlikely to satisfy its own intent
+CONTENT_DEPTH_BANDS = (800, 400, 250)   # word counts that set the Content SEO starting score
+CONTENT_BASE_BY_BAND = (82, 70, 55, 40)  # ...and the score each band earns. 82 caps the top
+                                         # band on purpose: length is not content quality.
+CONTENT_BASE_WITH_THIN_PAGE = 62  # any thin page holds the whole category down
+DEPTH_CREDIT_WORDS = 400          # average depth that earns keyword-targeting credit
+SCORE_BANDS = ((90, "Excellent", "A"), (75, "Good", "B"), (60, "Needs Work", "C"),
+               (40, "Developing", "D"))   # label and grade for a 0-100 score
+
+
 def _sev_status(sev: str | None) -> str:
     return {"critical": "issue", "warning": "warning", "info": "info"}.get(
         (sev or "").lower(), "info"
@@ -40,15 +73,17 @@ def _sev_status(sev: str | None) -> str:
 
 
 def _score_label(score: int) -> str:
-    if score >= 90:
-        return "Excellent"
-    if score >= 75:
-        return "Good"
-    if score >= 60:
-        return "Needs Work"
-    if score >= 40:
-        return "Developing"
+    for floor, label, _grade in SCORE_BANDS:
+        if score >= floor:
+            return label
     return "Critical Gap"
+
+
+def _score_grade(score: int) -> str:
+    for floor, _label, grade in SCORE_BANDS:
+        if score >= floor:
+            return grade
+    return "F"
 
 
 def _site_base(host: str) -> str:
@@ -397,7 +432,7 @@ def _locate_issue(title: str, cat_id: str, pages: list[dict], clean: str) -> tup
                 else f"only {p.get('meta_description_length') or len(p.get('meta_description') or '')} chars")
              for p in ps[:5])),
         (("title tag", "short title", "long title", "title length"),
-         lambda p: (p.get("title_length") or 0) < 30 or (p.get("title_length") or 0) > 65,
+         lambda p: not TITLE_MIN_CHARS <= (p.get("title_length") or 0) <= TITLE_MAX_CHARS,
          lambda ps: "; ".join(
              f"{_u(p).replace('https://', '')}: title is {p.get('title_length')} chars"
              for p in ps[:5])),
@@ -418,7 +453,7 @@ def _locate_issue(title: str, cat_id: str, pages: list[dict], clean: str) -> tup
          lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: no visible date"
                               for p in ps[:5])),
         (("thin content", "word count", "content depth", "too short"),
-         lambda p: 0 < (p.get("word_count") or 0) < 300,
+         lambda p: 0 < (p.get("word_count") or 0) < THIN_CONTENT_WORDS,
          lambda ps: "; ".join(f"{_u(p).replace('https://', '')}: {p.get('word_count')} words"
                               for p in ps[:5])),
         (("schema", "structured data", "json-ld", "jsonld"),
@@ -482,123 +517,15 @@ def _steps_from_recommendation(rec: str) -> list[str]:
     return [p[0].upper() + p[1:] if p else p for p in parts][:8]
 
 
-def build_seo_audit_bundle(
-    url: str,
-    facts: dict,
-    psi: dict | None,
-    issues: list[dict],
-) -> dict[str, Any]:
-    """Return {scores, overall, pages, executive_preview, executive_spec, deep_dive_preview, deep_dive_spec}."""
-    clean = _short(url).rstrip("/")
-    host = _host(url)
-    pages, seen = [], set()
-    for p in facts.get("pages") or []:
-        if p.get("status") == 200 and (p.get("url") or "") not in seen:
-            seen.add(p.get("url") or "")
-            pages.append(p)
-    sm = facts.get("sitemap") or {}
-    rb = facts.get("robots") or {}
-    n = max(1, len(pages))
+def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: dict,
+                        psi: dict | None, facts: dict) -> list[dict]:
+    """Findings read straight off the crawl - the half of the report a model never writes.
 
-    canon_ok = True
-    for p in pages[:1]:
-        c = p.get("canonical") or ""
-        ch = c.split("/")[2] if "://" in c else ""
-        if ch and host and ch != host:
-            canon_ok = False
-
-    # Merge measured PSI opportunities with LLM findings, then normalize/dedupe.
-    #
-    # A Core Web Vital this module has already measured belongs to the row it produced.
-    # Reported by both, the same metric appeared twice with different numbers - CLS as
-    # "0.302" from the lab beside "0.19 for real users" - and for LCP the general dedupe
-    # kept the model's lab figure and discarded the field-based critical, which is the one
-    # that reflects what visitors get. Ownership is only claimed for metrics actually
-    # measured this run; with no PageSpeed data the model's observation is all there is,
-    # and it stands.
-    psi_rows = _psi_issue_rows(psi)
-    raw_issues = _drop_metrics_owned_by(psi_rows, list(issues or [])) + psi_rows
-    enriched: list[dict] = []
-    for i, raw in enumerate(raw_issues):
-        sev = (raw.get("severity") or "info").lower()
-        title = _strip_leaked_fields(raw.get("issue") or raw.get("title") or "Issue")
-        # Drop invented international targeting unless the crawl shows multi-locale signals.
-        if _looks_like_invented_intl(title):
-            multi = any(p.get("hreflang") for p in pages) or bool(facts.get("hreflang_found"))
-            # Without evidence the site targets multiple locales, skip the claim.
-            if not multi:
-                continue
-        cat_id = _normalize_issue_category(raw.get("category"), title)
-        score_hit = {"critical": 8, "warning": 4, "info": 1}.get(sev, 2)
-        priority = {"critical": "P1", "warning": "P2", "info": "P3"}.get(sev, "P3")
-        owner = {
-            "technical": "Engineering",
-            "onpage": "Content / SEO",
-            "content": "Content",
-            "schema": "Engineering / SEO",
-            "performance": "Engineering",
-            "social": "Marketing / Engineering",
-            "offpage": "SEO / PR",
-            "local": "SEO / Local",
-            "keyword": "SEO",
-            "competitor": "SEO / Strategy",
-        }.get(cat_id, "SEO")
-        schema = raw.get("schema_code")
-        code_label = raw.get("code_label")
-        if not schema:
-            schema, code_label = _code_snippet_for(
-                title, clean, cat_id, facts, facts.get("tech_stack"),
-            )
-        located_pages, located_evidence = _locate_issue(title, cat_id, pages, clean)
-        enriched.append({
-            "id": f"issue-{i + 1}",
-            "measured": bool(raw.get("measured")),
-            "title": title,
-            "category": {
-                "technical": "Technical", "onpage": "On-Page", "content": "Content",
-                "schema": "Schema", "performance": "UX", "social": "Social",
-                "offpage": "Off-Page", "local": "Local", "keyword": "Keyword",
-                "competitor": "Competitors",
-            }.get(cat_id, "SEO"),
-            "category_id": cat_id,
-            "severity": sev,
-            "priority": priority,
-            "status": _sev_status(sev),
-            "score_impact": score_hit,
-            "recommendation": raw.get("recommendation") or "",
-            "impact": raw.get("impact") or "",
-            "why_matters": raw.get("impact")
-            or raw.get("recommendation")
-            or "Affects how search engines understand and rank this site.",
-            # Where the issue actually occurs, from the crawl's own per-page signals.
-            # The audit's own evidence WINS when it said something specific - it often
-            # cites exact measurements ("word counts: /=279") that are better than a page
-            # list. Located evidence replaces only the boilerplate line, and otherwise
-            # appends, so this can add detail but never removes any.
-            "evidence": _merge_evidence(
-                raw.get("evidence"), located_evidence, clean, len(pages)),
-            # Whether anything was actually observed. A model finding that no crawl signal
-            # could be matched to keeps its place in the report as an observation to check,
-            # but it cannot be scored or scheduled: "Significant unused JavaScript (~300 ms)"
-            # arrived rated CRITICAL, headed Quick Wins, and took 14 points off the User
-            # Experience score - directly under a line saying it was not measured and should
-            # be confirmed before anyone books work against it.
-            "verified": not _is_placeholder_evidence(
-                _merge_evidence(raw.get("evidence"), located_evidence, clean, len(pages))),
-            "fix_steps": raw.get("fix_steps")
-            or (_steps_from_recommendation(raw.get("recommendation")) if raw.get("recommendation") else [
-                "Review and remediate based on crawl evidence."
-            ]),
-            "effort": _effort_for(sev),
-            "affected_pages": located_pages or raw.get("affected_pages") or [clean],
-            "schema_code": schema,
-            "code_label": code_label,
-            "owner": owner,
-            "detected_by": {"name": "Reese", "role": "SEO Specialist"},
-            "ready_for": owner,
-        })
-
-    # Fact-derived issues that LLM may have missed (honest crawl signals)
+    Split out of build_seo_audit_bundle, which had grown to 1,095 lines and fifty branches
+    doing five separate jobs. This is the detector stage: it observes, and decides nothing
+    about scoring or presentation. Every finding here names a value that was measured, which
+    is why these are the ones the report is allowed to grade a site on.
+    """
     fact_issues: list[dict] = []
     if not rb.get("exists"):
         fact_issues.append(_fact_issue(
@@ -770,7 +697,7 @@ def build_seo_audit_bundle(
             },
             evidence="Values repeated across images: " + ", ".join(f'"{v}"' for v in generic_alts[:6]),
         ))
-    thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < 300]
+    thin_pages = [p for p in pages if 0 < (p.get("word_count") or 0) < THIN_CONTENT_WORDS]
     if thin_pages:
         fact_issues.append(_fact_issue(
             f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
@@ -1099,24 +1026,18 @@ def build_seo_audit_bundle(
             score_hit=4, pages=[clean], schema_hint=True, facts=facts,
         ))
 
-    titles = {(e.get("title") or "").lower() for e in enriched}
-    for fi in fact_issues:
-        fi["category_id"] = _normalize_issue_category(fi.get("category"), fi.get("title") or "")
-        key = (fi.get("title") or "").lower()
-        if not any(key[:28] in t or t[:28] in key for t in titles if t):
-            enriched.append(fi)
+    return fact_issues
 
-    enriched = _dedupe_issues(enriched)
-    for idx, e in enumerate(enriched):
-        e["id"] = f"issue-{idx + 1}"
-        if "breadcrumb" in (e.get("title") or "").lower():
-            # Navigation + BreadcrumbList are one remediation; keep one owner/card.
-            e["category_id"] = "schema"
-            e["category"] = "Schema"
-        if not e.get("category_id"):
-            e["category_id"] = _normalize_issue_category(e.get("category"), e.get("title") or "")
 
-    # Category bases from crawl facts — then penalties from owned issues.
+def _score_categories(pages: list[dict], n: int, sm: dict, rb: dict, psi: dict | None,
+                      canon_ok: bool, url: str, facts: dict, enriched: list[dict]) -> dict:
+    """Turn observations into numbers: a starting score per category, then the penalties.
+
+    The scoring stage of the pipeline. It reads findings and facts and returns scores - it
+    never decides what a finding IS, and never renders anything. `bases` and `base_parts`
+    travel with the scores because a number the reader cannot trace back to its inputs is
+    one they can only trust or dismiss.
+    """
     tech_base = (
         (25 if url.lower().startswith("https") else 0)
         + (25 if rb.get("exists") else 0)
@@ -1132,9 +1053,13 @@ def build_seo_audit_bundle(
         onpage_base = 40
     words = [p.get("word_count") or 0 for p in pages]
     avg_w = round(sum(words) / n) if pages else 0
-    content_base = 82 if avg_w >= 800 else 70 if avg_w >= 400 else 55 if avg_w >= 250 else 40
-    if any(0 < w < 300 for w in words):
-        content_base = min(content_base, 62)
+    content_base = CONTENT_BASE_BY_BAND[-1]
+    for _band, _score in zip(CONTENT_DEPTH_BANDS, CONTENT_BASE_BY_BAND):
+        if avg_w >= _band:
+            content_base = _score
+            break
+    if any(0 < w < THIN_CONTENT_WORDS for w in words):
+        content_base = min(content_base, CONTENT_BASE_WITH_THIN_PAGE)
 
     types_union = set()
     for p in pages:
@@ -1191,7 +1116,7 @@ def build_seo_audit_bundle(
         local_base = None
 
     loc_titles = 1 if local.get("location_in_titles") else 0
-    keyword_base = 45 + loc_titles * 20 + (10 if avg_w >= 400 else 0)
+    keyword_base = 45 + loc_titles * 20 + (10 if avg_w >= DEPTH_CREDIT_WORDS else 0)
 
     # Competitor section scores our readiness vs best-practice checklist (no fake rivals).
     bp_checks = [
@@ -1199,7 +1124,7 @@ def build_seo_audit_bundle(
         bool(types_union),
         bool(og_ok),
         bool(local.get("location_in_titles")),
-        bool(perf_base is None or perf_base >= 75),
+        bool(perf_base is None or perf_base >= PERF_SCORE_PASSABLE),
         "BreadcrumbList" in types_union,
     ]
     competitor_base = _pct(sum(1 for c in bp_checks if c) / max(1, len(bp_checks)))
@@ -1227,9 +1152,10 @@ def build_seo_audit_bundle(
             {"label": "Average words per crawled page", "detail": f"{avg_w:,}"},
             {"label": "Depth band reached",
              "detail": ("800+ words - the highest band, which caps at 82: depth alone is "
-                        "not content quality" if avg_w >= 800 else
-                        "400+ words" if avg_w >= 400 else
-                        "250+ words" if avg_w >= 250 else "under 250 words")},
+                        "not content quality" if avg_w >= CONTENT_DEPTH_BANDS[0] else
+                        f"{CONTENT_DEPTH_BANDS[1]}+ words" if avg_w >= CONTENT_DEPTH_BANDS[1] else
+                        f"{CONTENT_DEPTH_BANDS[2]}+ words" if avg_w >= CONTENT_DEPTH_BANDS[2]
+                        else f"under {CONTENT_DEPTH_BANDS[2]} words")},
         ],
         "schema": [
             {"label": "Core schema types found",
@@ -1240,7 +1166,8 @@ def build_seo_audit_bundle(
             {"label": "Location modifier in any crawled title",
              "detail": "yes" if loc_titles else "no", "points": loc_titles * 20},
             {"label": "Average page depth 400+ words",
-             "detail": "yes" if avg_w >= 400 else "no", "points": 10 if avg_w >= 400 else 0},
+             "detail": "yes" if avg_w >= DEPTH_CREDIT_WORDS else "no",
+             "points": 10 if avg_w >= DEPTH_CREDIT_WORDS else 0},
         ],
         "competitor": [
             {"label": label, "detail": "pass" if ok else "fail"}
@@ -1294,7 +1221,7 @@ def build_seo_audit_bundle(
     tech_score = _apply_penalties(tech_base, by_cat["technical"])
     onpage_score = _apply_penalties(onpage_base, by_cat["onpage"])
     content_score = _apply_penalties(content_base, by_cat["content"])
-    if any(0 < w < 300 for w in words):
+    if any(0 < w < THIN_CONTENT_WORDS for w in words):
         content_score = min(content_score, 60)
     schema_score = _apply_penalties(schema_base, by_cat["schema"])
     social_score = _apply_penalties(social_base, by_cat["social"])
@@ -1336,10 +1263,128 @@ def build_seo_audit_bundle(
     # Overall = average of Monday category scores (not inflated Lighthouse SEO/A11y chips).
     overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else 0
 
-    # Severity is a claim about something that was observed. An unverified model observation
-    # counted as one of "2 critical" in the header, which is the first number a founder
-    # repeats to their team - and it was a guess the report itself asked them to confirm.
-    # Those findings stay in the report, under their own label, and out of the tally.
+    return {
+        "scores": scores,
+        "overall": overall,
+        "bases": {"technical": tech_base, "onpage": onpage_base, "content": content_base,
+                  "schema": schema_base, "social": social_base, "offpage": offpage_base,
+                  "performance": perf_base, "local": local_base, "keyword": keyword_base,
+                  "competitor": competitor_base},
+        "base_parts": base_parts,
+        "avg_w": avg_w,
+        "local_signals": local,
+        "by_category": {"technical": tech_score, "onpage": onpage_score,
+                        "content": content_score, "schema": schema_score,
+                        "social": social_score, "offpage": offpage_score,
+                        "performance": perf_score, "local": local_score,
+                        "keyword": keyword_score, "competitor": competitor_score},
+    }
+
+
+def _enrich_llm_issues(url: str, clean: str, pages: list[dict], psi: dict | None,
+                       issues: list | None, facts: dict) -> list[dict]:
+    """The audit model's findings, normalised into the shape the rest of the report uses.
+
+    Category, severity and priority are regularised here, the pages each finding actually
+    occurs on are located from the crawl's own signals, and anything restating a
+    measurement the deterministic rows already own is dropped before it can be reported
+    twice in different words.
+    """
+    psi_rows = _psi_issue_rows(psi)
+    raw_issues = _drop_metrics_owned_by(psi_rows, list(issues or [])) + psi_rows
+    enriched: list[dict] = []
+    for i, raw in enumerate(raw_issues):
+        sev = (raw.get("severity") or "info").lower()
+        title = _strip_leaked_fields(raw.get("issue") or raw.get("title") or "Issue")
+        # Drop invented international targeting unless the crawl shows multi-locale signals.
+        if _looks_like_invented_intl(title):
+            multi = any(p.get("hreflang") for p in pages) or bool(facts.get("hreflang_found"))
+            # Without evidence the site targets multiple locales, skip the claim.
+            if not multi:
+                continue
+        cat_id = _normalize_issue_category(raw.get("category"), title)
+        score_hit = {"critical": 8, "warning": 4, "info": 1}.get(sev, 2)
+        priority = {"critical": "P1", "warning": "P2", "info": "P3"}.get(sev, "P3")
+        owner = {
+            "technical": "Engineering",
+            "onpage": "Content / SEO",
+            "content": "Content",
+            "schema": "Engineering / SEO",
+            "performance": "Engineering",
+            "social": "Marketing / Engineering",
+            "offpage": "SEO / PR",
+            "local": "SEO / Local",
+            "keyword": "SEO",
+            "competitor": "SEO / Strategy",
+        }.get(cat_id, "SEO")
+        schema = raw.get("schema_code")
+        code_label = raw.get("code_label")
+        if not schema:
+            schema, code_label = _code_snippet_for(
+                title, clean, cat_id, facts, facts.get("tech_stack"),
+            )
+        located_pages, located_evidence = _locate_issue(title, cat_id, pages, clean)
+        enriched.append({
+            "id": f"issue-{i + 1}",
+            "measured": bool(raw.get("measured")),
+            "title": title,
+            "category": {
+                "technical": "Technical", "onpage": "On-Page", "content": "Content",
+                "schema": "Schema", "performance": "UX", "social": "Social",
+                "offpage": "Off-Page", "local": "Local", "keyword": "Keyword",
+                "competitor": "Competitors",
+            }.get(cat_id, "SEO"),
+            "category_id": cat_id,
+            "severity": sev,
+            "priority": priority,
+            "status": _sev_status(sev),
+            "score_impact": score_hit,
+            "recommendation": raw.get("recommendation") or "",
+            "impact": raw.get("impact") or "",
+            "why_matters": raw.get("impact")
+            or raw.get("recommendation")
+            or "Affects how search engines understand and rank this site.",
+            # Where the issue actually occurs, from the crawl's own per-page signals.
+            # The audit's own evidence WINS when it said something specific - it often
+            # cites exact measurements ("word counts: /=279") that are better than a page
+            # list. Located evidence replaces only the boilerplate line, and otherwise
+            # appends, so this can add detail but never removes any.
+            "evidence": _merge_evidence(
+                raw.get("evidence"), located_evidence, clean, len(pages)),
+            # Whether anything was actually observed. A model finding that no crawl signal
+            # could be matched to keeps its place in the report as an observation to check,
+            # but it cannot be scored or scheduled: "Significant unused JavaScript (~300 ms)"
+            # arrived rated CRITICAL, headed Quick Wins, and took 14 points off the User
+            # Experience score - directly under a line saying it was not measured and should
+            # be confirmed before anyone books work against it.
+            "verified": not _is_placeholder_evidence(
+                _merge_evidence(raw.get("evidence"), located_evidence, clean, len(pages))),
+            "fix_steps": raw.get("fix_steps")
+            or (_steps_from_recommendation(raw.get("recommendation")) if raw.get("recommendation") else [
+                "Review and remediate based on crawl evidence."
+            ]),
+            "effort": _effort_for(sev),
+            "affected_pages": located_pages or raw.get("affected_pages") or [clean],
+            "schema_code": schema,
+            "code_label": code_label,
+            "owner": owner,
+            "detected_by": {"name": "Reese", "role": "SEO Specialist"},
+            "ready_for": owner,
+        })
+
+    return enriched
+
+
+def _assemble_report(url: str, clean: str, host: str, pages: list[dict], n: int,
+                     sm: dict, rb: dict, psi: dict | None, canon_ok: bool, facts: dict,
+                     enriched: list[dict], _sc: dict, scores: list, overall: int,
+                     avg_w: int, base_parts: dict) -> dict:
+    """Everything the reader sees, built from findings and scores that are already decided.
+
+    The presentation stage: summary lists, the ten category cards, the roadmap, the tables
+    and the two report variants. It decides nothing about what is wrong with the site or
+    what it is worth - by the time it runs, both questions are answered.
+    """
     _graded = [e for e in enriched if e.get("verified", True)]
     critical = [e for e in _graded if e.get("severity") == "critical"]
     warnings = [e for e in _graded if e.get("severity") == "warning"]
@@ -1385,26 +1430,10 @@ def build_seo_audit_bundle(
     categories = _build_categories(
         url=url, pages=pages, rb=rb, sm=sm, psi=psi, canon_ok=canon_ok,
         enriched=enriched, avg_w=avg_w, n=n, facts=facts,
-        scores_map={
-            "technical": tech_score,
-            "onpage": onpage_score,
-            "content": content_score,
-            "schema": schema_score,
-            "social": social_score,
-            "offpage": offpage_score,
-            "performance": perf_score,
-            "local": local_score,
-            "keyword": keyword_score,
-            "competitor": competitor_score,
-        },
+        scores_map=_sc["by_category"],
         # The starting values the penalties were subtracted from, so each score can show
         # its own arithmetic instead of arriving as a bare number.
-        bases_map={
-            "technical": tech_base, "onpage": onpage_base, "content": content_base,
-            "schema": schema_base, "social": social_base, "offpage": offpage_base,
-            "performance": perf_base, "local": local_base, "keyword": keyword_base,
-            "competitor": competitor_base,
-        },
+        bases_map=_sc["bases"],
         base_parts_map=base_parts,
     )
     # Keep the header overall identical to the category-strip overall chip.
@@ -1456,8 +1485,7 @@ def build_seo_audit_bundle(
         ),
         "overall": overall,
         "overall_label": _score_label(overall),
-        "grade": ("A" if overall >= 90 else "B" if overall >= 75 else "C"
-                  if overall >= 60 else "D" if overall >= 40 else "F"),
+        "grade": _score_grade(overall),
         "scores": scores,
         "categories": categories,
         "summary_blurb": summary_blurb,
@@ -1487,10 +1515,7 @@ def build_seo_audit_bundle(
         # than only read.
         "projected_wins": _projected_wins(
             categories,
-            {"technical": tech_base, "onpage": onpage_base, "content": content_base,
-             "schema": schema_base, "social": social_base, "offpage": offpage_base,
-             "performance": perf_base, "local": local_base, "keyword": keyword_base,
-             "competitor": competitor_base},
+            _sc["bases"],
             enriched),
         "strengths": strengths,
         "gaps": gaps,
@@ -1562,6 +1587,88 @@ def build_seo_audit_bundle(
         ],
     }
 
+
+    return {
+        "categories": categories, "overall": overall, "meta": meta,
+        "executive_preview": executive_preview, "deep_dive_preview": deep_dive_preview,
+        "executive_spec": executive_spec, "deep_dive_spec": deep_dive_spec,
+    }
+
+
+def build_seo_audit_bundle(
+    url: str,
+    facts: dict,
+    psi: dict | None,
+    issues: list[dict],
+) -> dict[str, Any]:
+    """Return {scores, overall, pages, executive_preview, executive_spec, deep_dive_preview, deep_dive_spec}."""
+    clean = _short(url).rstrip("/")
+    host = _host(url)
+    pages, seen = [], set()
+    for p in facts.get("pages") or []:
+        if p.get("status") == 200 and (p.get("url") or "") not in seen:
+            seen.add(p.get("url") or "")
+            pages.append(p)
+    sm = facts.get("sitemap") or {}
+    rb = facts.get("robots") or {}
+    n = max(1, len(pages))
+
+    canon_ok = True
+    for p in pages[:1]:
+        c = p.get("canonical") or ""
+        ch = c.split("/")[2] if "://" in c else ""
+        if ch and host and ch != host:
+            canon_ok = False
+
+    # Merge measured PSI opportunities with LLM findings, then normalize/dedupe.
+    #
+    # A Core Web Vital this module has already measured belongs to the row it produced.
+    # Reported by both, the same metric appeared twice with different numbers - CLS as
+    # "0.302" from the lab beside "0.19 for real users" - and for LCP the general dedupe
+    # kept the model's lab figure and discarded the field-based critical, which is the one
+    # that reflects what visitors get. Ownership is only claimed for metrics actually
+    # measured this run; with no PageSpeed data the model's observation is all there is,
+    # and it stands.
+    enriched = _enrich_llm_issues(url, clean, pages, psi, issues, facts)
+
+    # Fact-derived issues that LLM may have missed (honest crawl signals)
+    fact_issues = _detect_fact_issues(url, clean, pages, sm, rb, psi, facts)
+
+    titles = {(e.get("title") or "").lower() for e in enriched}
+    for fi in fact_issues:
+        fi["category_id"] = _normalize_issue_category(fi.get("category"), fi.get("title") or "")
+        key = (fi.get("title") or "").lower()
+        if not any(key[:28] in t or t[:28] in key for t in titles if t):
+            enriched.append(fi)
+
+    enriched = _dedupe_issues(enriched)
+    for idx, e in enumerate(enriched):
+        e["id"] = f"issue-{idx + 1}"
+        if "breadcrumb" in (e.get("title") or "").lower():
+            # Navigation + BreadcrumbList are one remediation; keep one owner/card.
+            e["category_id"] = "schema"
+            e["category"] = "Schema"
+        if not e.get("category_id"):
+            e["category_id"] = _normalize_issue_category(e.get("category"), e.get("title") or "")
+
+    # Category bases from crawl facts — then penalties from owned issues.
+    _sc = _score_categories(pages, n, sm, rb, psi, canon_ok, url, facts, enriched)
+    scores, overall = _sc["scores"], _sc["overall"]
+    avg_w, local = _sc["avg_w"], _sc["local_signals"]
+    base_parts = _sc["base_parts"]
+
+    # Severity is a claim about something that was observed. An unverified model observation
+    # counted as one of "2 critical" in the header, which is the first number a founder
+    # repeats to their team - and it was a guess the report itself asked them to confirm.
+    # Those findings stay in the report, under their own label, and out of the tally.
+    _rep = _assemble_report(url, clean, host, pages, n, sm, rb, psi, canon_ok, facts,
+                            enriched, _sc, scores, overall, avg_w, base_parts)
+    overall = _rep["overall"]
+    executive_preview = _rep["executive_preview"]
+    deep_dive_preview = _rep["deep_dive_preview"]
+    executive_spec = _rep["executive_spec"]
+    deep_dive_spec = _rep["deep_dive_spec"]
+    meta = _rep["meta"]
     bundle = {
         "overall": overall,
         "scores": scores,
@@ -1885,9 +1992,9 @@ def _strengths(url: str, rb: dict, sm: dict, pages: list, psi: dict | None) -> l
         out.append("robots.txt present")
     if pages and all(p.get("title") for p in pages):
         out.append("Unique title tags on crawled pages")
-    if psi and (psi.get("accessibility_score") or 0) >= 90:
+    if psi and (psi.get("accessibility_score") or 0) >= PERF_SCORE_GOOD:
         out.append("Strong accessibility score")
-    if psi and (psi.get("seo_score") or 0) >= 90:
+    if psi and (psi.get("seo_score") or 0) >= PERF_SCORE_GOOD:
         out.append("Strong Lighthouse SEO score")
     return out[:7]
 
@@ -2288,7 +2395,7 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
     # INP replaced FID as a Core Web Vital and has no lab equivalent - Lighthouse cannot
     # simulate a real interaction, so this number exists only if real users produced it.
     _inp = psi.get("field_inp_ms")
-    if isinstance(_inp, (int, float)) and _inp > 200:
+    if isinstance(_inp, (int, float)) and _inp > INP_GOOD_MS:
         rows.append({
             "category": "Performance",
             "issue": f"Interaction to Next Paint is {int(_inp)}ms for real users (target ≤200ms)",
@@ -2305,11 +2412,11 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
     tbt_ms = re.search(r"([\d,]+)\s*ms", str(psi.get("tbt") or ""), re.I)
     if tbt_ms:
         tbt_v = int(tbt_ms.group(1).replace(",", ""))
-        if tbt_v > 200:
+        if tbt_v > TBT_GOOD_MS:
             rows.append({
                 "category": "Performance",
                 "issue": f"Total Blocking Time is {tbt_v:,}ms (target ≤200ms)",
-                "severity": "critical" if tbt_v > 600 else "warning",
+                "severity": "critical" if tbt_v > TBT_CRITICAL_MS else "warning",
                 "recommendation": "Split long tasks and defer non-critical third-party "
                                   "scripts until after interaction.",
                 "impact": "Blocked main-thread time is what makes a loaded page feel dead "
@@ -2433,7 +2540,7 @@ def _build_categories(
     add("onpage", "On-Page SEO", "📄", 2, on_present)
 
     content_present = []
-    if avg_w >= 300:
+    if avg_w >= THIN_CONTENT_WORDS:
         content_present.append({"title": "Solid Content Depth",
                                 "detail": f"Average ~{avg_w} words across crawled pages."})
     if pages:
@@ -2472,7 +2579,7 @@ def _build_categories(
 
     perf = scores_map.get("performance")
     perf_present = []
-    if isinstance(perf, int) and perf >= 75:
+    if isinstance(perf, int) and perf >= PERF_SCORE_PASSABLE:
         perf_present.append({"title": "Solid Performance Score",
                              "detail": f"Lighthouse performance {perf}/100 (mobile)."})
     elif psi and (psi.get("field_lcp_ms") or psi.get("lcp")):
@@ -2645,13 +2752,15 @@ def _build_advanced_sections(pages: list[dict]) -> list[dict]:
 
     # ── Freshness / decay signals ────────────────────────────────────────────────
     undated = [p for p in ok if p.get("has_visible_date") is False]
-    thin = [p for p in ok if 0 < int(p.get("word_count") or 0) < 300]
+    thin = [p for p in ok if 0 < int(p.get("word_count") or 0) < THIN_CONTENT_WORDS]
     if undated or thin:
         drows = [[p["url"], str(int(p.get("word_count") or 0)),
                   "no visible date" if p.get("has_visible_date") is False else "dated",
-                  "thin (<300 words)" if 0 < int(p.get("word_count") or 0) < 300 else "-"]
+                  f"thin (<{THIN_CONTENT_WORDS} words)"
+                  if 0 < int(p.get("word_count") or 0) < THIN_CONTENT_WORDS else "-"]
                  for p in ok
-                 if p.get("has_visible_date") is False or 0 < int(p.get("word_count") or 0) < 300]
+                 if p.get("has_visible_date") is False
+                 or 0 < int(p.get("word_count") or 0) < THIN_CONTENT_WORDS]
         sections.append({
             "heading": "Content decay signals", "icon": "📉", "accent": "amber",
             "note": (f"{len(undated)} page(s) show no visible date and {len(thin)} are thin. "
