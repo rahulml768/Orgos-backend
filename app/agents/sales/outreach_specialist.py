@@ -507,6 +507,18 @@ class OutreachSpecialist(ContentBaseAgent):
                 "overridable from here - the flag is on the lead.",
             )
 
+        # An unverified address is not a refusal - it is a fact the approver needs.
+        #
+        # Sending to dead addresses is what gets a sending domain blacklisted, and once it
+        # is, the good addresses stop arriving too. Refusing outright would be wrong, since
+        # plenty of real addresses were simply never checked; so the approver is told which
+        # of the three states this one is in before they click.
+        deliverability = "not checked"
+        if lead and lead.get("email_verified") is True:
+            deliverability = "verified deliverable"
+        elif lead and lead.get("email_verified") is False:
+            deliverability = "a verifier said this address is NOT deliverable"
+
         from app.services.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
@@ -518,6 +530,7 @@ class OutreachSpecialist(ContentBaseAgent):
                 "body": body,
                 "lead_id": (args.get("lead_id") or "").strip() or None,
                 "why_them": (args.get("why_them") or "").strip(),
+                "deliverability": deliverability,
                 "provider": "gmail",
                 "drafted_by": self.node.get("name"),
             },
@@ -544,6 +557,13 @@ class OutreachSpecialist(ContentBaseAgent):
         if lead:
             result["lead_id"] = lead.get("id")
             result["thread_recorded"] = bool(recorded)
+            result["deliverability"] = deliverability
+            if lead.get("email_verified") is not True:
+                result["instruction"] += (
+                    f" Also say plainly: this address is {deliverability}. Sending to a dead "
+                    "address is what gets a sending domain blacklisted, and once it is, the "
+                    "good addresses stop arriving too."
+                )
         return (
             result,
             {"type": "approval_requested", "approval_id": approval["id"],

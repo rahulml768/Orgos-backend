@@ -79,6 +79,23 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 ["company_name"],
             ),
             tool(
+                "find_contacts",
+                "Turn qualified companies into people you can actually email - a named "
+                "buyer and a verified address, attached to the lead already in the "
+                "pipeline. Needs Apollo or Hunter connected. Run it after qualification: "
+                "every lookup costs, and a company already disqualified is not worth "
+                "buying a contact for.",
+                {
+                    "company": {"type": "string", "description":
+                                "One company by name. OMIT to work the qualified leads "
+                                "waiting in the pipeline."},
+                    "titles": {"type": "array", "items": {"type": "string"},
+                               "description": "Buyer roles to look for, e.g. Head of Ops"},
+                    "limit": {"type": "integer", "description": "How many companies to enrich (default 10)"},
+                },
+                [],
+            ),
+            tool(
                 "qualify_leads",
                 "Score leads against the ICP (fit, urgency, authority, budget signal) and "
                 "rank them with a clear next action each. OMIT `leads` to qualify the ones "
@@ -101,6 +118,8 @@ class SalesDevelopmentRep(ContentBaseAgent):
             return self._build_lead_list(args)
         if name == "research_prospect":
             return self._research_prospect(args)
+        if name == "find_contacts":
+            return self._find_contacts(args)
         if name == "qualify_leads":
             return self._qualify_leads(args)
         return None
@@ -389,3 +408,120 @@ class SalesDevelopmentRep(ContentBaseAgent):
                                   note=str(row.get("next_action") or "")[:120]).get("ok"):
                 moved += 1
         return saved, moved
+
+    def _find_contacts(self, args: dict):
+        """Company -> a person you can email, onto the lead that already exists.
+
+        The bridge between research and outreach. Research produces companies; a send needs
+        a named human with a working address, and until this ran the funnel could be built
+        and never fed - `send_outreach_email` had nobody to send to.
+        """
+        import asyncio
+
+        from app.repositories.lead_repository import LeadRepository
+        from app.services.prospect_enrichment_service import ProspectEnrichmentService
+
+        svc = ProspectEnrichmentService()
+        provider = svc.available_provider(self.company_id)
+        if not provider:
+            return self._err(
+                "find_contacts",
+                "Neither Apollo nor Hunter is connected, so there is no way to turn a "
+                "company into a contactable person. Nothing was invented - connect one in "
+                "Integrations and run this again.",
+            )
+
+        repo = LeadRepository()
+        named = (args.get("company") or "").strip()
+        limit = int(args.get("limit") or 10)
+        titles = args.get("titles") or []
+
+        rows = repo.list_for_company(self.company_id, limit=500)
+        if named:
+            key = " ".join(named.split()).lower()
+            targets = [r for r in rows
+                       if key in " ".join(str(r.get("company_name") or "").split()).lower()]
+            if not targets:
+                return self._err("find_contacts",
+                                 f"'{named}' is not in the pipeline. Research it first so "
+                                 "the contact has a lead to attach to.")
+        else:
+            # Qualified only, and only where nobody has been found yet. Enriching a company
+            # already disqualified is money spent on a lead nobody will work.
+            targets = [r for r in rows
+                       if r.get("status") == "qualified" and not r.get("email")
+                       and not r.get("do_not_contact")][:limit]
+            if not targets:
+                return self._err(
+                    "find_contacts",
+                    "No qualified leads are waiting for a contact. Run qualify_leads first, "
+                    "or name a company directly.",
+                )
+
+        found, no_listing, failed, rows_out = 0, [], [], []
+        for lead in targets:
+            domain = lead.get("target_domain") or ""
+            name = lead.get("company_name") or domain
+            try:
+                res = asyncio.run(svc.find_contacts(
+                    self.company_id, company_name=name, domain=domain,
+                    titles=titles, limit=3))
+            except Exception as e:
+                log.warning(f"contact lookup failed for {name}: {e}")
+                failed.append(name)
+                continue
+            if not res.get("success"):
+                failed.append(f"{name} ({res.get('reason')})")
+                continue
+            contacts = res.get("contacts") or []
+            if not contacts:
+                # A provider having nobody listed is not the company having nobody, and the
+                # difference is worth reporting rather than smoothing over.
+                no_listing.append(name)
+                continue
+
+            best = contacts[0]
+            verified = None
+            if best.get("email"):
+                try:
+                    check = asyncio.run(svc.verify_email(self.company_id, best["email"]))
+                    verified = check.get("verified") if check.get("checked") else None
+                except Exception as e:
+                    log.warning(f"verification failed for {best.get('email')}: {e}")
+            out = svc.attach_to_lead(self.company_id, domain=domain, contact=best,
+                                     provider=res.get("provider") or provider,
+                                     verified=verified)
+            if not out.get("ok"):
+                failed.append(f"{name} ({out.get('reason')})")
+                continue
+            found += 1
+            rows_out.append([name, best.get("name"), best.get("title"), best["email"],
+                             {True: "verified", False: "undeliverable"}.get(verified,
+                                                                            "not checked"),
+                             len(contacts) - 1])
+
+        if rows_out:
+            self._publish_table(
+                "Contacts found",
+                ["company", "contact", "title", "email", "address", "others at this company"],
+                rows_out)
+        self._auto_save(f"Contacts found for {found} companies via {provider}")
+
+        result = {"success": True, "provider": provider, "attached": found,
+                  "no_listing": len(no_listing), "failed": len(failed),
+                  "contacts": self._sample(rows_out)}
+        notes = []
+        if no_listing:
+            notes.append(f"{len(no_listing)} company(ies) had nobody listed with this "
+                         f"provider - that is not the same as having nobody: "
+                         f"{', '.join(no_listing[:4])}")
+        if failed:
+            notes.append(f"{len(failed)} lookup(s) failed outright: {', '.join(failed[:4])}")
+        unverified = [r for r in rows_out if r[4] != "verified"]
+        if unverified:
+            notes.append(f"{len(unverified)} address(es) are NOT verified - sending to dead "
+                         "addresses is what gets a sending domain blacklisted, so say so "
+                         "before anyone emails them")
+        if notes:
+            result["instruction"] = "Report these plainly: " + "; ".join(notes) + "."
+        return (result, {"type": "contacts_found", "attached": found, "agent": self.ROLE})

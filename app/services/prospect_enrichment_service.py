@@ -116,6 +116,41 @@ class ProspectEnrichmentService:
                 saved += 1
         return saved
 
+    def attach_to_lead(self, company_id: str, *, domain: str, contact: dict,
+                       provider: str, verified: bool | None = None) -> dict:
+        """Put the person onto the company's EXISTING lead row.
+
+        Not a new row. `build_lead_list` already created one for this company, keyed on its
+        domain; a second row for the person would mean one company counted twice in every
+        funnel number, and the stage that row already carries - researched, qualified,
+        contacted - would be left behind on the copy nobody is working.
+
+        One contact per company, because the identity of an outbound lead here IS the
+        domain. Where a provider returns several, the rest are handed back to the caller to
+        report rather than quietly dropped or forced into rows that cannot exist.
+        """
+        lead = self._leads.find_by_domain(company_id, domain)
+        if not lead:
+            return {"ok": False, "reason": f"no lead on file for {domain}"}
+        email = (contact.get("email") or "").strip().lower()
+        if not email or "@" not in email:
+            return {"ok": False, "reason": "the provider returned no usable address"}
+
+        patch = {"email": email,
+                 "name": (contact.get("name") or "").strip() or None,
+                 "contact_title": (contact.get("title") or "").strip() or None,
+                 "email_source": provider,
+                 # null is not false. Nobody checked is a different fact from a verifier
+                 # saying no, and a send path that treats them alike either burns the
+                 # sending domain or refuses perfectly good addresses.
+                 "email_verified": verified}
+        patch = {k: v for k, v in patch.items() if v is not None or k == "email_verified"}
+        updated = self._leads.update(lead["id"], company_id, patch)
+        if not updated:
+            return {"ok": False, "reason": "the lead could not be updated"}
+        return {"ok": True, "lead_id": lead["id"], "email": email,
+                "verified": verified, "provider": provider}
+
     # ── Provider response shapes ────────────────────────────────────────────
 
     @staticmethod
