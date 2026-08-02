@@ -142,6 +142,22 @@ class OutreachSpecialist(ContentBaseAgent):
                 ["to", "subject", "body"],
             ),
             tool(
+                "launch_campaign",
+                "Push the qualified leads who have a contact into a connected sending "
+                "platform's campaign, as one approval rather than one per person. The "
+                "platform owns delivery - warmup, inbox rotation, throttling, and stopping "
+                "the sequence when someone replies. Nothing is added until a human approves.",
+                {
+                    "campaign_id": {"type": "string", "description":
+                                    "The campaign on the platform that will do the sending"},
+                    "limit": {"type": "integer", "description": "How many leads (default 25)"},
+                    "verified_only": {"type": "boolean", "description":
+                                      "Only addresses a verifier confirmed. Default true - "
+                                      "unverified sends are what burn a sending domain."},
+                },
+                ["campaign_id"],
+            ),
+            tool(
                 "add_to_outreach_campaign",
                 "Push a person into a connected cold-email platform's campaign (Instantly, "
                 "Lemlist, Reply.io, Apollo) so IT sends with warmup, inbox rotation and reply "
@@ -176,6 +192,8 @@ class OutreachSpecialist(ContentBaseAgent):
             return self._objection_playbook(args)
         if name == "write_followup_reply":
             return self._write_followup_reply(args)
+        if name == "launch_campaign":
+            return self._launch_campaign(args)
         if name == "add_to_outreach_campaign":
             return self._add_to_outreach_campaign(args)
         if name == "outreach_route":
@@ -686,9 +704,17 @@ class OutreachSpecialist(ContentBaseAgent):
         )
         if not approval:
             return self._err("add_to_outreach_campaign", "could not create the approval")
+        # The lead knows it is queued, but not that it was contacted - the platform has not
+        # sent anything yet, and a lead marked `contacted` before the approval is read counts
+        # an email nobody received.
+        lead = self._lead_for(args.get("lead_id"), to)
+        if lead:
+            self._record_outbound(lead, f"campaign {campaign_id}",
+                                  "queued into the sending platform's campaign", sent=False)
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
              "provider": route["provider"], "to": to,
+             "lead_id": (lead or {}).get("id"),
              "message": f"Queued for approval - {to} has NOT been added to the "
                         f"{route['provider']} campaign yet.",
              "instruction": "Say it is awaiting approval and nothing has been sent. Name the "
@@ -696,3 +722,110 @@ class OutreachSpecialist(ContentBaseAgent):
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
         )
+
+    def _launch_campaign(self, args: dict):
+        """Push a batch of qualified, contactable leads into the platform's campaign.
+
+        One approval for the batch, because outreach happens in batches and an approval per
+        person is a queue nobody clears - which in practice means the campaign never
+        launches and the pipeline quietly stops at `qualified`.
+        """
+        campaign_id = (args.get("campaign_id") or "").strip()
+        if not campaign_id:
+            return self._err("launch_campaign",
+                             "a campaign id is required - the platform's campaign controls "
+                             "the sending schedule and follow-ups")
+        limit = int(args.get("limit") or 25)
+        verified_only = args.get("verified_only")
+        verified_only = True if verified_only is None else bool(verified_only)
+
+        from app.services.outreach_send_service import OutreachSendService
+        route = OutreachSendService().route(self.company_id)
+        if route.get("route") != "sequence":
+            return (
+                {"success": False, "status": "no_platform", **route,
+                 "message": "No cold-email platform is connected, so there is no campaign to "
+                            "launch into.",
+                 "instruction": "Name the platforms that would work (Instantly, Lemlist, "
+                                "Reply.io, Apollo) and why they matter - warmup, inbox "
+                                "rotation, reply detection. Do not offer Gmail for this."},
+                {"type": "connect_tool_suggestion", "provider": "instantly",
+                 "reason": "to send cold outreach without burning the company's own mailbox",
+                 "agent": self.ROLE},
+            )
+
+        from app.repositories.lead_repository import LeadRepository
+
+        rows = LeadRepository().list_for_company(self.company_id, limit=500)
+        # Everything that has to be true before somebody's address goes to a sender.
+        ready, unverified, no_contact = [], [], 0
+        for r in rows:
+            if r.get("status") != "qualified" or r.get("do_not_contact"):
+                continue
+            if not (r.get("email") or "").strip():
+                no_contact += 1
+                continue
+            if r.get("email_verified") is False:
+                continue                       # a verifier said no; that is not a maybe
+            if r.get("email_verified") is not True:
+                unverified.append(r)
+                if verified_only:
+                    continue
+            ready.append(r)
+            if len(ready) >= limit:
+                break
+
+        if not ready:
+            return self._err(
+                "launch_campaign",
+                f"Nothing is ready to send. {no_contact} qualified lead(s) have no contact "
+                f"yet - run find_contacts first"
+                + (f"; {len(unverified)} have an address nobody verified, which this run "
+                   "excluded." if unverified and verified_only else "") + ".",
+            )
+
+        from app.services.approval_service import ApprovalService
+        people = [{"to": r["email"], "name": r.get("name"),
+                   "company_name": r.get("company_name"), "lead_id": r["id"],
+                   "verified": r.get("email_verified")} for r in ready]
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Add {len(people)} lead(s) to {route['provider']} campaign {campaign_id}",
+            type="outreach_sequence",
+            payload={"campaign_id": campaign_id, "provider": route["provider"],
+                     "people": people, "drafted_by": self.node.get("name")},
+            department_id=self._dept_id,
+            risk_level="high",          # a batch reaches more people than one email does
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("launch_campaign", "could not create the approval")
+
+        for r in ready:
+            self._record_outbound(r, f"campaign {campaign_id}",
+                                  "queued into the sending platform's campaign", sent=False)
+
+        result = {"success": True, "status": "pending_approval",
+                  "approval_id": approval["id"], "provider": route["provider"],
+                  "queued": len(people), "campaign_id": campaign_id,
+                  "message": f"{len(people)} lead(s) queued for approval - nothing has been "
+                             f"added to the {route['provider']} campaign yet.",
+                  "instruction": "Say how many are waiting on approval, name the platform "
+                                 "that will do the sending, and be clear nothing has gone "
+                                 "out. Show a few of the companies by name."}
+        if no_contact:
+            result["without_contact"] = no_contact
+            result["instruction"] += (
+                f" Also say {no_contact} qualified lead(s) were skipped because nobody has "
+                "been found at them yet - find_contacts is what fixes that."
+            )
+        if unverified:
+            result["unverified"] = len(unverified)
+            result["instruction"] += (
+                f" And {len(unverified)} had an address nobody verified"
+                + (" - excluded from this batch." if verified_only
+                   else " - INCLUDED anyway because verified_only was turned off, which is "
+                        "what burns a sending domain. Say so plainly.")
+            )
+        return (result, {"type": "approval_requested", "approval_id": approval["id"],
+                         "title": approval.get("title"), "risk": "high", "agent": self.ROLE})

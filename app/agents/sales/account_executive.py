@@ -117,12 +117,15 @@ class AccountExecutive(ContentBaseAgent):
             ),
             tool(
                 "book_meeting",
-                "Record that a meeting is booked with a lead - moves them to the meeting "
-                "stage so the pipeline counts it. Does NOT create a calendar invite; pass "
-                "when it is for and who it is with.",
+                "Book a meeting with a lead - moves them to the meeting stage AND creates "
+                "the real calendar invite when Google Calendar is connected, with the lead "
+                "as a guest. Without a calendar connected it still records the meeting so "
+                "the pipeline counts it, and says the invite was not sent.",
                 {
                     "lead_id": {"type": "string", "description": "Who the meeting is with"},
                     "when": {"type": "string", "description": "ISO datetime, e.g. 2026-08-14T15:00:00Z"},
+                    "duration_minutes": {"type": "integer", "description": "Default 30"},
+                    "title": {"type": "string", "description": "What the invite says (optional)"},
                     "notes": {"type": "string", "description": "What it is for (optional)"},
                 },
                 ["lead_id"],
@@ -474,10 +477,20 @@ class AccountExecutive(ContentBaseAgent):
         from app.repositories.lead_repository import LeadRepository
 
         convo = ConversationRepository().for_lead(self.company_id, lead["id"], create=False)
+        when = (args.get("when") or "").strip() or None
+
+        # The invite, where a calendar is connected. Recording that a meeting exists and
+        # never sending one leaves the pipeline saying a call is booked while nothing is in
+        # anybody's calendar - the funnel and the day would disagree, and the funnel would
+        # be the one that looks right.
+        invite = self._create_calendar_invite(lead, when, args)
+
         meeting = MeetingRepository().book(
             self.company_id, lead_id=lead["id"],
-            scheduled_for=(args.get("when") or "").strip() or None,
+            scheduled_for=when,
             conversation_id=(convo or {}).get("id"),
+            provider="google_calendar" if invite.get("created") else "manual",
+            provider_event_ref=invite.get("event_id"),
             notes=(args.get("notes") or "").strip() or None)
         if not meeting:
             return self._err("book_meeting", "the meeting could not be recorded")
@@ -488,7 +501,15 @@ class AccountExecutive(ContentBaseAgent):
         result = {"success": True, "meeting_id": meeting.get("id"),
                   "lead": lead.get("company_name") or lead.get("target_domain"),
                   "when": meeting.get("scheduled_for"),
-                  "stage_moved": moved.get("ok")}
+                  "stage_moved": moved.get("ok"),
+                  "invite_sent": invite.get("created", False)}
+        if not invite.get("created"):
+            result["invite_note"] = invite.get("reason")
+            result["instruction"] = (
+                f"Say the meeting is recorded but NO calendar invite went out: "
+                f"{invite.get('reason')}. Somebody still has to send it, or the prospect "
+                "will not know."
+            )
         # A meeting recorded against a lead the pipeline will not move is worth saying out
         # loud - it means the funnel and the calendar are about to disagree.
         if not moved.get("ok"):
@@ -533,3 +554,53 @@ class AccountExecutive(ContentBaseAgent):
                              "reason back if it was lost.")},
             {"type": "deal_closed", "won": won, "agent": self.ROLE},
         )
+
+    def _create_calendar_invite(self, lead: dict, when: str | None, args: dict) -> dict:
+        """The real invite, when a calendar is connected and we know when and who.
+
+        Every reason it might not happen is returned rather than swallowed: an invite that
+        silently failed leaves the pipeline saying a call is booked while the prospect has
+        no idea, and nothing about the funnel would look wrong.
+        """
+        if not when:
+            return {"created": False, "reason": "no date and time were given"}
+        email = (lead.get("email") or "").strip()
+        if not email:
+            return {"created": False,
+                    "reason": "we have no email address for this lead to invite"}
+        try:
+            if not self.provider_connected("google_calendar"):
+                return {"created": False, "reason": "Google Calendar is not connected"}
+        except Exception as e:
+            log.warning(f"calendar connection check failed: {e}")
+            return {"created": False, "reason": "the calendar connection could not be checked"}
+
+        import asyncio
+
+        from app.services.integration_action_service import IntegrationActionService
+
+        minutes = int(args.get("duration_minutes") or 30)
+        try:
+            from datetime import datetime, timedelta
+
+            start = datetime.fromisoformat(when.replace("Z", "+00:00"))
+            end = (start + timedelta(minutes=minutes)).isoformat()
+        except Exception:
+            return {"created": False, "reason": f"'{when}' is not a date and time we can read"}
+
+        title = (args.get("title") or "").strip() or (
+            f"{lead.get('company_name') or 'Intro'} - intro call")
+        try:
+            res = asyncio.run(IntegrationActionService().execute(
+                self.company_id, "google_calendar", "google_calendar-create-event",
+                {"summary": title, "start": when, "end": end, "attendees": [email],
+                 "description": (args.get("notes") or "").strip()}))
+        except Exception as e:
+            log.warning(f"calendar invite failed: {e}")
+            return {"created": False, "reason": f"the calendar rejected it: {str(e)[:100]}"}
+        if not res.get("success"):
+            return {"created": False,
+                    "reason": f"the calendar rejected it: {str(res.get('error'))[:100]}"}
+        data = res.get("data") or {}
+        event_id = str((data.get("id") if isinstance(data, dict) else "") or "") or None
+        return {"created": True, "event_id": event_id}
