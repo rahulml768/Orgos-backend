@@ -116,6 +116,29 @@ class AccountExecutive(ContentBaseAgent):
                 ["deal"],
             ),
             tool(
+                "book_meeting",
+                "Record that a meeting is booked with a lead - moves them to the meeting "
+                "stage so the pipeline counts it. Does NOT create a calendar invite; pass "
+                "when it is for and who it is with.",
+                {
+                    "lead_id": {"type": "string", "description": "Who the meeting is with"},
+                    "when": {"type": "string", "description": "ISO datetime, e.g. 2026-08-14T15:00:00Z"},
+                    "notes": {"type": "string", "description": "What it is for (optional)"},
+                },
+                ["lead_id"],
+            ),
+            tool(
+                "close_deal",
+                "Mark a deal won or lost. A lost deal REQUIRES a reason - it is the only "
+                "thing win/loss analysis can learn from.",
+                {
+                    "deal_id": {"type": "string"},
+                    "won": {"type": "boolean", "description": "true = won, false = lost"},
+                    "reason": {"type": "string", "description": "Required when lost"},
+                },
+                ["deal_id", "won"],
+            ),
+            tool(
                 "request_discount_approval",
                 "Ask a human to approve a discount / non-standard terms BEFORE offering them. "
                 "Does not execute anything.",
@@ -139,6 +162,10 @@ class AccountExecutive(ContentBaseAgent):
             return self._negotiation_prep(args)
         if name == "close_plan":
             return self._close_plan(args)
+        if name == "book_meeting":
+            return self._book_meeting(args)
+        if name == "close_deal":
+            return self._close_deal(args)
         if name == "request_discount_approval":
             return self._request_discount_approval(args)
         return None
@@ -252,9 +279,20 @@ class AccountExecutive(ContentBaseAgent):
         self._primary_deliverable = f"# Proposal - {client}\n\n{final_md}"
         self._auto_save(f"Proposal for '{client}': {len(sections)} sections, "
                         f"{len(pricing)} pricing options")
+        # A proposal that is not attached to anything is a document. Attached, it is the
+        # moment a lead becomes a deal - which is what makes "what is in the proposal stage"
+        # a question with an answer.
+        deal = self._open_deal_for(args.get("lead_id"), client)
+
         result = {"success": True, "client": client, "sections": len(sections),
                   "content": self._primary_deliverable,
                   "instruction": "Show this full proposal to the user. Flag any [TO CONFIRM] pricing."}
+        if deal:
+            result["deal_id"] = deal.get("id")
+            result["instruction"] += (
+                " A deal was opened for this proposal and the lead moved to the proposal "
+                "stage. Its value is deliberately unset until somebody states one."
+            )
         if report:
             result["quality"] = {"ai_score_before": report["ai_score_before"],
                                  "ai_score_after": report["ai_score_after"],
@@ -387,4 +425,111 @@ class AccountExecutive(ContentBaseAgent):
                         "to the client until approved."},
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
+        )
+
+    # ── Pipeline: meetings and deals ─────────────────────────────────────────
+
+    def _lead(self, lead_id: str | None) -> dict | None:
+        if not lead_id:
+            return None
+        try:
+            from app.repositories.lead_repository import LeadRepository
+
+            rows = LeadRepository().list_for_company(self.company_id, limit=500)
+            return next((r for r in rows if str(r.get("id")) == str(lead_id)), None)
+        except Exception as e:
+            log.warning(f"lead lookup failed: {e}")
+            return None
+
+    def _open_deal_for(self, lead_id: str | None, client: str) -> dict | None:
+        """Open a deal against the lead this proposal is for, and move the stage.
+
+        Value is left unset. A deal worth "probably about 20k" is worth nothing yet, and a
+        guessed figure is the one number that makes a forecast confidently wrong.
+        """
+        lead = self._lead(lead_id)
+        if not lead:
+            return None
+        try:
+            from app.repositories.deal_repository import DealRepository
+            from app.repositories.lead_repository import LeadRepository
+
+            deal = DealRepository().open(self.company_id, lead_id=lead["id"],
+                                         name=f"{client} proposal")
+            LeadRepository().advance_stage(lead["id"], self.company_id, "proposal",
+                                           by=self.ROLE, note=f"proposal sent to {client}")
+            return deal
+        except Exception as e:
+            log.warning(f"deal not opened for {client}: {e}")
+            return None
+
+    def _book_meeting(self, args: dict):
+        lead = self._lead((args.get("lead_id") or "").strip())
+        if not lead:
+            return self._err("book_meeting",
+                             "No such lead. A meeting has to belong to somebody in the "
+                             "pipeline, or nothing can count it.")
+        from app.repositories.conversation_repository import ConversationRepository
+        from app.repositories.deal_repository import MeetingRepository
+        from app.repositories.lead_repository import LeadRepository
+
+        convo = ConversationRepository().for_lead(self.company_id, lead["id"], create=False)
+        meeting = MeetingRepository().book(
+            self.company_id, lead_id=lead["id"],
+            scheduled_for=(args.get("when") or "").strip() or None,
+            conversation_id=(convo or {}).get("id"),
+            notes=(args.get("notes") or "").strip() or None)
+        if not meeting:
+            return self._err("book_meeting", "the meeting could not be recorded")
+
+        moved = LeadRepository().advance_stage(lead["id"], self.company_id, "meeting",
+                                               by=self.ROLE,
+                                               note=(args.get("notes") or "")[:120])
+        result = {"success": True, "meeting_id": meeting.get("id"),
+                  "lead": lead.get("company_name") or lead.get("target_domain"),
+                  "when": meeting.get("scheduled_for"),
+                  "stage_moved": moved.get("ok")}
+        # A meeting recorded against a lead the pipeline will not move is worth saying out
+        # loud - it means the funnel and the calendar are about to disagree.
+        if not moved.get("ok"):
+            result["stage_not_moved"] = moved.get("reason")
+            result["instruction"] = (
+                f"Say that the meeting was recorded but the lead did NOT move to the "
+                f"meeting stage: {moved.get('reason')}. The funnel will not count it until "
+                "that is sorted."
+            )
+        return (result, {"type": "meeting_booked", "agent": self.ROLE})
+
+    def _close_deal(self, args: dict):
+        deal_id = (args.get("deal_id") or "").strip()
+        won = bool(args.get("won"))
+        reason = (args.get("reason") or "").strip()
+        if not deal_id:
+            return self._err("close_deal", "deal_id required")
+        if not won and not reason:
+            return self._err(
+                "close_deal",
+                "A lost deal needs a reason. It is the only thing win/loss analysis can "
+                "learn from - without it, 'we lose on price' gets repeated whether or not "
+                "it is true.",
+            )
+        from app.repositories.deal_repository import DealRepository
+        from app.repositories.lead_repository import LeadRepository
+
+        out = DealRepository().close(deal_id, self.company_id, won=won, reason=reason or None)
+        if not out.get("ok"):
+            return self._err("close_deal", out.get("reason") or "could not close the deal")
+
+        deal = out.get("deal") or {}
+        moved = {}
+        if deal.get("lead_id"):
+            moved = LeadRepository().advance_stage(
+                deal["lead_id"], self.company_id, "won" if won else "lost",
+                by=self.ROLE, note=reason[:120] or "closed won")
+        return (
+            {"success": True, "deal_id": deal_id, "won": won,
+             "reason": reason or None, "lead_stage_moved": moved.get("ok"),
+             "instruction": ("Confirm plainly whether it was won or lost, and repeat the "
+                             "reason back if it was lost.")},
+            {"type": "deal_closed", "won": won, "agent": self.ROLE},
         )

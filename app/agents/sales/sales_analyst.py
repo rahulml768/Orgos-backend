@@ -47,14 +47,27 @@ class SalesAnalyst(ContentBaseAgent):
     def _extra_tools(self) -> list:
         return [
             tool(
+                "pipeline_status",
+                "THE funnel as it actually stands - counted from the leads themselves, not "
+                "estimated. How many were researched, qualified, contacted, replied, have a "
+                "meeting or a proposal, and how many are waiting on a human. Use this "
+                "whenever the founder asks how the pipeline is doing, what happened to the "
+                "leads we found, or where things stand. Needs no input.",
+                {},
+                [],
+            ),
+            tool(
                 "pipeline_health_review",
-                "Review pipeline data (paste deals/stages/values) for health: coverage, "
-                "stage conversion, stuck deals, concentration risk. Exports CSV/xlsx.",
+                "Judge the pipeline's health - coverage, stage conversion, stuck deals, "
+                "concentration risk. Reads the stored pipeline by default; only pass "
+                "`pipeline_data` when the numbers come from somewhere else (a CRM export, a "
+                "spreadsheet). Exports CSV/xlsx.",
                 {
-                    "pipeline_data": {"type": "string", "description": "The pipeline data to analyse"},
+                    "pipeline_data": {"type": "string", "description":
+                                      "Only if the data is NOT in our pipeline - paste it."},
                     "period": {"type": "string", "description": "e.g. Q3, this month (optional)"},
                 },
-                ["pipeline_data"],
+                [],
             ),
             tool(
                 "sales_forecast",
@@ -91,6 +104,8 @@ class SalesAnalyst(ContentBaseAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "pipeline_status":
+            return self._pipeline_status(args)
         if name == "pipeline_health_review":
             return self._pipeline_health_review(args)
         if name == "sales_forecast":
@@ -103,10 +118,96 @@ class SalesAnalyst(ContentBaseAgent):
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
+    #: The funnel, in the order it happens. Reported in full including the empty stages -
+    #: "0 replied" is the most useful number on the page when 40 were contacted, and a
+    #: funnel that silently omits its zeroes reads as if the drop-off never happened.
+    FUNNEL = ("researched", "qualified", "contacted", "replied", "meeting", "proposal", "won")
+    ENDED = ("disqualified", "lost")
+
+    def _pipeline_status(self, _args: dict):
+        """The funnel counted off the leads themselves. No model, no estimate.
+
+        This is the question a founder actually asks - of the leads we found last week, how
+        many were emailed, how many replied - and until leads carried a stage there was no
+        way to answer it. It stays deterministic on purpose: a number a model produced is a
+        number nobody can check against the rows.
+        """
+        try:
+            from app.repositories.conversation_repository import ConversationRepository
+            from app.repositories.lead_repository import LeadRepository
+
+            leads = LeadRepository().list_for_company(self.company_id, limit=2000)
+            waiting = ConversationRepository().awaiting_human(self.company_id, limit=200)
+            to_answer = ConversationRepository().needing_reply(self.company_id, limit=200)
+        except Exception as e:
+            log.warning(f"pipeline unreadable: {e}")
+            return self._err("pipeline_status",
+                             "The pipeline could not be read, so no numbers are given "
+                             "rather than guessed ones.")
+        if not leads:
+            return ({"success": True, "total": 0,
+                     "instruction": "Say plainly that no leads are in the pipeline yet, and "
+                                    "that build_lead_list is what puts them there."},
+                    {"type": "pipeline_status", "total": 0, "agent": self.ROLE})
+
+        counts = {stage: 0 for stage in self.FUNNEL}
+        ended = {stage: 0 for stage in self.ENDED}
+        opted_out = 0
+        for lead in leads:
+            status = lead.get("status") or "new"
+            if status == "new":
+                status = "researched"          # inbound and outbound share the entry stage
+            if status in counts:
+                counts[status] += 1
+            elif status in ended:
+                ended[status] += 1
+            if lead.get("do_not_contact"):
+                opted_out += 1
+
+        # Reached, not sitting-at: a lead that replied was also contacted, and a funnel that
+        # counts only current stages shows contacted dropping as things go well.
+        reached, running = {}, 0
+        for stage in reversed(self.FUNNEL):
+            running += counts[stage]
+            reached[stage] = running
+
+        rows = [[stage, counts[stage], reached[stage],
+                 f"{round(100 * reached[stage] / max(reached['researched'], 1))}%"]
+                for stage in self.FUNNEL]
+        rows += [[stage, ended[stage], "-", "-"] for stage in self.ENDED if ended[stage]]
+        self._publish_table("Pipeline status", ["stage", "sitting here", "reached", "of all"],
+                            rows)
+
+        result = {"success": True, "total": len(leads),
+                  "at_stage": counts, "reached": reached, "ended": ended,
+                  "needs_a_reply": len(to_answer), "waiting_on_a_human": len(waiting),
+                  "opted_out": opted_out,
+                  "instruction": (
+                      "Give the funnel in 3-5 short lines, biggest drop-off first. These are "
+                      "counted rows, not estimates - do not round them or add any number "
+                      "that is not here."
+                  )}
+        if waiting:
+            result["instruction"] += (
+                f" Say clearly that {len(waiting)} conversation(s) are stopped and waiting "
+                "on a person - that is the queue costing us deals right now."
+            )
+        return (result, {"type": "pipeline_status", "total": len(leads), "agent": self.ROLE})
+
     def _pipeline_health_review(self, args: dict):
         data_in = (args.get("pipeline_data") or "").strip()
+        source = "pasted data"
         if not data_in:
-            return self._err("pipeline_health_review", "pipeline_data required")
+            # Reading our own pipeline beats asking the founder to paste it back to us. The
+            # source is named in the output either way: the moment both feed one review they
+            # will disagree, and a reader who cannot tell which was used cannot resolve it.
+            data_in, source = self._stored_pipeline_text()
+            if not data_in:
+                return self._err(
+                    "pipeline_health_review",
+                    "No leads in the pipeline and nothing pasted. Run build_lead_list, or "
+                    "paste the pipeline data to review.",
+                )
         period = args.get("period") or ""
 
         data = self._llm_json_ctx(
@@ -130,9 +231,32 @@ class SalesAnalyst(ContentBaseAgent):
                         f"{data.get('summary', '')[:160]}")
         return (
             {"success": True, "summary": data.get("summary"),
-             "findings_count": len(findings), "top_findings": self._sample(findings)},
-            {"type": "pipeline_reviewed", "period": period, "agent": self.ROLE},
+             "findings_count": len(findings), "top_findings": self._sample(findings),
+             "source": source,
+             "instruction": f"Say which numbers this is based on: {source}."},
+            {"type": "pipeline_reviewed", "period": period, "source": source,
+             "agent": self.ROLE},
         )
+
+    def _stored_pipeline_text(self) -> tuple[str, str]:
+        """Our own leads, as text a reviewer can reason over."""
+        try:
+            from app.repositories.lead_repository import LeadRepository
+
+            leads = LeadRepository().list_for_company(self.company_id, limit=500)
+        except Exception as e:
+            log.warning(f"stored pipeline unreadable: {e}")
+            return "", "pasted data"
+        if not leads:
+            return "", "pasted data"
+        lines = []
+        for l in leads:
+            lines.append(
+                f"{l.get('company_name') or l.get('target_domain') or 'unnamed'} | "
+                f"stage={l.get('status')} | score={l.get('score') if l.get('score') is not None else '-'} | "
+                f"last touch={(l.get('last_touch_at') or '-')[:10]}"
+            )
+        return "\n".join(lines), f"our own pipeline ({len(leads)} leads)"
 
     def _sales_forecast(self, args: dict):
         pipeline = (args.get("pipeline_data") or "").strip()
