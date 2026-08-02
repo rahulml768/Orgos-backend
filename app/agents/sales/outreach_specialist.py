@@ -111,16 +111,20 @@ class OutreachSpecialist(ContentBaseAgent):
             ),
             tool(
                 "write_followup_reply",
-                "A prospect REPLIED - draft the response. Paste their reply (and thread "
-                "context); get back a reply that moves the conversation forward: answers "
-                "honestly, handles any objection, and ends with one clear next step. "
-                "DRAFT only - human approves before send.",
+                "A prospect REPLIED - draft the response. Pass `lead_id` to read the real "
+                "thread from the pipeline (what we sent, what they said back); only paste "
+                "`their_reply` when the conversation happened somewhere we cannot see. "
+                "Always a DRAFT: it goes to a human before anything is sent.",
                 {
-                    "their_reply": {"type": "string", "description": "What the prospect wrote back"},
-                    "thread_context": {"type": "string", "description": "What we sent / deal context (optional)"},
-                    "goal": {"type": "string", "description": "What we want next, e.g. book the call (optional)"},
+                    "lead_id": {"type": "string", "description":
+                                "The lead who replied - reads their stored thread. Preferred."},
+                    "their_reply": {"type": "string", "description":
+                                    "Only when the reply is not in the pipeline - paste it."},
+                    "thread_context": {"type": "string", "description":
+                                       "Earlier messages, if pasting rather than using lead_id"},
+                    "goal": {"type": "string", "description": "What this reply should achieve"},
                 },
-                ["their_reply"],
+                [],
             ),
             tool(
                 "send_outreach_email",
@@ -295,12 +299,39 @@ class OutreachSpecialist(ContentBaseAgent):
             {"type": "cadence_designed", "segment": segment, "agent": self.ROLE},
         )
 
+    #: What an agent must not answer on its own. Not because the sentence would be clumsy -
+    #: because a commitment made here is one a human then has to honour or retract.
+    HANDOFF_REASONS = ("price or contract terms", "legal or compliance",
+                       "a complaint or anger", "a request to stop contacting them")
+
     def _write_followup_reply(self, args: dict):
+        """Draft the reply to a prospect - from their real thread where we have it.
+
+        Two guards, and they are deliberately different in kind. The model is asked to hand
+        anything commercial or angry to a human, which is an instruction and can fail. So
+        whatever it produces is then checked for commercial specifics nothing in the thread
+        supports - and a draft that invented one is handed over regardless of what the model
+        concluded. The judgement can be wrong; the consequence that matters cannot ship.
+        """
+        lead_id = (args.get("lead_id") or "").strip()
         their_reply = (args.get("their_reply") or "").strip()
-        if not their_reply:
-            return self._err("write_followup_reply", "their_reply required")
         thread = args.get("thread_context") or ""
         goal = args.get("goal") or "move the conversation to a concrete next step"
+
+        lead = convo = None
+        if lead_id:
+            lead, convo, thread, their_reply = self._thread_for(lead_id, their_reply, thread)
+        if not their_reply:
+            return self._err(
+                "write_followup_reply",
+                "Nothing to reply to. Pass lead_id for a lead who has replied, or paste "
+                "their_reply if the conversation happened outside the pipeline.",
+            )
+        if lead and lead.get("do_not_contact"):
+            return self._err(
+                "write_followup_reply",
+                "This lead has asked not to be contacted. No reply was drafted.",
+            )
 
         data = self._llm_json_ctx(
             f"A prospect replied to our outreach. Draft OUR response.\n"
@@ -316,13 +347,43 @@ class OutreachSpecialist(ContentBaseAgent):
             "- End with ONE clear, low-friction next step.\n"
             "- Same banned phrases as always ('hope this finds you well', 'circling "
             "back', 'touching base').\n"
-            "Return JSON: {\"reply\": str, \"read_on_their_reply\": str (what their "
+            "HAND TO A HUMAN INSTEAD OF ANSWERING when their message involves price or "
+            "contract terms, anything legal, a complaint or real anger, or any request to "
+            "stop contacting them. Set handoff_reason and leave reply empty - a commitment "
+            "made here is one a person then has to honour or retract.\n"
+            "Return JSON: {\"reply\": str (empty when handing over), "
+            "\"handoff_reason\": str (empty when answering), "
+            "\"read_on_their_reply\": str (what their "
             "message signals: interest level, concerns), \"if_no_response_next\": str "
             "(what to do if they go quiet again)}",
             recall_query=f"prospect reply objection {goal}",
             max_tokens=1600,
         )
         reply = (data.get("reply") or "").strip()
+        handoff = (data.get("handoff_reason") or "").strip()
+
+        # The structural half. Whatever the model decided, a reply that states a price, a
+        # term or a guarantee the thread does not support is a commitment we invented - the
+        # same class as the proposal that priced itself at $2,500/mo from nothing. It is
+        # handed over rather than sent, and that does not depend on the model having
+        # recognised the question as commercial.
+        invented = self.unconfirmed_claims(reply, thread, their_reply,
+                                           self._last_sources) if reply else []
+        if invented and not handoff:
+            handoff = ("the draft states terms nothing in the thread supports: "
+                       + ", ".join(invented[:5]))
+
+        if handoff:
+            self._hand_conversation_to_human(convo, handoff)
+            return (
+                {"success": True, "status": "handed to a human", "reason": handoff,
+                 "lead_id": (lead or {}).get("id"),
+                 "draft_withheld": bool(reply),
+                 "instruction": "Tell the founder this reply needs THEM, say why in one "
+                                "line, and show what the prospect actually wrote. Do not "
+                                "offer to send anything."},
+                {"type": "reply_handed_to_human", "reason": handoff[:80], "agent": self.ROLE},
+            )
         if not reply:
             return self._empty_llm("write_followup_reply")
 
@@ -334,11 +395,55 @@ class OutreachSpecialist(ContentBaseAgent):
         self._auto_save(f"Follow-up reply drafted (goal: {goal[:60]}): {reply[:120]}")
         return (
             {"success": True, "reply": reply,
+             "lead_id": (lead or {}).get("id"),
              "read_on_their_reply": data.get("read_on_their_reply"),
              "if_no_response_next": data.get("if_no_response_next"),
-             "status": "DRAFT - needs human approval before send"},
+             "status": "DRAFT - needs human approval before send",
+             "instruction": "Show the draft and say plainly that nothing has been sent - "
+                            "it needs approval first."},
             {"type": "followup_reply_written", "agent": self.ROLE},
         )
+
+    # ── Reading and closing the thread ───────────────────────────────────────
+
+    def _thread_for(self, lead_id: str, pasted_reply: str, pasted_thread: str):
+        """The lead, its conversation, the thread as text, and their last message.
+
+        Reading the stored thread is the point of the pipeline: a reply written from a
+        pasted fragment answers whatever the founder happened to copy, and misses what we
+        already promised this person three messages ago.
+        """
+        try:
+            from app.repositories.conversation_repository import (
+                INBOUND, ConversationRepository, MessageRepository)
+            from app.repositories.lead_repository import LeadRepository
+
+            rows = LeadRepository().list_for_company(self.company_id, limit=500)
+            lead = next((r for r in rows if str(r.get("id")) == lead_id), None)
+            if not lead:
+                return None, None, pasted_thread, pasted_reply
+            convo = ConversationRepository().for_lead(self.company_id, lead["id"],
+                                                      create=False)
+            if not convo:
+                return lead, None, pasted_thread, pasted_reply
+            msgs = MessageRepository().thread(self.company_id, convo["id"])
+            transcript = MessageRepository.as_transcript(msgs)
+            inbound = [m for m in msgs if m.get("direction") == INBOUND]
+            last = (inbound[-1].get("body") or "") if inbound else pasted_reply
+            return lead, convo, transcript or pasted_thread, last or pasted_reply
+        except Exception as e:
+            log.warning(f"thread unreadable for lead {lead_id}: {e}")
+            return None, None, pasted_thread, pasted_reply
+
+    def _hand_conversation_to_human(self, convo: dict | None, reason: str) -> None:
+        if not convo:
+            return
+        try:
+            from app.repositories.conversation_repository import ConversationRepository
+
+            ConversationRepository().hand_to_human(convo["id"], self.company_id, reason)
+        except Exception as e:
+            log.warning(f"could not mark conversation for a human: {e}")
 
     def _objection_playbook(self, args: dict):
         offer = (args.get("offer") or "").strip()
