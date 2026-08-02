@@ -347,17 +347,31 @@ def _cwv_block(psi: dict | None) -> str:
             )
         return f'<div class="mgroup"><h3>{_e(title)}</h3><div class="mrow">{cells}</div></div>'
 
-    all_rows = lab_rows + field_rows + desk_rows
-    failed = any(_metric_tone(l, v)[0] == "POOR" for l, v in all_rows)
-    needs = any(_metric_tone(l, v)[0] == "NEEDS IMPROVEMENT" for l, v in all_rows)
+    # The verdict comes from real users when we have them.
+    #
+    # Judged over lab + field + desktop together, one POOR anywhere failed the site: a page
+    # whose Chrome UX Report says LCP 1.4s, INP 120ms and CLS 0.00 - all three GOOD, i.e.
+    # passing on the data Google actually ranks on - was headed "CWV STATUS: FAILED" because
+    # a single throttled lab load measured 20.2s. Lab is a diagnostic for finding the cause;
+    # the assessment is the field. Where there is no field data the lab is all there is, and
+    # the note says which one produced the verdict either way.
+    judged_on, judged_rows = ("real-user (CrUX) data", field_rows) if field_rows else (
+        "lab measurements only - no real-user data for this URL yet", lab_rows + desk_rows)
+    failed = any(_metric_tone(l, v)[0] == "POOR" for l, v in judged_rows)
+    needs = any(_metric_tone(l, v)[0] == "NEEDS IMPROVEMENT" for l, v in judged_rows)
     status = "FAILED" if failed else "NEEDS IMPROVEMENT" if needs else "PASSING"
     status_col = "#DC2626" if failed else "#D97706" if needs else "#16A34A"
+    lab_worse = bool(field_rows) and any(
+        _metric_tone(l, v)[0] == "POOR" for l, v in lab_rows + desk_rows)
     note = (
-        "Field and/or lab assessments show Core Web Vitals problems that can impact Google Search rankings."
-        if failed else
-        "Some metrics need improvement — monitor Core Web Vitals in Search Console."
-        if needs else
-        "Core Web Vitals look within acceptable ranges on available measurements."
+        ("Core Web Vitals problems that can impact Google Search rankings."
+         if failed else
+         "Some metrics need improvement — monitor Core Web Vitals in Search Console."
+         if needs else
+         "Core Web Vitals are within Google's thresholds.")
+        + f" Assessed on {judged_on}."
+        + (" A lab run scored worse - that is a single throttled load, useful for finding "
+           "the cause but not what the site is graded on." if lab_worse and not failed else "")
     )
     groups = (
         cards(field_rows, "📱 MOBILE — Real-World CrUX")

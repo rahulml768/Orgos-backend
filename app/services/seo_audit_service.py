@@ -533,7 +533,12 @@ class SeoAuditService:
                 continue
             if r.status_code == 200 and "<loc" in r.text.lower():
                 blocks = _URL_BLOCK.findall(r.text)
-                locs = _LOC.findall(r.text)
+                # Resolved against the sitemap that carried them. The spec asks for absolute
+                # URLs and most sitemaps oblige, but not all: basecamp.com lists "/shapeup",
+                # "/handbook", "/guides/..." - and handed to the fetcher as-is, all nineteen
+                # sampled pages failed. The audit then reported on the one page that had
+                # worked, the homepage, and called it a site audit of a 171-URL sitemap.
+                locs = [urljoin(cand, u) for u in _LOC.findall(r.text)]
                 lastmods = [
                     (_LASTMOD.search(block).group(1) if _LASTMOD.search(block) else None)
                     for block in blocks

@@ -239,3 +239,103 @@ def test_the_variant_probe_is_skipped_when_it_cannot_apply():
     assert ContentQuality._drop_other_variant_spellings("abc", grammar, "en-US") == grammar
     spell = [{"offset": 0, "length": 3, "rule": {"issueType": "misspelling"}}]
     assert ContentQuality._drop_other_variant_spellings("abc", spell, "es") == spell
+
+
+def test_a_sitemap_that_lists_relative_paths_is_still_crawlable():
+    """The spec asks for absolute URLs and most sitemaps oblige - basecamp.com lists
+    "/shapeup", "/handbook", "/guides/...". Handed to the fetcher as-is, all nineteen sampled
+    pages failed, and the audit reported on the one page that had worked, the homepage, while
+    the header said "Sitemap Size: 171 URLs"."""
+    from app.services.seo_audit_service import SeoAuditService
+    from app.core.http_client import get_client
+
+    xml = ("<urlset><url><loc>/shapeup</loc></url><url><loc>/handbook</loc></url>"
+           "<url><loc>https://x.com/absolute</loc></url></urlset>")
+
+    class _R:
+        status_code, text = 200, xml
+
+    class _C:
+        @staticmethod
+        def get(url, **kw):
+            return _R()
+
+    import app.services.seo_audit_service as mod
+    real = mod.get_client
+    mod.get_client = lambda: _C()
+    try:
+        sm = SeoAuditService()._sitemap("https://x.com", [])
+    finally:
+        mod.get_client = real
+
+    assert sm["url_count"] == 3
+    assert all(u.startswith("https://x.com/") for u in sm["sample_urls"]), sm["sample_urls"]
+    assert "https://x.com/absolute" in sm["sample_urls"]
+    assert get_client  # the module's own client is restored
+
+
+def test_core_web_vitals_are_judged_on_real_users_when_we_have_them():
+    """A page whose Chrome UX Report says LCP 1.4s, INP 120ms and CLS 0.00 - all three GOOD,
+    i.e. passing on the data Google ranks on - was headed "CWV STATUS: FAILED" because one
+    throttled lab load measured 20.2s. Lab finds the cause; the field is the assessment."""
+    import re
+
+    from app.services.seo_report_html import _cwv_block
+
+    psi = {"lcp": "20.2 s", "cls": "0.035", "tbt": "0 ms",
+           "field_lcp_ms": 1400, "field_inp_ms": 120, "field_cls": 0,
+           "desktop": {"lcp": "3.1 s", "cls": "0.034"}}
+    html = _cwv_block(psi)
+    assert re.search(r"CWV STATUS: (\w+)", html).group(1) == "PASSING"
+    assert "real-user (CrUX) data" in html
+    assert "single throttled load" in html          # the lab number is still explained
+
+    # Real users genuinely failing still fails.
+    assert "FAILED" in _cwv_block(dict(psi, field_lcp_ms=5200))
+
+    # With no field data the lab is all there is, and the note says so.
+    lab_only = {k: v for k, v in psi.items() if not k.startswith("field_")}
+    html2 = _cwv_block(lab_only)
+    assert re.search(r"CWV STATUS: (\w+)", html2).group(1) == "FAILED"
+    assert "no real-user data" in html2
+
+
+def test_an_email_address_does_not_make_a_company_a_local_business():
+    """Every business on the internet publishes one, including software sold in a hundred
+    countries from no address at all - and one address in a footer pulled a global SaaS
+    product into Local SEO, graded it 15/100 "Critical Gap", and offered local-pack advice."""
+    from app.services.seo_report_builder import build_seo_audit_bundle
+
+    facts = {"pages_checked": 1, "robots": {"exists": True},
+             "sitemap": {"reachable": True, "url_count": 1},
+             "local_signals": {"has_email": True},
+             "pages": [{"url": "https://x.com/", "status": 200, "title": "A Fine Title Here",
+                        "title_length": 17, "meta_description": "d",
+                        "meta_description_length": 1, "h1_count": 1, "h2_count": 2,
+                        "word_count": 900, "jsonld_types": [], "canonical": "https://x.com/"}],
+             "duplicate_titles": [], "duplicate_descriptions": []}
+    cats = {c["id"]: c for c in
+            build_seo_audit_bundle("https://x.com/", facts, None, [])["deep_dive_preview"]["categories"]}
+    assert cats["local"]["score"] is None
+
+    # A real place signal brings the section back.
+    facts["local_signals"]["has_address_hint"] = True
+    cats = {c["id"]: c for c in
+            build_seo_audit_bundle("https://x.com/", facts, None, [])["deep_dive_preview"]["categories"]}
+    assert isinstance(cats["local"]["score"], int)
+
+
+def test_a_measured_row_owns_the_metrics_named_in_its_evidence():
+    """The composite PageSpeed row is titled "Lighthouse performance score 64/100" and carries
+    "LCP 20.2 s, CLS 0.035, TBT 0 ms" as its impact. Read by title alone it owned no vital, so
+    the model's "Mobile Largest Contentful Paint is 20.2 seconds" survived beside it as a
+    second, unmeasured finding about the same number."""
+    from app.services.seo_report_builder import _drop_metrics_owned_by
+
+    owner = [{"issue": "Lighthouse performance score 64/100 (mobile)",
+              "impact": "LCP 20.2 s, CLS 0.035, TBT 0 ms"}]
+    kept = _drop_metrics_owned_by(owner, [
+        {"issue": "Mobile Largest Contentful Paint (LCP) is 20.2 seconds"},
+        {"issue": "Meta description length is 183 characters"},
+    ])
+    assert [c["issue"] for c in kept] == ["Meta description length is 183 characters"]

@@ -1172,8 +1172,14 @@ def build_seo_audit_bundle(
     # grade on something it never set out to do - then recommends adding a city to the
     # titles of a global SaaS product. Not applicable is the honest verdict, and it is a
     # fact about the site rather than a judgement about its market.
+    # An email address is not a local signal. Every business on the internet publishes one,
+    # including software sold in a hundred countries from no address at all - and one
+    # jason@basecamp.com in a footer was enough to pull a global SaaS product back into this
+    # section and grade it 15/100, "Critical Gap", with local-pack advice underneath. What
+    # marks a business as serving a PLACE is a place: an address, a map, a phone, a
+    # LocalBusiness declaration, or a location it puts in its own titles.
     local_signals_absent = not any((
-        local.get("has_phone"), local.get("has_email"), local.get("has_address_hint"),
+        local.get("has_phone"), local.get("has_address_hint"),
         local.get("has_maps_link"), local.get("has_localbusiness_schema"),
         local.get("location_in_titles"),
     ))
@@ -1623,13 +1629,22 @@ _VITAL_ALIASES = {
 
 def _drop_metrics_owned_by(owner_rows: list[dict], candidates: list[dict]) -> list[dict]:
     """Remove candidate findings about a metric one of `owner_rows` already reports."""
-    def metrics_in(row: dict) -> set[str]:
+    def metrics_in(row: dict, *, deep: bool = False) -> set[str]:
         text = f"{row.get('issue') or row.get('title') or ''}".lower()
+        if deep:
+            # What a measured row OWNS is not only what its title says. The composite
+            # PageSpeed row is titled "Lighthouse performance score 64/100" and carries
+            # "LCP 20.2 s, CLS 0.035, TBT 0 ms" as its impact - reading the title alone, it
+            # owned no vital at all, so the model's own "Mobile Largest Contentful Paint is
+            # 20.2 seconds" survived beside it as a second, unmeasured finding about the
+            # same number.
+            text += " " + " ".join(str(row.get(k) or "").lower()
+                                   for k in ("impact", "evidence", "recommendation"))
         return {m for m, names in _VITAL_ALIASES.items() if any(n in text for n in names)}
 
     owned: set[str] = set()
     for row in owner_rows:
-        owned |= metrics_in(row)
+        owned |= metrics_in(row, deep=True)
     if not owned:
         return candidates
     return [c for c in candidates if not (metrics_in(c) & owned)]
