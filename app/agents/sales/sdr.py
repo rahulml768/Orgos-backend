@@ -80,13 +80,17 @@ class SalesDevelopmentRep(ContentBaseAgent):
             ),
             tool(
                 "qualify_leads",
-                "Score provided leads against the ICP (fit, urgency, authority, budget signal) "
-                "and rank them with a clear next action each. Exports CSV/xlsx.",
+                "Score leads against the ICP (fit, urgency, authority, budget signal) and "
+                "rank them with a clear next action each. OMIT `leads` to qualify the ones "
+                "already researched and waiting in the pipeline - only paste a list when it "
+                "came from somewhere else. Exports CSV/xlsx.",
                 {
-                    "leads": {"type": "string", "description": "The leads to qualify (paste list or summary)"},
+                    "leads": {"type": "string", "description":
+                              "Only if the leads come from outside the pipeline - paste the "
+                              "list. Omit to score the researched leads already stored."},
                     "criteria_hint": {"type": "string", "description": "Extra qualification criteria (optional)"},
                 },
-                ["leads"],
+                [],
             ),
         ]
 
@@ -268,10 +272,28 @@ class SalesDevelopmentRep(ContentBaseAgent):
         )
 
     def _qualify_leads(self, args: dict):
+        """Score leads - the ones in the pipeline, unless someone pasted a list.
+
+        Qualification used to demand a pasted list, so the leads the SDR had researched
+        minutes earlier had to be copied back in by hand to be scored, and the score then
+        landed in a spreadsheet rather than on the lead. Two halves of one job, joined by
+        the founder's clipboard.
+        """
         leads = (args.get("leads") or "").strip()
-        if not leads:
-            return self._err("qualify_leads", "leads required")
         hint = args.get("criteria_hint") or ""
+        stored: list[dict] = []
+        if not leads:
+            stored = self._pipeline_leads_awaiting_qualification()
+            if not stored:
+                return self._err(
+                    "qualify_leads",
+                    "No researched leads are waiting in the pipeline, and no list was "
+                    "given. Run build_lead_list first, or paste the leads to score.",
+                )
+            leads = "\n".join(
+                f"{r.get('company_name') or r.get('target_domain')}"
+                f"{' - ' + r['notes'] if r.get('notes') else ''}" for r in stored
+            )
 
         data = self._llm_json_ctx(
             f"Qualify and rank these leads{self._opt('extra criteria', hint)}:\n{leads[:2500]}\n"
@@ -294,8 +316,76 @@ class SalesDevelopmentRep(ContentBaseAgent):
         self._publish_table("Qualified leads",
                             ["lead", "fit", "urgency", "authority", "budget_signal",
                              "total", "next_action", "notes"], rows)
+        # The score belongs ON the lead, not only in a spreadsheet.
+        #
+        # A lead scored 4/20 and one scored 19/20 looked identical to everything downstream,
+        # so outreach had no way to work the good ones first - the ranking existed for
+        # exactly as long as somebody had the file open.
+        scored = advanced = 0
+        if stored:
+            scored, advanced = self._write_back_scores(stored, rowsd)
+
         self._auto_save(f"Qualified {len(rowsd)} leads; top: {rowsd[0].get('lead')}")
-        return (
-            {"success": True, "qualified_count": len(rowsd), "top": self._sample(rowsd)},
-            {"type": "leads_qualified", "count": len(rowsd), "agent": self.ROLE},
-        )
+        result = {"success": True, "qualified_count": len(rowsd), "top": self._sample(rowsd),
+                  "source": "pipeline" if stored else "pasted list"}
+        if stored:
+            result["scores_saved"] = scored
+            result["moved_to_qualified"] = advanced
+            if scored < len(rowsd):
+                result["instruction"] = (
+                    f"Say plainly that {len(rowsd) - scored} score(s) could not be matched "
+                    "back to a lead in the pipeline, so those leads still count as "
+                    "unqualified however good the score looked here."
+                )
+        return (result, {"type": "leads_qualified", "count": len(rowsd),
+                         "scores_saved": scored, "agent": self.ROLE})
+
+    def _pipeline_leads_awaiting_qualification(self, limit: int = 60) -> list[dict]:
+        """Researched leads nobody has judged yet."""
+        try:
+            from app.repositories.lead_repository import LeadRepository
+
+            rows = LeadRepository().list_for_company(self.company_id, limit=400)
+        except Exception as e:
+            log.warning(f"pipeline leads unreadable: {e}")
+            return []
+        return [r for r in rows
+                if (r.get("status") in ("researched", "new")) and not r.get("do_not_contact")
+                ][:limit]
+
+    def _write_back_scores(self, stored: list[dict], scored_rows: list[dict]) -> tuple[int, int]:
+        """Attach each score to the lead it belongs to, and move the ones worth pursuing.
+
+        Matched on the name the model was given, normalised - it is echoing back a string we
+        handed it, so this is a lookup rather than a guess. A row that cannot be matched is
+        counted and reported, never attached to whichever lead happens to be nearest.
+        """
+        from app.repositories.lead_repository import LeadRepository
+
+        repo = LeadRepository()
+        by_key = {}
+        for r in stored:
+            for key in (r.get("company_name"), r.get("target_domain")):
+                if key:
+                    by_key[" ".join(str(key).split()).lower()] = r
+
+        saved = moved = 0
+        for row in scored_rows:
+            lead = by_key.get(" ".join(str(row.get("lead") or "").split()).lower())
+            if not lead:
+                continue
+            total = row.get("total")
+            patch = {"score": total if isinstance(total, int) else None,
+                     "qualification": {k: row.get(k) for k in
+                                       ("fit", "urgency", "authority", "budget_signal",
+                                        "total", "next_action", "notes")}}
+            if repo.update(lead["id"], self.company_id, patch):
+                saved += 1
+            # Scored and not worth pursuing is a real answer, and the lead should stop
+            # appearing in "waiting to be qualified" either way.
+            stage = "qualified" if (total or 0) >= 12 else "disqualified"
+            if repo.advance_stage(lead["id"], self.company_id, stage,
+                                  by=self.ROLE,
+                                  note=str(row.get("next_action") or "")[:120]).get("ok"):
+                moved += 1
+        return saved, moved

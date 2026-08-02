@@ -13,6 +13,7 @@ alter table leads add column if not exists do_not_contact boolean not null defau
 alter table leads add column if not exists pipeline jsonb default '[]';
 
 comment on column leads.target_domain is
+
     'The company being sold to, normalised: "acme.com". Researched leads deliberately carry
      no personal email - inventing firstname@company.com is fabrication - so email cannot be
      the identity for them. A domain is stable where a name is not: "Acme", "Acme Ltd" and

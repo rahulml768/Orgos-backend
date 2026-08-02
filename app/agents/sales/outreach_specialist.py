@@ -389,6 +389,19 @@ class OutreachSpecialist(ContentBaseAgent):
         if not subject or not body:
             return self._err("send_outreach_email", "subject and body are required")
 
+        # Opt-out is checked before anything else, and it is not a judgement call.
+        #
+        # Someone who asked to be left alone has to stay left alone whether or not a model
+        # understood the sentence that set the flag - CAN-SPAM and GDPR do not care how good
+        # the reasoning was. So the check reads a column, and refuses.
+        lead = self._lead_for(args.get("lead_id"), to)
+        if lead and lead.get("do_not_contact"):
+            return self._err(
+                "send_outreach_email",
+                f"{to} has asked not to be contacted. Nothing was queued, and this is not "
+                "overridable from here - the flag is on the lead.",
+            )
+
         from app.services.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
@@ -410,16 +423,83 @@ class OutreachSpecialist(ContentBaseAgent):
         if not approval:
             return self._err("send_outreach_email", "could not create the approval")
 
+        # The draft joins the lead's thread now; the stage moves only when it is sent.
+        #
+        # A drafted email is not contact. Marking `contacted` here would put a lead in the
+        # contacted column while the approval still sits unread, and every number downstream
+        # would count an email nobody received.
+        recorded = self._record_outbound(lead, subject, body, sent=False)
+
+        result = {"success": True, "status": "pending_approval", "approval_id": approval["id"],
+                  "to": to,
+                  "message": f"Drafted and queued for approval - nothing has been sent to {to} yet.",
+                  "instruction": "Say clearly that it is waiting for approval and NOT sent. Show the "
+                                 "subject and body so the approver reads the actual words before "
+                                 "deciding, and never imply the email has gone out."}
+        if lead:
+            result["lead_id"] = lead.get("id")
+            result["thread_recorded"] = bool(recorded)
         return (
-            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "to": to,
-             "message": f"Drafted and queued for approval - nothing has been sent to {to} yet.",
-             "instruction": "Say clearly that it is waiting for approval and NOT sent. Show the "
-                            "subject and body so the approver reads the actual words before "
-                            "deciding, and never imply the email has gone out."},
+            result,
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "medium", "agent": self.ROLE},
         )
+
+    # ── Pipeline plumbing ─────────────────────────────────────────────────────
+
+    def _lead_for(self, lead_id: str | None, email: str | None) -> dict | None:
+        """The lead this email is going to, by id or by address. None when unknown.
+
+        An email to somebody who is not in the pipeline is still allowed - a founder can ask
+        for one - it simply cannot be tracked, and the caller is told which happened rather
+        than being left to assume.
+        """
+        try:
+            from app.repositories.lead_repository import LeadRepository
+
+            repo = LeadRepository()
+            if lead_id:
+                rows = repo.list_for_company(self.company_id, limit=500)
+                match = [r for r in rows if str(r.get("id")) == str(lead_id)]
+                if match:
+                    return match[0]
+            if email:
+                return repo.find_by_email(self.company_id, email)
+        except Exception as e:
+            log.warning(f"lead lookup failed for outreach: {e}")
+        return None
+
+    def _record_outbound(self, lead: dict | None, subject: str, body: str, *,
+                         sent: bool, campaign_id: str | None = None) -> bool:
+        """Put an outbound message on the lead's thread, opening it if this is the first.
+
+        `sent` decides whether the pipeline moves: a draft joins the thread so a reply agent
+        can see what was proposed, but only a message that actually left marks the lead
+        `contacted`.
+        """
+        if not lead:
+            return False
+        try:
+            from app.repositories.conversation_repository import (
+                ConversationRepository, MessageRepository, OUTBOUND)
+            from app.repositories.lead_repository import LeadRepository
+
+            convo = ConversationRepository().for_lead(
+                self.company_id, lead["id"], assigned_agent=self.ROLE)
+            MessageRepository().record(
+                self.company_id, lead_id=lead["id"], direction=OUTBOUND,
+                subject=subject, body=body,
+                conversation_id=(convo or {}).get("id"), campaign_id=campaign_id)
+            if convo:
+                ConversationRepository().touch(convo["id"], self.company_id,
+                                               direction=OUTBOUND)
+            if sent:
+                LeadRepository().advance_stage(lead["id"], self.company_id, "contacted",
+                                               by=self.ROLE, note=subject[:120])
+            return True
+        except Exception as e:
+            log.warning(f"outbound not recorded for lead {lead.get('id')}: {e}")
+            return False
 
     def _outreach_route(self, args: dict):
         """How mail would actually leave here - asked before promising to send."""
