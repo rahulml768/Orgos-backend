@@ -532,7 +532,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "robots.txt missing or inaccessible", "Technical", "critical",
             "Ensure /robots.txt is reachable and includes a Sitemap: directive.",
             "Googlebot may not know what to crawl or block.",
-            score_hit=8, pages=[clean],
+            pages=[clean],
         ))
     # Whether robots blocks anything the site itself asks to have indexed. The report
     # previously reasoned about this from a COUNT - "26 paths disallowed, many likely
@@ -563,7 +563,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "the crawl in the same breath.",
             "A URL in the sitemap is a request to index it; a Disallow on the same path "
             "refuses the crawl, so the page can neither be read nor ranked.",
-            score_hit=8, pages=[_short(u) for u in _blocked[:6]],
+            pages=[_short(u) for u in _blocked[:6]],
             evidence=f"Sitemap lists {', '.join(_short(u) for u in _blocked[:3])}; "
                      f"robots.txt disallows {', '.join((rb.get('disallow_paths') or [])[:6])}.",
         ))
@@ -572,7 +572,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "XML sitemap not reachable", "Technical", "critical",
             "Publish a valid sitemap.xml and reference it from robots.txt.",
             "Discovery of deep pages is slower without a sitemap.",
-            score_hit=8, pages=[clean],
+            pages=[clean],
         ))
     schema_missing = [p for p in pages if not (p.get("jsonld_types") or [])]
     if schema_missing and len(schema_missing) == len(pages):
@@ -580,7 +580,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "No structured data / schema markup detected", "Schema", "critical",
             "Add Organization, LocalBusiness, FAQPage, Article JSON-LD where relevant.",
             "Rich results and entity understanding depend on schema.",
-            score_hit=8,
             per_page={_short(p.get("url")): "no JSON-LD found" for p in schema_missing},
             schema_hint=True, facts=facts,
         ))
@@ -590,7 +589,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "Open Graph / social meta tags incomplete", "Social", "critical",
             "Add og:title, og:description, og:image, twitter:card on key pages.",
             "Shares on LinkedIn/Facebook/WhatsApp show as bare links without OG tags.",
-            score_hit=6,
             per_page={_short(p.get("url")): "no og:title / og:image" for p in og_missing},
             facts=facts,
         ))
@@ -602,7 +600,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "On-Page", "critical" if len(meta_missing) >= max(2, len(pages) // 2) else "warning",
             "Write a unique, intent-matched meta description for every affected page.",
             "Missing descriptions leave search snippets to Google's automatic extraction.",
-            score_hit=6,
             per_page={_short(p.get("url")): "no meta description" for p in meta_missing},
             evidence=f"Live HTML crawl: {len(meta_missing)}/{len(pages)} pages had no meta description.",
         ))
@@ -612,7 +609,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             f"H1 structure invalid on {len(h1_bad)} crawled pages", "On-Page", "warning",
             "Use one descriptive H1 per page and move subordinate headings to H2/H3.",
             "A missing or repeated H1 weakens the page's primary topic signal.",
-            score_hit=4,
             per_page={_short(p.get("url")): f"{p.get('h1_count') or 0} H1 tag(s)"
                       for p in h1_bad},
             evidence="H1 counts read from the served HTML.",
@@ -628,7 +624,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "On-Page", "warning",
             "Rewrite affected titles to be unique, descriptive, and approximately 30–65 characters.",
             "Very short titles waste relevance space; long titles are likely to truncate.",
-            score_hit=4,
             per_page={_short(p.get("url")): f"{p.get('title_length')} chars"
                       for p in bad_titles},
             evidence="Title lengths measured from the served HTML.",
@@ -644,7 +639,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             f"{missing_alt_total} images missing descriptive alt text", "On-Page", "warning",
             "Add concise, contextual alt text to meaningful images; keep decorative images empty.",
             "Image accessibility and image-search context depend on accurate alt attributes.",
-            score_hit=4,
             per_page={
                 _short(p.get("url")):
                     f"{(p.get('img_count') or 0) - (p.get('img_with_alt') or 0)}"
@@ -684,7 +678,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "rather than repeating the brand name or a placeholder.",
             "An alt that names the site rather than the picture gives a screen reader and "
             "an image crawler nothing to work with, however many images carry it.",
-            score_hit=4,
             # Only the pages that actually carry one of these values. Listing every crawled
             # page sent a developer to open files that were never affected, and made the
             # finding look site-wide when two templates were responsible.
@@ -703,7 +696,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             f"Thin content detected on {len(thin_pages)} crawled pages", "Content", "warning",
             "Expand pages only where search intent needs more explanation, proof, FAQs, or examples.",
             "Pages with little substantive copy may not fully satisfy their target intent.",
-            score_hit=4,
             per_page={_short(p.get("url")): f"{p.get('word_count')} words"
                       for p in thin_pages},
             evidence="Word counts measured from the served HTML.",
@@ -716,7 +708,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "Excessive H5/H6 heading depth on key pages", "On-Page", "warning",
             "Simplify the hierarchy to H1 → H2 → H3; use styled text for minor labels.",
             "Overly deep heading levels obscure the document's semantic structure.",
-            score_hit=4,
             per_page={
                 _short(p.get("url")):
                     f"{p.get('h5_count') or 0} H5 + {p.get('h6_count') or 0} H6"
@@ -732,7 +723,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "On-Page", "warning",
             "Add visible breadcrumbs to inner pages and mirror them with BreadcrumbList JSON-LD.",
             "Breadcrumbs clarify hierarchy for users and may enhance search-result paths.",
-            score_hit=4,
             per_page={_short(p.get("url")): "no breadcrumb marker" for p in no_breadcrumbs},
             evidence=f"Live crawl found no breadcrumb marker on {len(no_breadcrumbs)} inner pages.",
             facts=facts, schema_hint=True,
@@ -749,7 +739,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "Content", "critical",
             "Show Published and Last updated dates and align them with Article/BlogPosting JSON-LD.",
             "Readers and search engines need explicit freshness and authorship context.",
-            score_hit=6,
             per_page={_short(p.get("url")): "no visible date" for p in undated_articles},
             evidence="No visible published/updated date marker was found in served article HTML.",
             facts=facts, schema_hint=True,
@@ -770,7 +759,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "Crawlers use lastmod to decide what to re-crawl. Dates that all move whenever the "
             "site is rebuilt tell them nothing changed meaningfully, so genuinely updated pages "
             "wait behind untouched ones.",
-            score_hit=4, pages=[_short(sm.get("url"))], evidence=_ev,
+            pages=[_short(sm.get("url"))], evidence=_ev,
         ))
     # Which pages share the value, not just that some do. "Duplicate title tags found
     # across sampled pages" with the site's own domain as the only location leaves the
@@ -804,7 +793,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "On-Page", "warning",
             f"Rewrite duplicated {label} so every indexable page has a distinct search snippet.",
             f"Duplicate {label} make similar URLs harder to distinguish in search.",
-            score_hit=4,
             pages=[_short(p.get("url")) for p in culprits[:8]] or [clean],
             evidence=pairs or ("Duplicate values: " + "; ".join(duplicate[:5])),
         ))
@@ -818,7 +806,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "LocalBusiness Schema — Missing or Unverified", "Local", "critical",
             "Add ProfessionalService / LocalBusiness JSON-LD on the homepage and contact page.",
             "Physical NAP signals exist on-site but LocalBusiness schema was not detected.",
-            score_hit=8, pages=[clean], schema_hint=True, facts=facts,
+            pages=[clean], schema_hint=True, facts=facts,
         ))
     # Only worth raising for a business that serves a place. Told to "add geo modifiers
     # (e.g. country/city)" to its titles, a global SaaS product would be narrowing its own
@@ -848,7 +836,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "it instead.",
             "A skipped level puts a subsection under a heading that was never opened, so the "
             "document outline a crawler builds does not match the one a reader sees.",
-            score_hit=3,
             # The title counted 13 pages and the evidence named four, so nine of them had
             # no address anywhere in the report - the reader was told a number they could
             # not act on. The breakdown carries every page and says how many it hid.
@@ -866,7 +853,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "No page title names a location the business serves", "Keyword", "warning",
             "Add geo modifiers (e.g. country/city) to service and homepage titles where relevant.",
             "Location-qualified queries need on-page title signals.",
-            score_hit=4,
             # The titles as they stand, page by page. Named only as a site-wide fault, this
             # left a developer to open every page and work out which titles were meant - and
             # gave no way to check the call, since the place the site serves is what makes
@@ -916,7 +902,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
              if starved else
              "This is how a streaming framework normally works and is not a fault on its "
              "own; it is listed so the split is visible."),
-            score_hit=6 if starved else 0, pages=[_short(p.get("url"))],
+            pages=[_short(p.get("url"))],
             evidence=(f"{srv} words in the served markup, {cli} recovered from the hydration "
                       f"payload; H1 in markup: {'no' if no_h1 else 'yes'}."),
             coverage_note=not starved,
@@ -939,7 +925,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "images will not move this metric.",
             "Knowing which element owns the LCP decides where the work goes; optimising the "
             "hero image cannot speed up a paint that belongs to a paragraph.",
-            score_hit=0, pages=[_short(pages[0].get("url"))] if pages else [],
+            pages=[_short(pages[0].get("url"))] if pages else [],
             evidence=f"PageSpeed reports the LCP element as "
                      f"{_lcp_el.get('snippet') or _lcp_el.get('selector')}.",
             coverage_note=True,
@@ -961,7 +947,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
                 + (f" Also add {' and '.join(_missing)} to the tag." if _missing else ""),
                 "The browser only discovers the hero after parsing the markup around it, so the "
                 "largest paint starts late even when the file itself is small and well compressed.",
-                score_hit=4, pages=[_short(home.get("url"))], schema_hint=True, facts=facts,
+                pages=[_short(home.get("url"))], schema_hint=True, facts=facts,
                 evidence=(f"{_path} is the first non-icon image in the served HTML and no "
                           f"<link rel=preload> references it."
                           + (f" Already set on the tag: "
@@ -974,7 +960,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
                 'Remove loading="lazy" from the hero image; lazy-load only below-the-fold images.',
                 "Lazy-loading the largest above-the-fold image defers the paint that LCP "
                 "measures, which delays the metric by the length of one extra round trip.",
-                score_hit=8, pages=[_short(home.get("url"))],
+                pages=[_short(home.get("url"))],
                 evidence=f'The first non-icon image on the page, {_path}, has loading="lazy".',
             ))
     # Lighthouse decides this when it has run: it flags an image only when the missing
@@ -992,7 +978,6 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
              else "Set width and height attributes on every <img> so the box is reserved before load."),
             "Without dimensions the browser cannot reserve space, so surrounding content moves "
             "when each image arrives - the layout shift CLS measures.",
-            score_hit=3,
             # A PageSpeed run measures one URL, so its number belongs to that URL alone -
             # spreading it over every crawled page would put a count on pages the run never
             # opened. The crawl figure is a per-page tally and is reported as one.
@@ -1013,7 +998,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
         "Off-page authority (DA / backlinks) not measured in this crawl", "Off-Page", "info",
         "Connect Ahrefs, Moz, or similar for referring domains and domain authority.",
         "This audit covers crawl + PageSpeed only; link equity was not queried.",
-        score_hit=1, pages=[clean], coverage_note=True,
+        pages=[clean], coverage_note=True,
     ))
     types_all = set()
     for p in pages:
@@ -1023,7 +1008,7 @@ def _detect_fact_issues(url: str, clean: str, pages: list[dict], sm: dict, rb: d
             "BreadcrumbList schema — Missing", "Schema", "warning",
             "Add visible breadcrumbs and BreadcrumbList JSON-LD on non-homepage URLs.",
             "Breadcrumbs enable rich results and clearer site hierarchy.",
-            score_hit=4, pages=[clean], schema_hint=True, facts=facts,
+            pages=[clean], schema_hint=True, facts=facts,
         ))
 
     return fact_issues
@@ -1303,7 +1288,6 @@ def _enrich_llm_issues(url: str, clean: str, pages: list[dict], psi: dict | None
             if not multi:
                 continue
         cat_id = _normalize_issue_category(raw.get("category"), title)
-        score_hit = {"critical": 8, "warning": 4, "info": 1}.get(sev, 2)
         priority = {"critical": "P1", "warning": "P2", "info": "P3"}.get(sev, "P3")
         owner = {
             "technical": "Engineering",
@@ -1338,7 +1322,7 @@ def _enrich_llm_issues(url: str, clean: str, pages: list[dict], psi: dict | None
             "severity": sev,
             "priority": priority,
             "status": _sev_status(sev),
-            "score_impact": score_hit,
+            "score_impact": _penalty(sev),
             "recommendation": raw.get("recommendation") or "",
             "impact": raw.get("impact") or "",
             "why_matters": raw.get("impact")
@@ -1743,6 +1727,16 @@ def self_check(bundle: dict) -> list[str]:
         if i.get("title") in planned:
             out.append(f"unmeasured finding scheduled as work: '{i['title'][:60]}'")
 
+    # The impact a finding reports is the impact the score took. Each rule used to declare
+    # its own number beside its severity while the score subtracted _penalty(severity), and
+    # all 23 disagreed: "robots.txt missing or inaccessible" told the reader it cost 8
+    # points while the score dropped 14.
+    for i in issues:
+        expected = 0 if i.get("coverage_note") else _penalty(i.get("severity"))
+        if i.get("score_impact") != expected:
+            out.append(f"'{i.get('title', '')[:50]}' reports {i.get('score_impact')} "
+                       f"points but the score moves {expected}")
+
     # A score below 100 has to be explainable - by a penalty or by its inputs.
     for c in preview.get("categories") or []:
         if c.get("id") == "overall" or c.get("score") is None:
@@ -1912,7 +1906,7 @@ def reconcile_with_measurement(facts: dict, psi: dict | None) -> dict:
 
 def _fact_issue(
     title: str, category: str, severity: str, recommendation: str, why: str,
-    *, score_hit: int, pages: list[str] | None = None, schema_hint: bool = False,
+    *, pages: list[str] | None = None, schema_hint: bool = False,
     evidence: str | None = None, facts: dict | None = None,
     coverage_note: bool = False, per_page: dict[str, str] | None = None,
 ) -> dict:
@@ -1948,7 +1942,23 @@ def _fact_issue(
         "category_id": _normalize_issue_category(category, title),
         "severity": severity,
         "status": _sev_status(severity),
-        "score_impact": score_hit,
+        # What the score ACTUALLY lost, not a second opinion about it.
+        #
+        # Each rule declared score_hit alongside its severity, and the score then
+        # subtracted _penalty(severity) instead - 14/7/3. All 23 rules disagreed with
+        # themselves: "robots.txt missing or inaccessible" told the reader it cost 8
+        # points while the score dropped 14, and the breakdown that shows the
+        # arithmetic was reading the other dial.
+        # A coverage note is not site work, so it costs the site nothing.
+        #
+        # "Content is mostly client-rendered" says in its own text that no action is needed
+        # - it is how a streaming framework works - and "the LCP element is a paragraph" is
+        # a diagnostic telling you where to look, not something that went wrong. Both
+        # declared a zero cost and were charged three points anyway, because the number a
+        # rule declared and the number the score subtracted were different dials. They were
+        # already flagged coverage_note, which kept them off the roadmap; keeping them off
+        # the score too is the same statement carried through.
+        "score_impact": 0 if coverage_note else _penalty(severity),
         "recommendation": recommendation,
         "impact": why,
         "why_matters": why,
@@ -2101,7 +2111,8 @@ def _scoring(issues: list[dict]) -> list[dict]:
     measured it - so the headline number partly graded a guess, and re-running the audit
     moved it for reasons no one could trace to the site.
     """
-    return [i for i in issues if i.get("verified", True)]
+    return [i for i in issues
+            if i.get("verified", True) and not i.get("coverage_note")]
 
 
 def _apply_penalties(base: int, issues: list[dict]) -> int:

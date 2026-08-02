@@ -97,3 +97,41 @@ def test_it_catches_a_sample_that_did_not_resolve():
     audit of the one page that worked."""
     b = _bundle([_page("https://x.com/")], sitemap={"reachable": True, "url_count": 171})
     assert any("did not resolve" in v for v in self_check(b))
+
+
+def test_a_finding_reports_the_points_the_score_actually_took():
+    """Every rule declared score_hit beside its severity while the score subtracted
+    _penalty(severity) - 14/7/3. All 23 disagreed with themselves: "robots.txt missing or
+    inaccessible" told the reader it cost 8 points while the score dropped 14, and the
+    breakdown showing the arithmetic was reading the other dial."""
+    from app.services.seo_report_builder import _fact_issue, _penalty
+
+    for severity in ("critical", "warning", "info"):
+        issue = _fact_issue("T", "Technical", severity, "Fix.", "Why.",
+                            per_page={"x.com/": "seen"})
+        assert issue["score_impact"] == _penalty(severity), severity
+
+    # Every rule in a real report agrees with the score.
+    pages = [_page("https://x.com/"), _page("https://x.com/a", word_count=100)]
+    b = _bundle(pages)
+    assert not [v for v in b["self_check"] if "points but the score moves" in v]
+    for i in b["issues"]:
+        expected = 0 if i.get("coverage_note") else _penalty(i.get("severity"))
+        assert i["score_impact"] == expected, i["title"]
+
+
+def test_a_coverage_note_costs_the_site_nothing():
+    """"Content is mostly client-rendered" says in its own text that no action is needed,
+    and "the LCP element is a paragraph" is a diagnostic telling you where to look. Both
+    declared a zero cost and were charged three points anyway."""
+    from app.services.seo_report_builder import _fact_issue, _scoring
+
+    note = _fact_issue("Observed something", "Technical", "info", "No action needed.",
+                       "Not a fault.", pages=["x.com/"], coverage_note=True)
+    assert note["score_impact"] == 0
+    assert _scoring([note]) == []
+
+    fault = _fact_issue("A real fault", "Technical", "info", "Fix it.", "It costs you.",
+                        pages=["x.com/"])
+    assert fault["score_impact"] == 3
+    assert _scoring([fault]) == [fault]

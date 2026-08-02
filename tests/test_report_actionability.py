@@ -113,7 +113,7 @@ def test_the_measured_detail_reaches_the_page_a_developer_opens():
 def test_a_long_page_list_says_how_many_it_did_not_show():
     """Truncated silently at four, "Affected: a, b, c, d" reads as the complete list."""
     issue = _fact_issue(
-        "Something", "On-Page", "warning", "Fix it.", "Because.", score_hit=4,
+        "Something", "On-Page", "warning", "Fix it.", "Because.",
         per_page={f"x.com/{n}": f"{n} thing(s)" for n in range(12)},
     )
     assert len(issue["affected_pages"]) == 12
@@ -205,13 +205,13 @@ def test_effort_counts_changes_not_pages():
     Sized by pages, that rated High and the roadmap filed a find-and-replace under
     "90+ days", below work that genuinely takes weeks."""
     same = _fact_issue(
-        "Generic alt text", "On-Page", "warning", "Rewrite them.", "Because.", score_hit=4,
+        "Generic alt text", "On-Page", "warning", "Rewrite them.", "Because.",
         per_page={f"x.com/{n}": '"brand name"' for n in range(20)},
     )
     assert same["effort"] == "Medium"
 
     different = _fact_issue(
-        "Thin content", "Content", "warning", "Expand them.", "Because.", score_hit=4,
+        "Thin content", "Content", "warning", "Expand them.", "Because.",
         per_page={f"x.com/{n}": f"{100 + n} words" for n in range(20)},
     )
     assert different["effort"] == "High"
