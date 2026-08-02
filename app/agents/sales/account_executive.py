@@ -259,7 +259,30 @@ class AccountExecutive(ContentBaseAgent):
             result["quality"] = {"ai_score_before": report["ai_score_before"],
                                  "ai_score_after": report["ai_score_after"],
                                  "human_touch_passed": report["passed"],
-                                 "human_touch_error": report.get("error")}
+                                 "human_touch_error": report.get("error"),
+                                 "fabrication_clean": report.get("fabrication_clean"),
+                                 "placeholders": report.get("placeholders")}
+            # What the fabrication gate found, said out loud.
+            #
+            # The gate already ran on this proposal - _humanize_publish strips any hard
+            # number the sources do not support and leaves "[PLACEHOLDER - needs a real
+            # figure]" in its place. Nothing surfaced the result, and the hand-off asked the
+            # agent to "flag any [TO CONFIRM] pricing" - a different marker, written by the
+            # model when it knows it has no price, not by the gate when it catches one being
+            # invented. So a proposal could reach a client with a stripped price in the
+            # pricing table and the covering note saying nothing about it. Marketing already
+            # discloses this on every draft; a document that goes to a customer with money in
+            # it is not the place to be quieter.
+            if report.get("unsourced_claims"):
+                result["unsourced_claims"] = report["unsourced_claims"]
+            if report.get("placeholders"):
+                result["instruction"] += (
+                    f" STOP: this proposal carries {report['placeholders']} [PLACEHOLDER - "
+                    "needs a real figure] marker(s) where a number was written that nothing "
+                    "on file supports. Name every one of them to the user and say the "
+                    "proposal cannot go to the client until real figures replace them. Do "
+                    "not describe it as ready to send."
+                )
             result["word_count"] = report["word_count"]
             result["word_count_target"] = report["word_count_target"]
             result["word_count_met"] = report["word_count_met"]
