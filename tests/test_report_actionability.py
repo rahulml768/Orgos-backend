@@ -281,3 +281,58 @@ def test_the_developer_half_survives_leaving_the_browser():
     assert "@media print" in html
     printed = html.split("@media print", 1)[1][:400]
     assert ".devbox>.devbody{display:block!important}" in printed.replace(" ", "").replace("\n", "")
+
+
+def test_an_unmeasured_observation_cannot_score_or_schedule_itself():
+    """"Significant unused JavaScript (~300 ms)" arrived rated CRITICAL, headed Quick Wins,
+    counted as one of "2 critical" in the header, and took 14 points off User Experience -
+    directly above its own line saying the audit had not measured it and the reader should
+    confirm it before booking work. A score is arithmetic over things that were observed."""
+    llm = [{"category": "UX", "issue": "Significant unused JavaScript (~300 ms).",
+            "severity": "critical", "recommendation": "Defer unused JS.",
+            "impact": "Lower total blocking time."}]
+    pages = [_page("https://x.com/")]
+    b = build_seo_audit_bundle("https://x.com/", _facts(pages), None, llm)
+
+    guess = next(i for i in b["issues"] if "unused JavaScript" in i["title"])
+    assert guess["verified"] is False
+    # Still on the page - it is an observation worth checking, not a fabrication to delete.
+    prev = b["deep_dive_preview"]
+    assert any("unused JavaScript" in i["title"] for i in prev["issues"])
+    # But out of the tally, out of the plan, and off the score.
+    graded = [i for i in prev["issues"] if i.get("verified", True)]
+    assert prev["counts"]["critical"] == sum(
+        1 for i in graded if i.get("severity") == "critical")
+    assert not [i for i in graded if "unused JavaScript" in i["title"]]
+    assert prev["counts"]["unverified"] == 1
+    for tier in ("quick", "medium", "long"):
+        titles = " ".join(r["action"] for r in (prev.get("roadmap") or {}).get(tier, []))
+        assert "unused JavaScript" not in titles
+    # And no category's arithmetic ever names it.
+    for c in prev["categories"]:
+        labels = " ".join(str(s.get("label")) for s in (c.get("breakdown") or []))
+        assert "unused JavaScript" not in labels
+
+    # A measured finding is unaffected by any of this.
+    measured = next(i for i in b["issues"] if i.get("measured"))
+    assert measured["verified"] is True
+
+
+def test_the_composite_pagespeed_score_is_not_a_third_penalty():
+    """It was emitted first and unconditionally, with an impact line reading "LCP 4.5 s,
+    CLS 0, TBT 40 ms" - a restatement of the findings underneath it. One slow paint then
+    cost the category three penalties: the composite, the LCP finding, and the note naming
+    which element owns the LCP. The number already appears in the Core Web Vitals card and
+    as the category's starting score."""
+    from app.services.seo_report_builder import _psi_issue_rows
+
+    with_vitals = _psi_issue_rows({"performance_score": 75, "lcp": "4.5 s", "cls": "0.3",
+                                   "tbt": "40 ms", "field_cls": 30})
+    titles = [r["issue"] for r in with_vitals]
+    assert any("Cumulative Layout Shift" in t for t in titles)
+    assert not [t for t in titles if "Lighthouse performance score" in t]
+
+    # When nothing else fired, the composite is the only signal there is - keep it.
+    alone = _psi_issue_rows({"performance_score": 75, "lcp": "1.2 s", "cls": "0.01",
+                             "tbt": "30 ms"})
+    assert [r["issue"] for r in alone if "Lighthouse performance score" in r["issue"]]

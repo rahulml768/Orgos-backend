@@ -573,6 +573,14 @@ def build_seo_audit_bundle(
             # appends, so this can add detail but never removes any.
             "evidence": _merge_evidence(
                 raw.get("evidence"), located_evidence, clean, len(pages)),
+            # Whether anything was actually observed. A model finding that no crawl signal
+            # could be matched to keeps its place in the report as an observation to check,
+            # but it cannot be scored or scheduled: "Significant unused JavaScript (~300 ms)"
+            # arrived rated CRITICAL, headed Quick Wins, and took 14 points off the User
+            # Experience score - directly under a line saying it was not measured and should
+            # be confirmed before anyone books work against it.
+            "verified": not _is_placeholder_evidence(
+                _merge_evidence(raw.get("evidence"), located_evidence, clean, len(pages))),
             "fix_steps": raw.get("fix_steps")
             or (_steps_from_recommendation(raw.get("recommendation")) if raw.get("recommendation") else [
                 "Review and remediate based on crawl evidence."
@@ -1318,13 +1326,22 @@ def build_seo_audit_bundle(
     # Overall = average of Monday category scores (not inflated Lighthouse SEO/A11y chips).
     overall = round(sum(s["value"] for s in scores) / len(scores)) if scores else 0
 
-    critical = [e for e in enriched if e.get("severity") == "critical"]
-    warnings = [e for e in enriched if e.get("severity") == "warning"]
-    infos = [e for e in enriched if e.get("severity") == "info"]
+    # Severity is a claim about something that was observed. An unverified model observation
+    # counted as one of "2 critical" in the header, which is the first number a founder
+    # repeats to their team - and it was a guess the report itself asked them to confirm.
+    # Those findings stay in the report, under their own label, and out of the tally.
+    _graded = [e for e in enriched if e.get("verified", True)]
+    critical = [e for e in _graded if e.get("severity") == "critical"]
+    warnings = [e for e in _graded if e.get("severity") == "warning"]
+    infos = [e for e in _graded if e.get("severity") == "info"]
+    unverified = [e for e in enriched if not e.get("verified", True)]
 
     # The three summary lists answer "what should we do?", so they carry only site work.
-    # Coverage notes stay in the full issue list, where disclosing the limit is the point.
-    actionable = [e for e in enriched if not e.get("coverage_note")]
+    # Coverage notes stay in the full issue list, where disclosing the limit is the point -
+    # and so do observations nothing was measured for, which cannot head a list of work
+    # while their own card asks the reader to confirm them first.
+    actionable = [e for e in enriched
+                  if not e.get("coverage_note") and e.get("verified", True)]
 
     top_critical = critical[:5] or warnings[:5]
     strengths = _strengths(url, rb, sm, pages, psi)
@@ -1332,7 +1349,8 @@ def build_seo_audit_bundle(
     # none, which both mislabelled them and emptied the other two lists - every warning
     # was consumed here, leaving Quick Wins and Longer-Term Fixes with nothing to show.
     # A site with no critical issues should be told so.
-    gaps = [e["title"] for e in critical[:7] if not e.get("coverage_note")]
+    gaps = [e["title"] for e in critical[:7]
+            if not e.get("coverage_note") and e.get("verified", True)]
 
     # A quick win is defined by EFFORT, so the list was padded to five with whatever came
     # next when the site had fewer - which put "Lighthouse 57/100, TBT 3,550 ms" under
@@ -1437,6 +1455,9 @@ def build_seo_audit_bundle(
             "critical": len(critical),
             "warnings": len(warnings),
             "info": len(infos),
+            # Counted separately so the header total still accounts for every card on the
+            # page, without folding unmeasured observations into the severity tally.
+            "unverified": len(unverified),
             "total": len(enriched),
         },
         "top_critical": [
@@ -1491,6 +1512,9 @@ def build_seo_audit_bundle(
             "critical": len(critical),
             "warnings": len(warnings),
             "info": len(infos),
+            # Counted separately so the header total still accounts for every card on the
+            # page, without folding unmeasured observations into the severity tally.
+            "unverified": len(unverified),
             "total": len(enriched),
         },
         "meta": meta,
@@ -1727,6 +1751,8 @@ def _fact_issue(
         # work: left untagged, "Off-page authority not measured in this crawl" sorted into
         # Quick Wins as the single thing to do this week.
         "coverage_note": coverage_note,
+        # Read off the crawl, so there is always something behind it.
+        "verified": True,
         "schema_code": schema,
         "code_label": code_label,
         "detected_by": {"name": "Reese", "role": "SEO Specialist"},
@@ -1851,9 +1877,20 @@ def _penalty(severity: str | None) -> int:
     return {"critical": 14, "warning": 7, "info": 3}.get((severity or "").lower(), 4)
 
 
+def _scoring(issues: list[dict]) -> list[dict]:
+    """The findings a score is allowed to move.
+
+    A score is arithmetic over things that were observed. An unverified model observation
+    took 14 points off User Experience while the card under it said the audit had not
+    measured it - so the headline number partly graded a guess, and re-running the audit
+    moved it for reasons no one could trace to the site.
+    """
+    return [i for i in issues if i.get("verified", True)]
+
+
 def _apply_penalties(base: int, issues: list[dict]) -> int:
     score = base
-    for issue in issues:
+    for issue in _scoring(issues):
         score -= _penalty(issue.get("severity"))
     return max(0, min(100, score))
 
@@ -2008,6 +2045,7 @@ def _score_breakdown(base: int | None, issues: list[dict],
         for p in (base_parts or [])
     ]
     steps.append({"label": "Starting score", "delta": None, "running": base})
+    issues = _scoring(issues)
     running = base
     for issue in issues:
         cost = _penalty(issue.get("severity"))
@@ -2060,17 +2098,6 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
     if not psi:
         return []
     rows: list[dict] = []
-    perf = psi.get("performance_score")
-    if isinstance(perf, (int, float)) and perf < 90:
-        sev = "critical" if perf < 50 else "warning"
-        rows.append({
-            "category": "Performance",
-            "issue": f"Lighthouse performance score {int(perf)}/100 (mobile)",
-            "severity": sev,
-            "recommendation": "Improve Core Web Vitals using the opportunities below.",
-            "impact": f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}, TBT {psi.get('tbt')}",
-            "evidence": "Google PageSpeed Insights (mobile lab).",
-        })
     # Field first. A lab run is one throttled load and swings hard - the same site measured
     # 2.0s and 4.5s LCP twenty minutes apart, so a report built on it says something
     # different every time the founder asks, and none of those readings is what their users
@@ -2204,6 +2231,24 @@ def _psi_issue_rows(psi: dict | None) -> list[dict]:
             "recommendation": detail or "Address this PageSpeed opportunity.",
             "impact": f"~{savings}ms potential saving" if savings else "Page-speed opportunity",
             "evidence": "Google PageSpeed Insights opportunity list.",
+        })
+    # The composite score, and only when the vitals did not already speak for themselves.
+    #
+    # It used to be emitted first, unconditionally, with its own impact line reading
+    # "LCP 4.5 s, CLS 0, TBT 40 ms" - a restatement of the findings underneath it. One slow
+    # paint then cost the category three separate penalties: the composite, the LCP finding,
+    # and the note naming which element owns the LCP. The number is already on the page
+    # twice over, in the Core Web Vitals card and as the category's own starting score, so
+    # a third appearance that also deducts points is counting one fault three times.
+    perf = psi.get("performance_score")
+    if isinstance(perf, (int, float)) and perf < 90 and not rows:
+        rows.append({
+            "category": "Performance",
+            "issue": f"Lighthouse performance score {int(perf)}/100 (mobile)",
+            "severity": "critical" if perf < 50 else "warning",
+            "recommendation": "Improve Core Web Vitals using the opportunities below.",
+            "impact": f"LCP {psi.get('lcp')}, CLS {psi.get('cls')}, TBT {psi.get('tbt')}",
+            "evidence": "Google PageSpeed Insights (mobile lab).",
         })
     return rows
 
@@ -2708,7 +2753,8 @@ def _build_roadmap(enriched: list[dict]) -> dict:
     # measured in this crawl" was scheduled under Do This Week, where it read as a task; it
     # is a disclosure about the audit's reach, and it stays in the findings that carry that.
     sorted_issues = sorted(
-        [e for e in enriched if not e.get("coverage_note")],
+        [e for e in enriched
+         if not e.get("coverage_note") and e.get("verified", True)],
         key=lambda x: (
             {"P1": 0, "P2": 1, "P3": 2}.get(x.get("priority") or "P3", 3),
             {"critical": 0, "warning": 1, "info": 2}.get(x.get("severity") or "info", 3),
