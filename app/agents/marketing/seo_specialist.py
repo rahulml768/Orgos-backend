@@ -2442,15 +2442,62 @@ class SeoSpecialist(ContentBaseAgent):
         """The concrete, checkable things that decide whether a page competes - read off
         the real HTML so the diagnosis reasons over facts, not impressions."""
         import re as _re
+        from app.services.seo_audit_service import _line as _hline
         schema = page.get("jsonld_types") or []
+        # Every heading on the page, not the crawler's eight-item sample.
+        #
+        # h2_sample is capped at 8 and a site's footer usually gets there first: on a
+        # 3,564-word article with 18 H2s, the sample was "Quick Links / Services / Policy /
+        # Contact Info / Frequently Asked Questions / ..." - so the FAQ's question headings,
+        # the whole reason the section exists, sat below the cut and the diagnosis reported
+        # "only 1 question heading, fewer than most competitors". The full HTML is already
+        # in hand here; counting from it costs nothing and cannot be truncated. H3s count
+        # too, because FAQ entries are as often H3 as H2.
+        _headings = [_hline(h) for h in
+                     _re.findall(r"<h[23][^>]*>(.*?)</h[23]>", html or "", _re.I | _re.S)]
         return {
             "word_count": page.get("word_count"),
             "h2_count": page.get("h2_count"),
             "has_comparison_table": bool(_re.search(r"<table", html, _re.I)),
             "has_faq_schema": "FAQPage" in schema or "QAPage" in schema,
-            "question_headings": sum(1 for h in (page.get("h2_sample") or []) if h.strip().endswith("?")),
+            "question_headings": sum(1 for h in _headings if h.strip().endswith("?")),
             "recent_year_mentioned": bool(_re.search(rf"\b{__import__('datetime').datetime.now().year}\b", html)),
             "schema_types": schema,
+        }
+
+    @staticmethod
+    def _length_verdict(our_words: int, ranking_words: list[int]) -> dict:
+        """Whether this page is actually short, judged against the pages it competes with.
+
+        A 3,564-word article came back "128 words below the median of top-ranking pages"
+        with a HIGH-priority action to add 150-200 words - a 3.5% gap, well inside the
+        spread of four samples, turned into padding work on an already long piece.
+
+        A median over a handful of pages is a weak estimate, and the model cannot see how
+        weak; handed a bare deficit it will always find something to say about it. The
+        comparison set carries its own answer: below every page ranking above us is a claim
+        worth acting on, and landing inside their range is not a finding at all. No fixed
+        word count appears here, so it reads the same way for a 400-word product page as for
+        a 4,000-word guide, on any site.
+        """
+        if not ranking_words:
+            return {"shorter_than_every_ranking_page": False, "length_deficit": None,
+                    "length_verdict": "no ranking pages could be measured for comparison"}
+        lo, hi = min(ranking_words), max(ranking_words)
+        if our_words >= lo:
+            return {
+                "shorter_than_every_ranking_page": False,
+                "length_deficit": None,
+                "length_verdict": (f"within the range of the {len(ranking_words)} ranking "
+                                   f"pages measured ({lo}-{hi} words) - length is not what "
+                                   f"separates this page from them"),
+            }
+        return {
+            "shorter_than_every_ranking_page": True,
+            "length_deficit": lo - our_words,
+            "length_verdict": (
+                f"shorter than {'the one ranking page' if len(ranking_words) == 1 else f'all {len(ranking_words)} ranking pages'} "
+                f"measured ({lo}-{hi} words)"),
         }
 
     def _diagnose_content(self, args: dict):
@@ -2531,13 +2578,17 @@ class SeoSpecialist(ContentBaseAgent):
                 pass
 
         # Deterministic gap facts - computed here, not left to the model to notice.
-        med = 0
-        if comps:
-            wcs = sorted(c["word_count"] or 0 for c in comps)
-            med = wcs[len(wcs) // 2]
+        wcs = sorted(c["word_count"] or 0 for c in comps) if comps else []
+        _our_wc = our_sig["word_count"] or 0
+        _len = self._length_verdict(_our_wc, wcs)
         facts = {
-            "our_word_count": our_sig["word_count"], "ranking_median_words": med,
-            "length_deficit": (med - (our_sig["word_count"] or 0)) if med else None,
+            "our_word_count": _our_wc,
+            # The set itself, and the verdict over it. The median used to be handed over as
+            # its own named number, which reads as a target to hit - and a model given
+            # "median 3,692" beside "ours 3,564" will always propose closing the gap, however
+            # meaningless the gap is. The range says the same thing without implying a goal.
+            "ranking_word_counts": wcs,
+            **_len,
             "we_have_table": our_sig["has_comparison_table"],
             "competitors_with_table": sum(1 for c in comps if c["has_comparison_table"]),
             "we_have_faq": our_sig["has_faq_schema"],
