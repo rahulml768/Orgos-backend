@@ -1021,6 +1021,24 @@ class SeoSpecialist(ContentBaseAgent):
                 f"'{report_id}' if available)."
             ),
         }
+        # A report that fails its own consistency rules is not presented as finished.
+        #
+        # self_check runs on every audit and used to only write a log line, which nobody
+        # reads - so a run that contradicted itself shipped looking exactly like one that
+        # did not, and was found weeks later by a founder reading it. The founder is not
+        # shown the internal rule text; they are told plainly that this run did not come out
+        # consistent and offered a re-run, which is the honest thing to say and the thing
+        # that gets it reported back to us.
+        if bundle.get("self_check"):
+            log.error("SEO self-check failed for %s: %s", url, "; ".join(bundle["self_check"]))
+            result["self_check_failed"] = bundle["self_check"]
+            result["instruction"] = (
+                "BEFORE summarising anything: tell the founder plainly that this audit did "
+                "not pass our own consistency checks, so some findings in it may be wrong - "
+                "name the score and the top findings only as provisional, and offer to run "
+                "it again. Do not describe the report as complete or ready to act on. "
+                + result["instruction"]
+            )
         if psi_ok:
             result["pagespeed"] = {"performance_score": psi.get("performance_score"),
                                    "lcp": psi.get("lcp"), "cls": psi.get("cls"), "tbt": psi.get("tbt"),

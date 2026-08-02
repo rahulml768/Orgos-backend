@@ -211,3 +211,28 @@ def test_a_rule_withholds_the_signal_it_reports_on():
     for kept in ("title", "h1_text", "word_count", "jsonld_types",
                  "meta_description", "meta_description_length"):
         assert kept in seen, kept
+
+
+def test_a_sitemap_index_is_followed_to_the_pages_it_points_at():
+    """monday.com's robots.txt declares /sitemap_index.xml, whose six entries are other
+    sitemaps. Read as pages, the audit crawled six XML files and reported "meta descriptions
+    missing on 6 of 7 crawled pages", "thin content: 18 words" and an "article" with no
+    publication date - scoring the site 33/100 for faults that belong to its sitemap format,
+    under a header reading "7 of 6 URLs in the sitemap"."""
+    b = _bundle([_page("https://x.com/sitemap.xml"), _page("https://x.com/a")],
+                sitemap={"reachable": True, "url_count": 1})
+    checks = " ".join(b["self_check"])
+    assert "not a list of pages" in checks          # 2 pages crawled from a 1-URL sitemap
+    assert "are not web pages" in checks            # and one of them is an XML file
+
+
+def test_a_sitemap_may_list_documents_that_are_not_pages():
+    """duckduckgo.com's sitemap includes its hiring PDFs. Graded as pages they have no
+    title, no H1, no meta description and no schema, so they fail every on-page check by
+    construction and pull the score down for it."""
+    from app.services.seo_audit_service import NOT_A_PAGE
+
+    for ext in (".pdf", ".xml", ".json", ".jpg", ".docx"):
+        assert ext in NOT_A_PAGE
+    b = _bundle([_page("https://x.com/hiring/how_we_hire.pdf"), _page("https://x.com/")])
+    assert any("are not web pages" in v for v in b["self_check"])

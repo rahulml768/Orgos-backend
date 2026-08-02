@@ -26,11 +26,18 @@ from app.services.seo_audit_service import SeoAuditService
 from app.services.seo_report_builder import build_seo_audit_bundle
 from app.services.seo_report_html import render_seo_monday_html
 
-SITES = ["https://basecamp.com","https://nucleoanalytics.com","https://zavorik.com",
- "https://www.notion.so","https://monzo.com","https://stripe.com","https://linear.app",
- "https://gov.uk","https://www.ycombinator.com","https://posthog.com","https://plausible.io",
- "https://tailscale.com","https://www.bbc.co.uk","https://vercel.com","https://about.gitlab.com",
- "https://www.airbnb.co.in","https://duckduckgo.com","https://news.ycombinator.com"]
+# Chosen for STRUCTURAL variety, not for being well known - the bugs this catches are in
+# how a site is put together. A sitemap index, a sitemap of relative paths, JS-only
+# rendering, a multi-domain property, a huge sitemap, a one-page site, a government estate,
+# a bank, a marketplace, a docs site.
+SITES = ["https://basecamp.com", "https://nucleoanalytics.com", "https://zavorik.com",
+         "https://monday.com", "https://www.notion.so", "https://monzo.com",
+         "https://stripe.com", "https://linear.app", "https://gov.uk",
+         "https://www.ycombinator.com", "https://posthog.com", "https://plausible.io",
+         "https://tailscale.com", "https://www.bbc.co.uk", "https://vercel.com",
+         "https://about.gitlab.com", "https://www.airbnb.co.in", "https://duckduckgo.com",
+         "https://news.ycombinator.com", "https://wordpress.org", "https://www.zoho.com",
+         "https://asana.com", "https://www.atlassian.com", "https://webflow.com"]
 
 def one(site):
     try:

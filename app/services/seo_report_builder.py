@@ -1924,6 +1924,8 @@ def self_check(bundle: dict) -> list[str]:
     preview = bundle.get("deep_dive_preview") or {}
     meta = preview.get("meta") or {}
     crawled = set(meta.get("crawled_pages") or [])
+    pages_n = len(bundle.get("pages") or [])
+    sitemap_n = (meta.get("sitemap_urls") or 0)
 
     # A title that counts pages has to be able to name that many.
     for i in issues:
@@ -1962,6 +1964,22 @@ def self_check(bundle: dict) -> list[str]:
     for i in unverified:
         if i.get("title") in planned:
             out.append(f"unmeasured finding scheduled as work: '{i['title'][:60]}'")
+
+    # Coverage arithmetic that cannot be true. "7 of 6 URLs in the sitemap" is what a
+    # sitemap INDEX produced: its six entries are other sitemaps, and read as pages the
+    # audit crawled six XML files and graded the site on them.
+    if sitemap_n and pages_n > sitemap_n:
+        out.append(f"{pages_n} pages crawled from a sitemap of {sitemap_n} - the sitemap was "
+                   f"not a list of pages")
+
+    # An audit is about web pages. A sitemap, feed or document that reaches the page list
+    # fails every on-page check by construction and drags the score down for it.
+    not_a_page = [p for p in (bundle.get("pages") or [])
+                  if str(p.get("url") or "").lower().rsplit("?", 1)[0]
+                  .endswith((".xml", ".json", ".pdf", ".txt", ".rss"))]
+    if not_a_page:
+        out.append(f"{len(not_a_page)} audited 'page(s)' are not web pages: "
+                   f"{[_short(p.get('url')) for p in not_a_page][:3]}")
 
     # A measured finding can always say what it saw.
     #
@@ -2006,8 +2024,6 @@ def self_check(bundle: dict) -> list[str]:
 
     # A sample of one page from a sitemap of many means the sample failed, not that the
     # site has one page - which is how a 171-URL site was audited on its homepage alone.
-    pages_n = len(bundle.get("pages") or [])
-    sitemap_n = (meta.get("sitemap_urls") or 0)
     if sitemap_n > 5 and pages_n <= 1:
         out.append(f"only {pages_n} page(s) crawled from a {sitemap_n}-URL sitemap - "
                    f"the sample did not resolve")

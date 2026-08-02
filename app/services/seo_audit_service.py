@@ -30,6 +30,14 @@ log = get_logger(__name__)
 _UA = {"User-Agent": "Mozilla/5.0 (compatible; Zavorik-SEO/1.0)"}
 _TIMEOUT = 15
 MAX_PAGES = 20
+#: Child sitemaps to follow from an index. Enough to reach a real spread of the
+#: site without turning one audit into a hundred requests.
+MAX_SITEMAP_CHILDREN = 5
+#: Extensions a sitemap may legitimately list that are not web pages. An audit is about
+#: pages; a PDF or a feed judged as one fails every on-page check by construction.
+NOT_A_PAGE = (".xml", ".pdf", ".json", ".txt", ".rss", ".atom", ".csv", ".zip",
+              ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+              ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".mp4", ".mp3")
 
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _META = re.compile(r"<meta\s+[^>]*>", re.I)
@@ -72,6 +80,10 @@ _WRAPPED = re.compile(r"(?<=[^.!?:•\-–—\n])\n(?=[a-z])")
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 _URL_BLOCK = re.compile(r"<url\b[^>]*>(.*?)</url>", re.I | re.S)
 _LASTMOD = re.compile(r"<lastmod>\s*([^<\s]+)\s*</lastmod>", re.I)
+# A sitemap INDEX lists other sitemaps; only a urlset lists pages. Both use <loc>, so
+# nothing but the wrapper tells them apart - and read as pages, monday.com's index made
+# the audit crawl six XML files and report that "6 of 7 pages have no meta description".
+_SITEMAP_BLOCK = re.compile(r"<sitemap\b[^>]*>(.*?)</sitemap>", re.I | re.S)
 
 
 _SCRIPTS = re.compile(r"<script[^>]*>(.*?)</script>", re.I | re.S)
@@ -539,15 +551,50 @@ class SeoAuditService:
                 # sampled pages failed. The audit then reported on the one page that had
                 # worked, the homepage, and called it a site audit of a 171-URL sitemap.
                 locs = [urljoin(cand, u) for u in _LOC.findall(r.text)]
+                # An index points at sitemaps, not pages. robots.txt on monday.com declares
+                # /sitemap_index.xml, whose six entries are other sitemaps - and taken as
+                # pages the audit crawled six XML files and reported "meta descriptions
+                # missing on 6 of 7 crawled pages", "thin content: 18 words" and an
+                # "article" with no publication date, scoring the site 33/100 for faults
+                # that belong to its sitemap format. Following the index costs a few
+                # requests and is the only way to reach the pages it is pointing at.
+                index_children = 0
+                if _SITEMAP_BLOCK.search(r.text):
+                    index_children = len(locs)
+                    child_locs: list[str] = []
+                    child_blocks: list[str] = []
+                    for child in locs[:MAX_SITEMAP_CHILDREN]:
+                        try:
+                            cr = get_client().get(child, timeout=_TIMEOUT, headers=_UA,
+                                                  follow_redirects=True)
+                        except Exception as e:
+                            log.warning(f"sitemap child {child} failed: {e}")
+                            continue
+                        if cr.status_code != 200 or "<loc" not in cr.text.lower():
+                            continue
+                        child_locs += [urljoin(child, u) for u in _LOC.findall(cr.text)]
+                        child_blocks += _URL_BLOCK.findall(cr.text)
+                    if child_locs:
+                        locs, blocks = child_locs, child_blocks
                 lastmods = [
                     (_LASTMOD.search(block).group(1) if _LASTMOD.search(block) else None)
                     for block in blocks
                 ]
+                # Whatever a sitemap lists, only a web page can be audited as one.
+                # duckduckgo.com's sitemap includes its hiring PDFs; graded as pages they
+                # have no title, no H1, no meta description and no schema, so they fail
+                # every on-page check by construction and pull the score down for it.
+                locs = [u for u in locs
+                        if not urlparse(u).path.lower().endswith(NOT_A_PAGE)]
                 samples = self._representative_urls(locs, MAX_PAGES)
                 present = [x for x in lastmods if x]
                 span = _lastmod_span_seconds(present)
                 return {"url": cand, "status": 200, "reachable": True, "url_count": len(locs),
                         "sample_urls": samples, "declared_in_robots": declared,
+                        # So the report can say the count came from following an index
+                        # rather than from one file, and never prints "7 of 6 URLs".
+                        "is_index": bool(index_children),
+                        "child_sitemaps": index_children,
                         "lastmod_count": len(present),
                         "lastmod_unique_count": len(set(present)),
                         "lastmod_span_seconds": span,
