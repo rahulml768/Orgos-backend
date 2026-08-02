@@ -20,9 +20,15 @@ INBOUND = "inbound"
 #: What the thread needs now - a different question from where the lead is in the pipeline.
 #: They are kept apart on purpose, and the rule that stops them drifting is that a
 #: conversation never sets a pipeline stage directly: a worker does, after reading it.
-AWAITING_REPLY = "awaiting_reply"
-NEEDS_HUMAN = "needs_human"
+AWAITING_REPLY = "awaiting_reply"   # we wrote; it is their turn
+NEEDS_REPLY = "needs_reply"         # they wrote; we owe them an answer
+NEEDS_HUMAN = "needs_human"         # stopped on purpose - a person must handle it
 CLOSED = "closed"
+
+#: Read as a sentence about whose turn it is, which is the only way two people notice when
+#: it is wrong. A thread that sat at "awaiting_reply" AFTER they had replied said we were
+#: still waiting for them - and the queue an answering agent works from is exactly this
+#: field, so the ambiguity would have shown up as silence rather than as a bug.
 
 
 def _now() -> str:
@@ -67,8 +73,11 @@ class ConversationRepository(BaseRepository):
         patch: dict = {"last_message_at": at, "updated_at": at}
         if direction == INBOUND:
             patch["last_reply_at"] = at
+            patch["status"] = NEEDS_REPLY      # their turn is over; ours has started
+        else:
+            patch["status"] = AWAITING_REPLY
         if status:
-            patch["status"] = status
+            patch["status"] = status           # an explicit status always wins
         if needs_human_reason:
             patch["needs_human_reason"] = needs_human_reason[:200]
         try:
@@ -89,9 +98,16 @@ class ConversationRepository(BaseRepository):
                                status=NEEDS_HUMAN, needs_human_reason=reason))
 
     def awaiting_human(self, company_id: str, limit: int = 50) -> list:
+        return self._queue(company_id, NEEDS_HUMAN, limit)
+
+    def needing_reply(self, company_id: str, limit: int = 50) -> list:
+        """The queue an answering agent works from - threads where they spoke last."""
+        return self._queue(company_id, NEEDS_REPLY, limit)
+
+    def _queue(self, company_id: str, status: str, limit: int) -> list:
         try:
             return (self._db.table(self._table).select("*")
-                    .eq("company_id", company_id).eq("status", NEEDS_HUMAN)
+                    .eq("company_id", company_id).eq("status", status)
                     .order("last_reply_at", desc=True).limit(limit).execute()).data or []
         except Exception as e:
             log.warning(f"conversation queue read failed: {e}")

@@ -76,3 +76,28 @@ def test_handing_to_a_human_records_why():
         __import__("app.repositories.conversation_repository", fromlist=["x"])
         .ConversationRepository.hand_to_human)
     assert "reason" in src and "NEEDS_HUMAN" in src
+
+
+def test_the_thread_says_whose_turn_it_is():
+    """A thread sitting at "awaiting_reply" AFTER they had replied said we were still waiting
+    for them. The queue an answering agent works from is exactly this field, so the ambiguity
+    would have shown up as silence rather than as a bug."""
+    from app.repositories import conversation_repository as cr
+
+    src = inspect.getsource(cr.ConversationRepository.touch)
+    # inbound hands the turn to us, outbound hands it back to them
+    assert "NEEDS_REPLY" in src and "AWAITING_REPLY" in src
+    assert src.index("INBOUND") < src.index("NEEDS_REPLY")
+    # and an explicit status - handing to a human - still wins over both
+    assert "an explicit status always wins" in src
+
+
+def test_there_is_a_queue_for_each_kind_of_waiting():
+    """"Which threads need answering" and "which need a person" are different questions and
+    different lists."""
+    from app.repositories.conversation_repository import ConversationRepository
+
+    assert hasattr(ConversationRepository, "needing_reply")
+    assert hasattr(ConversationRepository, "awaiting_human")
+    assert "NEEDS_REPLY" in inspect.getsource(ConversationRepository.needing_reply)
+    assert "NEEDS_HUMAN" in inspect.getsource(ConversationRepository.awaiting_human)
