@@ -34,7 +34,6 @@ from datetime import datetime, timezone
 from app.agents.base import GROQ_TEMPERATURE_CHAT, llm
 from app.core.logger import get_logger
 from app.repositories.candidate_repository import CandidateRepository
-from app.repositories.company_repository import CompanyRepository
 from app.repositories.requisition_repository import RequisitionRepository
 from app.services.hiring_service import HiringService
 
@@ -55,6 +54,11 @@ MAX_ATTEMPTS = 3
 #: that is not being hired for.
 WORKABLE = ("open", "sourcing", "screening", "interviewing", "offer")
 
+#: The only stages this service ever acts on, so they are also the only ones worth
+#: waking a company up for. Kept next to WORKABLE because the two must stay in step: a
+#: stage this list forgets is a candidate the tick silently never reaches.
+WAITING_STAGES = ("sourced", "screened")
+
 
 class HiringTick:
     """Runs from the heartbeat. Safe to run again: stage is the idempotency key."""
@@ -63,22 +67,21 @@ class HiringTick:
         self._hiring = HiringService()
         self._cands = CandidateRepository()
         self._reqs = RequisitionRepository()
-        self._companies = CompanyRepository()
 
     # ── Entry points ─────────────────────────────────────────────────────────
 
     def run_for_all_companies(self) -> dict:
+        """Only the companies that actually have somebody waiting.
+
+        Asking the candidates who is waiting, rather than asking each company in turn
+        whether anyone is, makes a tick with nothing to do cost exactly one query. That
+        matters here more than it looks: a single round trip to this database measures
+        around a second, so the old shape spent the better part of ten seconds, every
+        thirty minutes, to discover there was nothing to do.
+        """
         totals = {"screened": 0, "advanced": 0, "held": 0,
                   "tested": 0, "skipped": 0, "failed": 0}
-        try:
-            companies = self._companies.get_all()
-        except Exception as e:
-            log.warning(f"hiring tick: listing companies failed: {e}")
-            return totals
-        for company in companies:
-            cid = company.get("id")
-            if not cid:
-                continue
+        for cid in self._cands.companies_with_waiting(WAITING_STAGES):
             try:
                 result = self.run_for_company(cid)
             except Exception as e:          # one company must not stop the rest

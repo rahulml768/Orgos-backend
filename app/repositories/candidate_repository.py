@@ -54,6 +54,22 @@ class CandidateRepository(BaseRepository):
             log.warning(f"Candidate batch history lookup failed: {e}")
             return []
 
+    def companies_with_waiting(self, stages: tuple) -> list:
+        """Which companies have anyone sitting at these stages - one round trip.
+
+        The scheduled pass used to ask every company in turn whether it had work, which
+        on a link where a single query costs most of a second meant nine round trips to
+        learn that eight companies had nothing. The candidates already know which
+        companies matter, so they are asked once instead.
+        """
+        try:
+            rows = (self._db.table(self._table).select("company_id")
+                    .in_("stage", list(stages)).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate waiting-company lookup failed: {e}")
+            return []
+        return list(dict.fromkeys(r["company_id"] for r in rows if r.get("company_id")))
+
     def waiting_at(self, company_id: str, stage: str, limit: int = 50) -> list:
         """Candidates sitting at one stage, longest-waiting first.
 

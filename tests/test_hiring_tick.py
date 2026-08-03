@@ -19,10 +19,17 @@ def _tick(*, candidates, reqs=None, verdict=None, live=None):
     reqs = list(reqs or [{"id": "req1", "title": "Support Lead", "status": "open",
                           "hire_type": "human", "role_spec": {"mission": "own support"}}])
     tick = HiringTick()
-    calls = {"screen": [], "interview": [], "patch": [], "asked": 0, "tested": []}
+    calls = {"screen": [], "interview": [], "patch": [], "asked": 0, "tested": [],
+             "queries": 0}
 
     def waiting_at(company_id, stage, limit=50):
+        calls["queries"] += 1
         return [c for c in candidates if c.get("stage") == stage][:limit]
+
+    def companies_with_waiting(stages):
+        calls["queries"] += 1
+        return list(dict.fromkeys(c["company_id"] for c in candidates
+                                  if c.get("stage") in stages))
 
     def get_by_id(cid):
         return next((c for c in candidates if c["id"] == cid), None)
@@ -48,11 +55,15 @@ def _tick(*, candidates, reqs=None, verdict=None, live=None):
             return "Handle an angry customer whose order never arrived."
         return json.dumps(verdict) if verdict is not None else ""
 
+    def list_for_company(company_id, limit=200):
+        calls["queries"] += 1
+        return reqs
+
     tick._cands.waiting_at = waiting_at
+    tick._cands.companies_with_waiting = companies_with_waiting
     tick._cands.get_by_id = get_by_id
     tick._cands.patch = patch
-    tick._reqs.list_for_company = lambda company_id, limit=200: reqs
-    tick._companies.get_all = lambda: [{"id": "co1"}]
+    tick._reqs.list_for_company = list_for_company
     tick._hiring.screen_candidate = screen_candidate
     tick._hiring.interview_candidate = interview_candidate
     tick._hiring.live_test_external_candidate = lambda cid, task: (
@@ -203,6 +214,34 @@ def test_it_stops_retrying_and_says_so():
 
 
 # ── Cost ─────────────────────────────────────────────────────────────────────
+
+def test_a_tick_with_nothing_to_do_costs_one_query():
+    """A single round trip to this database measures around a second.
+
+    Asking each company in turn whether it had work spent most of ten seconds, every
+    thirty minutes, to find out that nobody was waiting.
+    """
+    tick, _, calls = _tick(candidates=[_person(stage="hired")])
+    counts = tick.run_for_all_companies()
+
+    assert calls["queries"] == 1
+    assert calls["asked"] == 0
+    assert counts == {"screened": 0, "advanced": 0, "held": 0,
+                      "tested": 0, "skipped": 0, "failed": 0}
+
+
+def test_only_companies_with_somebody_waiting_are_worked():
+    """The candidates already know which companies matter, so they are asked, not the
+    company list - a company with nobody waiting costs nothing at all."""
+    tick, _, calls = _tick(
+        candidates=[_person(id="c1", company_id="co1"),
+                    _person(id="c2", company_id="co2", stage="hired")],
+        verdict={"score": 8, "pass": True, "reasons": "Strong."})
+    tick.run_for_all_companies()
+
+    worked = {c["id"] for c in calls["screen"]}
+    assert worked == {"c1"}
+
 
 def test_one_tick_cannot_spend_more_than_its_budget():
     """An import of 500 must not become 500 model calls in a single pass."""
