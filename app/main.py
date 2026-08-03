@@ -19,20 +19,63 @@ HEARTBEAT_INTERVAL_SECONDS = 1800  # 30 min
 NEWS_EVERY_HOURS = 6
 
 
+def _service(label: str, module: str, cls: str):
+    """Build one heartbeat job, or return None and say which one is off.
+
+    These used to be five plain imports at the top of the loop. Any one of them failing
+    - a dependency not installed on a new machine is enough - raised before the loop
+    started, so the task died and NOTHING ticked: no briefing, no guardian, no
+    monitoring, no hiring. An RSS parser could cost the daily briefing.
+
+    A feature that cannot be built is a feature that is off, not a reason for the other
+    six to be off too. It is logged at error level because the symptom is that nothing
+    happens, and nothing happening is the hardest failure to notice.
+    """
+    try:
+        import importlib
+        return getattr(importlib.import_module(module), cls)()
+    except Exception as e:
+        log.error(f"Heartbeat: {label} is DISABLED - {e}")
+        return None
+
+
+async def _step(label: str, service, method: str, *args):
+    """Run one heartbeat job. Its failure must not cost the jobs after it.
+
+    The tick body was a single try, so the first job to raise silently skipped every
+    job below it - and would keep skipping them on every tick that failed the same way.
+    """
+    if service is None:
+        return None
+    try:
+        return await asyncio.to_thread(getattr(service, method), *args)
+    except asyncio.CancelledError:                 # shutdown, not a job failure
+        raise
+    except Exception as e:
+        log.warning(f"Heartbeat: {label} failed - {e}")
+        return None
+
+
 async def _heartbeat_loop():
     """Proactive heartbeat - wakes every 30 min. Emits daily briefings at
     BRIEFING_HOUR and pulls trusted RSS news every NEWS_EVERY_HOURS. Both are
     idempotent (dedupe), so restarts don't double-run."""
     from app.core.container import container
-    from app.services.news_service import NewsService
-    from app.services.memory_maintenance import MemoryMaintenance
-    from app.services.campaign_guardian import CampaignGuardian
-    from app.services.monitoring_service import MonitoringService
 
-    news = NewsService()
-    memory = MemoryMaintenance()
-    guardian = CampaignGuardian()
-    monitoring = MonitoringService()
+    # Built once, and independently - see _service. What is off is said here, at boot,
+    # rather than as the same warning every thirty minutes forever.
+    news = _service("news", "app.services.news_service", "NewsService")
+    memory = _service("memory maintenance", "app.services.memory_maintenance",
+                      "MemoryMaintenance")
+    guardian = _service("campaign guardian", "app.services.campaign_guardian",
+                        "CampaignGuardian")
+    monitoring = _service("org monitoring", "app.services.monitoring_service",
+                          "MonitoringService")
+    proactive = _service("proactive review", "app.services.proactive_service",
+                         "ProactiveService")
+    recall = _service("conversation recall", "app.services.conversation_recall_service",
+                      "ConversationRecallService")
+    hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
     last_news_slot = -1
     last_maint_date = None
 
@@ -46,72 +89,77 @@ async def _heartbeat_loop():
             # proactive pass carry their own per-day dedupe, so a later tick catches up
             # exactly once instead of re-sending.
             if now.hour >= BRIEFING_HOUR:
-                await asyncio.to_thread(container.briefing.generate_for_all_companies)
+                await _step("daily briefing", container.briefing,
+                            "generate_for_all_companies")
                 # Proactive Alex - a self-initiated daily review that acts on safe signals
                 # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
                 # the hour idempotent, so this runs once/day even though the clock matches
                 # for two ticks.
-                try:
-                    from app.services.proactive_service import ProactiveService
-                    pro_svc = ProactiveService()
-                    pro = await asyncio.to_thread(pro_svc.run_for_all_companies)
-                    if pro.get("posted"):
-                        log.info(f"Proactive tick: {pro}")
-                    # Autonomous weekly review - Friday onward (weekday 4-6), for the
-                    # same catch-up reason: a Friday spent down should not cost the week's
-                    # review. Sat/Sun are still the same ISO week, so the per-week marker
-                    # keeps it to exactly one.
-                    if now.weekday() >= 4:
-                        wk = await asyncio.to_thread(pro_svc.run_weekly_for_all_companies)
-                        if wk.get("posted"):
-                            log.info(f"Weekly review tick: {wk}")
-                except Exception as e:
-                    log.warning(f"proactive heartbeat failed: {e}")
+                pro = await _step("proactive review", proactive,
+                                  "run_for_all_companies") or {}
+                if pro.get("posted"):
+                    log.info(f"Proactive tick: {pro}")
+                # Autonomous weekly review - Friday onward (weekday 4-6), for the same
+                # catch-up reason: a Friday spent down should not cost the week's review.
+                # Sat/Sun are still the same ISO week, so the per-week marker keeps it to
+                # exactly one.
+                if now.weekday() >= 4:
+                    wk = await _step("weekly review", proactive,
+                                     "run_weekly_for_all_companies") or {}
+                    if wk.get("posted"):
+                        log.info(f"Weekly review tick: {wk}")
 
             slot = now.hour // NEWS_EVERY_HOURS
             if slot != last_news_slot:
                 first_run = last_news_slot == -1
                 last_news_slot = slot
-                saved = await asyncio.to_thread(news.fetch_all_companies)
+                saved = await _step("news", news, "fetch_all_companies")
                 if saved:
                     log.info(f"News heartbeat: {saved} new article(s) gathered")
                 if slot == 0 and not first_run:
-                    pruned = await asyncio.to_thread(news._news.cleanup_old, 30)
+                    pruned = await _step("news retention", getattr(news, "_news", None),
+                                         "cleanup_old", 30)
                     if pruned:
                         log.info(f"News retention: pruned {pruned} old article(s)")
 
             # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──
-            await asyncio.to_thread(guardian.guard_all_companies)
+            await _step("campaign guardian", guardian, "guard_all_companies")
 
             # ── Org monitoring: workflow runtime, stale approvals, failure budgets ──
-            mon = await asyncio.to_thread(monitoring.monitor_all_companies)
+            mon = await _step("org monitoring", monitoring, "monitor_all_companies") or {}
             if mon.get("runtime_stopped") or mon.get("stale_alerts"):
                 log.info(f"Monitoring tick: {mon}")
 
             # ── Workflow watchdog: re-advance runs stuck mid-step (crash/network recovery) ──
-            recovered = await asyncio.to_thread(container.workflow.recover_stuck_runs)
+            recovered = await _step("workflow watchdog", container.workflow,
+                                    "recover_stuck_runs")
             if recovered:
                 log.info(f"Workflow watchdog: recovered {recovered} stuck run(s)")
+
+            # ── Hiring: screen who is waiting on us - every tick, not once a day ──
+            # Somebody applied through the careers page and is now waiting on a company
+            # that does not know they exist. Thirty minutes is a reasonable wait; a day
+            # is not, and until this ran the wait was however long it took a person to
+            # remember. It stops at the stages that need a human - see the service.
+            hire = await _step("hiring", hiring, "run_for_all_companies") or {}
+            if hire.get("screened") or hire.get("tested"):
+                log.info(f"Hiring tick: {hire}")
 
             # ── Conversation recall: summarise chats that have gone quiet ──
             # Every tick, not once a day: the summary is what makes an old thread
             # findable, and a founder who chats in the evening should be able to ask
             # about it the same night, not after tomorrow's briefing hour.
-            try:
-                from app.services.conversation_recall_service import ConversationRecallService
-                rec = await asyncio.to_thread(
-                    ConversationRecallService().summarize_idle_for_all_companies)
-                if rec.get("written"):
-                    log.info(f"Conversation recall tick: {rec}")
-            except Exception as e:
-                log.warning(f"conversation recall failed: {e}")
+            rec = await _step("conversation recall", recall,
+                              "summarize_idle_for_all_companies") or {}
+            if rec.get("written"):
+                log.info(f"Conversation recall tick: {rec}")
 
             # ── Memory maintenance: prune+dedupe daily, compress weekly (Sun) ──
             today = now.date()
             if last_maint_date is not None and today != last_maint_date:
-                await asyncio.to_thread(memory.run_daily_all)
+                await _step("memory maintenance", memory, "run_daily_all")
                 if now.weekday() == 6:  # Sunday → bounded LLM compression pass
-                    await asyncio.to_thread(memory.run_weekly_all)
+                    await _step("weekly memory compression", memory, "run_weekly_all")
             last_maint_date = today
         except asyncio.CancelledError:
             raise

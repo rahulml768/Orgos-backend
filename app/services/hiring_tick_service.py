@@ -1,0 +1,315 @@
+"""What the hiring pipeline can move on its own, and where it has to stop.
+
+Every other stage in this product has something working on its behalf - the campaign
+guardian, the workflow watchdog, the sales event worker. Hiring had nothing. A
+requisition only ever advanced because a person opened the chat and asked it to, so a
+candidate sat at `sourced` until somebody remembered them.
+
+The careers page made that worse rather than better. Before it, the only candidates in
+the pipeline were ones a recruiter had just typed in, so nothing waited long. Now real
+people apply on their own and land at `sourced` with nobody scheduled to look.
+
+This moves what is waiting on OUR judgement, and nothing else:
+
+  sourced                  we hold the resume and we hold the role spec. Judging one
+                           against the other IS the screen, so it happens here.
+  screened, agent+endpoint we hold the endpoint. The test is a real call and a real
+                           answer, so it runs here.
+  screened, anyone else    a person has to meet a person, or somebody has to decide to
+                           build the thing. Neither is data we hold.
+  interviewed onwards      an offer is a commitment with a number on it. It already has
+                           an approval gate, and a tick must not walk through one.
+
+The line is not "what could be automated" but "what is waiting on something we already
+have". Past that line every stage is waiting on a human, and a tick that moves it is
+manufacturing a decision nobody made.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+
+from app.agents.base import GROQ_TEMPERATURE_CHAT, llm
+from app.core.logger import get_logger
+from app.repositories.candidate_repository import CandidateRepository
+from app.repositories.company_repository import CompanyRepository
+from app.repositories.requisition_repository import RequisitionRepository
+from app.services.hiring_service import HiringService
+
+log = get_logger(__name__)
+
+#: LLM calls this may spend on one company in one tick. An import of 500 candidates must
+#: not become 500 calls in a single pass; the remainder is not lost, it is simply read on
+#: the next tick, and the oldest-first ordering means the longest wait is served first.
+MAX_PER_TICK = 25
+
+#: How many times one candidate may fail to be judged before the tick stops trying and
+#: leaves them visible for a human. Retrying a profile the model cannot parse, every
+#: thirty minutes, forever, is a bill with no outcome attached.
+MAX_ATTEMPTS = 3
+
+#: Requisitions worth working. `draft` has not opened yet and `filled`/`closed`/
+#: `cancelled` are finished - screening into any of them produces a decision about a job
+#: that is not being hired for.
+WORKABLE = ("open", "sourcing", "screening", "interviewing", "offer")
+
+
+class HiringTick:
+    """Runs from the heartbeat. Safe to run again: stage is the idempotency key."""
+
+    def __init__(self) -> None:
+        self._hiring = HiringService()
+        self._cands = CandidateRepository()
+        self._reqs = RequisitionRepository()
+        self._companies = CompanyRepository()
+
+    # ── Entry points ─────────────────────────────────────────────────────────
+
+    def run_for_all_companies(self) -> dict:
+        totals = {"screened": 0, "advanced": 0, "held": 0,
+                  "tested": 0, "skipped": 0, "failed": 0}
+        try:
+            companies = self._companies.get_all()
+        except Exception as e:
+            log.warning(f"hiring tick: listing companies failed: {e}")
+            return totals
+        for company in companies:
+            cid = company.get("id")
+            if not cid:
+                continue
+            try:
+                result = self.run_for_company(cid)
+            except Exception as e:          # one company must not stop the rest
+                log.warning(f"hiring tick failed for company {cid}: {e}")
+                continue
+            for key in totals:
+                totals[key] += result.get(key, 0)
+        return totals
+
+    def run_for_company(self, company_id: str, budget: int = MAX_PER_TICK) -> dict:
+        counts = {"screened": 0, "advanced": 0, "held": 0,
+                  "tested": 0, "skipped": 0, "failed": 0}
+        reqs = self._workable_reqs(company_id)
+        if not reqs:
+            return counts
+
+        budget = self._screen_waiting(company_id, reqs, budget, counts)
+        if budget > 0:
+            self._test_waiting_agents(company_id, reqs, budget, counts)
+        return counts
+
+    # ── sourced → screened ───────────────────────────────────────────────────
+
+    def _screen_waiting(self, company_id: str, reqs: dict,
+                        budget: int, counts: dict) -> int:
+        for cand in self._cands.waiting_at(company_id, "sourced", limit=budget * 2):
+            if budget <= 0:
+                break
+            req = reqs.get(cand.get("requisition_id"))
+            if not req:
+                counts["skipped"] += 1
+                continue
+
+            evidence = self._evidence(cand)
+            if not evidence:
+                # Nothing to read is not a bad candidate. Scoring an empty profile would
+                # invent the one thing a screen is supposed to be evidence for, so it is
+                # left for whoever can go and find the resume.
+                counts["skipped"] += 1
+                continue
+            if self._attempts(cand) >= MAX_ATTEMPTS:
+                counts["skipped"] += 1
+                continue
+
+            budget -= 1
+            verdict = self._judge(req, cand, evidence)
+            if not verdict:
+                self._record_attempt(cand, "the screen could not be read back as a verdict")
+                counts["failed"] += 1
+                continue
+
+            fresh = self._cands.get_by_id(cand["id"])
+            if not fresh or fresh.get("stage") != "sourced":
+                # Judging takes seconds, and in those seconds a recruiter may have moved
+                # them. Their decision is the real one; ours is thrown away.
+                counts["skipped"] += 1
+                continue
+
+            score, passed, reasons = verdict
+            if passed or cand.get("kind") != "human":
+                self._hiring.screen_candidate(cand["id"], score=score, passed=passed,
+                                              notes=self._signed(reasons))
+                counts["screened"] += 1
+                counts["advanced" if passed else "skipped"] += 1
+                continue
+
+            # A machine may end an agent's candidacy - an agent is a product and a weak
+            # capability match is a fact about it. A person's it may not. The screen and
+            # its reasoning are written so nobody re-reads the resume, but the rejection
+            # itself waits for a human: a rejection no person ever saw is the one outcome
+            # a public careers page must not hand to a scheduled job.
+            self._hold(cand, score, reasons)
+            counts["screened"] += 1
+            counts["held"] += 1
+        return budget
+
+    def _hold(self, cand: dict, score: float, reasons: str) -> None:
+        """Record a failing screen for a human without rejecting them."""
+        scorecard = dict(cand.get("scorecard") or {})
+        scorecard["screen"] = {"score": score, "notes": self._signed(reasons),
+                               "at": _now(), "awaiting_human": True}
+        self._cands.patch(cand["id"], {"screen_score": score, "scorecard": scorecard})
+
+    # ── screened → interviewed, for agents we can actually test ──────────────
+
+    def _test_waiting_agents(self, company_id: str, reqs: dict,
+                             budget: int, counts: dict) -> None:
+        for cand in self._cands.waiting_at(company_id, "screened", limit=budget * 2):
+            if budget <= 0:
+                break
+            req = reqs.get(cand.get("requisition_id"))
+            if not req or cand.get("kind") != "external_agent":
+                continue
+            if self._attempts(cand) >= MAX_ATTEMPTS:
+                continue
+
+            budget -= 1
+            task = self._test_task(req)
+            if not task:
+                self._record_attempt(cand, "no test task could be written from the role spec")
+                counts["failed"] += 1
+                continue
+
+            live = self._hiring.live_test_external_candidate(cand["id"], task)
+            if not live.get("ran"):
+                # No endpoint to call means no evidence, and evidence is the entire reason
+                # this stage exists for an agent. Left for a human rather than guessed.
+                counts["skipped"] += 1
+                continue
+            counts["tested"] += 1
+
+            if not live.get("ok"):
+                # The failure IS the evidence: an agent that cannot run a task of its own
+                # role now will not run one after it is paid for.
+                self._hiring.interview_candidate(
+                    cand["id"], score=0, passed=False,
+                    notes=self._signed(f"live test failed - {live.get('error')}"),
+                    evidence={"test_task": task, "error": live.get("error")})
+                continue
+
+            verdict = self._judge(req, cand, f"TEST TASK:\n{task}\n\n"
+                                             f"WHAT IT ACTUALLY PRODUCED:\n{live.get('output')}",
+                                  what="the work this agent actually produced")
+            if not verdict:
+                self._record_attempt(cand, "the live test could not be read back as a verdict")
+                counts["failed"] += 1
+                continue
+
+            fresh = self._cands.get_by_id(cand["id"])
+            if not fresh or fresh.get("stage") != "screened":
+                counts["skipped"] += 1
+                continue
+
+            score, passed, reasons = verdict
+            self._hiring.interview_candidate(
+                cand["id"], score=score, passed=passed, notes=self._signed(reasons),
+                evidence={"test_task": task, "output": (live.get("output") or "")[:4000]})
+            counts["advanced" if passed else "skipped"] += 1
+
+    # ── Judgement ────────────────────────────────────────────────────────────
+
+    def _judge(self, req: dict, cand: dict, evidence: str,
+               what: str = "this candidate") -> tuple[float, bool, str] | None:
+        """Score evidence against the role spec. None means no verdict was readable."""
+        spec = req.get("role_spec") or {}
+        raw = self._ask(
+            "You are screening for a real hire and your score decides whether a real "
+            "person is read again or dropped.\n\n"
+            f"ROLE: {req.get('title')}\n"
+            f"ROLE SPEC: {json.dumps(spec)[:3000]}\n"
+            f"HIRE TYPE: {req.get('hire_type')}\n\n"
+            f"EVIDENCE about {what}:\n{evidence[:6000]}\n\n"
+            "Judge ONLY what the evidence shows against what the role asks for. Something "
+            "the evidence does not mention is unknown, not absent - say it is unstated "
+            "rather than scoring them down for it, and never assume a fact that would "
+            "make the decision easier. Weigh substance over keywords.\n\n"
+            'Return JSON: {"score": 0-10, "pass": true|false, '
+            '"reasons": "two or three sentences a hiring manager could act on"}')
+        if not raw:
+            return None
+        try:
+            data = json.loads(re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip())
+            score = float(data["score"])
+            reasons = str(data.get("reasons") or "").strip()
+        except Exception:
+            return None
+        if not 0 <= score <= 10 or not reasons:
+            # A score outside the scale, or one with no reasoning behind it, is a parse
+            # that happened to succeed rather than a judgement. Treated as no verdict.
+            return None
+        return score, bool(data.get("pass")), reasons
+
+    def _test_task(self, req: dict) -> str:
+        return self._ask(
+            "Write ONE realistic task this role would face in its first week - the kind "
+            "of thing you could hand to a candidate and judge from the answer. Concrete "
+            "and self-contained, no preamble, no explanation.\n\n"
+            f"ROLE: {req.get('title')}\n"
+            f"ROLE SPEC: {json.dumps(req.get('role_spec') or {})[:2000]}",
+            system="You write sharp, concrete evaluation tasks.")[:1200]
+
+    def _ask(self, instruction: str,
+             system: str = "You are a rigorous recruiter who trusts evidence over claims.") -> str:
+        try:
+            resp = llm([{"role": "system", "content": system},
+                        {"role": "user", "content": instruction}],
+                       None, GROQ_TEMPERATURE_CHAT, max_tokens=900)
+            return (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            log.warning(f"hiring tick: model call failed: {e}")
+            return ""
+
+    # ── Small shared pieces ──────────────────────────────────────────────────
+
+    def _workable_reqs(self, company_id: str) -> dict:
+        rows = self._reqs.list_for_company(company_id, limit=200) or []
+        return {r["id"]: r for r in rows if r.get("status") in WORKABLE}
+
+    @staticmethod
+    def _evidence(cand: dict) -> str:
+        profile = cand.get("profile") or {}
+        text = json.dumps(profile) if isinstance(profile, dict) else str(profile)
+        return "" if len(text.strip()) < 40 else text
+
+    @staticmethod
+    def _attempts(cand: dict) -> int:
+        auto = (cand.get("scorecard") or {}).get("auto") or {}
+        return int(auto.get("attempts") or 0)
+
+    def _record_attempt(self, cand: dict, error: str) -> None:
+        scorecard = dict(cand.get("scorecard") or {})
+        auto = dict(scorecard.get("auto") or {})
+        auto["attempts"] = int(auto.get("attempts") or 0) + 1
+        auto["last_error"] = error
+        auto["at"] = _now()
+        if auto["attempts"] >= MAX_ATTEMPTS:
+            # Said on the record rather than left as a candidate who is simply never
+            # looked at - the failure mode this whole service exists to remove.
+            auto["needs_human"] = "automatic screening gave up; read this one by hand"
+        scorecard["auto"] = auto
+        self._cands.patch(cand["id"], {"scorecard": scorecard})
+
+    @staticmethod
+    def _signed(reasons: str) -> str:
+        """Every note this writes says a machine wrote it.
+
+        A scorecard is read later by someone deciding whether to trust it, and 'screened
+        automatically' is the difference between a second opinion and a first one.
+        """
+        return f"[screened automatically] {reasons}"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()

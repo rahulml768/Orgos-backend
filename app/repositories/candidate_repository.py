@@ -54,6 +54,22 @@ class CandidateRepository(BaseRepository):
             log.warning(f"Candidate batch history lookup failed: {e}")
             return []
 
+    def waiting_at(self, company_id: str, stage: str, limit: int = 50) -> list:
+        """Candidates sitting at one stage, longest-waiting first.
+
+        Oldest first is the whole point: whoever applied on Friday should be looked at
+        before whoever applied this morning. Newest-first - the order every other listing
+        here uses, because a person browsing wants the latest - would quietly starve the
+        exact candidate who has been waiting longest.
+        """
+        try:
+            return (self._db.table(self._table).select("*")
+                    .eq("company_id", company_id).eq("stage", stage)
+                    .order("created_at", desc=False).limit(limit).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate stage lookup failed: {e}")
+            return []
+
     def patch(self, candidate_id: str, data: dict) -> dict | None:
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         try:
