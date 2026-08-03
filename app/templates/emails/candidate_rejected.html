@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Your application</title>
+  <style>
+    body { margin: 0; padding: 0; background: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .wrapper { max-width: 560px; margin: 40px auto; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+    .header { background: #0f0f0f; padding: 32px; text-align: center; }
+    .header h1 { color: #ffffff; font-size: 22px; margin: 0; letter-spacing: -0.5px; }
+    .body { padding: 40px 36px; }
+    .body h2 { font-size: 20px; color: #111; margin: 0 0 12px; }
+    .body p { color: #555; font-size: 15px; line-height: 1.6; margin: 0 0 24px; }
+    .role-badge { background: #f4f4f5; border-radius: 8px; padding: 16px 20px; margin-bottom: 28px; }
+    .role-badge p { margin: 0; font-size: 15px; color: #333; font-weight: 600; }
+    .role-badge span { font-weight: 400; color: #777; font-size: 13px; }
+    .footer { padding: 24px 36px; border-top: 1px solid #f0f0f0; }
+    .footer p { color: #999; font-size: 13px; margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header">
+      <h1>{{ company_name }}</h1>
+    </div>
+    <div class="body">
+      <h2>An answer on your application</h2>
+      <p>Hi {{ applicant_name }}, thank you for applying and for the time it took. The team
+        has decided not to take your application further for this role.</p>
+      <div class="role-badge">
+        <p>{{ role_title }} <br/><span>at {{ company_name }}</span></p>
+      </div>
+      <!-- No reason is given, and that is deliberate rather than evasive. The note behind
+           this decision was written to help a colleague choose between people; handing it
+           to the person it judges is a different act from recording it, and a summarised
+           version would be a guess about why someone else decided. What this email can
+           honestly do is close the loop, which is the thing that was missing. -->
+      <p>This is a decision about one role at one moment, and it says nothing about your
+        work in general. If another role here looks like a fit, please do apply - your
+        earlier application will already be on file.</p>
+      <p>Genuinely, thank you for your interest.</p>
+    </div>
+    <div class="footer">
+      <p>You are receiving this because you applied to a role at {{ company_name }}.</p>
+    </div>
+  </div>
+</body>
+</html>

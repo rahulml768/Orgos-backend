@@ -79,7 +79,7 @@ class HiringTick:
         around a second, so the old shape spent the better part of ten seconds, every
         thirty minutes, to discover there was nothing to do.
         """
-        totals = {"screened": 0, "advanced": 0, "held": 0,
+        totals = {"screened": 0, "advanced": 0, "held": 0, "waiting_on_a_person": 0,
                   "tested": 0, "skipped": 0, "failed": 0}
         for cid in self._cands.companies_with_waiting(WAITING_STAGES):
             try:
@@ -92,7 +92,7 @@ class HiringTick:
         return totals
 
     def run_for_company(self, company_id: str, budget: int = MAX_PER_TICK) -> dict:
-        counts = {"screened": 0, "advanced": 0, "held": 0,
+        counts = {"screened": 0, "advanced": 0, "held": 0, "waiting_on_a_person": 0,
                   "tested": 0, "skipped": 0, "failed": 0}
         reqs = self._workable_reqs(company_id)
         if not reqs:
@@ -113,6 +113,15 @@ class HiringTick:
             req = reqs.get(cand.get("requisition_id"))
             if not req:
                 counts["skipped"] += 1
+                continue
+
+            if self._already_screened(cand):
+                # Held for a person: the screen is done and the stage deliberately did not
+                # move. Without this they sit at `sourced` and get re-screened every thirty
+                # minutes forever - the same verdict, billed again each time. Counted
+                # instead, because somebody waiting on a person is the thing this service
+                # most needs to make visible.
+                counts["waiting_on_a_person"] += 1
                 continue
 
             evidence = self._evidence(cand)
@@ -285,6 +294,11 @@ class HiringTick:
         profile = cand.get("profile") or {}
         text = json.dumps(profile) if isinstance(profile, dict) else str(profile)
         return "" if len(text.strip()) < 40 else text
+
+    @staticmethod
+    def _already_screened(cand: dict) -> bool:
+        """A screen was recorded and the stage was left where it was - on purpose."""
+        return bool((cand.get("scorecard") or {}).get("screen"))
 
     @staticmethod
     def _attempts(cand: dict) -> int:

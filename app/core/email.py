@@ -147,6 +147,54 @@ async def send_digest_email(to: str, subject: str, body: str) -> bool:
         return False
 
 
+async def _send_candidate_mail(template: str, subject: str, to: str, applicant_name: str,
+                               role_title: str, company_name: str) -> bool:
+    """One path for everything a candidate hears after applying.
+
+    Kept together because the failure that matters is the same for all of them: a message
+    that quietly does not go out looks identical, from inside the company, to one that did.
+    So an unconfigured mail server is logged as loudly as a rejected send.
+    """
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured - candidate was NOT told ({template}) at {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    message = MessageSchema(
+        subject=subject,
+        recipients=[to],
+        template_body={"applicant_name": applicant_name, "role_title": role_title,
+                       "company_name": company_name},
+        subtype=MessageType.html,
+    )
+    try:
+        await mail.send_message(message, template_name=template)
+        log.info(f"Candidate mail sent ({template}) to {to}")
+        return True
+    except Exception as e:
+        log.error(f"Candidate mail failed ({template}) to {to}: {e}")
+        return False
+
+
+async def send_candidate_rejected_email(
+    to: str, applicant_name: str, role_title: str, company_name: str,
+) -> bool:
+    """The message nobody remembers to send, which is why it is not left to memory."""
+    return await _send_candidate_mail(
+        "candidate_rejected.html", f"Your application - {role_title}",
+        to, applicant_name, role_title, company_name)
+
+
+async def send_candidate_advanced_email(
+    to: str, applicant_name: str, role_title: str, company_name: str,
+) -> bool:
+    """That they are still in it. Sent once, at the point it stops being obvious."""
+    return await _send_candidate_mail(
+        "candidate_advanced.html", f"Your application is moving forward - {role_title}",
+        to, applicant_name, role_title, company_name)
+
+
 async def send_application_received_email(
     to: str, applicant_name: str, role_title: str, company_name: str,
 ) -> bool:

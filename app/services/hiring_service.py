@@ -416,6 +416,31 @@ class HiringService:
         return {"error": why, "stage": cand.get("stage"),
                 "candidate_id": cand.get("id")} if why else None
 
+    def _tell_candidate(self, row: dict | None) -> None:
+        """Whatever the new stage owes the person, sent from where the stage changed.
+
+        Deliberately here rather than at the call sites. A rejection is decided in one place
+        and told in another, and the telling is what gets dropped - not out of malice, but
+        because by then the candidate is off the screen and the next one is on it. Hanging
+        it off the transition means every path that rejects somebody also answers them,
+        including the ones written later.
+
+        It never raises: a mail server having a bad afternoon must not roll back a decision
+        the team already made.
+        """
+        if not row:
+            return
+        try:
+            from app.services.candidate_notice_service import CandidateNoticeService
+
+            company = supabase.table("companies").select("name").eq(
+                "id", row.get("company_id")).limit(1).execute().data or []
+            CandidateNoticeService().notify(
+                row, row.get("stage"),
+                company_name=(company[0].get("name") if company else "") or "")
+        except Exception as e:
+            log.warning(f"candidate not told about stage '{row.get('stage')}': {e}")
+
     def screen_candidate(self, candidate_id: str, *, score: float, passed: bool,
                          notes: str = "") -> dict | None:
         cand = self._cands.get_by_id(candidate_id)
@@ -433,6 +458,7 @@ class HiringService:
         row = self._cands.patch(candidate_id, patch)
         if passed:
             self._reqs.set_status(cand["requisition_id"], "screening")
+        self._tell_candidate(row)
         return row
 
     def interview_candidate(self, candidate_id: str, *, score: float, passed: bool,
@@ -452,6 +478,7 @@ class HiringService:
         row = self._cands.patch(candidate_id, patch)
         if passed:
             self._reqs.set_status(cand["requisition_id"], "interviewing")
+        self._tell_candidate(row)
         return row
 
     def schedule_interview(self, candidate_id: str, company_id: str, *, starts_at: str,

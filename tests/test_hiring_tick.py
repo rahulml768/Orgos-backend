@@ -129,6 +129,20 @@ def test_an_agent_that_fails_the_screen_is_rejected():
     assert cands[0]["stage"] == "rejected"
 
 
+def test_somebody_already_held_is_not_screened_again_every_tick():
+    """The screen is done and the stage deliberately did not move. Re-reading them every
+    thirty minutes bills for the same verdict forever - and how long they have been waiting
+    on a person is the thing this most needs to surface."""
+    held = _person(scorecard={"screen": {"score": 3, "awaiting_human": True}})
+    tick, cands, calls = _tick(candidates=[held],
+                               verdict={"score": 3, "pass": False, "reasons": "no"})
+    counts = tick.run_for_all_companies()
+
+    assert calls["asked"] == 0
+    assert counts["waiting_on_a_person"] == 1
+    assert cands[0]["stage"] == "sourced"
+
+
 def test_an_empty_profile_is_never_scored():
     """Nothing to read is not a bad candidate, and a score with no evidence is invented."""
     tick, cands, calls = _tick(candidates=[_person(profile={})],
@@ -226,8 +240,9 @@ def test_a_tick_with_nothing_to_do_costs_one_query():
 
     assert calls["queries"] == 1
     assert calls["asked"] == 0
-    assert counts == {"screened": 0, "advanced": 0, "held": 0,
-                      "tested": 0, "skipped": 0, "failed": 0}
+    # Nothing happened, whatever the counters happen to be called - asserting the exact
+    # dict made this fail the day a counter was added, for a reason unrelated to cost.
+    assert not any(counts.values())
 
 
 def test_only_companies_with_somebody_waiting_are_worked():
