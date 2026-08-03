@@ -334,6 +334,25 @@ class InterviewSpecialist(HRSpecialist):
                   "passed": {"type": "boolean"},
                   "notes": {"type": "string"}},
                  ["candidate_id", "score", "passed"]),
+            tool("submit_interview_feedback",
+                 "File YOUR OWN scorecard as one member of the panel - separate from moving the "
+                 "stage. Use this when other people also interviewed: each assessment is recorded "
+                 "under its own name so a split panel stays visible instead of being averaged away. "
+                 "Score against the role's competencies; say hire or no-hire explicitly.",
+                 {"candidate_id": {"type": "string"},
+                  "round": {"type": "string", "description": "e.g. screen, technical, final"},
+                  "overall_score": {"type": "number", "description": "0-10"},
+                  "recommendation": {"type": "string",
+                                     "description": "strong_yes | yes | no | strong_no"},
+                  "competencies": {"type": "array", "items": {"type": "object"},
+                                   "description": "each: {name, score, notes}"},
+                  "notes": {"type": "string", "description": "the evidence behind your call"}},
+                 ["candidate_id"]),
+            tool("view_interview_feedback",
+                 "Read the panel's scorecards for a candidate, with the aggregate and whether the "
+                 "panel is split. File your own first - the summary is what a hiring decision "
+                 "should rest on, not one voice.",
+                 {"candidate_id": {"type": "string"}}, ["candidate_id"]),
             tool("schedule_interview",
                  "Book a real interview slot on the company calendar for a candidate. Use a "
                  "time the owner or candidate actually gave you - never invent one. Sending "
@@ -350,6 +369,32 @@ class InterviewSpecialist(HRSpecialist):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name in ("submit_interview_feedback", "view_interview_feedback"):
+            cid = (args.get("candidate_id") or "").strip()
+            if not cid:
+                return ({"error": "candidate_id required"}, {"type": "error", "tool": name})
+            from app.services.interview_service import InterviewService
+            svc = InterviewService()
+            me = self.node.get("name") or "Interviewer"
+
+            if name == "view_interview_feedback":
+                # Named as the viewer, so the agent is held to the same anti-anchoring rule
+                # as a person: file yours before you read the panel's.
+                return (svc.list_feedback(self.company_id, cid, as_interviewer=me),
+                        {"type": "interview_feedback_viewed", "candidate": cid, "agent": self.ROLE})
+
+            out = svc.submit_feedback(
+                self.company_id, cid, interviewer=me, interviewer_type="agent",
+                round_name=args.get("round"), overall_score=args.get("overall_score"),
+                recommendation=args.get("recommendation"),
+                competencies=args.get("competencies") or [], notes=args.get("notes") or "")
+            if out.get("error"):
+                return ({"error": out["error"]}, {"type": "error", "tool": name})
+            out["instruction"] = (
+                f"Your scorecard is filed under {me}. It is one assessment, not the decision - "
+                "if others interviewed, the call rests on the panel summary.")
+            return (out, {"type": "interview_feedback_submitted", "candidate": cid,
+                          "agent": self.ROLE})
         if name == "schedule_interview":
             cid = (args.get("candidate_id") or "").strip()
             starts_at = (args.get("starts_at") or "").strip()
@@ -459,6 +504,16 @@ class PeopleOpsSpecialist(HRSpecialist):
                  {"candidate_id": {"type": "string"},
                   "terms": {"type": "object", "description": "e.g. {comp, start_date, notes} - provided values only"}},
                  ["candidate_id"]),
+            tool("draft_offer_letter",
+                 "Draft the actual offer LETTER for a human hire - the document the candidate reads. "
+                 "Pass ONLY terms someone really gave you: salary_amount, salary_currency, "
+                 "salary_period, start_date, location, equity, bonus, reporting_to, expires_on. Any "
+                 "term you leave out comes back in 'missing_fields' and appears in the letter as a "
+                 "visible gap. NEVER put a number in here that the owner did not state - a made-up "
+                 "salary in a letter a candidate reads as a promise is the worst thing you can do.",
+                 {"candidate_id": {"type": "string"},
+                  "terms": {"type": "object", "description": "provided values only - blanks stay blank"}},
+                 ["candidate_id"]),
             tool("deploy_hire",
                  "Deploy an approved hire. native_agent → the agent goes live in its target team with "
                  "base tools; human → prepared for a Team-page invite (email is an owner action); "
@@ -474,6 +529,28 @@ class PeopleOpsSpecialist(HRSpecialist):
             row = self._hiring.make_offer(cid, terms=args.get("terms") or {}, created_by=self.node.get("name"))
             return ({"candidate": row, "note": "Hire-approval gate raised for the owner."},
                     {"type": "offer_made", "candidate": cid, "agent": self.ROLE})
+        if name == "draft_offer_letter":
+            cid = (args.get("candidate_id") or "").strip()
+            if not cid:
+                return ({"error": "candidate_id required"},
+                        {"type": "error", "tool": "draft_offer_letter"})
+            from app.services.offer_service import OfferService
+            out = OfferService().draft_offer(self.company_id, cid, args.get("terms") or {},
+                                             created_by=self.node.get("name"))
+            if out.get("error"):
+                return ({"error": out["error"]}, {"type": "error", "tool": "draft_offer_letter"})
+            offer = out.get("offer") or {}
+            # The body is long HTML and would swamp the agent's context; what it needs to
+            # report is whether the letter is complete and what is still missing.
+            out["instruction"] = (
+                "The letter is drafted and waiting for the owner. "
+                + ("Every term is filled in - the owner can send it once the hire is approved."
+                   if out.get("ready_to_send") else
+                   "Tell the owner plainly which terms are still blank and ask for them - do NOT "
+                   "fill them in yourself. The letter cannot be sent until they are supplied."))
+            return ({k: v for k, v in out.items() if k != "offer"} | {
+                "offer_id": offer.get("id"), "version": offer.get("version")},
+                {"type": "offer_letter_drafted", "candidate": cid, "agent": self.ROLE})
         if name == "deploy_hire":
             cid = (args.get("candidate_id") or "").strip()
             if not cid:

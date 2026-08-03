@@ -8,7 +8,8 @@ blocked until the offer approval is approved - enforced in the service).
 
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user_with_session
@@ -458,6 +459,167 @@ def make_offer(
 ):
     row = _svc().make_offer(candidate_id, terms=body.terms, created_by="owner")
     return success(data=row, message="Offer recorded - hire approval raised")
+
+
+# ── Interview feedback (a panel, not one opinion) ─────────────────────────────
+
+class InterviewKitRequest(BaseModel):
+    competencies: list = []      # [{name, description}]
+    questions: list = []
+
+
+class FeedbackRequest(BaseModel):
+    interviewer: str
+    interviewer_type: str = "human"
+    round: Optional[str] = None
+    overall_score: Optional[float] = None
+    recommendation: Optional[str] = None    # strong_yes | yes | no | strong_no
+    competencies: list = []                 # [{name, score, notes}]
+    notes: str = ""
+
+
+def _interviews():
+    from app.services.interview_service import InterviewService
+    return InterviewService()
+
+
+@router.put("/requisitions/{requisition_id}/interview-kit")
+def set_interview_kit(
+    body: InterviewKitRequest,
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """What this role is assessed on - the bar belongs to the role, not to one panel."""
+    result = _interviews().set_interview_kit(
+        _company(auth), requisition_id,
+        competencies=body.competencies, questions=body.questions)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Interview kit saved")
+
+
+@router.get("/requisitions/{requisition_id}/interview-kit")
+def get_interview_kit(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    return success(data=_interviews().get_interview_kit(requisition_id))
+
+
+@router.post("/candidates/{candidate_id}/feedback")
+def submit_feedback(
+    body: FeedbackRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _interviews().submit_feedback(
+        _company(auth), candidate_id,
+        interviewer=body.interviewer, interviewer_type=body.interviewer_type,
+        round_name=body.round, overall_score=body.overall_score,
+        recommendation=body.recommendation, competencies=body.competencies,
+        notes=body.notes)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Feedback recorded")
+
+
+@router.get("/candidates/{candidate_id}/feedback")
+def list_feedback(
+    candidate_id: str = Path(...),
+    as_interviewer: Optional[str] = Query(
+        None, description="hides the panel's feedback until this interviewer has submitted theirs"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _interviews().list_feedback(_company(auth), candidate_id,
+                                         as_interviewer=as_interviewer)
+    if result.get("error"):
+        return error(result["error"], code="NOT_FOUND", status_code=404)
+    return success(data=result)
+
+
+# ── Offer letters ─────────────────────────────────────────────────────────────
+
+class DraftOfferRequest(BaseModel):
+    terms: dict = {}       # only what a human supplied - blanks stay blank
+
+
+class OfferResponseRequest(BaseModel):
+    accepted: bool
+    note: str = ""
+
+
+def _offers():
+    from app.services.offer_service import OfferService
+    return OfferService()
+
+
+@router.post("/candidates/{candidate_id}/offer-letter")
+def draft_offer_letter(
+    body: DraftOfferRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Draft the letter. Terms left out are reported as missing, never filled in."""
+    result = _offers().draft_offer(_company(auth), candidate_id, body.terms,
+                                   created_by="owner")
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message=result.get("note"))
+
+
+@router.get("/candidates/{candidate_id}/offer-letters")
+def list_offer_letters(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    return success(data=_offers().list_offers(_company(auth), candidate_id))
+
+
+@router.get("/offer-letters/{offer_id}/preview", response_class=HTMLResponse)
+def preview_offer_letter(
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """The letter as the candidate would read it."""
+    offer = _offers().get_offer(_company(auth), offer_id)
+    if not offer:
+        raise HTTPException(404, "Offer not found")
+    return HTMLResponse(offer.get("body_html") or "<p>This offer has no letter body.</p>")
+
+
+@router.post("/offer-letters/{offer_id}/send")
+def mark_offer_sent(
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().mark_sent(_company(auth), offer_id)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message=result.get("next"))
+
+
+@router.post("/offer-letters/{offer_id}/response")
+def record_offer_response(
+    body: OfferResponseRequest,
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().record_response(_company(auth), offer_id, body.accepted, body.note)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message=result.get("next"))
+
+
+@router.post("/offer-letters/{offer_id}/withdraw")
+def withdraw_offer(
+    offer_id: str = Path(...),
+    reason: str = Query(""),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().withdraw(_company(auth), offer_id, reason)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message="Offer withdrawn")
 
 
 @router.post("/candidates/{candidate_id}/deploy")
