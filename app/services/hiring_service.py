@@ -442,7 +442,7 @@ class HiringService:
             log.warning(f"candidate not told about stage '{row.get('stage')}': {e}")
 
     def screen_candidate(self, candidate_id: str, *, score: float, passed: bool,
-                         notes: str = "") -> dict | None:
+                         notes: str = "", by: str = "human") -> dict | None:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
@@ -450,7 +450,10 @@ class HiringService:
         if refused:
             return refused
         scorecard = dict(cand.get("scorecard") or {})
-        scorecard["screen"] = {"score": score, "notes": notes, "at": _now()}
+        # Who judged, as a field rather than a prefix in the prose. Whether a score came
+        # from the scheduled pass or a person is the question every later comparison turns
+        # on, and reading it back out of a sentence breaks the day the sentence is reworded.
+        scorecard["screen"] = {"score": score, "notes": notes, "at": _now(), "by": by}
         patch = {"screen_score": score, "scorecard": scorecard,
                  "stage": "screened" if passed else "rejected"}
         if not passed:

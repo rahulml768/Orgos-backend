@@ -40,8 +40,9 @@ def _tick(*, candidates, reqs=None, verdict=None, live=None):
         calls["patch"].append((cid, data))
         return row
 
-    def screen_candidate(cid, *, score, passed, notes=""):
-        calls["screen"].append({"id": cid, "score": score, "passed": passed, "notes": notes})
+    def screen_candidate(cid, *, score, passed, notes="", by="human"):
+        calls["screen"].append({"id": cid, "score": score, "passed": passed,
+                                "notes": notes, "by": by})
         get_by_id(cid)["stage"] = "screened" if passed else "rejected"
 
     def interview_candidate(cid, *, score, passed, notes="", evidence=None):
@@ -93,13 +94,15 @@ def test_a_waiting_applicant_is_screened_without_anyone_asking():
     assert counts["advanced"] == 1
 
 
-def test_every_note_says_a_machine_wrote_it():
-    """A scorecard is read later by someone deciding how much to trust it."""
+def test_every_screen_records_that_a_machine_did_it():
+    """Read two ways on purpose: the note tells a person reading the scorecard, and the
+    field tells the accuracy review, which cannot go fishing in prose for it."""
     tick, _, calls = _tick(candidates=[_person()],
                            verdict={"score": 8, "pass": True, "reasons": "Ran the desk."})
     tick.run_for_all_companies()
 
     assert "automatically" in calls["screen"][0]["notes"].lower()
+    assert calls["screen"][0]["by"] == "tick"
 
 
 # ── What it refuses to move ──────────────────────────────────────────────────

@@ -152,7 +152,7 @@ class HiringTick:
             score, passed, reasons = verdict
             if passed or cand.get("kind") != "human":
                 self._hiring.screen_candidate(cand["id"], score=score, passed=passed,
-                                              notes=self._signed(reasons))
+                                              notes=self._signed(reasons), by="tick")
                 counts["screened"] += 1
                 counts["advanced" if passed else "skipped"] += 1
                 continue
@@ -171,7 +171,7 @@ class HiringTick:
         """Record a failing screen for a human without rejecting them."""
         scorecard = dict(cand.get("scorecard") or {})
         scorecard["screen"] = {"score": score, "notes": self._signed(reasons),
-                               "at": _now(), "awaiting_human": True}
+                               "at": _now(), "by": "tick", "awaiting_human": True}
         self._cands.patch(cand["id"], {"screen_score": score, "scorecard": scorecard})
 
     # ── screened → interviewed, for agents we can actually test ──────────────

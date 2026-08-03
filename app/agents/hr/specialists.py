@@ -133,6 +133,24 @@ class TalentSourcer(HRSpecialist):
                  {"requisition_id": {"type": "string"},
                   "channel": {"type": "string", "description": "e.g. linkedin, board, referral"}},
                  ["requisition_id"]),
+            tool("post_role_to_linkedin",
+                 "Publish the role as a post on the company's LinkedIn page and remember "
+                 "where it went, so its comments can be read later. This is an ordinary "
+                 "company post, not a LinkedIn job listing - publish the role to the "
+                 "careers page FIRST so the post has somewhere to send people.",
+                 {"requisition_id": {"type": "string"},
+                  "post_text": {"type": "string",
+                                "description": "the post itself - draft_job_post writes it"}},
+                 ["requisition_id", "post_text"]),
+            tool("read_role_post_interest",
+                 "Read the comments on the role's LinkedIn post and find the people showing "
+                 "interest. Returns them with a suggested reply pointing at the careers "
+                 "page - a comment is not an application, and the link is what turns it "
+                 "into one. Replies are queued for a human, never posted directly.",
+                 {"requisition_id": {"type": "string"},
+                  "post_url": {"type": "string",
+                               "description": "only if the post was not made from here"}},
+                 ["requisition_id"]),
             tool("capture_listing",
                  "Record an inbound reply / found profile as a marketplace listing (the candidate pool). "
                  "For a paid external agent, include vendor + price EXACTLY as stated - never guess a price.",
@@ -248,6 +266,10 @@ class TalentSourcer(HRSpecialist):
             return ({"requisition_id": rid, "post": post,
                      "instruction": "Publish with use_external_tool (channel connected?) or hand to the human."},
                     {"type": "job_post_drafted", "requisition": rid, "agent": self.ROLE})
+        if name == "post_role_to_linkedin":
+            return self._post_role(args)
+        if name == "read_role_post_interest":
+            return self._read_role_interest(args)
         if name == "capture_listing":
             row = self._hiring.post_listing(
                 self.company_id, args.get("title") or "Candidate", args.get("kind") or "human",
@@ -298,6 +320,128 @@ class TalentSourcer(HRSpecialist):
             return (result, {"type": "marketplace_candidate_added",
                              "requisition": rid, "agent": self.ROLE})
         return super()._execute_extra(name, args)
+
+
+    # ── Sourcing from a post the company made ────────────────────────────────
+
+    def _post_role(self, args: dict):
+        """Publish the role to the company page. An ordinary post, not a job listing.
+
+        LinkedIn stopped taking new partners for its Job Posting API, and Indeed's free
+        feed visibility ended - both are now partner programmes measured in months. But a
+        job post is just a post, and posting on your own company page needs none of that.
+        """
+        import asyncio
+
+        from app.services.integration_action_service import IntegrationActionService
+        from app.services.role_post_service import RolePostService
+
+        rid = (args.get("requisition_id") or "").strip()
+        text = (args.get("post_text") or "").strip()
+        req = self._hiring.get_requisition(rid) if rid else None
+        if not req or not text:
+            return ({"error": "a requisition_id and the post text are both required"},
+                    {"type": "error", "tool": "post_role_to_linkedin"})
+        if not self.provider_connected("linkedin"):
+            return self._err("post_role_to_linkedin",
+                             "LinkedIn isn't connected, so nothing was posted. Connect it, "
+                             "or hand this text to whoever runs the page.")
+        if not req.get("published_at"):
+            # Sending people to a page that does not exist is worse than not asking them.
+            return self._err("post_role_to_linkedin",
+                             "This role isn't on the careers page yet, so a post would have "
+                             "nowhere to send anyone. Publish it first, then post.")
+
+        try:
+            res = asyncio.run(IntegrationActionService().execute(
+                self.company_id, "linkedin", "linkedin-create-organization-share",
+                {"text": text}))
+        except Exception as e:
+            return self._err("post_role_to_linkedin", f"posting failed: {str(e)[:140]}")
+        if not res.get("success", True) and res.get("error"):
+            return self._err("post_role_to_linkedin", f"LinkedIn returned: {res.get('error')}")
+
+        data = res.get("data") or res.get("result") or {}
+        url = str(data.get("id") or data.get("urn") or data.get("url") or "")
+        if url:
+            self._hiring._reqs.set_public(
+                rid, {"role_spec": RolePostService.remember_post(req, url)})
+        return ({"posted": True, "post": url or "(LinkedIn returned no reference)",
+                 "instruction": "Say it is live on the company page. If no reference came "
+                                "back, say that too - without one, its comments cannot be "
+                                "read later and the link will have to be pasted in."},
+                {"type": "role_posted", "requisition": rid, "agent": self.ROLE})
+
+    def _read_role_interest(self, args: dict):
+        """Who commented, and the reply that turns a comment into an application."""
+        from app.repositories.company_repository import CompanyRepository
+        from app.services.role_post_service import RolePostService
+
+        rid = (args.get("requisition_id") or "").strip()
+        req = self._hiring.get_requisition(rid) if rid else None
+        if not req:
+            return ({"error": "requisition not found"},
+                    {"type": "error", "tool": "read_role_post_interest"})
+        if not self.provider_connected("linkedin"):
+            return self._err("read_role_post_interest", "LinkedIn isn't connected.")
+
+        svc = RolePostService(self.company_id)
+        urn = RolePostService.extract_urn(args.get("post_url") or "") if args.get("post_url") \
+            else svc.post_of(req).get("urn")
+        if not urn:
+            return self._err("read_role_post_interest",
+                             "No post is recorded for this role - post it from here, or "
+                             "pass the post's link.")
+
+        read = svc.read_comments(urn)
+        if read.get("error"):
+            return self._err("read_role_post_interest", read["error"])
+
+        companies = CompanyRepository()
+        company = companies.find_one(id=self.company_id) or {}
+        link = svc.careers_link(company.get("public_slug"), req.get("public_slug"))
+
+        found = self.llm_json(
+            "Below is the raw LinkedIn API response for the comments on a job post. Pull "
+            "out the people who are showing interest in the ROLE - asking how to apply, "
+            "saying they are interested, or asking about it for themselves. Ignore "
+            "congratulations, tagging a friend with no interest of their own, and anything "
+            "unrelated. Use ONLY what is in the data; invent no names and no comments.\n\n"
+            'Return JSON: {"interested": [{"name": str, "comment": str}]}',
+            evidence=read["raw"])
+        people = [p for p in (found.get("interested") or []) if p.get("name")][:30]
+
+        if not people:
+            return ({"interested": [], "post": urn,
+                     "instruction": "Say nobody has asked about the role on the post yet, "
+                                    "and do not invent interest that is not there."},
+                    {"type": "role_interest_read", "found": 0, "agent": self.ROLE})
+
+        result = {
+            "interested": people, "count": len(people), "careers_link": link,
+            # Named rather than assumed: a comment gives a name and nothing else - no
+            # résumé, no address, no way to tell whether they applied last month. Written
+            # into the pipeline it becomes a row that cannot be screened or emailed.
+            "note": "These are commenters, not candidates. The reply is what turns them "
+                    "into applications the pipeline can actually use.",
+            "suggested_reply": (
+                f"Thanks for the interest - you can apply here and it goes straight to the "
+                f"hiring team: {link}" if link else None),
+        }
+        if not link:
+            result["instruction"] = (
+                f"{len(people)} person(s) asked about the role. There is no careers link to "
+                "give them - the role or the company has no public page yet, so publish it "
+                "first. Do NOT reply with anything else; a reply with no way to apply "
+                "wastes the one message they will read.")
+        else:
+            result["instruction"] = (
+                f"Name the {len(people)} people who asked and show the reply you would post "
+                "under each. Ask the owner before posting anything - one agent-shaped reply "
+                "under a job post is public in a way an email never is. Say plainly that "
+                "these are commenters until they actually apply.")
+        return (result, {"type": "role_interest_read", "found": len(people),
+                         "agent": self.ROLE})
 
 
 class ScreeningSpecialist(HRSpecialist):

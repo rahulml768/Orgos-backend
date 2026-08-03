@@ -219,6 +219,11 @@ class HRDirector(EmployeeAgent):
             tool("view_pipeline",
                  "See a requisition's candidates grouped by stage - to know what to delegate next.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
+            tool("screening_accuracy",
+                 "Check whether the automatic screening has been right, by comparing what it "
+                 "scored against who the company actually went on to want. Use it when asked "
+                 "whether the screening can be trusted, or before leaning on it harder.",
+                 {}, []),
         ]
 
     def _execute_extra(self, name: str, args: dict):
@@ -234,6 +239,18 @@ class HRDirector(EmployeeAgent):
             return self._open_requisition(args)
         if name == "confirm_hire_track":
             return self._confirm_hire_track(args)
+        if name == "screening_accuracy":
+            from app.services.screening_accuracy_service import ScreeningAccuracyService
+
+            res = ScreeningAccuracyService().review(self.company_id)
+            res["instruction"] = (
+                "Lead with the verdict as it is written - if it says there is not enough "
+                "evidence, say that and do NOT produce a percentage anyway. Where people "
+                "were scored low and hired regardless, name them: those are the ones nobody "
+                "would otherwise hear about, and they are the reason to read this at all."
+            )
+            return (res, {"type": "screening_reviewed",
+                          "decided": res.get("decided"), "agent": self.ROLE})
         if name == "view_pipeline":
             rid = (args.get("requisition_id") or "").strip()
             if not rid:

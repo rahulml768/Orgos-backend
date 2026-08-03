@@ -427,6 +427,56 @@ def add_candidate(
     return success(data=cand, message="Candidate added")
 
 
+class OfferTimesRequest(BaseModel):
+    times: list = []
+    duration_minutes: int = 45
+    note: str = ""
+
+
+@router.post("/candidates/{candidate_id}/interview-times")
+def offer_interview_times(
+    body: OfferTimesRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Offer a candidate some times and let them pick one."""
+    from app.services.interview_invite_service import InterviewInviteService
+
+    res = InterviewInviteService().offer(
+        _company(auth), candidate_id, times=body.times,
+        duration_minutes=body.duration_minutes, note=body.note, created_by="owner")
+    if res.get("error"):
+        return error(res["error"], code="OFFER_FAILED", status_code=400)
+    return success(data=res, message="Times offered - the candidate picks one")
+
+
+# ── The candidate's side: no account, one link ────────────────────────────────
+
+@router.get("/public/interview/{token}")
+def view_interview_invite(token: str = Path(...)):
+    """What the invitation shows. No auth by design - the token is the whole address."""
+    from app.services.interview_invite_service import InterviewInviteService
+
+    res = InterviewInviteService().view(token)
+    if res.get("error"):
+        return error("This invitation is not valid", code="NOT_FOUND", status_code=404)
+    return success(data=res)
+
+
+class ChooseSlotRequest(BaseModel):
+    slot: str
+
+
+@router.post("/public/interview/{token}/choose")
+def choose_interview_slot(body: ChooseSlotRequest, token: str = Path(...)):
+    from app.services.interview_invite_service import InterviewInviteService
+
+    res = InterviewInviteService().choose(token, body.slot)
+    if res.get("error"):
+        return error(res["error"], code="CHOOSE_FAILED", status_code=400)
+    return success(data=res, message="Booked")
+
+
 @router.get("/candidates/{candidate_id}/thread")
 def candidate_thread(
     candidate_id: str = Path(...),
