@@ -49,6 +49,14 @@ def _svc(*, reqs=None, candidates=None):
         list_for_requisition=lambda rid, stage=None: list(candidates or []),
         create_candidate=create_candidate,
     )
+    # The pool is exercised in test_talent_pool; here it just has to exist so an
+    # application can pass through it.
+    pool: list[dict] = []
+    svc._listings = types.SimpleNamespace(
+        find_by_email=lambda cid, email: None,
+        create_listing=lambda data: pool.append(data) or {"id": f"list{len(pool)}", **data},
+        patch=lambda lid, data: None,
+    )
     return svc, created, patched
 
 
@@ -102,7 +110,7 @@ def test_application_becomes_a_candidate_in_the_pipeline():
         "links": ["https://github.com/alex"], "cover_note": "I built an API once.",
     })
 
-    assert out == {"applied": True}
+    assert out["applied"] is True
     row = created[0]
     assert row["requisition_id"] == "r1" and row["kind"] == "human"
     assert row["source"] == "careers" and row["stage"] == "sourced"
@@ -130,6 +138,7 @@ def test_a_second_application_from_the_same_person_does_not_duplicate_the_card()
         candidates=[{"id": "c9", "profile": {"email": "alex@example.com"}}],
     )
     out = svc.apply_to_job("c1", "backend-engineer", {"name": "Alex", "email": "ALEX@example.com"})
+    # No candidate_id comes back, which is also what stops a second receipt email going out.
     assert out == {"applied": True, "duplicate": True}
     assert created == []
 

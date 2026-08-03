@@ -30,6 +30,30 @@ class CandidateRepository(BaseRepository):
             log.warning(f"Candidate list failed: {e}")
             return []
 
+    def list_for_listing(self, listing_id: str) -> list:
+        """Every application this person has ever made - the pool record is what ties
+        their separate candidate rows together."""
+        try:
+            return (self._db.table(self._table).select("*")
+                    .eq("listing_id", listing_id)
+                    .order("created_at", desc=True).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate history lookup failed: {e}")
+            return []
+
+    def list_for_listings(self, listing_ids: list) -> list:
+        """History for a batch of people at once - a pipeline board asks about every
+        candidate on it, and that should not be one query each."""
+        ids = [i for i in dict.fromkeys(listing_ids) if i]
+        if not ids:
+            return []
+        try:
+            return (self._db.table(self._table).select("id,listing_id,requisition_id,stage")
+                    .in_("listing_id", ids).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate batch history lookup failed: {e}")
+            return []
+
     def patch(self, candidate_id: str, data: dict) -> dict | None:
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         try:

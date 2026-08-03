@@ -81,6 +81,17 @@ def company_report(auth: dict = Depends(get_current_user_with_session)):
     return success(data=_svc().company_report(_company(auth)))
 
 
+@router.get("/analytics")
+def hiring_analytics(
+    requisition_id: Optional[str] = Query(None, description="narrow to one role"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Funnel, time-to-hire and source effectiveness - measured, never estimated.
+    Every figure carries the sample it came from."""
+    from app.services.hiring_analytics_service import HiringAnalyticsService
+    return success(data=HiringAnalyticsService().report(_company(auth), requisition_id))
+
+
 # ── Careers page: publishing (owner) ──────────────────────────────────────────
 
 class PublishRequisitionRequest(BaseModel):
@@ -199,14 +210,56 @@ def get_public_job(company_ref: str = Path(...), slug: str = Path(...)):
     return success(data={"company": _company_brand(company), "job": job})
 
 
+_MAX_RESUME_BYTES = 10 * 1024 * 1024
+
+
+async def _read_application(request: Request) -> tuple[dict, tuple[str, bytes] | None, str | None]:
+    """Read an application sent either as a form (with a résumé attached) or as JSON.
+
+    Both are supported because they are genuinely two callers: a careers page posts a
+    form because that is how a browser sends a file, while an agent or an importer posts
+    JSON. A form without a file is urlencoded rather than multipart, and that is still a
+    person applying - reading only multipart would reject them with a parser error.
+    Returns (fields, resume, error)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    is_form = content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded"))
+    if not is_form:
+        try:
+            body = await request.json()
+        except Exception:
+            return {}, None, "Could not read that application"
+        return (body if isinstance(body, dict) else {}), None, None
+
+    form = await request.form()
+    fields = {k: v for k, v in form.items() if isinstance(v, str)}
+    # Sent as repeated fields by the browser; JSON callers send a list.
+    links = [v for v in form.getlist("links") if isinstance(v, str) and v.strip()]
+    if links:
+        fields["links"] = links
+
+    upload = form.get("resume")
+    if upload is None or isinstance(upload, str):
+        return fields, None, None
+    data = await upload.read()
+    if len(data) > _MAX_RESUME_BYTES:
+        # Checked here as well as in the storage service: this one keeps an oversized
+        # file from being carried any further into the request.
+        return fields, None, f"Résumé must be under {_MAX_RESUME_BYTES // (1024 * 1024)} MB"
+    if not data:
+        return fields, None, None
+    return fields, (upload.filename or "resume", data), None
+
+
 @router.post("/public/{company_ref}/jobs/{slug}/apply")
-def apply_to_public_job(
+async def apply_to_public_job(
     request: Request,
     company_ref: str = Path(...),
     slug: str = Path(...),
-    body: dict = Body(...),
 ):
     """Careers-page form → a candidate in that company's hiring pipeline. No auth by design."""
+    body, resume, read_error = await _read_application(request)
+    if read_error:
+        return error(read_error, code="APPLY_FAILED", status_code=400)
     if body.get("website") or body.get("_hp"):        # honeypot - people leave it empty
         return success(data={"applied": True})        # look successful; store nothing
     ip = (request.client.host if request.client else "") or "unknown"
@@ -217,9 +270,26 @@ def apply_to_public_job(
     if not company:
         return error("Unknown workspace", code="NOT_FOUND", status_code=404)
 
-    result = _svc().apply_to_job(company["id"], slug, body)
+    result = _svc().apply_to_job(company["id"], slug, body, resume=resume)
     if result.get("error"):
         return error(result["error"], code="APPLY_FAILED", status_code=400)
+
+    # The receipt goes out after the application is safely stored, and the applicant never
+    # waits on SMTP to see their confirmation - a slow mail server should not look like a
+    # failed application. A duplicate gets no second email.
+    if result.get("candidate_id"):
+        try:
+            import asyncio
+            from app.core.email import send_application_received_email
+            asyncio.create_task(send_application_received_email(
+                to=result["applicant_email"],
+                applicant_name=result.get("applicant_name") or "there",
+                role_title=result.get("role_title") or "the role",
+                company_name=company.get("name") or "the company",
+            ))
+        except Exception as e:
+            log.warning(f"application receipt not queued: {e}")
+
     # A duplicate reads as success to the applicant - they did apply, and telling them
     # otherwise only invites a third attempt.
     return success(data={"applied": True})
@@ -261,6 +331,29 @@ def create_listing(
     if not row:
         return error("Failed to create listing", status_code=500)
     return success(data=row, message="Listing added to the pool")
+
+
+# ── Talent pool (people, across every role) ───────────────────────────────────
+
+@router.get("/talent")
+def search_talent(
+    q: Optional[str] = Query(None, description="name, email, location or résumé text"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Everyone this company has ever met, not just who is in a pipeline right now."""
+    return success(data=_svc().search_talent(_company(auth), q or ""))
+
+
+@router.get("/talent/{listing_id}")
+def talent_history(
+    listing_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """One person's whole history: every role they applied to and how far they got."""
+    result = _svc().talent_history(_company(auth), listing_id)
+    if result.get("error"):
+        return error(result["error"], code="NOT_FOUND", status_code=404)
+    return success(data=result)
 
 
 # ── Candidates + stage moves ──────────────────────────────────────────────────
@@ -305,6 +398,34 @@ def add_candidate(
     if not cand:
         return error("Failed to add candidate", status_code=500)
     return success(data=cand, message="Candidate added")
+
+
+@router.get("/candidates/{candidate_id}/resume")
+def download_resume(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """A candidate's résumé. Behind auth and scoped to the company that received the
+    application - it is a stranger's personal data, not workspace content, and the public
+    routes must never be able to reach it."""
+    from fastapi.responses import FileResponse
+
+    svc = _svc()
+    cand = svc._cands.get_by_id(candidate_id)
+    if not cand or cand.get("company_id") != _company(auth):
+        return error("Candidate not found", code="NOT_FOUND", status_code=404)
+    stored = ((cand.get("profile") or {}) if isinstance(cand.get("profile"), dict) else {}).get("resume_file")
+    if not isinstance(stored, dict) or not stored.get("name"):
+        return error("No résumé on this application", code="NOT_FOUND", status_code=404)
+
+    from app.services.candidate_document_service import CandidateDocumentService
+    path = CandidateDocumentService.resolve_path(cand["company_id"], candidate_id, stored["name"])
+    if not path:
+        return error("Résumé file is missing", code="NOT_FOUND", status_code=404)
+    # Downloaded, never rendered inline: whatever the file turns out to be, it opens in
+    # the reader's own application rather than in the browsing session it arrived through.
+    return FileResponse(path, filename=stored["name"], media_type="application/octet-stream",
+                        content_disposition_type="attachment")
 
 
 @router.post("/candidates/{candidate_id}/screen")
