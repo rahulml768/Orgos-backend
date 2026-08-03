@@ -16,12 +16,15 @@ import inspect
 from app.agents.hr.director import HRDirector
 
 
-def _director(store=None):
+def _director(store=None, task="i need a QA engineer as an agent, and a human one too"):
     d = HRDirector.__new__(HRDirector)
     d.company_id = "test-co"
     d.node = {"name": "Harper", "department_id": "hr-dept"}
     d._resolve_department_id = lambda name: "eng-dept" if name else None
     d._legitimacy_check = lambda title, mission: (True, "")
+    # What was actually said to the agent. Quotes are checked against it, so a test that
+    # leaves it empty is testing a director nobody spoke to.
+    d._task = task
     return d
 
 
@@ -77,6 +80,30 @@ def test_saying_nothing_opens_it_unsettled(monkeypatch):
     assert res["track"] == "unconfirmed"
 
 
+def test_a_quote_the_owner_never_said_is_refused(monkeypatch):
+    """What actually shipped: handed a field for the owner's words, the agent wrote the
+    single word "Human" into it and carried on. A field an agent can fill is a decision it
+    will make, however the field is labelled - so the quote is checked against the request."""
+    monkeypatch.setattr("app.agents.hr.director.HiringService", _never_called)
+    d = _director(task="i need to hire a seo analyst for marketing team")
+    res, _ = d._open_requisition(
+        {"title": "SEO Analyst", "hire_type": "human", "owner_said": "Human"})
+
+    assert "error" in res
+    assert "your inference rather than their decision" in res["error"]
+    assert res["they_said"].startswith("i need to hire")
+
+
+def test_a_plausible_paraphrase_is_still_not_a_quote(monkeypatch):
+    monkeypatch.setattr("app.agents.hr.director.HiringService", _never_called)
+    d = _director(task="i need an seo analyst for marketing")
+    res, _ = d._open_requisition(
+        {"title": "SEO Analyst", "hire_type": "human",
+         "owner_said": "the owner wants a person for this"})
+
+    assert "error" in res
+
+
 def test_an_owner_who_already_said_is_not_asked_again(monkeypatch):
     """'I want a QA engineer as an agent' is an answer. Asking it back is not caution."""
     opened = {}
@@ -87,7 +114,7 @@ def test_an_owner_who_already_said_is_not_asked_again(monkeypatch):
             return {"id": "req1", "hire_type": kw.get("hire_type")}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
-    res, _ = _director()._open_requisition(
+    res, _ = _director(task="i want a QA engineer as an agent")._open_requisition(
         {"title": "QA Engineer", "hire_type": "agent",
          "owner_said": "i want a QA engineer as an agent"})
 
@@ -168,7 +195,8 @@ def test_a_confirmed_track_keeps_what_the_owner_said(monkeypatch):
             return {"id": req_id, "hire_type": hire_type}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
-    res, _ = _director()._confirm_hire_track(
+    res, _ = _director(task="make it a native agent, I don't want to hire a person"
+                       )._confirm_hire_track(
         {"requisition_id": "req1", "hire_type": "agent",
          "owner_said": "make it a native agent, I don't want to hire a person"})
 
@@ -183,7 +211,7 @@ def test_a_native_agent_is_told_it_needs_no_comp_or_sourcing(monkeypatch):
             return {"id": req_id, "hire_type": hire_type}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
-    res, _ = _director()._confirm_hire_track(
+    res, _ = _director(task="make it a native agent")._confirm_hire_track(
         {"requisition_id": "req1", "hire_type": "agent", "owner_said": "native agent"})
 
     assert "no comp" in res["instruction"] and "no sourcing" in res["instruction"]
@@ -195,7 +223,7 @@ def test_a_human_track_is_told_the_budget_comes_before_sourcing(monkeypatch):
             return {"id": req_id, "hire_type": hire_type}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
-    res, _ = _director()._confirm_hire_track(
+    res, _ = _director(task="a person please, not an agent")._confirm_hire_track(
         {"requisition_id": "req1", "hire_type": "human", "owner_said": "a person please"})
 
     assert "budget" in res["instruction"].lower()

@@ -395,7 +395,27 @@ class HRDirector(EmployeeAgent):
                                      "one they want, pass owner_said with what they said. If "
                                      "they did not, omit hire_type and ask them - do not "
                                      "choose for them."}
+        if not self._was_actually_said(said):
+            # Asking for a quote was not enough. Handed the field, the agent wrote the single
+            # word "Human" into it and moved on - because a field an agent can fill is a
+            # decision it will make, however the field is labelled. So the quote is now
+            # checked against what was actually said to us. This is not matching keywords to
+            # infer a meaning; it is verifying that a quote is a quote, which works in any
+            # wording and any language because it compares against the real sentence.
+            return "", "", {
+                "error": "those words do not appear in what the owner said, so this track "
+                         "would be your inference rather than their decision. Ask them: "
+                         "HUMAN, NATIVE AI AGENT, or PAID EXTERNAL AGENT?",
+                "they_said": (self._task or "")[:300]}
         return track, said, None
+
+    def _was_actually_said(self, quote: str) -> bool:
+        """Did these words really come from the request, rather than from us?"""
+        def flat(s: str) -> str:
+            return " ".join((s or "").lower().split())
+
+        task = flat(self._task)
+        return bool(task) and flat(quote) in task
 
     @staticmethod
     def _after_track(track: str) -> str:
