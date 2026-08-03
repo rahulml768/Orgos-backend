@@ -8,15 +8,18 @@ blocked until the offer approval is approved - enforced in the service).
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Body, Depends, Path, Query, Request
 from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success, error
+from app.core.logger import get_logger
 from app.services.hiring_service import HiringService
 from app.repositories.entitlement_repository import EntitlementRepository
+from app.repositories.company_repository import CompanyRepository
 
 router = APIRouter(prefix="/hiring", tags=["hiring"])
+log = get_logger(__name__)
 
 
 def _svc() -> HiringService:
@@ -76,6 +79,150 @@ def get_pipeline(
 @router.get("/report")
 def company_report(auth: dict = Depends(get_current_user_with_session)):
     return success(data=_svc().company_report(_company(auth)))
+
+
+# ── Careers page: publishing (owner) ──────────────────────────────────────────
+
+class PublishRequisitionRequest(BaseModel):
+    description: Optional[str] = None       # the copy a candidate reads
+    location: Optional[str] = None
+    employment_type: Optional[str] = None   # e.g. Full-time, Contract - free text, shown as given
+    slug: Optional[str] = None              # only used the first time a role is published
+
+
+@router.post("/requisitions/{requisition_id}/publish")
+def publish_requisition(
+    body: PublishRequisitionRequest,
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Put a role on the public careers page. Deliberately separate from opening the
+    requisition: 'we are hiring for this' and 'this text is ready to be read by the
+    internet' are two different decisions, and only the second one is irreversible."""
+    result = _svc().publish_requisition(
+        _company(auth), requisition_id,
+        description=body.description, location=body.location,
+        employment_type=body.employment_type, slug=body.slug,
+    )
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+
+    # The company's own public address is minted here rather than at signup: it only has
+    # to exist the moment something of this company's becomes public, and that is now.
+    company = _companies.find_one(id=_company(auth))
+    company_slug = _companies.ensure_public_slug(company) if company else None
+    result["company_slug"] = company_slug
+    result["careers_path"] = (f"/careers/{company_slug}/{result['slug']}"
+                              if company_slug and result.get("slug") else None)
+    return success(data=result, message="Role is live on your careers page")
+
+
+@router.delete("/requisitions/{requisition_id}/publish")
+def unpublish_requisition(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _svc().unpublish_requisition(_company(auth), requisition_id)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Role removed from the careers page")
+
+
+# ── Careers page: public (no auth) ────────────────────────────────────────────
+# Everything here is reachable by anyone with the workspace id, so it serves only
+# published roles and only the fields _public_job_view names.
+
+# A public form invites junk, so the same two cheap guards the lead endpoint uses: a
+# honeypot field a real applicant never sees, and a per-IP ceiling. Neither stops a
+# determined attacker - they stop the noise that would otherwise bury real applicants.
+_MAX_APPLIES_PER_IP_PER_HOUR = 10
+_recent_applies: dict[str, list[float]] = {}
+_companies = CompanyRepository()
+
+
+def _rate_limited(ip: str) -> bool:
+    import time
+    now = time.time()
+    hits = [t for t in _recent_applies.get(ip, []) if now - t < 3600]
+    hits.append(now)
+    _recent_applies[ip] = hits[-100:]
+    return len(hits) > _MAX_APPLIES_PER_IP_PER_HOUR
+
+
+def _resolve_company(ref: str) -> dict | None:
+    """A careers URL names the company by its public slug (/careers/acme-inc). The raw
+    workspace id still resolves, because the blog and the demo form already address this
+    company that way and a public route that only half-works is worse than either."""
+    ref = (ref or "").strip()
+    if not ref:
+        return None
+    company = _companies.get_by_public_slug(ref)
+    if company:
+        return company
+    try:
+        return _companies.find_one(id=ref)
+    except Exception:
+        # A slug that is not a uuid makes Postgres reject the id comparison outright.
+        return None
+
+
+def _company_brand(company: dict) -> dict:
+    """What a careers page may say about the company. Named field by field: the row also
+    holds the owner id, internal knowledge and guardrails."""
+    return {
+        "slug": company.get("public_slug"),
+        "name": company.get("name"),
+        "description": company.get("description"),
+        "website": company.get("website"),
+        "industry": company.get("industry"),
+    }
+
+
+@router.get("/public/{company_ref}/jobs")
+def list_public_jobs(company_ref: str = Path(...)):
+    """Everything a careers page needs in one call: whose page it is, and what is open."""
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    return success(data={"company": _company_brand(company),
+                         "jobs": _svc().public_jobs(company["id"])})
+
+
+@router.get("/public/{company_ref}/jobs/{slug}")
+def get_public_job(company_ref: str = Path(...), slug: str = Path(...)):
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    job = _svc().public_job(company["id"], slug)
+    if not job:
+        return error("Role not found", code="NOT_FOUND", status_code=404)
+    return success(data={"company": _company_brand(company), "job": job})
+
+
+@router.post("/public/{company_ref}/jobs/{slug}/apply")
+def apply_to_public_job(
+    request: Request,
+    company_ref: str = Path(...),
+    slug: str = Path(...),
+    body: dict = Body(...),
+):
+    """Careers-page form → a candidate in that company's hiring pipeline. No auth by design."""
+    if body.get("website") or body.get("_hp"):        # honeypot - people leave it empty
+        return success(data={"applied": True})        # look successful; store nothing
+    ip = (request.client.host if request.client else "") or "unknown"
+    if _rate_limited(ip):
+        return error("Too many applications from here, try again later",
+                     code="RATE_LIMITED", status_code=429)
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+
+    result = _svc().apply_to_job(company["id"], slug, body)
+    if result.get("error"):
+        return error(result["error"], code="APPLY_FAILED", status_code=400)
+    # A duplicate reads as success to the applicant - they did apply, and telling them
+    # otherwise only invites a third attempt.
+    return success(data={"applied": True})
 
 
 # ── Listings (the pool) ───────────────────────────────────────────────────────

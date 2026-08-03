@@ -30,6 +30,9 @@ class CompanyService:
         return {
             "id": company.get("id"),
             "name": company.get("name"),
+            # The company's public address (careers page). Null until something of this
+            # company's is actually published.
+            "public_slug": company.get("public_slug"),
             "website": company.get("website"),
             "industry": company.get("industry"),
             "description": company.get("description"),

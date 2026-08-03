@@ -90,6 +90,116 @@ class HiringService:
     def list_pool(self, company_id: str, kind: str | None = None) -> list:
         return self._listings.list_open(company_id, kind)
 
+    # ── Careers page (public) ───────────────────────────────────────────────────
+    # Publishing is a deliberate act, never a side effect of a status change: a
+    # requisition moves to 'open' the moment HR starts work on it, and that is a long
+    # way from "this text is ready for the internet to read".
+
+    def publish_requisition(self, company_id: str, req_id: str, *, description: str | None = None,
+                            location: str | None = None, employment_type: str | None = None,
+                            slug: str | None = None) -> dict:
+        req = self._reqs.get_by_id(req_id)
+        if not req or req.get("company_id") != company_id:
+            return {"error": "requisition not found"}
+        if req.get("hire_type") in ("agent", "paid_external_agent"):
+            return {"error": "this requisition is for an agent hire - a careers page can only "
+                             "take applications from people. Set hire type to human or either."}
+        if req.get("status") in ("closed", "cancelled", "filled"):
+            return {"error": f"requisition is {req.get('status')} - reopen it before publishing"}
+
+        patch: dict = {"published_at": _now()}
+        # The slug is minted once and then kept, so re-publishing a role returns it to the
+        # same address rather than orphaning every link that was already shared.
+        if not req.get("public_slug"):
+            patch["public_slug"] = self._unique_slug(company_id, slug or req.get("title") or "role")
+        if description is not None:
+            patch["public_description"] = description.strip()[:20000] or None
+        if location is not None:
+            patch["location"] = location.strip()[:120] or None
+        if employment_type is not None:
+            patch["employment_type"] = employment_type.strip()[:60] or None
+
+        row = self._reqs.set_public(req_id, patch)
+        if not row:
+            return {"error": "could not publish the requisition"}
+        return {"published": True, "slug": row.get("public_slug"), "requisition": row}
+
+    def unpublish_requisition(self, company_id: str, req_id: str) -> dict:
+        req = self._reqs.get_by_id(req_id)
+        if not req or req.get("company_id") != company_id:
+            return {"error": "requisition not found"}
+        # public_slug is left in place - the role keeps its address for when it goes back up.
+        row = self._reqs.set_public(req_id, {"published_at": None})
+        if not row:
+            return {"error": "could not unpublish the requisition"}
+        return {"published": False, "requisition": row}
+
+    def _unique_slug(self, company_id: str, base: str) -> str:
+        from app.repositories.blog_repository import slugify
+        root = slugify(base)
+        slug, n = root, 2
+        while self._reqs.get_by_slug(company_id, slug, published_only=False):
+            slug = f"{root}-{n}"
+            n += 1
+            if n > 50:
+                break
+        return slug
+
+    def public_jobs(self, company_id: str) -> list:
+        """Every role a stranger may see. Published AND still hiring - a filled role that
+        nobody remembered to take down keeps collecting applications otherwise."""
+        rows = [r for r in self._reqs.list_published(company_id)
+                if r.get("status") not in ("draft", "filled", "closed", "cancelled")]
+        depts = _dept_names([r.get("target_department_id") for r in rows])
+        return [_public_job_view(r, depts) for r in rows]
+
+    def public_job(self, company_id: str, slug: str) -> dict | None:
+        req = self._reqs.get_by_slug(company_id, slug)
+        if not req or req.get("status") in ("draft", "filled", "closed", "cancelled"):
+            return None
+        return _public_job_view(req, _dept_names([req.get("target_department_id")]), detail=True)
+
+    def apply_to_job(self, company_id: str, slug: str, application: dict) -> dict:
+        """An application from the careers page becomes an ordinary candidate in the same
+        pipeline HR already works. Nothing here is trusted: every field is capped, and the
+        applicant only ever names the job by slug - they never choose a requisition id."""
+        req = self._reqs.get_by_slug(company_id, slug)
+        if not req or req.get("status") in ("draft", "filled", "closed", "cancelled"):
+            return {"error": "this role is not accepting applications"}
+
+        name = (application.get("name") or "").strip()[:120]
+        email = (application.get("email") or "").strip().lower()[:200]
+        if not name:
+            return {"error": "name is required"}
+        if "@" not in email or "." not in email.split("@")[-1]:
+            return {"error": "a valid email is required"}
+
+        # Applying twice is a normal human thing to do (a browser refresh, a second thought
+        # about the cover note). It should not produce two cards in the recruiter's board.
+        for existing in self._cands.list_for_requisition(req["id"]):
+            if ((existing.get("profile") or {}).get("email") or "").lower() == email:
+                return {"applied": True, "duplicate": True}
+
+        links = [str(u).strip()[:300] for u in (application.get("links") or [])
+                 if str(u or "").strip()][:5]
+        profile = {
+            "email": email,
+            "phone": (application.get("phone") or "").strip()[:40] or None,
+            "location": (application.get("location") or "").strip()[:120] or None,
+            "links": links,
+            "cover_note": (application.get("cover_note") or "").strip()[:5000] or None,
+            "resume_text": (application.get("resume_text") or "").strip()[:20000] or None,
+            "applied_at": _now(),
+        }
+        cand = self.add_candidate(company_id, req["id"], name=name, kind="human",
+                                  source="careers", profile=profile)
+        if not cand:
+            return {"error": "could not record the application"}
+        log.info(f"Careers application for {req.get('title')} ({company_id}): {email}")
+        # Never echo the stored row back: it would tell any applicant what the company
+        # already knows about them, and hand out internal ids on a public endpoint.
+        return {"applied": True}
+
     # ── Marketplace (verified third-party agents - Model A) ──────────────────────
 
     def list_marketplace_agents(self) -> list:
@@ -512,9 +622,14 @@ class HiringService:
         cands = self._cands.list_for_requisition(requisition_id)
         by_stage: dict[str, list] = {}
         for c in cands:
+            profile = c.get("profile") if isinstance(c.get("profile"), dict) else {}
             by_stage.setdefault(c.get("stage") or "sourced", []).append(
                 {"id": c["id"], "name": c.get("name"), "kind": c.get("kind"),
-                 "screen": c.get("screen_score"), "interview": c.get("interview_score")})
+                 "screen": c.get("screen_score"), "interview": c.get("interview_score"),
+                 # Where they came from, and how to reach them: an application off the
+                 # careers page is useless if the recruiter has to open a row to find
+                 # the email the person just typed in.
+                 "source": c.get("source"), "email": profile.get("email")})
         return {"requisition": {"id": req.get("id"), "title": req.get("title"),
                                 "status": req.get("status"), "hire_type": req.get("hire_type"),
                                 "headcount": req.get("headcount")},
@@ -535,6 +650,43 @@ def _merge(cand: dict, key: str, value: dict) -> dict:
 
 def _slugify(text: str) -> str:
     return "_".join((text or "").lower().split())[:60] or "specialist"
+
+
+def _public_job_view(req: dict, dept_names: dict, *, detail: bool = False) -> dict:
+    """The public shape of a job. Built by naming each field rather than stripping a few
+    off the row - a column added later (an internal note, a budget) then stays private by
+    default instead of appearing on the website the day it is created."""
+    view = {
+        "slug": req.get("public_slug"),
+        "title": req.get("title"),
+        "team": dept_names.get(req.get("target_department_id")),
+        "location": req.get("location"),
+        "employment_type": req.get("employment_type"),
+        "posted_at": req.get("published_at"),
+    }
+    if detail:
+        # role_spec is the internal screening bar and is deliberately not exposed; the
+        # mission is the one line of it written to be read by the candidate.
+        view["description"] = req.get("public_description")
+        view["mission"] = (req.get("role_spec") or {}).get("mission")
+    else:
+        view["summary"] = ((req.get("role_spec") or {}).get("mission")
+                           or (req.get("public_description") or "").split("\n")[0][:180] or None)
+    return view
+
+
+def _dept_names(dept_ids: list) -> dict:
+    """Team names for a batch of departments - one query, so a careers page with twenty
+    roles doesn't make twenty round trips."""
+    ids = [d for d in dict.fromkeys(dept_ids) if d]
+    if not ids:
+        return {}
+    try:
+        rows = supabase.table("departments").select("id,name").in_("id", ids).execute().data or []
+        return {r["id"]: r.get("name") for r in rows}
+    except Exception as e:
+        log.info(f"department names lookup failed: {e}")
+        return {}
 
 
 def _dept_name(dept_id: str) -> str:
