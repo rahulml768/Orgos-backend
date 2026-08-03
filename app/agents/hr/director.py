@@ -13,6 +13,7 @@ and judgement framing. Mirrors SalesDirector.
 """
 
 import json
+from datetime import datetime, timezone
 
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.services.approval_service import ApprovalService
@@ -185,15 +186,34 @@ class HRDirector(EmployeeAgent):
                  ["task"]),
             tool("open_requisition",
                  "Open a requisition (a real, tracked job) so the pipeline can run. Do this AFTER "
-                 "scope_role. Specify which team the hire joins and whether you want a human, an agent, "
-                 "a paid external agent, or either. Do NOT invent comp - that's decided at offer, by a human.",
+                 "scope_role. If the owner ALREADY said which track they want, pass it with their "
+                 "words and the pipeline carries straight on. If they did not, leave it out and "
+                 "the requisition opens unsettled so you can ask them. Do NOT invent comp - "
+                 "that's decided at offer, by a human.",
                  {"title": {"type": "string"},
                   "target_department": {"type": "string", "description": "team the hire joins, by name, e.g. 'Engineering'"},
-                  "hire_type": {"type": "string", "description": "human | agent | paid_external_agent | either"},
+                  "hire_type": {"type": "string",
+                                "description": "ONLY if the owner already chose: human | agent | "
+                                               "paid_external_agent. Omit if they did not say - "
+                                               "requires owner_said."},
+                  "owner_said": {"type": "string",
+                                 "description": "the owner's own words choosing that track. "
+                                                "Required whenever hire_type is given."},
                   "role_slug": {"type": "string", "description": "for an agent hire, e.g. 'data_engineer'"},
                   "mission": {"type": "string", "description": "one-line mission of the role from the spec"},
                   "headcount": {"type": "number"}},
                  ["title"]),
+            tool("confirm_hire_track",
+                 "Record the track the OWNER chose, after they have actually answered the "
+                 "human / native agent / paid external agent question. This unlocks the rest of "
+                 "the pipeline. Only call it when they really said which one - quoting them is "
+                 "required, and a track nobody chose is a hire nobody asked for.",
+                 {"requisition_id": {"type": "string"},
+                  "hire_type": {"type": "string",
+                                "description": "human | agent | paid_external_agent"},
+                  "owner_said": {"type": "string",
+                                 "description": "the owner's own words choosing this track"}},
+                 ["requisition_id", "hire_type", "owner_said"]),
             tool("view_pipeline",
                  "See a requisition's candidates grouped by stage - to know what to delegate next.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
@@ -210,6 +230,8 @@ class HRDirector(EmployeeAgent):
             return self._decompose_task(args)
         if name == "open_requisition":
             return self._open_requisition(args)
+        if name == "confirm_hire_track":
+            return self._confirm_hire_track(args)
         if name == "view_pipeline":
             rid = (args.get("requisition_id") or "").strip()
             if not rid:
@@ -275,14 +297,23 @@ class HRDirector(EmployeeAgent):
                                     "state the reason in one line, and if a real need sits underneath "
                                     "offer a legitimate role (e.g. executive assistant / chief of staff)."},
                     {"type": "requisition_refused", "title": title, "agent": self.ROLE})
+        track, said, err = self._track_from(args)
+        if err:
+            return (err, {"type": "error", "tool": "open_requisition"})
+
         target_id = self._resolve_department_id(args.get("target_department") or "")
         spec = {"mission": mission} if mission else {}
+        if track:
+            spec["track_confirmed"] = {
+                "hire_type": track, "owner_said": said[:600],
+                "by": self.node.get("name"),
+                "at": datetime.now(timezone.utc).isoformat()}
         req = HiringService().open_requisition(
             self.company_id, title,
             hr_department_id=self.node.get("department_id"),
             target_department_id=target_id,
             role_spec=spec,
-            hire_type=args.get("hire_type") or "either",
+            hire_type=track or "either",
             role_slug=(args.get("role_slug") or "").strip() or None,
             headcount=int(args.get("headcount") or 1),
             created_by=self.node.get("name"),
@@ -290,9 +321,101 @@ class HRDirector(EmployeeAgent):
         note = None
         if args.get("target_department") and not target_id:
             note = f"Note: no department named '{args.get('target_department')}' found - set the target before deploy."
+        if track:
+            # The owner already said. Asking again is not caution, it is not listening.
+            return ({"requisition": req, "note": note, "track": track,
+                     "instruction": f"The owner chose '{track}', so do not ask the track "
+                                    f"question again. {self._after_track(track)}"},
+                    {"type": "requisition_opened", "title": title, "agent": self.ROLE})
         return ({"requisition": req, "note": note,
-                 "instruction": "Now delegate sourcing to the talent_acquisition_specialist with this requisition_id."},
+                 "track": "unconfirmed",
+                 "blocked_until_track_confirmed": ["sourcing", "screening", "interviewing",
+                                                   "comp", "location", "start date"],
+                 # This used to read "now delegate sourcing", which sent the agent straight
+                 # past the one question it was told to stop and ask. A tool result is the
+                 # freshest instruction in the context and it beats the brief every time, so
+                 # the tool now points where the brief points.
+                 "instruction": (
+                     "STOP and hand back to the owner. Your headline and first question is the "
+                     "fork: should this be a HUMAN, a NATIVE AI AGENT, or a PAID EXTERNAL "
+                     "AGENT? Give your recommendation and why. Do NOT source, screen, "
+                     "interview, or write a hiring plan yet, and do NOT state a salary, "
+                     "location, time zone, start date or benefit as though it were decided - "
+                     "a native agent needs none of them, so until the owner answers there is "
+                     "nothing those numbers could belong to. Below the fork, list the other "
+                     "essentials you would need IF they choose human or external, each as a "
+                     "question. When they answer, call confirm_hire_track."
+                 )},
                 {"type": "requisition_opened", "title": title, "agent": self.ROLE})
+
+    #: The three real tracks. 'either' is the absence of an answer, not a fourth choice.
+    TRACKS = ("human", "agent", "paid_external_agent")
+
+    def _track_from(self, args: dict) -> tuple[str, str, dict | None]:
+        """The track the OWNER chose, or nothing - never a guess.
+
+        A track may be written only with the owner's words attached. That pairing is the
+        whole guard: filling in a dropdown is an easy thing to do by accident, and quoting
+        somebody who never spoke is not. It also makes 'human' answerable a month later,
+        when comp, location and a sourcing pipeline all hang off it.
+
+        Asking again when the owner has already said is its own failure, so a track that
+        DOES arrive with their words is taken at once.
+        """
+        track = (args.get("hire_type") or "").strip().lower()
+        said = (args.get("owner_said") or "").strip()
+        if not track:
+            return "", "", None
+        if track == "either":
+            return "", "", None          # not an answer; treat as unasked
+        if track not in self.TRACKS:
+            return "", "", {"error": f"'{track}' is not a track - use "
+                                     f"{' | '.join(self.TRACKS)}, or omit it and ask."}
+        if not said:
+            return "", "", {"error": "a track needs the owner's own words. If they said which "
+                                     "one they want, pass owner_said with what they said. If "
+                                     "they did not, omit hire_type and ask them - do not "
+                                     "choose for them."}
+        return track, said, None
+
+    @staticmethod
+    def _after_track(track: str) -> str:
+        if track == "agent":
+            return ("A native agent needs no comp, no location and no sourcing - go straight "
+                    "to add_candidate, then the install gate.")
+        if track == "paid_external_agent":
+            return ("Source this by RESEARCHING real vendors and their real prices - never post "
+                    "a job for it, and never invent a vendor or a price.")
+        return ("This track needs comp, location and a sourcing pipeline. If the owner has not "
+                "given the budget yet, ask for it before sourcing anything.")
+
+    def _confirm_hire_track(self, args: dict):
+        """Write down the track the owner chose - and what they said when they chose it.
+
+        Quoting them is required because that is the only thing separating a decision from
+        an assumption once it is a row in a table. A month later nobody can tell whether
+        'human' was asked for or filled in, and the whole human track - comp, location,
+        sourcing - hangs off it.
+        """
+        rid = (args.get("requisition_id") or "").strip()
+        if not rid:
+            return ({"error": "requisition_id required"},
+                    {"type": "error", "tool": "confirm_hire_track"})
+        track, said, err = self._track_from(args)
+        if err:
+            return (err, {"type": "error", "tool": "confirm_hire_track"})
+        if not track:
+            return ({"error": "hire_type is required here - this tool exists to record an "
+                              "answer the owner has given."},
+                    {"type": "error", "tool": "confirm_hire_track"})
+        req = HiringService().confirm_track(rid, track, owner_said=said,
+                                            by=self.node.get("name"))
+        if not req:
+            return ({"error": "requisition not found"},
+                    {"type": "error", "tool": "confirm_hire_track"})
+        return ({"requisition": req, "track": track,
+                 "instruction": f"Track recorded as '{track}'. {self._after_track(track)}"},
+                {"type": "hire_track_confirmed", "track": track, "agent": self.ROLE})
 
     # ── Tool implementations (real research, then synthesise) ─────────────────
 

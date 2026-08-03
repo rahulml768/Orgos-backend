@@ -67,6 +67,11 @@ class RequisitionRepository(BaseRepository):
     def attach_approval(self, req_id: str, approval_id: str) -> dict | None:
         return self._patch(req_id, {"approval_id": approval_id})
 
+    def set_hire_track(self, req_id: str, hire_type: str, role_spec: dict) -> dict | None:
+        """The track, written together with the record of who chose it - one write, so a
+        confirmed track can never end up without the words behind it."""
+        return self._patch(req_id, {"hire_type": hire_type, "role_spec": role_spec})
+
     def _patch(self, req_id: str, data: dict) -> dict | None:
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         try:

@@ -1,0 +1,211 @@
+"""The track is the owner's decision, and the tools have to make that true.
+
+The role brief already said it, in about as plain a sentence as prose allows: open with
+the track unsettled, lead with the fork, stop and hand back, invent nothing. The agent set
+hire_type='human' for a role nobody had called human, skipped the question entirely, and
+then filled in the salary, location, time zone and benefits that only a human hire needs.
+
+It was not ignoring the brief so much as following the tools, which said the opposite: the
+schema offered it a hire_type to fill in, and the tool's own result told it to go and
+delegate sourcing. A field an agent can fill is a decision it will make, and a tool result
+is the freshest instruction in the context. So these are tests about the tools.
+"""
+
+import inspect
+
+from app.agents.hr.director import HRDirector
+
+
+def _director(store=None):
+    d = HRDirector.__new__(HRDirector)
+    d.company_id = "test-co"
+    d.node = {"name": "Harper", "department_id": "hr-dept"}
+    d._resolve_department_id = lambda name: "eng-dept" if name else None
+    d._legitimacy_check = lambda title, mission: (True, "")
+    return d
+
+
+class _never_called:
+    """A service the test asserts is never reached - the refusal happens before any write."""
+
+    def open_requisition(self, *a, **k):
+        raise AssertionError("a requisition was opened despite the refusal")
+
+
+def _tool(name):
+    d = HRDirector.__new__(HRDirector)
+    d.node = {"name": "Harper", "department_id": "hr"}
+    d._team_lines = lambda: ""
+    for t in HRDirector._extra_tools(d):
+        fn = t.get("function", t)
+        if fn.get("name") == name:
+            return fn
+    raise AssertionError(f"{name} is not a tool on the HR director")
+
+
+# ── What the agent is allowed to say ─────────────────────────────────────────
+
+def test_a_track_may_only_be_written_with_the_owner_s_words():
+    """The field is still there - the owner does sometimes say up front. What it costs now
+    is a quote, and quoting somebody who never spoke is not something done by accident."""
+    params = _tool("open_requisition").get("parameters", {}).get("properties", {})
+    assert "hire_type" in params and "owner_said" in params
+
+
+def test_a_bare_track_with_nobody_behind_it_is_refused(monkeypatch):
+    """Exactly what went wrong: 'human' written for a role nobody had called human."""
+    monkeypatch.setattr("app.agents.hr.director.HiringService", _never_called)
+    res, _ = _director()._open_requisition(
+        {"title": "QA Engineer", "hire_type": "human", "mission": "own quality"})
+
+    assert "error" in res
+    assert "do not choose for them" in res["error"]
+
+
+def test_saying_nothing_opens_it_unsettled(monkeypatch):
+    opened = {}
+
+    class FakeService:
+        def open_requisition(self, company_id, title, **kw):
+            opened.update(kw)
+            return {"id": "req1", "title": title, "hire_type": kw.get("hire_type")}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._open_requisition({"title": "QA Engineer", "mission": "own quality"})
+
+    assert opened["hire_type"] == "either"
+    assert res["track"] == "unconfirmed"
+
+
+def test_an_owner_who_already_said_is_not_asked_again(monkeypatch):
+    """'I want a QA engineer as an agent' is an answer. Asking it back is not caution."""
+    opened = {}
+
+    class FakeService:
+        def open_requisition(self, company_id, title, **kw):
+            opened.update(kw)
+            return {"id": "req1", "hire_type": kw.get("hire_type")}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._open_requisition(
+        {"title": "QA Engineer", "hire_type": "agent",
+         "owner_said": "i want a QA engineer as an agent"})
+
+    assert opened["hire_type"] == "agent"
+    assert res["track"] == "agent"
+    assert "do not ask the track question again" in res["instruction"]
+    assert "no comp" in res["instruction"]          # straight onto the native-agent path
+    assert opened["role_spec"]["track_confirmed"]["owner_said"].startswith("i want")
+
+
+def test_either_is_the_absence_of_an_answer_not_a_fourth_choice(monkeypatch):
+    """Passing 'either' must not read as a decision that skips the question."""
+    class FakeService:
+        def open_requisition(self, company_id, title, **kw):
+            return {"id": "req1", "hire_type": kw.get("hire_type")}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._open_requisition({"title": "QA", "hire_type": "either"})
+
+    assert res["track"] == "unconfirmed"
+
+
+def test_opening_tells_the_agent_to_stop_and_ask_not_to_start_sourcing(monkeypatch):
+    """The old result said 'now delegate sourcing', which walked it straight past the one
+    question it had been told to stop on."""
+    class FakeService:
+        def open_requisition(self, company_id, title, **kw):
+            return {"id": "req1"}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._open_requisition({"title": "QA Engineer"})
+    said = res["instruction"].lower()
+
+    assert "stop" in said
+    assert "delegate sourcing" not in said
+    for track in ("human", "native ai agent", "paid external agent"):
+        assert track in said
+
+
+def test_opening_names_what_cannot_be_stated_yet(monkeypatch):
+    """A native agent needs no salary or location, so until the track is known there is
+    nothing those numbers could belong to."""
+    class FakeService:
+        def open_requisition(self, company_id, title, **kw):
+            return {"id": "req1"}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._open_requisition({"title": "QA Engineer"})
+    blocked = " ".join(res["blocked_until_track_confirmed"]).lower()
+
+    assert "comp" in blocked and "location" in blocked
+    assert "sourcing" in blocked
+
+
+# ── Recording the owner's answer ─────────────────────────────────────────────
+
+def test_a_track_cannot_be_recorded_without_the_owner_s_words():
+    """Otherwise nobody can later tell whether 'human' was asked for or filled in."""
+    res, _ = _director()._confirm_hire_track(
+        {"requisition_id": "req1", "hire_type": "human", "owner_said": ""})
+
+    assert "error" in res
+    assert "do not choose for them" in res["error"]
+
+
+def test_an_invented_track_is_refused():
+    res, _ = _director()._confirm_hire_track(
+        {"requisition_id": "req1", "hire_type": "contractor", "owner_said": "a contractor"})
+    assert "error" in res
+
+
+def test_a_confirmed_track_keeps_what_the_owner_said(monkeypatch):
+    saved = {}
+
+    class FakeService:
+        def confirm_track(self, req_id, hire_type, *, owner_said="", by=None):
+            saved.update({"req": req_id, "track": hire_type, "said": owner_said, "by": by})
+            return {"id": req_id, "hire_type": hire_type}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._confirm_hire_track(
+        {"requisition_id": "req1", "hire_type": "agent",
+         "owner_said": "make it a native agent, I don't want to hire a person"})
+
+    assert saved["track"] == "agent"
+    assert "native agent" in saved["said"]
+    assert res["track"] == "agent"
+
+
+def test_a_native_agent_is_told_it_needs_no_comp_or_sourcing(monkeypatch):
+    class FakeService:
+        def confirm_track(self, req_id, hire_type, *, owner_said="", by=None):
+            return {"id": req_id, "hire_type": hire_type}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._confirm_hire_track(
+        {"requisition_id": "req1", "hire_type": "agent", "owner_said": "native agent"})
+
+    assert "no comp" in res["instruction"] and "no sourcing" in res["instruction"]
+
+
+def test_a_human_track_is_told_the_budget_comes_before_sourcing(monkeypatch):
+    class FakeService:
+        def confirm_track(self, req_id, hire_type, *, owner_said="", by=None):
+            return {"id": req_id, "hire_type": hire_type}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    res, _ = _director()._confirm_hire_track(
+        {"requisition_id": "req1", "hire_type": "human", "owner_said": "a person please"})
+
+    assert "budget" in res["instruction"].lower()
+
+
+# ── The service side ─────────────────────────────────────────────────────────
+
+def test_the_quote_is_stored_next_to_the_track():
+    """One write, so a confirmed track can never end up without the words behind it."""
+    src = inspect.getsource(
+        __import__("app.services.hiring_service", fromlist=["x"]).HiringService.confirm_track)
+    assert "track_confirmed" in src
+    assert "owner_said" in src

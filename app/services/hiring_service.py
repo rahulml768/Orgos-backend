@@ -62,6 +62,25 @@ class HiringService:
             "created_by": created_by,
         })
 
+    def confirm_track(self, req_id: str, hire_type: str, *, owner_said: str = "",
+                      by: str | None = None) -> dict | None:
+        """Set the track, and keep what the owner said when they set it.
+
+        The quote is stored rather than checked - nothing here can verify a sentence really
+        came from the owner. What it can do is make the claim visible: a requisition whose
+        track has no words behind it is one somebody filled in, and that is worth being able
+        to see later, when comp and sourcing already hang off the answer.
+        """
+        if hire_type not in ("human", "agent", "paid_external_agent"):
+            return None
+        req = self._reqs.get_by_id(req_id)
+        if not req:
+            return None
+        spec = dict(req.get("role_spec") or {})
+        spec["track_confirmed"] = {"hire_type": hire_type, "owner_said": owner_said[:600],
+                                   "by": by, "at": _now()}
+        return self._reqs.set_hire_track(req_id, hire_type, spec)
+
     def get_requisition(self, req_id: str) -> dict | None:
         return self._reqs.get_by_id(req_id)
 
