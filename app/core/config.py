@@ -116,6 +116,12 @@ GOOGLE_ADS_REDIRECT_URI = (
 
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+# Where replies land. Candidates are written to from this mailbox, so their answers come
+# back to it - reading it needs no permission from anybody, because it is ours. The default
+# is derived from the SMTP host rather than set separately: the two are the same account,
+# and a second setting is a second thing to get wrong.
+IMAP_HOST = os.getenv("IMAP_HOST") or SMTP_HOST.replace("smtp.", "imap.", 1)
+IMAP_PORT = int(os.getenv("IMAP_PORT", "993"))
 # Accept both generic SMTP_* names and the Gmail-specific aliases in .env
 SMTP_USER = os.getenv("SMTP_USER") or os.getenv("GMAIL_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD")

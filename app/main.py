@@ -76,6 +76,8 @@ async def _heartbeat_loop():
     recall = _service("conversation recall", "app.services.conversation_recall_service",
                       "ConversationRecallService")
     hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    replies = _service("candidate replies", "app.services.candidate_reply_service",
+                       "CandidateReplyService")
     last_news_slot = -1
     last_maint_date = None
 
@@ -144,6 +146,18 @@ async def _heartbeat_loop():
             hire = await _step("hiring", hiring, "run_for_all_companies") or {}
             if hire.get("screened") or hire.get("tested"):
                 log.info(f"Hiring tick: {hire}")
+            if hire.get("waiting_on_a_person"):
+                # Said out loud rather than left in a counter nobody reads. These are people
+                # who were assessed within half an hour and have been waiting on a human
+                # ever since - the queue this whole thing exists to stop being silent.
+                log.info(f"Hiring: {hire['waiting_on_a_person']} candidate(s) waiting on a person")
+
+            # ── Candidate replies: read the mailbox they actually write back to ──
+            # Everything a candidate is sent leaves from the platform's mailbox, so their
+            # answers arrive here and nowhere else. Until this ran they arrived nowhere.
+            got = await _step("candidate replies", replies, "run_once") or {}
+            if got.get("filed") or got.get("unmatched"):
+                log.info(f"Candidate replies: {got}")
 
             # ── Conversation recall: summarise chats that have gone quiet ──
             # Every tick, not once a day: the summary is what makes an old thread

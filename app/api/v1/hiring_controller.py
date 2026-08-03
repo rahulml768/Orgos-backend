@@ -304,6 +304,18 @@ async def apply_to_public_job(
             ))
         except Exception as e:
             log.warning(f"application receipt not queued: {e}")
+        # The receipt is the first thing on the thread, so a reply to it has something to
+        # sit under - a message with nothing before it reads as a stranger writing in.
+        try:
+            from app.repositories.candidate_message_repository import (
+                OUTBOUND, CandidateMessageRepository)
+            CandidateMessageRepository().record(
+                company["id"], result["candidate_id"], direction=OUTBOUND,
+                kind="application_received", address=result["applicant_email"],
+                subject=f"We received your application - {result.get('role_title') or ''}",
+                body="(application receipt)")
+        except Exception as e:
+            log.warning(f"application receipt not threaded: {e}")
 
     # A duplicate reads as success to the applicant - they did apply, and telling them
     # otherwise only invites a third attempt.
@@ -413,6 +425,23 @@ def add_candidate(
     if not cand:
         return error("Failed to add candidate", status_code=500)
     return success(data=cand, message="Candidate added")
+
+
+@router.get("/candidates/{candidate_id}/thread")
+def candidate_thread(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Everything said to this candidate and back, oldest first."""
+    from app.repositories.candidate_message_repository import CandidateMessageRepository
+
+    cand = _svc()._cands.get_by_id(candidate_id)
+    if not cand or str(cand.get("company_id")) != str(_company(auth)):
+        return error("candidate not found", code="NOT_FOUND", status_code=404)
+    return success(data={
+        "messages": CandidateMessageRepository().thread(candidate_id),
+        "awaiting_reply_since": cand.get("awaiting_reply_since"),
+    })
 
 
 @router.get("/candidates/{candidate_id}/resume")

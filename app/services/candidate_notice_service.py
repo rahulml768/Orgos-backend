@@ -86,34 +86,56 @@ class CandidateNoticeService:
             return {"sent": False, "reason": "already told", "at": already[notice].get("at")}
 
         req = self._reqs.get_by_id(candidate.get("requisition_id")) or {}
-        ok = self._send(notice, to=to,
-                        name=self._first_name(candidate),
-                        role=req.get("title") or "the role",
-                        company=company_name or "the company")
+        role = req.get("title") or "the role"
+        ok = self._send(notice, to=to, name=self._first_name(candidate),
+                        role=role, company=company_name or "the company",
+                        candidate_id=candidate.get("id"))
         if not ok:
             return {"sent": False, "reason": "the mail server did not accept it"}
 
         self._mark(candidate, notice, to)
+        self._record(candidate, notice, to, role)
         return {"sent": True, "notice": notice, "to": to}
+
+    def _record(self, candidate: dict, notice: str, to: str, role: str) -> None:
+        """Put the message on the candidate's thread.
+
+        Not just for the record: when they reply, the person answering needs to see what we
+        actually said to them. A reply to a message nobody can find reads as a stranger
+        writing in, and gets treated like one.
+        """
+        try:
+            from app.repositories.candidate_message_repository import (
+                OUTBOUND, CandidateMessageRepository)
+
+            subject = (f"Your application - {role}" if notice == REJECTED
+                       else f"Your application is moving forward - {role}")
+            CandidateMessageRepository().record(
+                candidate["company_id"], candidate["id"], direction=OUTBOUND,
+                kind=notice, subject=subject, address=to,
+                body=f"({notice} notice for {role})")
+        except Exception as e:
+            log.warning(f"candidate message not threaded ({notice}): {e}")
 
     # ── The message ──────────────────────────────────────────────────────────
 
-    def _send(self, notice: str, *, to: str, name: str, role: str, company: str) -> bool:
+    def _send(self, notice: str, *, to: str, name: str, role: str, company: str,
+              candidate_id: str | None = None) -> bool:
         import asyncio
 
         from app.core.email import send_candidate_advanced_email, send_candidate_rejected_email
 
         fn = send_candidate_rejected_email if notice == REJECTED else send_candidate_advanced_email
+        kwargs = {"to": to, "applicant_name": name, "role_title": role,
+                  "company_name": company, "candidate_id": candidate_id}
         try:
             # Called from sync service code and from the tick, which has no running loop.
-            return asyncio.run(fn(to=to, applicant_name=name, role_title=role,
-                                  company_name=company))
+            return asyncio.run(fn(**kwargs))
         except RuntimeError:
             # Inside a running loop (an async request handler): hand it over and let the
             # candidate's news go out without the caller waiting on SMTP.
             try:
-                asyncio.get_running_loop().create_task(
-                    fn(to=to, applicant_name=name, role_title=role, company_name=company))
+                asyncio.get_running_loop().create_task(fn(**kwargs))
                 return True
             except Exception as e:
                 log.warning(f"candidate notice not queued: {e}")

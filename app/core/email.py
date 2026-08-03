@@ -147,8 +147,27 @@ async def send_digest_email(to: str, subject: str, body: str) -> bool:
         return False
 
 
+def candidate_reply_to(candidate_id: str | None) -> str | None:
+    """The address a candidate's reply should come back to, carrying who they are.
+
+    Everything we send a candidate leaves from the platform's mailbox, so every reply from
+    every candidate of every company arrives in the same inbox. Matching them by sender
+    address would guess - the same person can apply to two companies, and people reply from
+    whatever address they happen to be in.
+
+    Plus-addressing carries the answer in the envelope instead: the reply is delivered to
+    the same mailbox, and the id it belongs to is right there in the To line. Nothing has to
+    be inferred.
+    """
+    if not candidate_id or not SMTP_FROM or "@" not in SMTP_FROM:
+        return None
+    local, _, domain = SMTP_FROM.partition("@")
+    return f"{local}+cand-{candidate_id}@{domain}"
+
+
 async def _send_candidate_mail(template: str, subject: str, to: str, applicant_name: str,
-                               role_title: str, company_name: str) -> bool:
+                               role_title: str, company_name: str,
+                               candidate_id: str | None = None) -> bool:
     """One path for everything a candidate hears after applying.
 
     Kept together because the failure that matters is the same for all of them: a message
@@ -161,13 +180,24 @@ async def _send_candidate_mail(template: str, subject: str, to: str, applicant_n
         return False
     from fastapi_mail import MessageSchema, MessageType
 
-    message = MessageSchema(
-        subject=subject,
-        recipients=[to],
-        template_body={"applicant_name": applicant_name, "role_title": role_title,
-                       "company_name": company_name},
-        subtype=MessageType.html,
-    )
+    fields = {
+        "subject": subject,
+        "recipients": [to],
+        "template_body": {"applicant_name": applicant_name, "role_title": role_title,
+                          "company_name": company_name},
+        "subtype": MessageType.html,
+    }
+    reply_to = candidate_reply_to(candidate_id)
+    if reply_to:
+        # Older fastapi-mail builds have no reply_to field; the message is worth more than
+        # the header, so a version that cannot carry it still goes out.
+        try:
+            message = MessageSchema(**fields, reply_to=[reply_to])
+        except Exception:
+            log.warning("fastapi-mail rejected reply_to - sending without it")
+            message = MessageSchema(**fields)
+    else:
+        message = MessageSchema(**fields)
     try:
         await mail.send_message(message, template_name=template)
         log.info(f"Candidate mail sent ({template}) to {to}")
@@ -179,20 +209,22 @@ async def _send_candidate_mail(template: str, subject: str, to: str, applicant_n
 
 async def send_candidate_rejected_email(
     to: str, applicant_name: str, role_title: str, company_name: str,
+    candidate_id: str | None = None,
 ) -> bool:
     """The message nobody remembers to send, which is why it is not left to memory."""
     return await _send_candidate_mail(
         "candidate_rejected.html", f"Your application - {role_title}",
-        to, applicant_name, role_title, company_name)
+        to, applicant_name, role_title, company_name, candidate_id)
 
 
 async def send_candidate_advanced_email(
     to: str, applicant_name: str, role_title: str, company_name: str,
+    candidate_id: str | None = None,
 ) -> bool:
     """That they are still in it. Sent once, at the point it stops being obvious."""
     return await _send_candidate_mail(
         "candidate_advanced.html", f"Your application is moving forward - {role_title}",
-        to, applicant_name, role_title, company_name)
+        to, applicant_name, role_title, company_name, candidate_id)
 
 
 async def send_application_received_email(
