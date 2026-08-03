@@ -47,6 +47,20 @@ class HRSpecialist(EmployeeAgent):
             "I need to proceed' is the correct deliverable - a fabricated hire is never acceptable."
         )
 
+    def _stage_refused(self, row, tool: str):
+        """A refused stage move, shaped as an error the agent will actually report.
+
+        The service hands the refusal back as {"error": ...} rather than raising, so without
+        this check it would be passed on as `{"candidate": {...}}` and read as a candidate -
+        the move would look like it worked, which is the one outcome a guard must not produce.
+        """
+        if isinstance(row, dict) and row.get("error"):
+            return ({"error": row["error"], "stage": row.get("stage"),
+                     "instruction": "Say which step has not happened yet and do that one "
+                                    "instead. Do not retry this move or reword it."},
+                    {"type": "error", "tool": tool})
+        return None
+
     def _synth(self, instruction: str, system: str = "You are a sharp HR professional. Be concise and concrete.") -> str:
         try:
             resp = llm([{"role": "system", "content": system},
@@ -309,6 +323,9 @@ class ScreeningSpecialist(HRSpecialist):
             row = self._hiring.screen_candidate(
                 cid, score=float(args.get("score") or 0), passed=bool(args.get("passed")),
                 notes=args.get("notes") or "")
+            refused = self._stage_refused(row, "screen_candidate")
+            if refused:
+                return refused
             return ({"candidate": row}, {"type": "candidate_screened",
                                          "passed": bool(args.get("passed")), "agent": self.ROLE})
         return super()._execute_extra(name, args)
@@ -472,6 +489,9 @@ class InterviewSpecialist(HRSpecialist):
             row = self._hiring.interview_candidate(
                 cid, score=float(args.get("score") or 0), passed=bool(args.get("passed")),
                 notes=args.get("notes") or "")
+            refused = self._stage_refused(row, "interview_candidate")
+            if refused:
+                return refused
             return ({"candidate": row}, {"type": "candidate_interviewed",
                                          "passed": bool(args.get("passed")), "agent": self.ROLE})
         return super()._execute_extra(name, args)
@@ -527,6 +547,9 @@ class PeopleOpsSpecialist(HRSpecialist):
             if not cid:
                 return ({"error": "candidate_id required"}, {"type": "error", "tool": "make_offer"})
             row = self._hiring.make_offer(cid, terms=args.get("terms") or {}, created_by=self.node.get("name"))
+            refused = self._stage_refused(row, "make_offer")
+            if refused:
+                return refused
             return ({"candidate": row, "note": "Hire-approval gate raised for the owner."},
                     {"type": "offer_made", "candidate": cid, "agent": self.ROLE})
         if name == "draft_offer_letter":

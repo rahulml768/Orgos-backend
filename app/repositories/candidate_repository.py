@@ -6,6 +6,57 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 
+#: The order a candidate moves through. These numbers are what "a stage that never
+#: happened" means, and they are the only reason the guard below can say anything useful.
+STAGE_ORDER: dict[str, int] = {
+    "sourced": 0,
+    "screened": 1,
+    "interviewed": 2,
+    "offer": 3,
+    "hired": 4,
+    "deployed": 5,
+    "onboarded": 6,
+}
+
+#: Ends of the road, reachable from anywhere. People withdraw and get rejected at every
+#: stage, and a vendor's agent can fail its test the moment it is switched on.
+TERMINAL_STAGES = frozenset({"rejected", "withdrawn"})
+
+#: Kinds the ordering does not describe. A native agent is BUILT to a spec, not selected
+#: from a field - there is no pool to source it from and no interview that would tell you
+#: anything its own spec does not. Its path really is add → offer → deploy, so holding it
+#: to a pipeline meant for candidates being compared would refuse a correct sequence.
+UNASSESSED_KINDS = frozenset({"native_agent"})
+
+
+def stage_refusal(current: str | None, target: str, *, kind: str | None = None) -> str | None:
+    """Why this move is not allowed, or None if it is.
+
+    One rule: a candidate cannot jump forward over a stage that never happened. An offer to
+    someone nobody interviewed is not a fast pipeline, it is a record of a decision that was
+    never made - and once it is written, no report built on it can be corrected, because
+    nobody can see which step is missing.
+
+    Moving backwards is allowed on purpose: an offer gets pulled back for another round, a
+    reference falls over. So is rejecting or withdrawing from anywhere.
+    """
+    if target in TERMINAL_STAGES:
+        return None
+    if target not in STAGE_ORDER:
+        return f"unknown stage '{target}'"
+    if kind in UNASSESSED_KINDS:
+        return None
+    now = STAGE_ORDER.get(current or "sourced", 0)
+    if current in TERMINAL_STAGES:
+        now = 0                  # reconsidering someone starts them over, not mid-pipeline
+    if STAGE_ORDER[target] > now + 1:
+        missing = sorted({s for s, i in STAGE_ORDER.items() if now < i < STAGE_ORDER[target]},
+                         key=lambda s: STAGE_ORDER[s])
+        return (f"cannot move from '{current or 'sourced'}' to '{target}' - "
+                f"{' then '.join(missing) or 'a stage'} never happened")
+    return None
+
+
 class CandidateRepository(BaseRepository):
     """A candidate = a listing/person being run through one requisition's pipeline."""
 
@@ -87,6 +138,16 @@ class CandidateRepository(BaseRepository):
             return []
 
     def patch(self, candidate_id: str, data: dict) -> dict | None:
+        # Every stage write in the product goes through here, which is the point: a guard
+        # any caller can route around only guards the callers that remember it, and the
+        # ones written next year will not. Callers that want to explain the refusal check
+        # stage_refusal themselves first - this is the backstop underneath them.
+        if "stage" in data:
+            row = self.get_by_id(candidate_id) or {}
+            why = stage_refusal(row.get("stage"), data["stage"], kind=row.get("kind"))
+            if why:
+                log.warning(f"stage refused for candidate {candidate_id}: {why}")
+                return None
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         try:
             res = self._db.table(self._table).update(data).eq("id", candidate_id).execute()

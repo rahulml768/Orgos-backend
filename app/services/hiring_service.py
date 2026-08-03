@@ -19,7 +19,7 @@ was provided, it is left blank and flagged for the human.
 from datetime import datetime, timezone
 
 from app.repositories.requisition_repository import RequisitionRepository
-from app.repositories.candidate_repository import CandidateRepository
+from app.repositories.candidate_repository import CandidateRepository, stage_refusal
 from app.repositories.listing_repository import ListingRepository
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
@@ -406,11 +406,24 @@ class HiringService:
     def list_candidates(self, requisition_id: str, stage: str | None = None) -> list:
         return self._cands.list_for_requisition(requisition_id, stage)
 
+    def _refuse(self, cand: dict, target: str) -> dict | None:
+        """The refusal as something a caller can show, rather than a silent None.
+
+        The repository stops the write either way. This exists so the person on the other
+        end learns WHICH step is missing instead of watching a button do nothing.
+        """
+        why = stage_refusal(cand.get("stage"), target, kind=cand.get("kind"))
+        return {"error": why, "stage": cand.get("stage"),
+                "candidate_id": cand.get("id")} if why else None
+
     def screen_candidate(self, candidate_id: str, *, score: float, passed: bool,
                          notes: str = "") -> dict | None:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
+        refused = self._refuse(cand, "screened" if passed else "rejected")
+        if refused:
+            return refused
         scorecard = dict(cand.get("scorecard") or {})
         scorecard["screen"] = {"score": score, "notes": notes, "at": _now()}
         patch = {"screen_score": score, "scorecard": scorecard,
@@ -427,6 +440,9 @@ class HiringService:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
+        refused = self._refuse(cand, "interviewed" if passed else "rejected")
+        if refused:
+            return refused
         scorecard = dict(cand.get("scorecard") or {})
         scorecard["interview"] = {"score": score, "notes": notes, "evidence": evidence or {}, "at": _now()}
         patch = {"interview_score": score, "scorecard": scorecard,
@@ -493,6 +509,10 @@ class HiringService:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
+        # The one that actually cost something: an offer to somebody nobody interviewed.
+        refused = self._refuse(cand, "offer")
+        if refused:
+            return refused
         req = self._reqs.get_by_id(cand["requisition_id"]) or {}
         # Timestamped like every other stage, so time-to-offer is a measurement rather
         # than something analytics has to infer from the row's last-modified date.
@@ -524,6 +544,9 @@ class HiringService:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
+        refused = self._refuse(cand, "hired")
+        if refused:
+            return refused
         row = self._cands.patch(candidate_id, {"stage": "hired"})
         if cand.get("listing_id"):
             self._listings.set_status(cand["listing_id"], "hired")
@@ -693,6 +716,9 @@ class HiringService:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return {"error": "candidate not found"}
+        refused = self._refuse(cand, "onboarded")
+        if refused:
+            return refused
         req = self._reqs.get_by_id(cand["requisition_id"]) or {}
         scorecard = _merge(cand, "onboard", {"ramp_plan": ramp_plan, "first_task": first_task, "at": _now()})
         self._cands.patch(candidate_id, {"stage": "onboarded", "scorecard": scorecard})

@@ -31,6 +31,20 @@ def _company(auth: dict) -> str:
     return auth["session"]["active_company_id"]
 
 
+def _stage_result(row, message: str | None = None):
+    """A stage move, or the reason it was refused - as a 400 rather than a 200 with nothing.
+
+    A refusal returned as success is a button that appears to work: the board does not move,
+    no error appears, and the person clicks it again. The reason names the missing step, so
+    it can be read straight off the screen.
+    """
+    if isinstance(row, dict) and row.get("error"):
+        return error(row["error"], code="STAGE_REFUSED", status_code=400)
+    if row is None:
+        return error("candidate not found", code="NOT_FOUND", status_code=404)
+    return success(data=row, message=message) if message else success(data=row)
+
+
 # ── Requisitions ──────────────────────────────────────────────────────────────
 
 class CreateRequisitionRequest(BaseModel):
@@ -437,7 +451,7 @@ def screen_candidate(
 ):
     row = _svc().screen_candidate(candidate_id, score=body.score,
                                   passed=body.passed, notes=body.notes)
-    return success(data=row)
+    return _stage_result(row)
 
 
 @router.post("/candidates/{candidate_id}/interview")
@@ -448,7 +462,7 @@ def interview_candidate(
 ):
     row = _svc().interview_candidate(candidate_id, score=body.score,
                                      passed=body.passed, notes=body.notes)
-    return success(data=row)
+    return _stage_result(row)
 
 
 @router.post("/candidates/{candidate_id}/offer")
@@ -458,7 +472,7 @@ def make_offer(
     auth: dict = Depends(get_current_user_with_session),
 ):
     row = _svc().make_offer(candidate_id, terms=body.terms, created_by="owner")
-    return success(data=row, message="Offer recorded - hire approval raised")
+    return _stage_result(row, "Offer recorded - hire approval raised")
 
 
 # ── Interview feedback (a panel, not one opinion) ─────────────────────────────
