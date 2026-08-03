@@ -724,8 +724,9 @@ class RuleContext:
         return [p for p in self.pages
                 if _short(p.get("url")).rstrip("/") != self.clean]
 
-    def robots_blocks(self, path: str, rule: str) -> bool:
-        """robots.txt matching: a trailing "$" anchors the rule to the end of the path.
+    @staticmethod
+    def _robots_match(path: str, rule: str) -> bool:
+        """A trailing "$" anchors the rule to the end of the path.
 
         Without it, "Disallow: /marketplace$" - which blocks that one page - reads as a
         prefix and swallows /marketplace-agents, a page the site does want indexed.
@@ -733,6 +734,22 @@ class RuleContext:
         if rule.endswith("$"):
             return path == rule[:-1]
         return path.startswith(rule)
+
+    def robots_blocks(self, path: str, rule: str) -> bool:
+        """Is this path actually blocked, once Allow is taken into account?
+
+        robots.txt resolves a conflict by specificity: the LONGEST matching rule wins, so
+        "Disallow: /" with "Allow: /public/" leaves /public/x crawlable. Reading only the
+        Disallow lines reports a correct file as a site-wide block.
+        """
+        if not self._robots_match(path, rule):
+            return False
+        longest_allow = max(
+            (len(a.rstrip("$")) for a in (self.rb.get("allow_paths") or [])
+             if a and self._robots_match(path, a)),
+            default=-1,
+        )
+        return longest_allow < len(rule.rstrip("$"))
 
 
 class Rule:
@@ -3147,21 +3164,36 @@ def _build_deep_dive_tables(
             by_page.setdefault(str(loc), []).append(e["title"])
 
     onpage_table = []
-    for p in pages[:12]:
+    # Every page that was crawled, not a slice of them. The header promises "20 of 222 URLs -
+    # every finding below refers to these pages only", so showing 12 of those 20 quietly broke
+    # that promise and hid pages the crawl had already paid for. The crawl itself is what caps
+    # the count; capping again here only withholds measured data.
+    for p in pages:
         short = _short(p.get("url"))
         issues = []
         if not p.get("meta_description"):
             issues.append("Missing meta description")
         if (p.get("h1_count") or 0) != 1:
             issues.append(f"H1 count={p.get('h1_count')}")
-        if (p.get("title_length") or 0) < 20:
+        tlen = p.get("title_length") or len(p.get("title") or "")
+        if tlen and tlen < 20:
             issues.append("Short title")
+        # Google truncates a SERP title past ~60 chars; worth naming per page, not globally.
+        elif tlen > 60:
+            issues.append(f"Title may truncate in SERPs ({tlen} chars)")
         issues += [t for t in by_page.get(short, []) if t not in issues][:3]
+        imgs, with_alt = p.get("img_count") or 0, p.get("img_with_alt") or 0
         onpage_table.append({
             "page": _short(p.get("url")),
             "title": (p.get("title") or "")[:70],
+            # Length sits next to the text because that is the number that decides whether the
+            # title survives the SERP - reading the string alone tells you nothing about it.
+            "title_len": str(tlen or "—"),
             "h1": (p.get("h1_text") or f"Count: {p.get('h1_count') or 0}")[:70],
+            "h2": str(p.get("h2_count") if p.get("h2_count") is not None else "—"),
             "meta": "Yes" if p.get("meta_description") else "Missing",
+            "words": str(p.get("words") or "—"),
+            "alt": (f"{with_alt}/{imgs}" if imgs else "—"),
             "issues": "; ".join(issues) or "—",
         })
 
@@ -3186,7 +3218,7 @@ def _build_deep_dive_tables(
         })
 
     social_table = []
-    for p in pages[:8]:
+    for p in pages:
         social_table.append({
             "page": _short(p.get("url")),
             "og_title": "Yes" if p.get("og_title") else "Missing",
@@ -3228,7 +3260,7 @@ def _build_deep_dive_tables(
     # place at all: telling a global product to name a city narrows its own reach.
     with_location = {str(u) for u in (local.get("titles_with_location") or [])}
     serves_a_place = bool(local.get("places_served"))
-    for p in pages[:10]:
+    for p in pages:
         title = p.get("title") or ""
         has_geo = str(p.get("url")) in with_location
         keyword_table.append({

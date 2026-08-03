@@ -520,6 +520,11 @@ class SeoAuditService:
             # Stripping it turned the rule into a prefix and reported /marketplace-agents
             # as blocked when it is not.
             "disallow_paths": re.findall(r"(?im)^\s*disallow:\s*(\S+)", body),
+            # Allow wins over Disallow on the more specific path - that is the robots.txt
+            # rule, and skipping it is how a correct file gets reported as broken. A very
+            # common shape is "Disallow: /" plus "Allow: /public/", which reads as a total
+            # block until the Allow lines are read too.
+            "allow_paths": re.findall(r"(?im)^\s*allow:\s*(\S+)", body),
             # Only the rules that would stop rendering matter here; a Disallow on an app
             # route is intentional and must not be reported as a fault.
             "blocks_assets": bool(re.search(r"(?im)^\s*disallow:\s*/?(_next|static|assets|.*\.(css|js))",
@@ -593,7 +598,12 @@ class SeoAuditService:
                         "sample_urls": samples, "declared_in_robots": declared,
                         # So the report can say the count came from following an index
                         # rather than from one file, and never prints "7 of 6 URLs".
-                        "is_index": bool(index_children),
+                        # Named in full because "is_index" read to the audit model as "is
+                        # indexed by Google": it turned a perfectly normal <urlset> sitemap
+                        # into the warning "Sitemap is marked as not indexed... pages may be
+                        # missed by search engines" on a site that indexes fine. This flag is
+                        # about the FILE FORMAT - <sitemapindex> vs <urlset> - and nothing else.
+                        "is_sitemap_index_file": bool(index_children),
                         "child_sitemaps": index_children,
                         "lastmod_count": len(present),
                         "lastmod_unique_count": len(set(present)),

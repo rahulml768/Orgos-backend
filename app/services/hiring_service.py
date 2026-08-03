@@ -194,6 +194,54 @@ class HiringService:
             self._reqs.set_status(cand["requisition_id"], "interviewing")
         return row
 
+    def schedule_interview(self, candidate_id: str, company_id: str, *, starts_at: str,
+                           title: str, duration_minutes: int = 45, notes: str = "",
+                           join_url: str = "") -> dict | None:
+        """Put a real interview on the company calendar and record it on the candidate.
+
+        The pipeline could score and advance an interview but never arrange one, so the only
+        stage that needs a time and a room was the one step nobody could take without leaving
+        the product. The calendar item is written here so the slot exists even when no email
+        provider is connected; sending the invitation is a separate, connected-app action."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        from app.services.calendar_service import CalendarService
+
+        item = None
+        try:
+            item = CalendarService().create_item(company_id, {
+                "title": title,
+                "content_type": "event",
+                "scheduled_for": starts_at,
+                "status": "scheduled",
+                "notes": notes,
+                "metadata": {"kind": "interview", "candidate_id": candidate_id,
+                             "requisition_id": cand.get("requisition_id"),
+                             "duration_minutes": duration_minutes, "join_url": join_url},
+            })
+        except Exception as e:
+            log.warning(f"interview calendar item failed for {candidate_id}: {e}")
+
+        booking = {"at": _now(), "starts_at": starts_at, "title": title,
+                   "duration_minutes": duration_minutes, "join_url": join_url,
+                   "calendar_item_id": (item or {}).get("id"), "notes": notes}
+        row = self._cands.patch(candidate_id, {"scorecard": _merge(cand, "interview_booking", booking)})
+        return {"candidate": row, "booking": booking, "on_calendar": bool(item)}
+
+    def record_outreach(self, candidate_id: str, *, channel: str, subject: str,
+                        body: str, sent: bool) -> dict | None:
+        """Log an outreach message against the candidate so the pipeline shows who was
+        actually contacted, and when - whether it went out or is waiting on a connection."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        entry = {"at": _now(), "channel": channel, "subject": subject,
+                 "body": body[:2000], "sent": sent}
+        history = list((cand.get("scorecard") or {}).get("outreach") or [])
+        history.append(entry)
+        return self._cands.patch(candidate_id, {"scorecard": _merge(cand, "outreach", history)})
+
     def make_offer(self, candidate_id: str, *, terms: dict | None = None,
                    created_by: str | None = None) -> dict | None:
         """Record an offer and raise the human hire-approval gate. terms may be
