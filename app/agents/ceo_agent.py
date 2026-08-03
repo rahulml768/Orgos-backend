@@ -1760,6 +1760,10 @@ class CeoAgent:
 
         # Deterministic delegation nudge
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
+        # The tool this decision actually means, when it means exactly one. Handed over
+        # ALONE on the first call - see the loop below. The nudge already named it and was
+        # ignored: an instruction is something a model can disagree with, a tool list is not.
+        _routed_tool = route_decision.forced_tool_name()
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
 
@@ -1903,6 +1907,17 @@ class CeoAgent:
                         force_tool_next = False
                     elif iteration == 0 and _force_first_tool:
                         kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                        if _routed_tool:
+                            # Only the tool the router decided on. "Required" forces A tool,
+                            # never THIS tool, so with all fifty present the model kept
+                            # picking a different one and routing a request for a colleague
+                            # to the specialist who shares their job title. Narrowing the
+                            # list is the same hard boundary the restricted toolset uses:
+                            # what is not offered cannot be chosen, whatever it decides.
+                            only = [t for t in tools
+                                    if t.get("function", {}).get("name") == _routed_tool]
+                            if only:
+                                kwargs["tools"] = only
                     else:
                         kwargs["tool_choice"] = "auto"
 

@@ -351,6 +351,28 @@ class RouteDecision:
         """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
         return self.action in ("delegate", "propose_workflow", "provision_agent", "coordinate", "review_approval")
 
+    def forced_tool_name(self) -> str | None:
+        """The ONE tool this decision means, when there is exactly one.
+
+        Forcing a tool call is not the same as deciding which tool. Told "you MUST call
+        delegate_to_department('HR & People')" while holding fifty tools, the model kept
+        reaching for delegate_to_specialist('Marketing', 'seo_specialist') instead - a
+        request for an SEO analyst went to the SEO specialist, who did SEO. The nudge was
+        text it could disagree with.
+
+        Naming the tool here lets the caller hand over only that one, which is the same
+        move the restricted toolset already makes elsewhere: a boundary the model cannot
+        argue with beats an instruction it can. Only returned where the decision leaves no
+        genuine choice - the multi-step actions still need their full toolbox.
+        """
+        if self.action == "delegate" and self.department:
+            return "delegate_to_specialist" if self.role else "delegate_to_department"
+        if self.action == "provision_agent":
+            return "delegate_to_department"
+        if self.action == "propose_workflow" and self.department:
+            return "propose_workflow"
+        return None
+
     def nudge(self) -> str | None:
         """The system-prompt instruction Alex should receive for this decision
         (None when no steering is needed, e.g. plain chat)."""
