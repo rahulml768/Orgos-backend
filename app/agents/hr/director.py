@@ -169,13 +169,15 @@ class HRDirector(EmployeeAgent):
                  ["role", "questions"]),
             tool("plan_hiring",
                  "Produce a structured hiring plan (no offers, no deploys). Sourcing channels, the "
-                 "pipeline stages and owners, the screen/interview bar, and the target time-to-hire.",
+                 "pipeline stages and owners, the screen/interview bar, and the target "
+                 "time-to-hire. Needs a requisition whose track the owner has settled - the plan "
+                 "is a different document for a human than for a native agent, which has no "
+                 "sourcing or time-to-hire at all.",
                  {"objective": {"type": "string"},
-                  "role": {"type": "string"},
-                  "hire_type": {"type": "string",
-                                "description": "human | agent | paid_external_agent | either"},
+                  "requisition_id": {"type": "string",
+                                     "description": "the requisition this plan is for"},
                   "target": {"type": "string", "description": "e.g. 'shortlist of 5 in 2 weeks' as text"}},
-                 ["objective"]),
+                 ["objective", "requisition_id"]),
             tool("decompose_task",
                  "Break a complex or unfamiliar hiring task (multi-role backfill, a new function, "
                  "a mixed human+agent team build, etc.) into concrete sub-tasks and map each to the "
@@ -432,7 +434,20 @@ class HRDirector(EmployeeAgent):
             "a clear recommendation on whether a human or an AI agent fits better and WHY, and the "
             "single success signal for the first 90 days. Be concrete; do not invent salary or "
             "budget numbers - if comp is needed, mark it 'needs research'.")
-        return ({"need": need, "role_spec": spec},
+        # Where the last one went wrong. This returned the spec and nothing else, so the
+        # step after it was left to whatever the agent remembered from a brief a thousand
+        # words up - and it delegated sourcing instead, reaching neither the requisition nor
+        # the question. The next step now travels with the result that precedes it.
+        return ({"need": need, "role_spec": spec,
+                 "instruction": (
+                     "Next: open_requisition for this role - nothing in the pipeline is real "
+                     "until it exists. Then STOP and hand back to the owner with the fork as "
+                     "your first question: HUMAN, NATIVE AI AGENT, or PAID EXTERNAL AGENT? "
+                     "(Skip the question only if they already told you, and then pass their "
+                     "words to open_requisition.) Do not delegate sourcing, screening or a "
+                     "hiring plan before that answer - the plan is a different document for "
+                     "each track, and a native agent has no sourcing at all."
+                 )},
                 {"type": "role_scoped", "need": need[:100], "agent": self.ROLE})
 
     def _research_talent_market(self, args: dict):
@@ -451,18 +466,48 @@ class HRDirector(EmployeeAgent):
                 {"type": "market_researched", "topic": role, "agent": self.ROLE})
 
     def _plan_hiring(self, args: dict):
+        """A hiring plan, for a hire that exists and whose track somebody chose.
+
+        This is the tool that produces the finished-looking document, and it used to take
+        the track as a free parameter and need no requisition at all - so a complete plan,
+        with sourcing channels and a time-to-hire, could be written for a role nobody had
+        opened and a track nobody had picked. Refusing here is not bureaucracy: the plan IS
+        the track. A native agent has no sourcing channel, no interview loop and no
+        time-to-hire, so a plan written before that answer is a plan for the wrong job.
+        """
         objective = (args.get("objective") or "").strip()
-        role = args.get("role") or "the role"
-        hire_type = args.get("hire_type") or "either"
+        rid = (args.get("requisition_id") or "").strip()
+        if not rid:
+            return ({"error": "a requisition_id is required - open_requisition first, so this "
+                              "plan belongs to a real, tracked job rather than a chat message."},
+                    {"type": "error", "tool": "plan_hiring"})
+        req = HiringService().get_requisition(rid)
+        if not req:
+            return ({"error": f"no requisition '{rid}'"},
+                    {"type": "error", "tool": "plan_hiring"})
+        track = req.get("hire_type") or "either"
+        if track == "either":
+            return ({"error": "the owner has not chosen the track yet, and the plan is a "
+                              "different document for each: a human needs sourcing channels, a "
+                              "budget and a time-to-hire; a native agent needs none of them and "
+                              "is simply built and installed. Ask them first, then "
+                              "confirm_hire_track.",
+                     "requisition_id": rid, "track": "unconfirmed"},
+                    {"type": "error", "tool": "plan_hiring"})
+
+        role = req.get("title") or "the role"
         target = args.get("target")
         plan = self._synthesise(
             f"Write a tight hiring plan.\nObjective: {objective}\nRole: {role}\n"
-            f"Hire type: {hire_type}\nTarget: {target}\n"
+            f"Hire type: {track}\nTarget: {target}\n"
             "Include: sourcing channels to use, the pipeline stages with the owner for each "
             "(source → screen → interview → offer → deploy), the bar at screen and interview, and "
             "the target time-to-hire. Note where a human approval gate is required before an offer "
-            "or a deploy. Be concrete.")
-        return ({"objective": objective, "plan": plan},
+            "or a deploy. Be concrete.\n"
+            "State NO salary, comp band, location, time zone, start date or benefit unless it is "
+            "given above - those are the owner's to decide and inventing one is worse than "
+            "leaving a gap. Where you need one, write what you need from the owner instead.")
+        return ({"objective": objective, "requisition_id": rid, "track": track, "plan": plan},
                 {"type": "campaign_planned", "objective": objective, "agent": self.ROLE})
 
     def _decompose_task(self, args: dict):

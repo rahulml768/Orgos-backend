@@ -201,6 +201,75 @@ def test_a_human_track_is_told_the_budget_comes_before_sourcing(monkeypatch):
     assert "budget" in res["instruction"].lower()
 
 
+# ── Not reaching the gate at all ─────────────────────────────────────────────
+
+def test_scoping_a_role_says_what_comes_next(monkeypatch):
+    """It returned the spec and nothing else, so the agent picked its own next step and
+    delegated sourcing - never reaching the requisition, and so never reaching the fork."""
+    d = _director()
+    d._synthesise = lambda *a, **k: "a role spec"
+    res, _ = d._scope_role({"need": "an SEO analyst for marketing"})
+    said = res["instruction"].lower()
+
+    assert "open_requisition" in said
+    assert "stop" in said
+    assert "do not delegate" in said
+
+
+def test_a_hiring_plan_needs_a_real_requisition():
+    """The document that looks finished must belong to a job that exists."""
+    res, _ = _director()._plan_hiring({"objective": "hire an SEO analyst"})
+    assert "error" in res and "requisition_id is required" in res["error"]
+
+
+def test_a_hiring_plan_is_refused_while_the_track_is_unsettled(monkeypatch):
+    """The plan IS the track - a native agent has no sourcing channel or time-to-hire."""
+    class FakeService:
+        def get_requisition(self, rid):
+            return {"id": rid, "title": "SEO Analyst", "hire_type": "either"}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    d = _director()
+    d._synthesise = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("a plan was written for a track nobody chose"))
+    res, _ = d._plan_hiring({"objective": "hire", "requisition_id": "req1"})
+
+    assert res["track"] == "unconfirmed"
+    assert "different document" in res["error"]
+
+
+def test_the_plan_takes_its_track_from_the_record_not_from_the_agent(monkeypatch):
+    class FakeService:
+        def get_requisition(self, rid):
+            return {"id": rid, "title": "SEO Analyst", "hire_type": "agent"}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    d = _director()
+    seen = {}
+    d._synthesise = lambda prompt, **k: seen.setdefault("prompt", prompt) or "plan"
+    # A track passed as an argument is not consulted - the tool no longer accepts one.
+    res, _ = d._plan_hiring({"objective": "hire", "requisition_id": "req1",
+                             "hire_type": "human"})
+
+    assert res["track"] == "agent"
+    assert "Hire type: agent" in seen["prompt"]
+
+
+def test_the_plan_is_told_not_to_state_comp_it_was_not_given(monkeypatch):
+    class FakeService:
+        def get_requisition(self, rid):
+            return {"id": rid, "title": "SEO Analyst", "hire_type": "human"}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    d = _director()
+    seen = {}
+    d._synthesise = lambda prompt, **k: seen.setdefault("prompt", prompt) or "plan"
+    d._plan_hiring({"objective": "hire", "requisition_id": "req1"})
+
+    for field in ("salary", "location", "time zone", "benefit"):
+        assert field in seen["prompt"]
+
+
 # ── The service side ─────────────────────────────────────────────────────────
 
 def test_the_quote_is_stored_next_to_the_track():
