@@ -33,6 +33,37 @@ class RequisitionRepository(BaseRepository):
     def set_status(self, req_id: str, status: str) -> dict | None:
         return self._patch(req_id, {"status": status})
 
+    # ── Careers page (public) ────────────────────────────────────────────────
+    # A published requisition is readable by anyone, so these are the only two reads
+    # that must never fall back to "all requisitions" - a missing published_at filter
+    # here would put every draft job on the company's website.
+
+    def list_published(self, company_id: str, limit: int = 50) -> list:
+        try:
+            return (self._db.table(self._table).select("*")
+                    .eq("company_id", company_id)
+                    .not_.is_("published_at", "null")
+                    .order("published_at", desc=True)
+                    .limit(limit).execute().data or [])
+        except Exception as e:
+            log.warning(f"Published requisition list failed: {e}")
+            return []
+
+    def get_by_slug(self, company_id: str, slug: str, *, published_only: bool = True) -> dict | None:
+        try:
+            q = (self._db.table(self._table).select("*")
+                 .eq("company_id", company_id).ilike("public_slug", (slug or "").strip()))
+            if published_only:
+                q = q.not_.is_("published_at", "null")
+            rows = q.limit(1).execute().data or []
+            return rows[0] if rows else None
+        except Exception as e:
+            log.warning(f"Requisition slug lookup failed: {e}")
+            return None
+
+    def set_public(self, req_id: str, data: dict) -> dict | None:
+        return self._patch(req_id, data)
+
     def attach_approval(self, req_id: str, approval_id: str) -> dict | None:
         return self._patch(req_id, {"approval_id": approval_id})
 

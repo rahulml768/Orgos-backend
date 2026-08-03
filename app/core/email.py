@@ -147,6 +147,41 @@ async def send_digest_email(to: str, subject: str, body: str) -> bool:
         return False
 
 
+async def send_application_received_email(
+    to: str, applicant_name: str, role_title: str, company_name: str,
+) -> bool:
+    """Tell someone their application actually arrived.
+
+    This is transactional, not outreach: the applicant's own submission triggers it and
+    it says nothing an agent decided. That distinction matters here, because everywhere
+    else in the hiring flow contacting a candidate is a deliberate human action - this
+    receipt is the one message that should never need a person to remember to send it.
+    """
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured - skipped application receipt to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    message = MessageSchema(
+        subject=f"We received your application - {role_title}",
+        recipients=[to],
+        template_body={
+            "applicant_name": applicant_name,
+            "role_title": role_title,
+            "company_name": company_name,
+        },
+        subtype=MessageType.html,
+    )
+    try:
+        await mail.send_message(message, template_name="application_received.html")
+        log.info(f"Application receipt sent to {to}")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send application receipt to {to}: {e}")
+        return False
+
+
 async def send_invitation_email(
     to: str, invited_by: str, company_name: str, role: str, invite_url: str
 ) -> bool:

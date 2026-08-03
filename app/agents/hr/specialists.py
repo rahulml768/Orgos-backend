@@ -166,9 +166,59 @@ class TalentSourcer(HRSpecialist):
                  {"requisition_id": {"type": "string"},
                   "marketplace_agent_id": {"type": "string"}},
                  ["requisition_id", "marketplace_agent_id"]),
+            tool("message_candidate",
+                 "Write and log an outreach message to a candidate in the pipeline (first "
+                 "approach, follow-up, rejection). Ground it in the requisition and the "
+                 "candidate's real profile - never invent comp, a start date or a claim about "
+                 "them. If Gmail is connected you then send it with use_external_tool; either "
+                 "way the message is recorded against the candidate.",
+                 {"candidate_id": {"type": "string"},
+                  "purpose": {"type": "string",
+                              "description": "e.g. first outreach, follow-up, rejection, ask availability"},
+                  "key_points": {"type": "string",
+                                 "description": "anything specific the message must say"}},
+                 ["candidate_id", "purpose"]),
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "message_candidate":
+            cid = (args.get("candidate_id") or "").strip()
+            purpose = (args.get("purpose") or "").strip()
+            if not cid or not purpose:
+                return ({"error": "candidate_id and purpose required"},
+                        {"type": "error", "tool": "message_candidate"})
+            cand = self._hiring._cands.get_by_id(cid)
+            if not cand:
+                return ({"error": "candidate not found"},
+                        {"type": "error", "tool": "message_candidate"})
+            req = self._hiring.get_requisition(cand.get("requisition_id") or "") or {}
+            draft = self._synth(
+                f"Write a short outreach email for this purpose: {purpose}.\n"
+                f"ROLE: {req.get('title') or 'the open role'}\n"
+                f"ROLE SPEC: {str(req.get('role_spec') or {})[:600]}\n"
+                f"CANDIDATE: {cand.get('name')} - {str(cand.get('profile') or '')[:400]}\n"
+                f"MUST SAY: {args.get('key_points') or '(nothing extra)'}\n"
+                "Use ONLY the facts above. Do NOT state compensation, a start date, or any "
+                "claim about the candidate that is not in their profile. Return 'Subject: ...' "
+                "on the first line, then the body.",
+                system="You are a recruiter writing a concise, human outreach email.")
+            subject, _, body = draft.partition("\n")
+            subject = subject.removeprefix("Subject:").strip() or f"{req.get('title') or 'Opportunity'}"
+            connected = self.provider_connected("gmail")
+            # Recorded as NOT sent: this tool drafts and logs. Marking it sent here would put
+            # a message in the candidate's history that nobody ever delivered.
+            self._hiring.record_outreach(cid, channel="email", subject=subject,
+                                         body=body.strip(), sent=False)
+            return ({"candidate": cand.get("name"), "subject": subject, "body": body.strip(),
+                     "email_connected": connected,
+                     "instruction": (
+                         "Show the draft and ask the owner to confirm before sending. "
+                         + ("Gmail is connected - send it with use_external_tool once they "
+                            "confirm, then say it went out."
+                            if connected else
+                            "No email provider is connected, so this has NOT been sent - say "
+                            "that plainly rather than implying it has."))},
+                    {"type": "candidate_message_drafted", "candidate": cid, "agent": self.ROLE})
         if name == "draft_job_post":
             rid = (args.get("requisition_id") or "").strip()
             req = self._hiring.get_requisition(rid) if rid else None
@@ -284,9 +334,92 @@ class InterviewSpecialist(HRSpecialist):
                   "passed": {"type": "boolean"},
                   "notes": {"type": "string"}},
                  ["candidate_id", "score", "passed"]),
+            tool("submit_interview_feedback",
+                 "File YOUR OWN scorecard as one member of the panel - separate from moving the "
+                 "stage. Use this when other people also interviewed: each assessment is recorded "
+                 "under its own name so a split panel stays visible instead of being averaged away. "
+                 "Score against the role's competencies; say hire or no-hire explicitly.",
+                 {"candidate_id": {"type": "string"},
+                  "round": {"type": "string", "description": "e.g. screen, technical, final"},
+                  "overall_score": {"type": "number", "description": "0-10"},
+                  "recommendation": {"type": "string",
+                                     "description": "strong_yes | yes | no | strong_no"},
+                  "competencies": {"type": "array", "items": {"type": "object"},
+                                   "description": "each: {name, score, notes}"},
+                  "notes": {"type": "string", "description": "the evidence behind your call"}},
+                 ["candidate_id"]),
+            tool("view_interview_feedback",
+                 "Read the panel's scorecards for a candidate, with the aggregate and whether the "
+                 "panel is split. File your own first - the summary is what a hiring decision "
+                 "should rest on, not one voice.",
+                 {"candidate_id": {"type": "string"}}, ["candidate_id"]),
+            tool("schedule_interview",
+                 "Book a real interview slot on the company calendar for a candidate. Use a "
+                 "time the owner or candidate actually gave you - never invent one. Sending "
+                 "the invitation email is a separate step (use_external_tool) and needs Gmail "
+                 "or Calendar connected; the slot is booked either way.",
+                 {"candidate_id": {"type": "string"},
+                  "starts_at": {"type": "string",
+                                "description": "ISO 8601 start, e.g. 2026-08-04T14:30:00Z"},
+                  "title": {"type": "string", "description": "e.g. 'Interview - Backend Engineer'"},
+                  "duration_minutes": {"type": "integer", "description": "default 45"},
+                  "join_url": {"type": "string", "description": "optional meeting link"},
+                  "notes": {"type": "string", "description": "agenda / who is on the panel"}},
+                 ["candidate_id", "starts_at", "title"]),
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name in ("submit_interview_feedback", "view_interview_feedback"):
+            cid = (args.get("candidate_id") or "").strip()
+            if not cid:
+                return ({"error": "candidate_id required"}, {"type": "error", "tool": name})
+            from app.services.interview_service import InterviewService
+            svc = InterviewService()
+            me = self.node.get("name") or "Interviewer"
+
+            if name == "view_interview_feedback":
+                # Named as the viewer, so the agent is held to the same anti-anchoring rule
+                # as a person: file yours before you read the panel's.
+                return (svc.list_feedback(self.company_id, cid, as_interviewer=me),
+                        {"type": "interview_feedback_viewed", "candidate": cid, "agent": self.ROLE})
+
+            out = svc.submit_feedback(
+                self.company_id, cid, interviewer=me, interviewer_type="agent",
+                round_name=args.get("round"), overall_score=args.get("overall_score"),
+                recommendation=args.get("recommendation"),
+                competencies=args.get("competencies") or [], notes=args.get("notes") or "")
+            if out.get("error"):
+                return ({"error": out["error"]}, {"type": "error", "tool": name})
+            out["instruction"] = (
+                f"Your scorecard is filed under {me}. It is one assessment, not the decision - "
+                "if others interviewed, the call rests on the panel summary.")
+            return (out, {"type": "interview_feedback_submitted", "candidate": cid,
+                          "agent": self.ROLE})
+        if name == "schedule_interview":
+            cid = (args.get("candidate_id") or "").strip()
+            starts_at = (args.get("starts_at") or "").strip()
+            title = (args.get("title") or "").strip()
+            if not cid or not starts_at or not title:
+                return ({"error": "candidate_id, starts_at and title required"},
+                        {"type": "error", "tool": "schedule_interview"})
+            res = self._hiring.schedule_interview(
+                cid, self.company_id, starts_at=starts_at, title=title,
+                duration_minutes=int(args.get("duration_minutes") or 45),
+                notes=args.get("notes") or "", join_url=args.get("join_url") or "",
+            )
+            if not res:
+                return ({"error": "candidate not found"},
+                        {"type": "error", "tool": "schedule_interview"})
+            can_email = self.provider_connected("gmail")
+            res["instruction"] = (
+                "The slot is on the company calendar. Confirm the date, time and who is "
+                "interviewing. " + (
+                    "Gmail is connected - offer to send the invitation to the candidate."
+                    if can_email else
+                    "No email provider is connected, so the invitation has NOT been sent - "
+                    "say so plainly and let the owner send it or connect Gmail."))
+            return (res, {"type": "interview_scheduled", "candidate": cid,
+                          "starts_at": starts_at, "agent": self.ROLE})
         if name == "evaluate_agent_candidate":
             cid = (args.get("candidate_id") or "").strip()
             task = (args.get("test_task") or "").strip()
@@ -371,6 +504,16 @@ class PeopleOpsSpecialist(HRSpecialist):
                  {"candidate_id": {"type": "string"},
                   "terms": {"type": "object", "description": "e.g. {comp, start_date, notes} - provided values only"}},
                  ["candidate_id"]),
+            tool("draft_offer_letter",
+                 "Draft the actual offer LETTER for a human hire - the document the candidate reads. "
+                 "Pass ONLY terms someone really gave you: salary_amount, salary_currency, "
+                 "salary_period, start_date, location, equity, bonus, reporting_to, expires_on. Any "
+                 "term you leave out comes back in 'missing_fields' and appears in the letter as a "
+                 "visible gap. NEVER put a number in here that the owner did not state - a made-up "
+                 "salary in a letter a candidate reads as a promise is the worst thing you can do.",
+                 {"candidate_id": {"type": "string"},
+                  "terms": {"type": "object", "description": "provided values only - blanks stay blank"}},
+                 ["candidate_id"]),
             tool("deploy_hire",
                  "Deploy an approved hire. native_agent → the agent goes live in its target team with "
                  "base tools; human → prepared for a Team-page invite (email is an owner action); "
@@ -386,6 +529,28 @@ class PeopleOpsSpecialist(HRSpecialist):
             row = self._hiring.make_offer(cid, terms=args.get("terms") or {}, created_by=self.node.get("name"))
             return ({"candidate": row, "note": "Hire-approval gate raised for the owner."},
                     {"type": "offer_made", "candidate": cid, "agent": self.ROLE})
+        if name == "draft_offer_letter":
+            cid = (args.get("candidate_id") or "").strip()
+            if not cid:
+                return ({"error": "candidate_id required"},
+                        {"type": "error", "tool": "draft_offer_letter"})
+            from app.services.offer_service import OfferService
+            out = OfferService().draft_offer(self.company_id, cid, args.get("terms") or {},
+                                             created_by=self.node.get("name"))
+            if out.get("error"):
+                return ({"error": out["error"]}, {"type": "error", "tool": "draft_offer_letter"})
+            offer = out.get("offer") or {}
+            # The body is long HTML and would swamp the agent's context; what it needs to
+            # report is whether the letter is complete and what is still missing.
+            out["instruction"] = (
+                "The letter is drafted and waiting for the owner. "
+                + ("Every term is filled in - the owner can send it once the hire is approved."
+                   if out.get("ready_to_send") else
+                   "Tell the owner plainly which terms are still blank and ask for them - do NOT "
+                   "fill them in yourself. The letter cannot be sent until they are supplied."))
+            return ({k: v for k, v in out.items() if k != "offer"} | {
+                "offer_id": offer.get("id"), "version": offer.get("version")},
+                {"type": "offer_letter_drafted", "candidate": cid, "agent": self.ROLE})
         if name == "deploy_hire":
             cid = (args.get("candidate_id") or "").strip()
             if not cid:

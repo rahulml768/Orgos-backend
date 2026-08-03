@@ -72,3 +72,4 @@ comment on column deals.value is
      wrong, and this whole system exists to stop invented figures reading as facts.';
 
 notify pgrst, 'reload schema';
+

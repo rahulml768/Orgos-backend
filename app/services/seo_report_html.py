@@ -390,7 +390,27 @@ def _cwv_block(psi: dict | None) -> str:
 """
 
 
-def _issue_cards(issues: list[dict]) -> str:
+def _points_off_line(c: dict | None) -> str:
+    """Say what cost the points, in the section itself.
+
+    "82/100" sitting directly above "No issues flagged in this section" reads as a
+    contradiction. The deduction is real and its reasons are already computed - they just
+    live inside the collapsed "How this score was calculated" toggle, so the one reader who
+    needs them is the one least likely to open it. Named inline instead.
+    """
+    if not c or c.get("score") is None or int(c["score"]) >= 100:
+        return ""
+    losses = [s for s in (c.get("breakdown") or [])
+              if not s.get("is_input") and isinstance(s.get("delta"), int) and s["delta"] < 0]
+    if not losses:
+        return ""
+    parts = ", ".join(f'{_e(s.get("label"))} ({s["delta"]:+d})' for s in losses[:4])
+    more = f", +{len(losses) - 4} more" if len(losses) > 4 else ""
+    return (f'<p class="muted" style="padding:0 20px 16px">Nothing here needs its own fix - '
+            f'the {100 - int(c["score"])} points off come from: {parts}{more}.</p>')
+
+
+def _issue_cards(issues: list[dict], c: dict | None = None) -> str:
     """One card, two readers.
 
     The founder and the engineer were handed the same block of text. A founder deciding
@@ -468,7 +488,8 @@ def _issue_cards(issues: list[dict]) -> str:
             + dev_block
             + "</article>"
         )
-    return "".join(out) or '<p class="muted" style="padding:0 20px 16px">No issues flagged in this section.</p>'
+    return ("".join(out) or _points_off_line(c)
+            or '<p class="muted" style="padding:0 20px 16px">No issues flagged in this section.</p>')
 
 
 def _table(headers: list[str], rows: list[list[Any]], caption: str = "") -> str:
@@ -646,9 +667,14 @@ def _render_deep_dive(spec: dict) -> str:
                     for r in (tables.get("technical_checklist") or [])]
             return _table(["Technical Check", "Status", "Detail"], rows)
         if cid == "onpage":
-            rows = [[r.get("page"), r.get("title"), r.get("h1"), r.get("meta"), r.get("issues")]
+            # On-page is more than "does an H1 exist": the title's LENGTH decides whether it
+            # survives the SERP, H2 count shows whether the page is structured at all, and
+            # alt coverage is per-page work. All of it was already crawled and thrown away.
+            rows = [[r.get("page"), r.get("title"), r.get("title_len"), r.get("h1"),
+                     r.get("h2"), r.get("meta"), r.get("words"), r.get("alt"), r.get("issues")]
                     for r in (tables.get("onpage_table") or [])]
-            return _table(["Page", "Title Tag", "H1", "Meta Desc", "Issues"], rows)
+            return _table(["Page", "Title Tag", "Len", "H1", "H2s", "Meta Desc",
+                           "Words", "Img alt", "Issues"], rows)
         if cid == "schema":
             rows = [[r.get("type"), r.get("page"), r.get("status"), r.get("priority")]
                     for r in (tables.get("schema_table") or [])]
@@ -709,7 +735,7 @@ def _render_deep_dive(spec: dict) -> str:
   {_breakdown_block(c)}
   <div style="padding:4px 20px 8px">{section_table(cid)}</div>
   {present_block(c)}
-  {_issue_cards(owned)}
+  {_issue_cards(owned, c)}
 </section>
 """
 
@@ -848,10 +874,17 @@ def _shell(*, title: str, body: str) -> str:
 .expand-all{{margin-top:10px;border:1px solid var(--line);background:#fff;border-radius:999px;
   padding:6px 12px;font-size:11px;font-weight:700;color:#334155;cursor:pointer}}
 .expand-all:hover{{background:#F8FAFC}}
+.dlbtn{{position:fixed;top:18px;right:18px;z-index:60;display:inline-flex;align-items:center;
+  gap:7px;background:#0F172A;color:#fff;border:none;border-radius:10px;padding:10px 16px;
+  font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(15,23,42,.32);
+  font-family:inherit}}
+.dlbtn:hover{{background:#1E293B}}
+@media(max-width:720px){{.dlbtn{{top:auto;bottom:16px;right:16px}}}}
 @media print{{
   /* A closed disclosure prints as nothing, so a printed or PDF'd report loses exactly the
      half it was written for - the URLs, the measurement and the fix. Paper has no toggle. */
   .expand-all{{display:none}}
+  .dlbtn{{display:none}}
   .devbox>summary{{display:none}}
   .devbox>.devbody{{display:block!important}}
   .devbox{{background:#fff}}
@@ -906,6 +939,16 @@ th{{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.0
 tr:nth-child(even) td{{background:#FAFBFC}}
 @media(max-width:720px){{.cat-grid{{grid-template-columns:1fr}}.cat-grid>div:first-child{{border-right:0;border-bottom:1px solid #F1F5F9}}.code-head{{flex-direction:column;align-items:flex-start}}}}
 </style></head><body>
+<button class="dlbtn" onclick="seoPrint()" title="Download or save as PDF">&#8681; Download PDF</button>
 {body}
 {_copy_script()}
+<script>
+/* Open every collapsed finding before printing. The print stylesheet already forces them
+   open, but Chrome resolves <details> state before applying it on some pages, so a PDF
+   could still come out missing the URLs and fixes - the half the report exists for. */
+function seoPrint(){{
+  document.querySelectorAll('details').forEach(function(d){{d.open=true;}});
+  setTimeout(function(){{window.print();}}, 60);
+}}
+</script>
 </body></html>"""

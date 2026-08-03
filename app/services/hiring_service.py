@@ -90,6 +90,231 @@ class HiringService:
     def list_pool(self, company_id: str, kind: str | None = None) -> list:
         return self._listings.list_open(company_id, kind)
 
+    # ── Talent pool: one record per person, across every role ────────────────────
+
+    def find_or_create_talent(self, company_id: str, *, name: str, email: str,
+                              profile: dict | None = None) -> dict | None:
+        """The pool record for a person, created on first contact and reused after.
+
+        A returning applicant's newer details are merged over the older ones, never
+        replacing the record wholesale: the CV they sent last year is still the only copy
+        of it we have, and a shorter second application should not erase it."""
+        email = (email or "").strip().lower()
+        if not email:
+            return None
+        existing = self._listings.find_by_email(company_id, email)
+        if existing:
+            merged = {**(existing.get("profile") or {}),
+                      **{k: v for k, v in (profile or {}).items() if v}}
+            return self._listings.patch(existing["id"], {"profile": merged}) or existing
+        return self._listings.create_listing({
+            "company_id": company_id, "title": name, "kind": "human",
+            "source": "careers", "contact_email": email,
+            "profile": profile or {}, "status": "open",
+        })
+
+    def talent_history(self, company_id: str, listing_id: str) -> dict:
+        """Everywhere this person has been in the pipeline - which roles, how far they
+        got, and why they stopped. This is what turns a pool into an ATS: a recruiter
+        should never re-screen someone the team already interviewed."""
+        listing = self._listings.get_by_id(listing_id)
+        if not listing or listing.get("company_id") != company_id:
+            return {"error": "not in this company's pool"}
+
+        applications = []
+        for c in self._cands.list_for_listing(listing_id):
+            req = self._reqs.get_by_id(c.get("requisition_id")) or {}
+            applications.append({
+                "candidate_id": c["id"],
+                "requisition_id": c.get("requisition_id"),
+                "role": req.get("title"),
+                "stage": c.get("stage"),
+                "screen_score": c.get("screen_score"),
+                "interview_score": c.get("interview_score"),
+                "reject_reason": c.get("reject_reason"),
+                "applied_at": c.get("created_at"),
+            })
+        profile = listing.get("profile") if isinstance(listing.get("profile"), dict) else {}
+        return {
+            "id": listing["id"],
+            "name": listing.get("title"),
+            "email": listing.get("contact_email") or profile.get("email"),
+            "phone": profile.get("phone"),
+            "location": profile.get("location"),
+            "links": profile.get("links") or [],
+            "has_resume": bool(isinstance(profile.get("resume_file"), dict)),
+            "first_seen": listing.get("created_at"),
+            "applications": applications,
+            "total_applications": len(applications),
+        }
+
+    def search_talent(self, company_id: str, query: str = "", limit: int = 50) -> list:
+        """Search the pool by name, email or anything written in their profile. Matching
+        happens here rather than in the database because a profile is free-form jsonb -
+        skills, links, résumé text - and there is no column to index against."""
+        q = (query or "").strip().lower()
+        out = []
+        for listing in self._listings.list_all(company_id, limit=200):
+            profile = listing.get("profile") if isinstance(listing.get("profile"), dict) else {}
+            if q:
+                haystack = " ".join(str(v) for v in [
+                    listing.get("title"), listing.get("contact_email"), listing.get("source"),
+                    profile.get("location"), profile.get("resume_text"),
+                    " ".join(profile.get("links") or []),
+                ] if v).lower()
+                if q not in haystack:
+                    continue
+            applications = self._cands.list_for_listing(listing["id"])
+            out.append({
+                "id": listing["id"],
+                "name": listing.get("title"),
+                "kind": listing.get("kind"),
+                "email": listing.get("contact_email") or profile.get("email"),
+                "source": listing.get("source"),
+                "status": listing.get("status"),
+                "first_seen": listing.get("created_at"),
+                "total_applications": len(applications),
+                "last_stage": (applications[0].get("stage") if applications else None),
+                "has_resume": bool(isinstance(profile.get("resume_file"), dict)),
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    # ── Careers page (public) ───────────────────────────────────────────────────
+    # Publishing is a deliberate act, never a side effect of a status change: a
+    # requisition moves to 'open' the moment HR starts work on it, and that is a long
+    # way from "this text is ready for the internet to read".
+
+    def publish_requisition(self, company_id: str, req_id: str, *, description: str | None = None,
+                            location: str | None = None, employment_type: str | None = None,
+                            slug: str | None = None) -> dict:
+        req = self._reqs.get_by_id(req_id)
+        if not req or req.get("company_id") != company_id:
+            return {"error": "requisition not found"}
+        if req.get("hire_type") in ("agent", "paid_external_agent"):
+            return {"error": "this requisition is for an agent hire - a careers page can only "
+                             "take applications from people. Set hire type to human or either."}
+        if req.get("status") in ("closed", "cancelled", "filled"):
+            return {"error": f"requisition is {req.get('status')} - reopen it before publishing"}
+
+        patch: dict = {"published_at": _now()}
+        # The slug is minted once and then kept, so re-publishing a role returns it to the
+        # same address rather than orphaning every link that was already shared.
+        if not req.get("public_slug"):
+            patch["public_slug"] = self._unique_slug(company_id, slug or req.get("title") or "role")
+        if description is not None:
+            patch["public_description"] = description.strip()[:20000] or None
+        if location is not None:
+            patch["location"] = location.strip()[:120] or None
+        if employment_type is not None:
+            patch["employment_type"] = employment_type.strip()[:60] or None
+
+        row = self._reqs.set_public(req_id, patch)
+        if not row:
+            return {"error": "could not publish the requisition"}
+        return {"published": True, "slug": row.get("public_slug"), "requisition": row}
+
+    def unpublish_requisition(self, company_id: str, req_id: str) -> dict:
+        req = self._reqs.get_by_id(req_id)
+        if not req or req.get("company_id") != company_id:
+            return {"error": "requisition not found"}
+        # public_slug is left in place - the role keeps its address for when it goes back up.
+        row = self._reqs.set_public(req_id, {"published_at": None})
+        if not row:
+            return {"error": "could not unpublish the requisition"}
+        return {"published": False, "requisition": row}
+
+    def _unique_slug(self, company_id: str, base: str) -> str:
+        from app.repositories.blog_repository import slugify
+        root = slugify(base)
+        slug, n = root, 2
+        while self._reqs.get_by_slug(company_id, slug, published_only=False):
+            slug = f"{root}-{n}"
+            n += 1
+            if n > 50:
+                break
+        return slug
+
+    def public_jobs(self, company_id: str) -> list:
+        """Every role a stranger may see. Published AND still hiring - a filled role that
+        nobody remembered to take down keeps collecting applications otherwise."""
+        rows = [r for r in self._reqs.list_published(company_id)
+                if r.get("status") not in ("draft", "filled", "closed", "cancelled")]
+        depts = _dept_names([r.get("target_department_id") for r in rows])
+        return [_public_job_view(r, depts) for r in rows]
+
+    def public_job(self, company_id: str, slug: str) -> dict | None:
+        req = self._reqs.get_by_slug(company_id, slug)
+        if not req or req.get("status") in ("draft", "filled", "closed", "cancelled"):
+            return None
+        return _public_job_view(req, _dept_names([req.get("target_department_id")]), detail=True)
+
+    def apply_to_job(self, company_id: str, slug: str, application: dict,
+                     resume: tuple[str, bytes] | None = None) -> dict:
+        """An application from the careers page becomes an ordinary candidate in the same
+        pipeline HR already works. Nothing here is trusted: every field is capped, and the
+        applicant only ever names the job by slug - they never choose a requisition id.
+
+        `resume` is an optional (filename, bytes) pair. It is stored only after the
+        candidate row exists, so a refused application never leaves a file behind."""
+        req = self._reqs.get_by_slug(company_id, slug)
+        if not req or req.get("status") in ("draft", "filled", "closed", "cancelled"):
+            return {"error": "this role is not accepting applications"}
+
+        name = (application.get("name") or "").strip()[:120]
+        email = (application.get("email") or "").strip().lower()[:200]
+        if not name:
+            return {"error": "name is required"}
+        if "@" not in email or "." not in email.split("@")[-1]:
+            return {"error": "a valid email is required"}
+
+        # Applying twice is a normal human thing to do (a browser refresh, a second thought
+        # about the cover note). It should not produce two cards in the recruiter's board.
+        for existing in self._cands.list_for_requisition(req["id"]):
+            if ((existing.get("profile") or {}).get("email") or "").lower() == email:
+                return {"applied": True, "duplicate": True}
+
+        links = [str(u).strip()[:300] for u in (application.get("links") or [])
+                 if str(u or "").strip()][:5]
+        profile = {
+            "email": email,
+            "phone": (application.get("phone") or "").strip()[:40] or None,
+            "location": (application.get("location") or "").strip()[:120] or None,
+            "links": links,
+            "cover_note": (application.get("cover_note") or "").strip()[:5000] or None,
+            "resume_text": (application.get("resume_text") or "").strip()[:20000] or None,
+            "applied_at": _now(),
+        }
+        # Every application goes through the pool, so the same person applying to a second
+        # role is recognised as the same person rather than arriving as a stranger.
+        talent = self.find_or_create_talent(company_id, name=name, email=email, profile=profile)
+        cand = self.add_candidate(company_id, req["id"], name=name, kind="human",
+                                  source="careers", profile=profile,
+                                  listing_id=(talent or {}).get("id"))
+        if not cand:
+            return {"error": "could not record the application"}
+
+        if resume:
+            filename, data = resume
+            from app.services.candidate_document_service import CandidateDocumentService
+            try:
+                stored = CandidateDocumentService().save(company_id, cand["id"], filename, data)
+                profile = {**profile, "resume_file": stored}
+                self._cands.patch(cand["id"], {"profile": profile})
+            except Exception as e:
+                # The application itself is already saved. Losing the attachment is worth
+                # a log line, not throwing away someone's application.
+                log.warning(f"résumé not stored for candidate {cand['id']}: {e}")
+
+        log.info(f"Careers application for {req.get('title')} ({company_id}): {email}")
+        # The caller responds with {"applied": True} and nothing else - the stored row
+        # would tell any applicant what the company already knows about them, and hand out
+        # internal ids on a public endpoint. These extra fields exist so the controller can
+        # send the receipt email; they are not part of the HTTP response.
+        return {"applied": True, "candidate_id": cand["id"], "applicant_name": name,
+                "applicant_email": email, "role_title": req.get("title")}
+
     # ── Marketplace (verified third-party agents - Model A) ──────────────────────
 
     def list_marketplace_agents(self) -> list:
@@ -194,6 +419,54 @@ class HiringService:
             self._reqs.set_status(cand["requisition_id"], "interviewing")
         return row
 
+    def schedule_interview(self, candidate_id: str, company_id: str, *, starts_at: str,
+                           title: str, duration_minutes: int = 45, notes: str = "",
+                           join_url: str = "") -> dict | None:
+        """Put a real interview on the company calendar and record it on the candidate.
+
+        The pipeline could score and advance an interview but never arrange one, so the only
+        stage that needs a time and a room was the one step nobody could take without leaving
+        the product. The calendar item is written here so the slot exists even when no email
+        provider is connected; sending the invitation is a separate, connected-app action."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        from app.services.calendar_service import CalendarService
+
+        item = None
+        try:
+            item = CalendarService().create_item(company_id, {
+                "title": title,
+                "content_type": "event",
+                "scheduled_for": starts_at,
+                "status": "scheduled",
+                "notes": notes,
+                "metadata": {"kind": "interview", "candidate_id": candidate_id,
+                             "requisition_id": cand.get("requisition_id"),
+                             "duration_minutes": duration_minutes, "join_url": join_url},
+            })
+        except Exception as e:
+            log.warning(f"interview calendar item failed for {candidate_id}: {e}")
+
+        booking = {"at": _now(), "starts_at": starts_at, "title": title,
+                   "duration_minutes": duration_minutes, "join_url": join_url,
+                   "calendar_item_id": (item or {}).get("id"), "notes": notes}
+        row = self._cands.patch(candidate_id, {"scorecard": _merge(cand, "interview_booking", booking)})
+        return {"candidate": row, "booking": booking, "on_calendar": bool(item)}
+
+    def record_outreach(self, candidate_id: str, *, channel: str, subject: str,
+                        body: str, sent: bool) -> dict | None:
+        """Log an outreach message against the candidate so the pipeline shows who was
+        actually contacted, and when - whether it went out or is waiting on a connection."""
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand:
+            return None
+        entry = {"at": _now(), "channel": channel, "subject": subject,
+                 "body": body[:2000], "sent": sent}
+        history = list((cand.get("scorecard") or {}).get("outreach") or [])
+        history.append(entry)
+        return self._cands.patch(candidate_id, {"scorecard": _merge(cand, "outreach", history)})
+
     def make_offer(self, candidate_id: str, *, terms: dict | None = None,
                    created_by: str | None = None) -> dict | None:
         """Record an offer and raise the human hire-approval gate. terms may be
@@ -202,7 +475,12 @@ class HiringService:
         if not cand:
             return None
         req = self._reqs.get_by_id(cand["requisition_id"]) or {}
-        row = self._cands.patch(candidate_id, {"stage": "offer", "offer_terms": terms or {}})
+        # Timestamped like every other stage, so time-to-offer is a measurement rather
+        # than something analytics has to infer from the row's last-modified date.
+        row = self._cands.patch(candidate_id, {
+            "stage": "offer", "offer_terms": terms or {},
+            "scorecard": _merge(cand, "offer", {"at": _now(), "terms": terms or {}}),
+        })
         self._reqs.set_status(cand["requisition_id"], "offer")
         # Human gate: the owner signs off before anyone is actually hired/deployed.
         try:
@@ -266,7 +544,7 @@ class HiringService:
             return self._deploy_native_agent(cand, req)
         if kind == "human":
             self._cands.patch(candidate_id, {"stage": "deployed",
-                                             "scorecard": _merge(cand, "deploy", {"status": "invite_pending"})})
+                                             "scorecard": _merge(cand, "deploy", {"status": "invite_pending", "at": _now()})})
             return {"deployed": True, "kind": "human", "deploy_status": "invite_pending",
                     "next": "Human hire approved - send the invitation from the Team page (email is an owner action, not auto-sent)."}
         return self._deploy_external_agent(cand, req)
@@ -301,7 +579,7 @@ class HiringService:
             log.info(f"deployed agent caps not persisted: {e}")
 
         self._cands.patch(cand["id"], {"stage": "deployed", "hired_employee_id": agent["id"],
-                                       "scorecard": _merge(cand, "deploy", {"status": "live", "employee_id": agent["id"]})})
+                                       "scorecard": _merge(cand, "deploy", {"status": "live", "employee_id": agent["id"], "at": _now()})})
         return {"deployed": True, "kind": "native_agent", "deploy_status": "live",
                 "employee_id": agent["id"], "department": dept_name, "capabilities": caps,
                 "next": f"{name} is live on {dept_name} with base tools (memory, web, approvals). Hand to onboarding."}
@@ -349,7 +627,8 @@ class HiringService:
         self._cands.patch(cand["id"], {"stage": "deployed", "hired_employee_id": agent["id"],
                                        "scorecard": _merge(cand, "deploy",
                                                            {"status": status, "employee_id": agent["id"],
-                                                            "entitlement_id": (ent or {}).get("id")})})
+                                                            "entitlement_id": (ent or {}).get("id"),
+                                                            "at": _now()})})
         price_note = (f"{listing.get('price_amount')} {listing.get('price_currency') or 'USD'}/"
                       f"{listing.get('price_period') or 'month'}" if listing.get("price_amount") is not None
                       else "no price on the listing - needs your input")
@@ -462,11 +741,30 @@ class HiringService:
     def pipeline(self, requisition_id: str) -> dict:
         req = self._reqs.get_by_id(requisition_id) or {}
         cands = self._cands.list_for_requisition(requisition_id)
+
+        # How many OTHER roles each person has been through. Someone the team already
+        # interviewed for a different req should not be screened from scratch as if they
+        # had never been seen.
+        history = self._cands.list_for_listings([c.get("listing_id") for c in cands])
+        prior: dict[str, int] = {}
+        for row in history:
+            if row.get("requisition_id") != requisition_id:
+                prior[row["listing_id"]] = prior.get(row["listing_id"], 0) + 1
+
         by_stage: dict[str, list] = {}
         for c in cands:
+            profile = c.get("profile") if isinstance(c.get("profile"), dict) else {}
             by_stage.setdefault(c.get("stage") or "sourced", []).append(
                 {"id": c["id"], "name": c.get("name"), "kind": c.get("kind"),
-                 "screen": c.get("screen_score"), "interview": c.get("interview_score")})
+                 "screen": c.get("screen_score"), "interview": c.get("interview_score"),
+                 # Where they came from, and how to reach them: an application off the
+                 # careers page is useless if the recruiter has to open a row to find
+                 # the email the person just typed in.
+                 "source": c.get("source"), "email": profile.get("email"),
+                 "has_resume": bool(isinstance(profile.get("resume_file"), dict)
+                                    and profile["resume_file"].get("name")),
+                 "listing_id": c.get("listing_id"),
+                 "prior_applications": prior.get(c.get("listing_id"), 0)})
         return {"requisition": {"id": req.get("id"), "title": req.get("title"),
                                 "status": req.get("status"), "hire_type": req.get("hire_type"),
                                 "headcount": req.get("headcount")},
@@ -487,6 +785,43 @@ def _merge(cand: dict, key: str, value: dict) -> dict:
 
 def _slugify(text: str) -> str:
     return "_".join((text or "").lower().split())[:60] or "specialist"
+
+
+def _public_job_view(req: dict, dept_names: dict, *, detail: bool = False) -> dict:
+    """The public shape of a job. Built by naming each field rather than stripping a few
+    off the row - a column added later (an internal note, a budget) then stays private by
+    default instead of appearing on the website the day it is created."""
+    view = {
+        "slug": req.get("public_slug"),
+        "title": req.get("title"),
+        "team": dept_names.get(req.get("target_department_id")),
+        "location": req.get("location"),
+        "employment_type": req.get("employment_type"),
+        "posted_at": req.get("published_at"),
+    }
+    if detail:
+        # role_spec is the internal screening bar and is deliberately not exposed; the
+        # mission is the one line of it written to be read by the candidate.
+        view["description"] = req.get("public_description")
+        view["mission"] = (req.get("role_spec") or {}).get("mission")
+    else:
+        view["summary"] = ((req.get("role_spec") or {}).get("mission")
+                           or (req.get("public_description") or "").split("\n")[0][:180] or None)
+    return view
+
+
+def _dept_names(dept_ids: list) -> dict:
+    """Team names for a batch of departments - one query, so a careers page with twenty
+    roles doesn't make twenty round trips."""
+    ids = [d for d in dict.fromkeys(dept_ids) if d]
+    if not ids:
+        return {}
+    try:
+        rows = supabase.table("departments").select("id,name").in_("id", ids).execute().data or []
+        return {r["id"]: r.get("name") for r in rows}
+    except Exception as e:
+        log.info(f"department names lookup failed: {e}")
+        return {}
 
 
 def _dept_name(dept_id: str) -> str:

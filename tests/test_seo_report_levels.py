@@ -969,3 +969,54 @@ def test_breakdown_is_attached_to_each_measured_category():
         steps = cat.get("breakdown") or []
         if steps:
             assert steps[-1]["running"] == cat["score"]
+
+
+# ── a sub-100 score must explain itself in the section, not only in a toggle ────
+# "Content SEO 82/100" printed directly above "No issues flagged in this section" reads as
+# a contradiction. The deductions were already computed - they just sat inside the collapsed
+# "How this score was calculated" block, where the reader who needs them never looks.
+
+from app.services.seo_report_html import _issue_cards
+
+_CONTENT_82 = {
+    "id": "content", "name": "Content SEO", "score": 82,
+    "breakdown": [
+        {"label": "Base", "delta": 100, "is_input": True},
+        {"label": "No visible publish date on 14 pages", "delta": -12, "running": 88},
+        {"label": "Author credentials missing", "delta": -6, "running": 82},
+    ],
+}
+
+
+def test_section_without_issue_cards_names_what_cost_the_points():
+    html = _issue_cards([], _CONTENT_82)
+    assert "18 points off" in html
+    assert "No visible publish date on 14 pages (-12)" in html
+    assert "Author credentials missing (-6)" in html
+    assert "No issues flagged" not in html
+
+
+def test_a_full_score_still_reads_as_clean():
+    html = _issue_cards([], {"score": 100, "breakdown": []})
+    assert "No issues flagged in this section." in html
+
+
+def test_sub_100_with_no_deductions_recorded_falls_back():
+    """Nothing to name - say the plain thing rather than an empty sentence."""
+    html = _issue_cards([], {"score": 74, "breakdown": [
+        {"label": "Base", "delta": 100, "is_input": True}]})
+    assert "No issues flagged in this section." in html
+
+
+def test_real_issue_cards_win_over_the_summary_line():
+    html = _issue_cards([{"title": "Thin content", "severity": "warning",
+                          "summary": "s", "category": "Content"}], _CONTENT_82)
+    assert "points off come from" not in html
+    assert "Thin content" in html
+
+
+def test_long_deduction_lists_are_summarised():
+    cat = {"score": 40, "breakdown": [{"label": f"Issue {i}", "delta": -10, "running": 90 - i}
+                                      for i in range(6)]}
+    html = _issue_cards([], cat)
+    assert "+2 more" in html

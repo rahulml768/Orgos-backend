@@ -80,3 +80,40 @@ def test_serpapi_falls_back_on_error(monkeypatch):
     out = svc.lookup("crm", "acme.com", fallback_search=lambda kw: [{"url": "https://acme.com"}])
     assert out["position"] == 1
     assert out["source"] == "best_effort"
+
+
+# ── robots.txt: Allow overrides Disallow on the more specific path ──────────────
+# Only the Disallow lines were parsed, so "Disallow: / + Allow: /public/" - a correct and
+# common file - read as a site-wide block and the audit reported crawlable pages as blocked.
+
+def _ctx(disallow, allow):
+    import app.services.seo_report_builder as m
+    cls = next(o for n in dir(m) if isinstance(o := getattr(m, n), type)
+               and hasattr(o, "robots_blocks"))
+    ctx = cls.__new__(cls)
+    ctx.rb = {"disallow_paths": disallow, "allow_paths": allow}
+    return ctx
+
+
+def _blocked(ctx, path):
+    return any(ctx.robots_blocks(path, r) for r in ctx.rb["disallow_paths"])
+
+
+def test_allow_root_leaves_ordinary_pages_crawlable():
+    """The real nucleoanalytics.com file: Allow: / with two private prefixes."""
+    ctx = _ctx(["/admin/", "/api/"], ["/"])
+    assert not _blocked(ctx, "/services/google-ads-services/")
+    assert _blocked(ctx, "/admin/settings")
+    assert _blocked(ctx, "/api/health")
+
+
+def test_longest_matching_allow_wins_over_a_broad_disallow():
+    ctx = _ctx(["/"], ["/public/"])
+    assert not _blocked(ctx, "/public/page")
+    assert _blocked(ctx, "/private/page")
+
+
+def test_dollar_anchor_still_blocks_only_the_exact_path():
+    ctx = _ctx(["/marketplace$"], [])
+    assert _blocked(ctx, "/marketplace")
+    assert not _blocked(ctx, "/marketplace-agents")

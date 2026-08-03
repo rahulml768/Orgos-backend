@@ -8,15 +8,19 @@ blocked until the offer approval is approved - enforced in the service).
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success, error
+from app.core.logger import get_logger
 from app.services.hiring_service import HiringService
 from app.repositories.entitlement_repository import EntitlementRepository
+from app.repositories.company_repository import CompanyRepository
 
 router = APIRouter(prefix="/hiring", tags=["hiring"])
+log = get_logger(__name__)
 
 
 def _svc() -> HiringService:
@@ -78,6 +82,220 @@ def company_report(auth: dict = Depends(get_current_user_with_session)):
     return success(data=_svc().company_report(_company(auth)))
 
 
+@router.get("/analytics")
+def hiring_analytics(
+    requisition_id: Optional[str] = Query(None, description="narrow to one role"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Funnel, time-to-hire and source effectiveness - measured, never estimated.
+    Every figure carries the sample it came from."""
+    from app.services.hiring_analytics_service import HiringAnalyticsService
+    return success(data=HiringAnalyticsService().report(_company(auth), requisition_id))
+
+
+# ── Careers page: publishing (owner) ──────────────────────────────────────────
+
+class PublishRequisitionRequest(BaseModel):
+    description: Optional[str] = None       # the copy a candidate reads
+    location: Optional[str] = None
+    employment_type: Optional[str] = None   # e.g. Full-time, Contract - free text, shown as given
+    slug: Optional[str] = None              # only used the first time a role is published
+
+
+@router.post("/requisitions/{requisition_id}/publish")
+def publish_requisition(
+    body: PublishRequisitionRequest,
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Put a role on the public careers page. Deliberately separate from opening the
+    requisition: 'we are hiring for this' and 'this text is ready to be read by the
+    internet' are two different decisions, and only the second one is irreversible."""
+    result = _svc().publish_requisition(
+        _company(auth), requisition_id,
+        description=body.description, location=body.location,
+        employment_type=body.employment_type, slug=body.slug,
+    )
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+
+    # The company's own public address is minted here rather than at signup: it only has
+    # to exist the moment something of this company's becomes public, and that is now.
+    company = _companies.find_one(id=_company(auth))
+    company_slug = _companies.ensure_public_slug(company) if company else None
+    result["company_slug"] = company_slug
+    result["careers_path"] = (f"/careers/{company_slug}/{result['slug']}"
+                              if company_slug and result.get("slug") else None)
+    return success(data=result, message="Role is live on your careers page")
+
+
+@router.delete("/requisitions/{requisition_id}/publish")
+def unpublish_requisition(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _svc().unpublish_requisition(_company(auth), requisition_id)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Role removed from the careers page")
+
+
+# ── Careers page: public (no auth) ────────────────────────────────────────────
+# Everything here is reachable by anyone with the workspace id, so it serves only
+# published roles and only the fields _public_job_view names.
+
+# A public form invites junk, so the same two cheap guards the lead endpoint uses: a
+# honeypot field a real applicant never sees, and a per-IP ceiling. Neither stops a
+# determined attacker - they stop the noise that would otherwise bury real applicants.
+_MAX_APPLIES_PER_IP_PER_HOUR = 10
+_recent_applies: dict[str, list[float]] = {}
+_companies = CompanyRepository()
+
+
+def _rate_limited(ip: str) -> bool:
+    import time
+    now = time.time()
+    hits = [t for t in _recent_applies.get(ip, []) if now - t < 3600]
+    hits.append(now)
+    _recent_applies[ip] = hits[-100:]
+    return len(hits) > _MAX_APPLIES_PER_IP_PER_HOUR
+
+
+def _resolve_company(ref: str) -> dict | None:
+    """A careers URL names the company by its public slug (/careers/acme-inc). The raw
+    workspace id still resolves, because the blog and the demo form already address this
+    company that way and a public route that only half-works is worse than either."""
+    ref = (ref or "").strip()
+    if not ref:
+        return None
+    company = _companies.get_by_public_slug(ref)
+    if company:
+        return company
+    try:
+        return _companies.find_one(id=ref)
+    except Exception:
+        # A slug that is not a uuid makes Postgres reject the id comparison outright.
+        return None
+
+
+def _company_brand(company: dict) -> dict:
+    """What a careers page may say about the company. Named field by field: the row also
+    holds the owner id, internal knowledge and guardrails."""
+    return {
+        "slug": company.get("public_slug"),
+        "name": company.get("name"),
+        "description": company.get("description"),
+        "website": company.get("website"),
+        "industry": company.get("industry"),
+    }
+
+
+@router.get("/public/{company_ref}/jobs")
+def list_public_jobs(company_ref: str = Path(...)):
+    """Everything a careers page needs in one call: whose page it is, and what is open."""
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    return success(data={"company": _company_brand(company),
+                         "jobs": _svc().public_jobs(company["id"])})
+
+
+@router.get("/public/{company_ref}/jobs/{slug}")
+def get_public_job(company_ref: str = Path(...), slug: str = Path(...)):
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    job = _svc().public_job(company["id"], slug)
+    if not job:
+        return error("Role not found", code="NOT_FOUND", status_code=404)
+    return success(data={"company": _company_brand(company), "job": job})
+
+
+_MAX_RESUME_BYTES = 10 * 1024 * 1024
+
+
+async def _read_application(request: Request) -> tuple[dict, tuple[str, bytes] | None, str | None]:
+    """Read an application sent either as a form (with a résumé attached) or as JSON.
+
+    Both are supported because they are genuinely two callers: a careers page posts a
+    form because that is how a browser sends a file, while an agent or an importer posts
+    JSON. A form without a file is urlencoded rather than multipart, and that is still a
+    person applying - reading only multipart would reject them with a parser error.
+    Returns (fields, resume, error)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    is_form = content_type.startswith(("multipart/form-data", "application/x-www-form-urlencoded"))
+    if not is_form:
+        try:
+            body = await request.json()
+        except Exception:
+            return {}, None, "Could not read that application"
+        return (body if isinstance(body, dict) else {}), None, None
+
+    form = await request.form()
+    fields = {k: v for k, v in form.items() if isinstance(v, str)}
+    # Sent as repeated fields by the browser; JSON callers send a list.
+    links = [v for v in form.getlist("links") if isinstance(v, str) and v.strip()]
+    if links:
+        fields["links"] = links
+
+    upload = form.get("resume")
+    if upload is None or isinstance(upload, str):
+        return fields, None, None
+    data = await upload.read()
+    if len(data) > _MAX_RESUME_BYTES:
+        # Checked here as well as in the storage service: this one keeps an oversized
+        # file from being carried any further into the request.
+        return fields, None, f"Résumé must be under {_MAX_RESUME_BYTES // (1024 * 1024)} MB"
+    if not data:
+        return fields, None, None
+    return fields, (upload.filename or "resume", data), None
+
+
+@router.post("/public/{company_ref}/jobs/{slug}/apply")
+async def apply_to_public_job(
+    request: Request,
+    company_ref: str = Path(...),
+    slug: str = Path(...),
+):
+    """Careers-page form → a candidate in that company's hiring pipeline. No auth by design."""
+    body, resume, read_error = await _read_application(request)
+    if read_error:
+        return error(read_error, code="APPLY_FAILED", status_code=400)
+    if body.get("website") or body.get("_hp"):        # honeypot - people leave it empty
+        return success(data={"applied": True})        # look successful; store nothing
+    ip = (request.client.host if request.client else "") or "unknown"
+    if _rate_limited(ip):
+        return error("Too many applications from here, try again later",
+                     code="RATE_LIMITED", status_code=429)
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+
+    result = _svc().apply_to_job(company["id"], slug, body, resume=resume)
+    if result.get("error"):
+        return error(result["error"], code="APPLY_FAILED", status_code=400)
+
+    # The receipt goes out after the application is safely stored, and the applicant never
+    # waits on SMTP to see their confirmation - a slow mail server should not look like a
+    # failed application. A duplicate gets no second email.
+    if result.get("candidate_id"):
+        try:
+            import asyncio
+            from app.core.email import send_application_received_email
+            asyncio.create_task(send_application_received_email(
+                to=result["applicant_email"],
+                applicant_name=result.get("applicant_name") or "there",
+                role_title=result.get("role_title") or "the role",
+                company_name=company.get("name") or "the company",
+            ))
+        except Exception as e:
+            log.warning(f"application receipt not queued: {e}")
+
+    # A duplicate reads as success to the applicant - they did apply, and telling them
+    # otherwise only invites a third attempt.
+    return success(data={"applied": True})
+
+
 # ── Listings (the pool) ───────────────────────────────────────────────────────
 
 class CreateListingRequest(BaseModel):
@@ -114,6 +332,29 @@ def create_listing(
     if not row:
         return error("Failed to create listing", status_code=500)
     return success(data=row, message="Listing added to the pool")
+
+
+# ── Talent pool (people, across every role) ───────────────────────────────────
+
+@router.get("/talent")
+def search_talent(
+    q: Optional[str] = Query(None, description="name, email, location or résumé text"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Everyone this company has ever met, not just who is in a pipeline right now."""
+    return success(data=_svc().search_talent(_company(auth), q or ""))
+
+
+@router.get("/talent/{listing_id}")
+def talent_history(
+    listing_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """One person's whole history: every role they applied to and how far they got."""
+    result = _svc().talent_history(_company(auth), listing_id)
+    if result.get("error"):
+        return error(result["error"], code="NOT_FOUND", status_code=404)
+    return success(data=result)
 
 
 # ── Candidates + stage moves ──────────────────────────────────────────────────
@@ -160,6 +401,34 @@ def add_candidate(
     return success(data=cand, message="Candidate added")
 
 
+@router.get("/candidates/{candidate_id}/resume")
+def download_resume(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """A candidate's résumé. Behind auth and scoped to the company that received the
+    application - it is a stranger's personal data, not workspace content, and the public
+    routes must never be able to reach it."""
+    from fastapi.responses import FileResponse
+
+    svc = _svc()
+    cand = svc._cands.get_by_id(candidate_id)
+    if not cand or cand.get("company_id") != _company(auth):
+        return error("Candidate not found", code="NOT_FOUND", status_code=404)
+    stored = ((cand.get("profile") or {}) if isinstance(cand.get("profile"), dict) else {}).get("resume_file")
+    if not isinstance(stored, dict) or not stored.get("name"):
+        return error("No résumé on this application", code="NOT_FOUND", status_code=404)
+
+    from app.services.candidate_document_service import CandidateDocumentService
+    path = CandidateDocumentService.resolve_path(cand["company_id"], candidate_id, stored["name"])
+    if not path:
+        return error("Résumé file is missing", code="NOT_FOUND", status_code=404)
+    # Downloaded, never rendered inline: whatever the file turns out to be, it opens in
+    # the reader's own application rather than in the browsing session it arrived through.
+    return FileResponse(path, filename=stored["name"], media_type="application/octet-stream",
+                        content_disposition_type="attachment")
+
+
 @router.post("/candidates/{candidate_id}/screen")
 def screen_candidate(
     body: ScoreRequest,
@@ -190,6 +459,167 @@ def make_offer(
 ):
     row = _svc().make_offer(candidate_id, terms=body.terms, created_by="owner")
     return success(data=row, message="Offer recorded - hire approval raised")
+
+
+# ── Interview feedback (a panel, not one opinion) ─────────────────────────────
+
+class InterviewKitRequest(BaseModel):
+    competencies: list = []      # [{name, description}]
+    questions: list = []
+
+
+class FeedbackRequest(BaseModel):
+    interviewer: str
+    interviewer_type: str = "human"
+    round: Optional[str] = None
+    overall_score: Optional[float] = None
+    recommendation: Optional[str] = None    # strong_yes | yes | no | strong_no
+    competencies: list = []                 # [{name, score, notes}]
+    notes: str = ""
+
+
+def _interviews():
+    from app.services.interview_service import InterviewService
+    return InterviewService()
+
+
+@router.put("/requisitions/{requisition_id}/interview-kit")
+def set_interview_kit(
+    body: InterviewKitRequest,
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """What this role is assessed on - the bar belongs to the role, not to one panel."""
+    result = _interviews().set_interview_kit(
+        _company(auth), requisition_id,
+        competencies=body.competencies, questions=body.questions)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Interview kit saved")
+
+
+@router.get("/requisitions/{requisition_id}/interview-kit")
+def get_interview_kit(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    return success(data=_interviews().get_interview_kit(requisition_id))
+
+
+@router.post("/candidates/{candidate_id}/feedback")
+def submit_feedback(
+    body: FeedbackRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _interviews().submit_feedback(
+        _company(auth), candidate_id,
+        interviewer=body.interviewer, interviewer_type=body.interviewer_type,
+        round_name=body.round, overall_score=body.overall_score,
+        recommendation=body.recommendation, competencies=body.competencies,
+        notes=body.notes)
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Feedback recorded")
+
+
+@router.get("/candidates/{candidate_id}/feedback")
+def list_feedback(
+    candidate_id: str = Path(...),
+    as_interviewer: Optional[str] = Query(
+        None, description="hides the panel's feedback until this interviewer has submitted theirs"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _interviews().list_feedback(_company(auth), candidate_id,
+                                         as_interviewer=as_interviewer)
+    if result.get("error"):
+        return error(result["error"], code="NOT_FOUND", status_code=404)
+    return success(data=result)
+
+
+# ── Offer letters ─────────────────────────────────────────────────────────────
+
+class DraftOfferRequest(BaseModel):
+    terms: dict = {}       # only what a human supplied - blanks stay blank
+
+
+class OfferResponseRequest(BaseModel):
+    accepted: bool
+    note: str = ""
+
+
+def _offers():
+    from app.services.offer_service import OfferService
+    return OfferService()
+
+
+@router.post("/candidates/{candidate_id}/offer-letter")
+def draft_offer_letter(
+    body: DraftOfferRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Draft the letter. Terms left out are reported as missing, never filled in."""
+    result = _offers().draft_offer(_company(auth), candidate_id, body.terms,
+                                   created_by="owner")
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message=result.get("note"))
+
+
+@router.get("/candidates/{candidate_id}/offer-letters")
+def list_offer_letters(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    return success(data=_offers().list_offers(_company(auth), candidate_id))
+
+
+@router.get("/offer-letters/{offer_id}/preview", response_class=HTMLResponse)
+def preview_offer_letter(
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """The letter as the candidate would read it."""
+    offer = _offers().get_offer(_company(auth), offer_id)
+    if not offer:
+        raise HTTPException(404, "Offer not found")
+    return HTMLResponse(offer.get("body_html") or "<p>This offer has no letter body.</p>")
+
+
+@router.post("/offer-letters/{offer_id}/send")
+def mark_offer_sent(
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().mark_sent(_company(auth), offer_id)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message=result.get("next"))
+
+
+@router.post("/offer-letters/{offer_id}/response")
+def record_offer_response(
+    body: OfferResponseRequest,
+    offer_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().record_response(_company(auth), offer_id, body.accepted, body.note)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message=result.get("next"))
+
+
+@router.post("/offer-letters/{offer_id}/withdraw")
+def withdraw_offer(
+    offer_id: str = Path(...),
+    reason: str = Query(""),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    result = _offers().withdraw(_company(auth), offer_id, reason)
+    if result.get("error"):
+        return error(result["error"], status_code=409)
+    return success(data=result, message="Offer withdrawn")
 
 
 @router.post("/candidates/{candidate_id}/deploy")

@@ -57,3 +57,4 @@ comment on column sales_events.attempts is
      row that looks untouched, or it retries forever and nobody sees why.';
 
 notify pgrst, 'reload schema';
+ 
