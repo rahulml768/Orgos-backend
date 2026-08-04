@@ -677,6 +677,86 @@ class ChatService:
 
         agent_message = _augment_user_message(user_message, history) if persist_user_message else user_message
 
+        # Hire form-continue / next-step buttons: skip Alex → Harper → Quinn.
+        # That multi-hop SSE is what Render idle-drops ("connection dropped — nothing
+        # ran"). Quinn's deterministic draft/sourcing is the same work, attributed to her.
+        from app.services.hire_listing_draft import (
+            draft_job_listing,
+            hire_listing_next_steps_action,
+            is_hire_pipeline_continue,
+            is_hire_terms_continue,
+            start_sourcing_grounded,
+        )
+        if persist_user_message and (
+            is_hire_terms_continue(user_message) or is_hire_pipeline_continue(user_message)
+        ):
+            import asyncio
+
+            is_terms = is_hire_terms_continue(user_message)
+            yield {
+                "type": "status",
+                "message": (
+                    "Quinn is drafting the job listing…"
+                    if is_terms
+                    else "Quinn is continuing with your confirmed terms…"
+                ),
+            }
+            yield {
+                "type": "orchestration",
+                "event": "node_start",
+                "id": "quinn-hire-lean",
+                "agent": "Quinn",
+                "role": "talent acquisition",
+                "department": "HR & People",
+                "task": (user_message or "")[:160],
+                "status": "active",
+            }
+            try:
+                if is_terms:
+                    reply, action = await asyncio.to_thread(
+                        draft_job_listing, company_id, user_message,
+                    )
+                    actions = [action] if isinstance(action, dict) else []
+                    if isinstance(action, dict) and action.get("type") == "job_post_drafted":
+                        actions.append(
+                            hire_listing_next_steps_action(action.get("requisition")),
+                        )
+                else:
+                    reply, actions = await asyncio.to_thread(
+                        start_sourcing_grounded, company_id, user_message,
+                    )
+                    if not isinstance(actions, list):
+                        actions = []
+                full_reply = (reply or "").strip() or (
+                    "Done — see the hire steps below."
+                )
+                for a in actions:
+                    if isinstance(a, dict):
+                        yield {"type": "action", "action": a}
+                # Chunk so the UI streams instead of one wall of text.
+                step = 48
+                for i in range(0, len(full_reply), step):
+                    yield {"type": "token", "content": full_reply[i : i + step]}
+                    await asyncio.sleep(0)
+                yield {
+                    "type": "orchestration",
+                    "event": "node_done",
+                    "id": "quinn-hire-lean",
+                }
+                yield {"type": "done"}
+            finally:
+                if user_message and persist_user_message:
+                    self._messages.add(session_id, "user", user_message)
+                if full_reply:
+                    meta = _build_assistant_metadata(
+                        actions, self._integrations, company_id, metadata_source,
+                    )
+                    self._messages.add(
+                        session_id, "assistant", full_reply, metadata=meta,
+                    )
+                    self._sessions.touch(session_id)
+            return
+
         try:
             agent = CeoAgent(
                 company_id,

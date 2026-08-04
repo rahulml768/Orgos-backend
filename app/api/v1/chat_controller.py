@@ -18,7 +18,8 @@ log = get_logger(__name__)
 
 # Render (and most reverse proxies) idle-drop SSE if nothing is written for ~30–60s.
 # Agent work can be silent that long; pump a comment-frame heartbeat regardless.
-_SSE_KEEPALIVE_S = 10.0
+# Keep under ~15s — hire drafts often pause on one LLM call with no orch events.
+_SSE_KEEPALIVE_S = 5.0
 
 
 def _sse_json(event: dict) -> str:

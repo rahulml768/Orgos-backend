@@ -284,6 +284,43 @@ def _harvest_hire_terms_intake(agent_result: dict) -> dict | None:
     return None
 
 
+# Form open / listing draft / sourcing — HR already produced the UI + copy.
+# Phase-2 Alex must not rewrite these into invented field tables or US salary JDs.
+_HIRE_UI_TERMINAL = frozenset({
+    "hire_terms_intake", "job_post_drafted", "sourcing_started", "job_post_ready",
+})
+
+
+def _is_hire_ui_terminal(actions: list) -> bool:
+    return any(
+        isinstance(a, dict) and a.get("type") in _HIRE_UI_TERMINAL
+        for a in (actions or [])
+    )
+
+
+def _hire_terminal_deliverable(result: dict | None, actions: list) -> str:
+    deliverable = ""
+    if isinstance(result, dict):
+        deliverable = (result.get("deliverable") or result.get("output") or "").strip()
+    if not deliverable:
+        for a in actions or []:
+            if isinstance(a, dict) and a.get("type") == "department_delegated":
+                deliverable = (a.get("deliverable") or "").strip()
+                if deliverable:
+                    break
+    if deliverable:
+        return deliverable
+    if any(
+        isinstance(a, dict) and a.get("type") == "hire_terms_intake"
+        for a in (actions or [])
+    ):
+        return (
+            "Human track locked. Fill the hiring-details form below "
+            "(location + compensation required) — we won't invent either."
+        )
+    return "Done — see the hire steps below."
+
+
 def _harvest_hire_pipeline_actions(agent_result: dict) -> list[dict]:
     """Surface job_post_drafted / next_steps / sourcing from HR so chat shows buttons."""
     want = {
@@ -1813,7 +1850,7 @@ class CeoAgent:
             except Exception:
                 pass
 
-    async def _stream_orch_until(self, future, *, keepalive_s: float = 8.0):
+    async def _stream_orch_until(self, future, *, keepalive_s: float = 5.0):
         """Drain live orch events while a delegated job runs.
 
         Hire / department runs can go silent for 30–90s between tool activities (LLM
@@ -7480,6 +7517,19 @@ class CeoAgent:
                     "content": json.dumps(result),
                 })
                 skip_phase1 = True
+                # HR hire form / listing / sourcing is already the deliverable. Phase 2
+                # was rewriting Harper's short form note into a long invented field table.
+                if _is_hire_ui_terminal(actions):
+                    body = _hire_terminal_deliverable(result, actions)
+                    for part in _stream_chunks(body):
+                        yield {"type": "token", "content": part}
+                        await asyncio.sleep(0)
+                    full_reply = ((lead_in + "\n\n") if lead_in else "") + body
+                    for ev in await self._stream_finalize(user_message, full_reply, actions):
+                        yield ev
+                        await asyncio.sleep(0)
+                    yield {"type": "done"}
+                    return
         # Conversational messages: the router already decided no team work is needed
         # (action="chat" is defined as "Alex answers in text - no tools"). Skip Phase 1's
         # blocking tool-calling round-trip entirely and go straight to Phase 2 true
@@ -8228,6 +8278,9 @@ class CeoAgent:
             # re-delegate the same work (which doubled the run in practice).
             if any(a.get("type") == "cross_department_coordinated" for a in actions):
                 break
+            # Same for HR hire form / listing — more tool turns only invite inventing.
+            if _is_hire_ui_terminal(actions):
+                break
 
         # ── Phase 2: Final text response ──────────────────────────────────────
         # Inject a real-time ground-truth of what was ACTUALLY done this turn so
@@ -8240,6 +8293,22 @@ class CeoAgent:
         has_delegation = any(a.get("type") == "department_delegated" for a in actions)
         has_plan = any(a.get("type") == "workflow_plan" for a in actions)
         has_clarification = any(a.get("type") == "needs_clarification" for a in actions)
+
+        # HR hire UI (form / listing / sourcing) — stream HR copy only; never Phase-2 rewrite.
+        if _is_hire_ui_terminal(actions) and not has_clarification:
+            body = _hire_terminal_deliverable(None, actions)
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{body}") if lead_in else body
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(body):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
 
         # A department's own hand-back is ALREADY the deterministic, artifact-grounded
         # list (base.py _deterministic_report_handback / _render_report_list) when 2+
