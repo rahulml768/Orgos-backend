@@ -1167,7 +1167,10 @@ class IntentRouter:
         self, message: str, dept_names: list[str] | None,
     ) -> "RouteDecision | None":
         """Form submit continue / hire next-step buttons → HR; never ask_media."""
-        from app.services.hire_listing_draft import is_hire_pipeline_continue
+        from app.services.hire_listing_draft import (
+            is_hire_listing_edit_instruction,
+            is_hire_pipeline_continue,
+        )
 
         low = (message or "").lower()
         is_terms = self._is_hire_or_job_listing(message) and any(p in low for p in (
@@ -1176,14 +1179,19 @@ class IntentRouter:
             "draft the recruiting job listing", "job listing using only these terms",
         ))
         is_pipeline = is_hire_pipeline_continue(message)
-        if not is_terms and not is_pipeline:
+        is_edit = is_hire_listing_edit_instruction(message, history=None)
+        # history not available here — edit free-text is handled in chat_service lean path;
+        # still route keep-as-is + pipeline via is_pipeline.
+        if not is_terms and not is_pipeline and not is_edit:
             return None
         hr = self._hiring_team(dept_names)
         if hr:
             return RouteDecision(
                 action="delegate", department=hr, role=None,
                 task=message.strip(), source="keyword",
-                reason=("hire pipeline button → HR"
+                reason=("hire listing edit → HR"
+                        if is_edit else
+                        "hire pipeline button → HR"
                         if is_pipeline else
                         "hire terms confirmed → HR drafts job listing"),
             )

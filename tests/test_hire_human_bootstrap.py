@@ -15,10 +15,31 @@ def test_settled_human_task_detected():
     assert is_human_hire_settled_task(task) is True
 
 
+def test_alex_rewritten_human_hire_still_opens_form():
+    # Alex often drops "the owner said:" when rewriting the delegate task.
+    task = (
+        "Hire a human SEO Analyst for the Marketing team. Scope the role and "
+        "open a requisition."
+    )
+    assert is_human_hire_settled_task(task) is True
+
+
 def test_native_track_not_treated_as_human():
     task = "Hire SEO analyst - the owner said: Native AI agent"
     assert is_human_hire_settled_task(task) is False
 
+
+def test_human_track_chip():
+    from app.services.hire_human_bootstrap import is_human_track_chip, reconstruct_human_hire_task
+    history = [
+        {"role": "user", "content": "i need to hire an seo analyst for marketing team"},
+        {"role": "assistant", "content": "Should this be a human, a native AI agent, or a paid external agent?"},
+    ]
+    assert is_human_track_chip("Human", history) is True
+    task = reconstruct_human_hire_task("Human", history)
+    assert "seo analyst" in task.lower()
+    assert "the owner said: Human" in task
+    assert is_human_hire_settled_task(task) is True
 
 def test_title_from_hire_need():
     need, quote = _need_and_quote(

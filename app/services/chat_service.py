@@ -677,16 +677,125 @@ class ChatService:
 
         agent_message = _augment_user_message(user_message, history) if persist_user_message else user_message
 
-        # Hire form-continue / next-step buttons: skip Alex → Harper → Quinn.
-        # That multi-hop SSE is what Render idle-drops ("connection dropped — nothing
-        # ran"). Quinn's deterministic draft/sourcing is the same work, attributed to her.
+        # Human track chip → open hire-details form (skip Alex→Harper LLM dump).
+        from app.services.hire_human_bootstrap import (
+            bootstrap_human_hire,
+            is_human_track_chip,
+            reconstruct_human_hire_task,
+        )
         from app.services.hire_listing_draft import (
+            apply_listing_edit,
             draft_job_listing,
             hire_listing_next_steps_action,
+            is_hire_listing_edit_instruction,
             is_hire_pipeline_continue,
             is_hire_terms_continue,
             start_sourcing_grounded,
         )
+        if persist_user_message and is_human_track_chip(user_message, history):
+            import asyncio
+
+            task = reconstruct_human_hire_task(user_message, history)
+            full_reply = ""
+            actions = []
+            yield {"type": "status", "message": "Harper is opening the hiring-details form…"}
+            yield {
+                "type": "orchestration",
+                "event": "node_start",
+                "id": "harper-hire-form",
+                "agent": "Harper",
+                "role": "hr director",
+                "department": "HR & People",
+                "task": task[:160],
+                "status": "active",
+            }
+            try:
+                boot = await asyncio.to_thread(
+                    bootstrap_human_hire, company_id, task, created_by="Harper",
+                )
+                full_reply = (boot.get("reply") or "").strip() or (
+                    "Human track locked. Fill the hiring-details form below."
+                )
+                intake = boot.get("hire_terms_intake")
+                if isinstance(intake, dict):
+                    actions.append({**intake, "agent": "hr_director"})
+                    yield {"type": "action", "action": actions[-1]}
+                step = 48
+                for i in range(0, len(full_reply), step):
+                    yield {"type": "token", "content": full_reply[i : i + step]}
+                    await asyncio.sleep(0)
+                yield {
+                    "type": "orchestration",
+                    "event": "node_done",
+                    "id": "harper-hire-form",
+                }
+                yield {"type": "done"}
+            finally:
+                if user_message and persist_user_message:
+                    self._messages.add(session_id, "user", user_message)
+                if full_reply:
+                    meta = _build_assistant_metadata(
+                        actions, self._integrations, company_id, metadata_source,
+                    )
+                    self._messages.add(
+                        session_id, "assistant", full_reply, metadata=meta,
+                    )
+                    self._sessions.touch(session_id)
+            return
+
+        # Listing edit free-text (e.g. "ADD MORE IN WHAT YOU WILL OWN") after Edit chip.
+        if persist_user_message and is_hire_listing_edit_instruction(user_message, history):
+            import asyncio
+
+            full_reply = ""
+            actions = []
+            yield {"type": "status", "message": "Quinn is updating the listing…"}
+            yield {
+                "type": "orchestration",
+                "event": "node_start",
+                "id": "quinn-hire-edit",
+                "agent": "Quinn",
+                "role": "talent acquisition",
+                "department": "HR & People",
+                "task": (user_message or "")[:160],
+                "status": "active",
+            }
+            try:
+                reply, actions = await asyncio.to_thread(
+                    apply_listing_edit, company_id, user_message,
+                )
+                if not isinstance(actions, list):
+                    actions = []
+                full_reply = (reply or "").strip() or "Listing updated."
+                for a in actions:
+                    if isinstance(a, dict):
+                        yield {"type": "action", "action": a}
+                step = 48
+                for i in range(0, len(full_reply), step):
+                    yield {"type": "token", "content": full_reply[i : i + step]}
+                    await asyncio.sleep(0)
+                yield {
+                    "type": "orchestration",
+                    "event": "node_done",
+                    "id": "quinn-hire-edit",
+                }
+                yield {"type": "done"}
+            finally:
+                if user_message and persist_user_message:
+                    self._messages.add(session_id, "user", user_message)
+                if full_reply:
+                    meta = _build_assistant_metadata(
+                        actions, self._integrations, company_id, metadata_source,
+                    )
+                    self._messages.add(
+                        session_id, "assistant", full_reply, metadata=meta,
+                    )
+                    self._sessions.touch(session_id)
+            return
+
+        # Hire form-continue / next-step buttons: skip Alex → Harper → Quinn.
+        # That multi-hop SSE is what Render idle-drops ("connection dropped — nothing
+        # ran"). Quinn's deterministic draft/sourcing is the same work, attributed to her.
         if persist_user_message and (
             is_hire_terms_continue(user_message) or is_hire_pipeline_continue(user_message)
         ):

@@ -18,15 +18,88 @@ log = get_logger(__name__)
 
 
 def is_human_hire_settled_task(task: str) -> bool:
+    """True when HR should open the hire-details form this turn (not LLM-dump).
+
+    Alex often rewrites the delegate task and drops 'the owner said: Human', e.g.
+    'Hire a human SEO Analyst for Marketing…'. That used to fall through to Harper's
+    LLM, which invented scope_role + market research and asked for location in prose.
+    """
     t = (task or "").lower()
+    if not t.strip():
+        return False
     if "hiring terms confirmed" in t:
         return False
-    if "the owner said:" not in t:
+
+    # Explicit owner quote wins.
+    if "the owner said:" in t:
+        after = t.split("the owner said:", 1)[1][:160]
+        if any(x in after for x in ("native", "paid external", "paid_external", "ai agent")):
+            return False
+        return "human" in after
+
+    stripped = " ".join(t.split())
+    if stripped in ("human", "a human", "hire a human", "human hire"):
+        return True
+
+    # Native / paid tracks — never treat as human form.
+    if any(x in t for x in (
+        "native ai", "native agent", "paid external", "paid_external",
+        "external agent", "hire_type=agent", "hire_type=paid",
+    )):
         return False
-    after = t.split("the owner said:", 1)[1][:160]
-    if any(x in after for x in ("native", "paid external", "paid_external", "ai agent")):
+
+    # Alex-rewritten human hire tasks (no owner-said suffix).
+    hireish = any(k in t for k in (
+        "hire", "hiring", "recruit", "requisition", "job listing", "job post",
+        "headcount", "seo analyst", "talent",
+    ))
+    if not hireish:
         return False
-    return "human" in after
+    if "human" in t or "hire_type=human" in t or "track=human" in t:
+        return True
+    return False
+
+
+def is_human_track_chip(message: str, history: list | None = None) -> bool:
+    """User tapped/typed Human after Alex asked human vs native vs paid."""
+    low = " ".join((message or "").lower().split())
+    if low not in ("human", "a human", "hire a human", "human hire"):
+        return False
+    for h in reversed((history or [])[-8:]):
+        if h.get("role") != "assistant":
+            continue
+        c = (h.get("content") or "").lower()
+        if "should this be a human" in c:
+            return True
+        if "human" in c and "native" in c and ("paid" in c or "external" in c):
+            return True
+        if "human" in c and "ai agent" in c:
+            return True
+    # Chip with no matching history still means human when that's the whole message.
+    return True
+
+
+def reconstruct_human_hire_task(message: str, history: list | None = None) -> str:
+    """Recover the role need when the user only answered 'Human'."""
+    need = ""
+    bare = {
+        "human", "a human", "hire a human", "human hire",
+        "native", "native ai", "native ai agent", "ai agent",
+        "paid", "paid external", "paid external agent",
+    }
+    for h in reversed(history or []):
+        if h.get("role") != "user":
+            continue
+        content = (h.get("content") or "").strip()
+        if not content or content.lower() in bare:
+            continue
+        need = content
+        break
+    if not need:
+        need = (message or "").strip() or "New hire"
+    if "the owner said:" not in need.lower():
+        need = f"{need} - the owner said: Human"
+    return need
 
 
 def _need_and_quote(task: str) -> tuple[str, str]:

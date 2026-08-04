@@ -43,8 +43,182 @@ def is_hire_pipeline_continue(message: str) -> bool:
             "paste the linkedin",
             "post manually",
             "retry linkedin",
+            "keep as-is and publish",
+            "keep as-is and start sourcing",
         )
     )
+
+
+def is_hire_listing_edit_instruction(message: str, history: list | None = None) -> bool:
+    """Free-text edits after 'Edit the listing' / 'What should change…' — not a button."""
+    if is_hire_terms_continue(message) or is_hire_pipeline_continue(message):
+        return False
+    if is_human_track_chip_safe(message):
+        return False
+    text = (message or "").strip()
+    if len(text) < 3:
+        return False
+
+    for h in reversed((history or [])[-8:]):
+        role = h.get("role")
+        c = (h.get("content") or "").lower()
+        if role == "assistant":
+            if "what should change" in c and "listing" in c:
+                return True
+            if "locked terms stay" in c:
+                return True
+            if "tell me the edits" in c:
+                return True
+        if role == "user" and "edit the listing" in c:
+            # User said Edit, then this message is the instruction (current turn).
+            return True
+
+    # Content heuristic — Quinn used to ask for requisition_id instead of applying this.
+    low = text.lower()
+    if ("what you" in low and "own" in low) and any(
+        p in low for p in ("add", "more", "expand", "longer", "update", "change")
+    ):
+        return True
+    if any(p in low for p in ("expand the listing", "update the listing", "rewrite the listing")):
+        return True
+    if ("ideal candidate" in low or "mission" in low) and any(
+        p in low for p in ("add", "more", "expand", "change", "update")
+    ):
+        return True
+    return False
+
+
+def is_human_track_chip_safe(message: str) -> bool:
+    """Avoid treating 'Human' chip as a listing edit."""
+    low = " ".join((message or "").lower().split())
+    return low in ("human", "a human", "hire a human", "human hire")
+
+
+def _persist_listing_draft(req: dict, post: str) -> None:
+    try:
+        from datetime import datetime, timezone
+        spec = dict(req.get("role_spec") or {})
+        spec["job_listing_draft"] = post[:8000]
+        spec["job_listing_drafted_at"] = datetime.now(timezone.utc).isoformat()
+        HiringService()._reqs.set_public(req["id"], {"role_spec": spec})
+    except Exception as e:
+        log.warning(f"persist job_listing_draft failed: {e}")
+
+
+def apply_listing_edit(company_id: str, message: str) -> tuple[str, list[dict]]:
+    """Revise the saved listing from owner edit instructions; never change locked terms."""
+    req = _pick_requisition(company_id, message)
+    if not req:
+        rows = [
+            r for r in (HiringService().list_requisitions(company_id) or [])
+            if (r.get("hire_type") or "") == "human"
+            and not HiringService.missing_human_terms(r)
+            and ((r.get("role_spec") or {}).get("job_listing_draft") or "").strip()
+        ]
+        req = rows[0] if rows else None
+    if not req:
+        return (
+            "I don't have a drafted listing to edit yet. Finish the hiring-details form "
+            "and draft first — then tell me what to change.",
+            [{"type": "error", "tool": "apply_listing_edit"}],
+        )
+
+    terms = HiringService.owner_terms(req)
+    title = req.get("title") or "the role"
+    loc = terms.get("location") or req.get("location") or ""
+    comp = terms.get("comp_band") or terms.get("comp") or ""
+    arr = terms.get("work_arrangement") or ""
+    draft = ((req.get("role_spec") or {}).get("job_listing_draft") or "").strip()
+    rid = req.get("id")
+
+    if not draft:
+        return (
+            f"No saved draft for **{title}** yet. Say **Publish this listing** after we "
+            "draft once, or re-submit the hiring terms to regenerate.",
+            [{"type": "error", "tool": "apply_listing_edit", "requisition": rid}],
+        )
+
+    prompt = (
+        f"Revise this recruiting job listing using the owner's edit request.\n"
+        f"Title: {title}\n"
+        f"OWNER EDIT REQUEST:\n{(message or '').strip()[:1500]}\n\n"
+        f"CURRENT LISTING:\n{draft[:6000]}\n\n"
+        f"LOCKED TERMS (must appear unchanged — never invent alternatives):\n"
+        f"  location: {loc}\n"
+        f"  compensation: {comp}\n"
+        f"  work_arrangement: {arr or '(omit if empty)'}\n"
+        "Apply the edit (e.g. expand 'What You'll Own'). Keep the rest of the listing. "
+        "Return ONLY the full revised listing markdown — no preamble, no requisition id ask."
+    )
+
+    post = ""
+    try:
+        from app.agents.base import GROQ_TEMPERATURE_CHAT, llm
+
+        resp = llm(
+            [
+                {"role": "system",
+                 "content": (
+                     "You revise job listings. Never change location or compensation. "
+                     "Never ask for a requisition id. Output the full listing only."
+                 )},
+                {"role": "user", "content": prompt},
+            ],
+            None,
+            GROQ_TEMPERATURE_CHAT,
+        )
+        post = (resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        log.warning(f"apply_listing_edit llm failed: {e}")
+
+    if not post:
+        # Deterministic fallback: append a bullet under What You'll Own if asked to add more.
+        low = (message or "").lower()
+        if "what you" in low and ("own" in low or "will own" in low) and "add" in low:
+            extra = (
+                "- Own the SEO roadmap: prioritize highest-ROI work and balance quick wins "
+                "with longer-term technical and content initiatives.\n"
+                "- Monitor algorithm and SERP changes; translate them into clear team actions.\n"
+                "- Partner with content and product so SEO is built into launches, not bolted on."
+            )
+            if "what you'll own" in draft.lower() or "what you will own" in draft.lower():
+                post = draft.rstrip() + "\n" + extra
+            else:
+                post = draft.rstrip() + "\n\nWhat You'll Own\n" + extra
+        else:
+            post = draft
+
+    # Soft guard: if model dropped locked terms, re-assert them at the top.
+    if loc and loc.lower() not in post.lower():
+        post = f"Location: {loc}\n\n{post}"
+    if comp and str(comp).lower() not in post.lower():
+        post = f"Compensation: {comp}\n\n{post}"
+
+    _persist_listing_draft(req, post)
+
+    reply = (
+        f"Updated the **{title}** listing from your edit "
+        f"(locked terms unchanged — **{loc}** / **{comp}**"
+        + (f" / {arr}" if arr else "")
+        + "):\n\n"
+        f"{post}\n\n"
+        "Pick a next step below — locked location/compensation stay as confirmed."
+    )
+    return reply, [
+        {
+            "type": "job_post_drafted",
+            "requisition": rid,
+            "title": title,
+            "agent": "talent_acquisition_specialist",
+            "terms_used": {
+                "location": loc,
+                "comp_band": comp,
+                "work_arrangement": arr,
+            },
+            "edited": True,
+        },
+        hire_listing_next_steps_action(rid),
+    ]
 
 
 def _connected_providers(company_id: str) -> list[str]:

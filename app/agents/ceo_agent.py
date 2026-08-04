@@ -6953,6 +6953,10 @@ class CeoAgent:
             if a.get("type") == "next_steps" and a.get("options"):
                 return [str(s) for s in a["options"] if str(s).strip()][:3]
 
+        # Hire form is open — no chip spam asking for location in free text.
+        if any(a.get("type") == "hire_terms_intake" for a in actions):
+            return []
+
         # Hire listing just landed — fixed buttons (don't let the LLM invent Remote US next).
         if any(a.get("type") == "job_post_drafted" for a in actions):
             from app.services.hire_listing_draft import HIRE_LISTING_NEXT_STEPS

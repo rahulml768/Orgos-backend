@@ -21,8 +21,10 @@ class TalentSourcer(HRSpecialist):
     def run(self, task: str, context: str = "") -> dict:
         """Form-continue → draft; button continues → grounded sourcing (no invented US pay)."""
         from app.services.hire_listing_draft import (
+            apply_listing_edit,
             draft_job_listing,
             hire_listing_next_steps_action,
+            is_hire_listing_edit_instruction,
             is_hire_pipeline_continue,
             is_hire_terms_continue,
             start_sourcing_grounded,
@@ -50,6 +52,15 @@ class TalentSourcer(HRSpecialist):
                     message=f"{name} (talent acquisition): continuing with confirmed terms only…",
                 )
             reply, actions = start_sourcing_grounded(self.company_id, task)
+            return self._result(reply, actions, [])
+
+        if is_hire_listing_edit_instruction(task):
+            if self._orch_emit:
+                self._emit_orch(
+                    event="activity",
+                    message=f"{name} (talent acquisition): applying your listing edit…",
+                )
+            reply, actions = apply_listing_edit(self.company_id, task)
             return self._result(reply, actions, [])
 
         return super().run(task, context)

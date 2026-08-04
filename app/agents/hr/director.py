@@ -30,6 +30,7 @@ _BLOCKED_UNTIL_OWNER_TERMS = frozenset({
     "research_talent_market",
     "plan_hiring",
     "decompose_task",
+    "scope_role",
 })
 
 
@@ -65,6 +66,7 @@ class HRDirector(EmployeeAgent):
             is_human_hire_settled_task,
         )
         from app.services.hire_listing_draft import (
+            is_hire_listing_edit_instruction,
             is_hire_pipeline_continue,
             is_hire_terms_continue,
         )
@@ -91,7 +93,11 @@ class HRDirector(EmployeeAgent):
                 actions.append({**intake, "agent": self.ROLE})
             return self._result(boot.get("reply") or "", actions, [])
 
-        if is_hire_terms_continue(task) or is_hire_pipeline_continue(task):
+        if (
+            is_hire_terms_continue(task)
+            or is_hire_pipeline_continue(task)
+            or is_hire_listing_edit_instruction(task)
+        ):
             if self._orch_emit:
                 self._emit_orch(
                     event="activity",
@@ -478,17 +484,8 @@ class HRDirector(EmployeeAgent):
 
     def _task_chose_human_track(self) -> bool:
         """True when this turn already carries the owner's HUMAN choice (Alex relay)."""
-        t = (self._task or "").lower()
-        if "hiring terms confirmed" in t:
-            return False
-        if "the owner said:" in t:
-            after = t.split("the owner said:", 1)[1][:120]
-            if any(x in after for x in (
-                    "native", "paid external", "paid_external", "ai agent")):
-                return False
-            return "human" in after
-        stripped = " ".join(t.split())
-        return stripped in ("human", "a human", "hire a human", "human hire")
+        from app.services.hire_human_bootstrap import is_human_hire_settled_task
+        return is_human_hire_settled_task(self._task or "")
 
     def _should_wait_for_owner_terms(self) -> bool:
         if getattr(self, "_awaiting_owner_terms", False):

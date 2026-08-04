@@ -72,6 +72,84 @@ def test_draft_without_req_explains_gap(monkeypatch):
     assert action["type"] == "error"
 
 
+def test_listing_edit_instruction_detected():
+    from app.services.hire_listing_draft import is_hire_listing_edit_instruction
+
+    history = [
+        {"role": "assistant", "content": (
+            "What should change in the SEO Analyst listing? Locked terms stay: "
+            "location mohali, compensation 20k."
+        )},
+    ]
+    assert is_hire_listing_edit_instruction("ADD MORE IN WHAT YOU WILL OWN", history) is True
+    assert is_hire_listing_edit_instruction("ADD MORE IN WHAT YOU WILL OWN") is True
+    assert is_hire_listing_edit_instruction("Publish this listing", history) is False
+
+
+def test_apply_listing_edit_keeps_locked_terms(monkeypatch):
+    from app.services.hire_listing_draft import apply_listing_edit
+
+    req = {
+        "id": "req1",
+        "title": "SEO Analyst – Marketing",
+        "hire_type": "human",
+        "company_id": "co1",
+        "role_spec": {
+            "owner_terms": {
+                "location": "mohali,india",
+                "comp_band": "20k",
+                "work_arrangement": "On-site",
+            },
+            "job_listing_draft": (
+                "SEO Analyst\nLocation: mohali,india\nCompensation: 20k\n\n"
+                "What You'll Own\n- Do keyword research."
+            ),
+        },
+    }
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._pick_requisition",
+        lambda *a, **k: req,
+    )
+    persisted = {}
+
+    class FakeHS:
+        @staticmethod
+        def owner_terms(r):
+            return (r.get("role_spec") or {}).get("owner_terms") or {}
+
+        @staticmethod
+        def missing_human_terms(r):
+            return []
+
+        class _reqs:
+            @staticmethod
+            def set_public(rid, patch):
+                persisted["patch"] = patch
+                return {**req, **patch}
+
+    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakeHS)
+
+    class FakeResp:
+        class message:
+            content = (
+                "SEO Analyst\nLocation: mohali,india\nCompensation: 20k\n\n"
+                "What You'll Own\n- Do keyword research.\n- Own the SEO roadmap."
+            )
+
+        choices = [type("C", (), {"message": message})()]
+
+    monkeypatch.setattr("app.agents.base.llm", lambda *a, **k: FakeResp())
+
+    reply, actions = apply_listing_edit("co1", "ADD MORE IN WHAT YOU WILL OWN")
+    assert "mohali" in reply.lower()
+    assert "20k" in reply.lower()
+    assert "need a requisition id from you" not in reply.lower() or "do not need" in reply.lower()
+    assert "please provide the requisition" not in reply.lower()
+    assert any(a.get("type") == "job_post_drafted" for a in actions)
+    assert any(a.get("type") == "next_steps" for a in actions)
+    assert "job_listing_draft" in (persisted.get("patch") or {}).get("role_spec", {})
+
+
 def test_publish_without_linkedin_emits_connect(monkeypatch):
     from app.services.hire_listing_draft import start_sourcing_grounded
 

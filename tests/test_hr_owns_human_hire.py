@@ -38,6 +38,40 @@ def test_harper_run_opens_form_for_settled_human(monkeypatch):
     assert "form" in (out["output"] or "").lower()
 
 
+def test_harper_run_opens_form_for_alex_rewritten_task(monkeypatch):
+    d = HRDirector.__new__(HRDirector)
+    d.company_id = "co1"
+    d.node = {"name": "Harper", "role": "hr_director", "department_id": "hr1"}
+    d._orch_emit = None
+    d._awaiting_owner_terms = False
+    d._sandbox_started = False
+    d._generated_assets = None
+    d._artifacts = None
+    d._children = []
+    monkeypatch.setattr(
+        "app.core.token_context.set_agent_ctx", lambda *a, **k: None, raising=False,
+    )
+    monkeypatch.setattr(
+        "app.services.hire_human_bootstrap.bootstrap_human_hire",
+        lambda *a, **k: {
+            "reply": "Fill the form.",
+            "hire_terms_intake": {
+                "type": "hire_terms_intake",
+                "requisition_id": "r1",
+                "title": "SEO Analyst",
+            },
+        },
+    )
+    monkeypatch.setattr(HRDirector, "_save_memory", lambda *a, **k: None)
+
+    out = d.run(
+        "Hire a human SEO Analyst for the Marketing team. Scope the role and "
+        "research the talent market."
+    )
+    assert any(a.get("type") == "hire_terms_intake" for a in out["actions"])
+    assert d._awaiting_owner_terms is True
+
+
 def test_quinn_run_drafts_with_next_step_buttons(monkeypatch):
     s = TalentSourcer.__new__(TalentSourcer)
     s.company_id = "co1"
