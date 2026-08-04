@@ -29,7 +29,7 @@ def is_hire_terms_continue(message: str) -> bool:
 
 
 def is_hire_pipeline_continue(message: str) -> bool:
-    """Buttons after the listing: start sourcing / publish / edit."""
+    """Buttons after the listing: start sourcing / publish / edit / pipeline."""
     low = (message or "").lower()
     return any(
         p in low
@@ -38,8 +38,292 @@ def is_hire_pipeline_continue(message: str) -> bool:
             "publish this listing",
             "edit the listing",
             "with confirmed terms",
+            "candidate pipeline",
+            "show the candidate",
+            "paste the linkedin",
+            "post manually",
+            "retry linkedin",
         )
     )
+
+
+def _connected_providers(company_id: str) -> list[str]:
+    try:
+        from app.repositories.integration_repository import IntegrationRepository
+        rows = IntegrationRepository().get_active(company_id) or []
+        return sorted({
+            (r.get("provider") or "").strip().lower()
+            for r in rows
+            if (r.get("provider") or "").strip()
+        })
+    except Exception as e:
+        log.warning(f"list connected providers failed: {e}")
+        return []
+
+
+def _linkedin_connected(company_id: str) -> bool:
+    try:
+        from app.repositories.integration_repository import IntegrationRepository
+        from app.utils.provider_utils import is_provider_connected
+        return is_provider_connected(IntegrationRepository(), company_id, "linkedin")
+    except Exception:
+        return False
+
+
+def _tools_status_line(company_id: str) -> str:
+    connected = _connected_providers(company_id)
+    if not connected:
+        return "Connected tools right now: **none**."
+    labels = ", ".join(p.replace("_", " ").title() for p in connected)
+    return f"Connected tools right now: **{labels}**."
+
+
+def _careers_publish_meta(company_id: str, req: dict) -> dict:
+    """Mint company + job public slugs the same way the hiring API does.
+
+    Returns {company_slug, job_slug, careers_path, careers_url}.
+    """
+    from app.core.config import FRONTEND_URL
+    from app.repositories.company_repository import CompanyRepository
+    from app.services.role_post_service import RolePostService
+
+    repo = CompanyRepository()
+    company = repo.find_one(id=company_id) or {}
+    company_slug = repo.ensure_public_slug(company) if company else None
+    job_slug = req.get("public_slug")
+    path = (
+        f"/careers/{company_slug}/{job_slug}"
+        if company_slug and job_slug
+        else None
+    )
+    url = RolePostService.careers_link(company_slug, job_slug, base=FRONTEND_URL)
+    return {
+        "company_slug": company_slug,
+        "job_slug": job_slug,
+        "careers_path": path,
+        "careers_url": url or (f"{FRONTEND_URL.rstrip('/')}{path}" if path else None),
+    }
+
+
+def _careers_url(company_id: str, req: dict) -> str | None:
+    try:
+        return _careers_publish_meta(company_id, req).get("careers_url")
+    except Exception as e:
+        log.warning(f"careers url failed: {e}")
+        return None
+
+
+def _verify_public_job(company_id: str, company_slug: str | None, job_slug: str | None) -> bool:
+    """True when the public hiring API would return this role (same rules as the page)."""
+    if not job_slug:
+        return False
+    try:
+        job = HiringService().public_job(company_id, job_slug)
+        return bool(job and job.get("slug"))
+    except Exception as e:
+        log.warning(f"verify public job failed: {e}")
+        return False
+
+
+def _post_listing_to_linkedin(company_id: str, req: dict, text: str) -> tuple[bool, str]:
+    """Returns (ok, detail). detail is a URL/reference or error message."""
+    import asyncio
+
+    from app.services.integration_action_service import IntegrationActionService
+    from app.services.role_post_service import RolePostService
+
+    try:
+        res = asyncio.run(IntegrationActionService().execute(
+            company_id, "linkedin", "linkedin-create-organization-share",
+            {"text": text},
+        ))
+    except Exception as e:
+        return False, f"LinkedIn post failed: {str(e)[:140]}"
+    if not res.get("success", True) and res.get("error"):
+        return False, f"LinkedIn returned: {res.get('error')}"
+
+    data = res.get("data") or res.get("result") or {}
+    url = str(data.get("id") or data.get("urn") or data.get("url") or "")
+    if url:
+        try:
+            HiringService()._reqs.set_public(
+                req["id"], {"role_spec": RolePostService.remember_post(req, url)},
+            )
+        except Exception as e:
+            log.warning(f"remember linkedin post failed: {e}")
+    return True, url or "(LinkedIn accepted the post but returned no link)"
+
+
+def _pipeline_reply(company_id: str, req: dict) -> tuple[str, list[dict]]:
+    rid = req.get("id")
+    title = req.get("title") or "the role"
+    pipe = HiringService().pipeline(rid) if rid else {"total": 0, "candidates_by_stage": {}}
+    total = pipe.get("total") or 0
+    by_stage = pipe.get("candidates_by_stage") or {}
+    if total == 0:
+        reply = (
+            f"**Candidate pipeline for {title}** is empty — nobody has applied or been "
+            f"sourced yet.\n\n{_tools_status_line(company_id)}\n\n"
+            "Publish the listing (careers + LinkedIn when connected) so inbound interest "
+            "has somewhere to land."
+        )
+        opts = ["Publish this listing"]
+        if not _linkedin_connected(company_id):
+            opts.append("I'll post manually and paste the URL")
+        return reply, [
+            {"type": "pipeline_report", "requisition": rid, "total": 0,
+             "agent": "talent_acquisition_specialist"},
+            {"type": "next_steps", "options": opts, "requisition_id": rid},
+        ]
+
+    lines = [f"**Candidate pipeline for {title}** — {total} candidate(s):"]
+    for stage, rows in by_stage.items():
+        names = ", ".join((c.get("name") or "?") for c in rows[:8])
+        more = f" (+{len(rows) - 8} more)" if len(rows) > 8 else ""
+        lines.append(f"- **{stage}** ({len(rows)}): {names}{more}")
+    lines.append("")
+    lines.append(_tools_status_line(company_id))
+    return "\n".join(lines), [
+        {"type": "pipeline_report", "requisition": rid, "total": total,
+         "agent": "talent_acquisition_specialist"},
+        {"type": "next_steps",
+         "options": ["Publish this listing", "Edit the listing"],
+         "requisition_id": rid},
+    ]
+
+
+def _publish_listing(company_id: str, req: dict, body: str, *,
+                     loc: str, comp: str, arr: str, terms: dict) -> tuple[str, list[dict]]:
+    """Actually publish careers page + LinkedIn when connected (no circular chips)."""
+    rid = req.get("id")
+    title = req.get("title") or "the role"
+    hs = HiringService()
+
+    pub = hs.publish_requisition(
+        company_id,
+        rid,
+        description=body,
+        location=None if loc == "(missing)" else loc,
+        employment_type=terms.get("employment_type") or req.get("employment_type"),
+    )
+    if pub.get("error"):
+        return (
+            f"Could not publish **{title}** to the careers page: {pub['error']}. "
+            f"Terms stay locked ({loc} / {comp}).\n\n{_tools_status_line(company_id)}",
+            [{"type": "error", "tool": "publish_listing", "agent": "talent_acquisition_specialist"}],
+        )
+
+    # Refresh req so public_slug / published_at are current.
+    req = hs.get_requisition(rid) or {**req, **(pub.get("requisition") or {}),
+                                      "public_slug": pub.get("slug")}
+    try:
+        meta = _careers_publish_meta(company_id, req)
+    except Exception as e:
+        log.warning(f"careers meta failed: {e}")
+        meta = {}
+    careers = meta.get("careers_url")
+    careers_path = meta.get("careers_path")
+    company_slug = meta.get("company_slug")
+    live = _verify_public_job(company_id, company_slug, req.get("public_slug"))
+    connected = _connected_providers(company_id)
+    li_ok = _linkedin_connected(company_id)
+
+    actions: list[dict] = [
+        {
+            "type": "job_post_ready",
+            "requisition": rid,
+            "title": title,
+            "careers_url": careers,
+            "careers_path": careers_path,
+            "company_slug": company_slug,
+            "public_ok": live,
+            "linkedin_connected": li_ok,
+            "connected_providers": connected,
+            "terms_used": {"location": loc, "comp_band": comp},
+            "agent": "talent_acquisition_specialist",
+        },
+    ]
+
+    parts = [
+        f"**Published {title}** "
+        f"(terms locked — {loc} / {comp}"
+        + (f" / {arr}" if arr else "")
+        + ").",
+    ]
+    if live and (careers or careers_path):
+        parts.append(
+            f"Careers page is **live**: {careers or careers_path}\n"
+            f"(Open that exact path — plain `/careers` is not your company page.)"
+        )
+    elif careers or careers_path:
+        parts.append(
+            f"Saved with public URL {careers or careers_path}, but the public job "
+            "lookup did not return it yet — refresh in a few seconds. "
+            "Do **not** open bare `/careers` (that 404s unless ORGOS_COMPANY_ID is set)."
+        )
+    else:
+        parts.append(
+            "Role is marked published in Orgos, but no public slug was minted for the "
+            "company — careers URL could not be built."
+        )
+    parts.append(_tools_status_line(company_id))
+
+    if li_ok:
+        post_text = body
+        if careers and careers not in body:
+            post_text = f"{body.rstrip()}\n\nApply: {careers}"
+        ok, detail = _post_listing_to_linkedin(company_id, req, post_text[:2900])
+        if ok:
+            parts.append(f"Also posted to **LinkedIn** company page. Reference: {detail}")
+            actions.append({
+                "type": "role_posted",
+                "requisition": rid,
+                "provider": "linkedin",
+                "post": detail,
+                "agent": "talent_acquisition_specialist",
+            })
+            next_opts = [
+                "Show the candidate pipeline",
+                "Edit the listing",
+            ]
+        else:
+            parts.append(
+                f"LinkedIn is connected, but the post did not go through: {detail}. "
+                "Tap Retry LinkedIn publish, or paste a post URL after you publish manually."
+            )
+            next_opts = [
+                "Retry LinkedIn publish",
+                "Show the candidate pipeline",
+                "I'll post manually and paste the URL",
+            ]
+    else:
+        parts.append(
+            "**LinkedIn is not connected**, so I cannot post there yet. "
+            "Use **Connect LinkedIn** below — after you connect, say "
+            "“Publish this listing” again and I’ll post this exact copy "
+            "(no invented salary/location)."
+        )
+        actions.append({
+            "type": "connect_tool_suggestion",
+            "provider": "linkedin",
+            "reason": (
+                f"Connect LinkedIn to publish the {title} listing to your company page "
+                f"automatically (Mohali terms stay locked)."
+            ),
+        })
+        next_opts = [
+            "Show the candidate pipeline",
+            "I'll post manually and paste the URL",
+        ]
+
+    parts.append("Nothing above invents a US remote band or a new salary.")
+    actions.append({
+        "type": "next_steps",
+        "options": next_opts,
+        "requisition_id": rid,
+        "agent": "talent_acquisition_specialist",
+    })
+    return "\n\n".join(parts), actions
 
 
 # Shown as chat buttons under the drafted listing (same ClarifyOptions UI).
@@ -225,9 +509,12 @@ def start_sourcing_grounded(company_id: str, message: str) -> tuple[str, list[di
         return reply, [
             {"type": "needs_clarification",
              "question": "What should we change in the listing?",
-             "options": ["Keep as-is and start sourcing", "Keep as-is and publish"],
+             "options": ["Keep as-is and publish", "Keep as-is and start sourcing"],
              "requisition_id": rid},
         ]
+
+    if "candidate pipeline" in low or "show the candidate" in low:
+        return _pipeline_reply(company_id, req)
 
     # Publish or start sourcing — never rewrite location/comp.
     body = draft or (
@@ -236,47 +523,54 @@ def start_sourcing_grounded(company_id: str, message: str) -> tuple[str, list[di
         + "\n(Apply with your profile — terms above are final.)"
     )
 
-    if "publish" in low:
-        reply = (
-            f"**Publish-ready listing for {title}** (terms locked — "
-            f"{loc} / {comp}"
-            + (f" / {arr}" if arr else "")
-            + "):\n\n"
-            f"{body}\n\n"
-            "LinkedIn publish runs only if LinkedIn is connected; otherwise copy this "
-            "text to your page and paste the post URL back so we can track interest. "
-            "Nothing above invents a US remote band or a new salary."
+    # Publish / retry LinkedIn = real careers publish + LinkedIn when connected.
+    if "publish" in low or "retry linkedin" in low:
+        return _publish_listing(
+            company_id, req, body, loc=loc, comp=comp, arr=arr, terms=terms,
         )
-        return reply, [
-            {"type": "job_post_ready", "requisition": rid, "title": title,
-             "terms_used": {"location": loc, "comp_band": comp},
-             "agent": "talent_acquisition_specialist"},
-            hire_listing_next_steps_action(rid),
-        ]
 
-    # Start sourcing
-    reply = (
-        f"**Sourcing started for {title}** using only your confirmed terms:\n"
-        f"- Location: **{loc}**\n"
-        f"- Compensation: **{comp}**\n"
-        + (f"- Arrangement: **{arr}**\n" if arr else "")
-        + "\n"
-        f"Listing we'll use (unchanged):\n\n{body}\n\n"
-        "**Channels:** LinkedIn / niche boards / referrals — posting only with this copy. "
-        "Pipeline is empty until inbound replies land; I'll capture them as candidates.\n\n"
-        "I will **not** rewrite this into Remote US or a $70–90k band."
+    if "post manually" in low or "paste the linkedin" in low:
+        reply = (
+            f"Post this copy on LinkedIn yourself (terms locked — {loc} / {comp}), "
+            f"then paste the post URL here so I can track comments:\n\n{body}\n\n"
+            f"{_tools_status_line(company_id)}"
+        )
+        actions: list[dict] = []
+        if not _linkedin_connected(company_id):
+            actions.append({
+                "type": "connect_tool_suggestion",
+                "provider": "linkedin",
+                "reason": "Or connect LinkedIn and say “Publish this listing” to post automatically.",
+            })
+        actions.append({
+            "type": "next_steps",
+            "options": ["Publish this listing", "Show the candidate pipeline"],
+            "requisition_id": rid,
+        })
+        return reply, actions
+
+    # Start sourcing → open careers + push LinkedIn (same publish path). Sourcing
+    # without a live post is just empty talk.
+    pub_reply, pub_actions = _publish_listing(
+        company_id, req, body, loc=loc, comp=comp, arr=arr, terms=terms,
     )
-    return reply, [
+    intro = (
+        f"**Sourcing for {title}** — opening channels with your locked terms "
+        f"({loc} / {comp}"
+        + (f" / {arr}" if arr else "")
+        + ").\n\n"
+    )
+    # Prefer publish's next steps; mark sourcing_started as well.
+    actions = [
         {"type": "sourcing_started", "requisition": rid, "title": title,
          "terms_used": {"location": loc, "comp_band": comp},
          "agent": "talent_acquisition_specialist"},
-        {
-            "type": "next_steps",
-            "options": [
-                "Publish this listing",
-                "Show the candidate pipeline",
-                "Edit the listing",
-            ],
-            "requisition_id": rid,
-        },
+        *[a for a in pub_actions if a.get("type") != "next_steps"],
     ]
+    # Keep the publish next_steps (not the old circular Publish/Edit loop).
+    for a in pub_actions:
+        if a.get("type") == "next_steps":
+            actions.append(a)
+            break
+    return intro + pub_reply, actions
+

@@ -70,3 +70,78 @@ def test_draft_without_req_explains_gap(monkeypatch):
     reply, action = draft_job_listing("co1", "Hiring terms confirmed for SEO")
     assert "couldn't find" in reply.lower() or "could not find" in reply.lower()
     assert action["type"] == "error"
+
+
+def test_publish_without_linkedin_emits_connect(monkeypatch):
+    from app.services.hire_listing_draft import start_sourcing_grounded
+
+    req = {
+        "id": "req1",
+        "title": "SEO Analyst – Marketing",
+        "hire_type": "human",
+        "company_id": "co1",
+        "role_spec": {
+            "owner_terms": {
+                "location": "mohali,india",
+                "comp_band": "20k",
+                "work_arrangement": "On-site",
+            },
+            "job_listing_draft": "SEO Analyst in mohali. Comp 20k.",
+        },
+    }
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._pick_requisition",
+        lambda *a, **k: req,
+    )
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._connected_providers",
+        lambda *_: [],
+    )
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._linkedin_connected",
+        lambda *_: False,
+    )
+
+    class FakeHS:
+        def publish_requisition(self, *a, **k):
+            return {"published": True, "slug": "seo-analyst",
+                    "requisition": {**req, "public_slug": "seo-analyst", "published_at": "now"}}
+
+        def get_requisition(self, *_):
+            return {**req, "public_slug": "seo-analyst", "published_at": "now"}
+
+        @staticmethod
+        def owner_terms(r):
+            return (r.get("role_spec") or {}).get("owner_terms") or {}
+
+        @staticmethod
+        def missing_human_terms(r):
+            return []
+
+    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakeHS)
+
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._careers_publish_meta",
+        lambda *_: {
+            "company_slug": "acme",
+            "job_slug": "seo-analyst",
+            "careers_path": "/careers/acme/seo-analyst",
+            "careers_url": "http://localhost:3000/careers/acme/seo-analyst",
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hire_listing_draft._verify_public_job",
+        lambda *_: True,
+    )
+
+    reply, actions = start_sourcing_grounded("co1", "Publish this listing")
+    types = [a.get("type") for a in actions]
+    assert "job_post_ready" in types
+    assert "connect_tool_suggestion" in types
+    assert any(a.get("provider") == "linkedin" for a in actions)
+    assert "connected tools" in reply.lower()
+    assert "none" in reply.lower()
+    assert "/careers/acme/seo-analyst" in reply
+    # Must not recycle Start sourcing / Publish / Edit loop as the only CTA.
+    ns = next(a for a in actions if a.get("type") == "next_steps")
+    assert "Start sourcing with confirmed terms" not in (ns.get("options") or [])

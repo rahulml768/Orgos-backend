@@ -6947,20 +6947,31 @@ class CeoAgent:
         Returns [] on anything unexpected - a missing suggestion is invisible, a wrong one
         is worse than none.
         """
+        # Prefer next_steps already attached by HR (Quinn) over regenerating —
+        # especially after publish (Connect LinkedIn / pipeline), not the draft loop.
+        for a in actions:
+            if a.get("type") == "next_steps" and a.get("options"):
+                return [str(s) for s in a["options"] if str(s).strip()][:3]
+
         # Hire listing just landed — fixed buttons (don't let the LLM invent Remote US next).
         if any(a.get("type") == "job_post_drafted" for a in actions):
             from app.services.hire_listing_draft import HIRE_LISTING_NEXT_STEPS
             return list(HIRE_LISTING_NEXT_STEPS)
-        if any(a.get("type") == "sourcing_started" for a in actions):
+        if any(a.get("type") == "role_posted" for a in actions):
             return [
-                "Publish this listing",
                 "Show the candidate pipeline",
                 "Edit the listing",
             ]
-        # Prefer next_steps already attached by HR (Quinn) over regenerating.
-        for a in actions:
-            if a.get("type") == "next_steps" and a.get("options"):
-                return [str(s) for s in a["options"] if str(s).strip()][:3]
+        if any(a.get("type") == "job_post_ready" for a in actions):
+            return [
+                "Show the candidate pipeline",
+                "I'll post manually and paste the URL",
+            ]
+        if any(a.get("type") == "sourcing_started" for a in actions):
+            return [
+                "Show the candidate pipeline",
+                "Edit the listing",
+            ]
 
         # After an executive SEO audit, the only natural next move is the deep dive.
         if any(
