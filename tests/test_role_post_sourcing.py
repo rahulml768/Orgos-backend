@@ -43,8 +43,7 @@ def _sourcer(*, connected=True, requisition=None, found=None, comments=None):
         def get_requisition(self, rid):
             return dict(req) if rid == req["id"] else None
 
-    s._hiring_stub = Hiring()
-    type(s)._hiring = property(lambda self: self._hiring_stub)
+    s._hiring_svc = Hiring()
     return s
 
 

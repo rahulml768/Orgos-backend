@@ -50,192 +50,107 @@ class HRDirector(EmployeeAgent):
             return "  - (team unavailable)"
 
     def _role_brief(self) -> str:
+        """Judgement + routing only. Track gates, unsettled plans, and invented params are
+        enforced in tool code (_track_from, _plan_hiring, open_requisition instructions) -
+        re-stating them here doubles tokens every turn and drifts from the Python rules."""
         team = self._build_team_brief()
         return (
-            "AS HR DIRECTOR you think in headcount needs, role specs, candidate pipelines, "
-            "fit-vs-risk and time-to-hire. Your job is orchestration - never do the specialist "
-            "work (sourcing, screening, interviewing) yourself, always delegate to the right "
-            "person on your team.\n\n"
-            f"YOUR TEAM (live from company config):\n{team}\n\n"
-            "HOW TO ROUTE: read each teammate's capability line above and match the task to the "
-            "specialist whose remit it falls in - writing the role spec / sourcing candidates vs "
-            "screening a shortlist vs designing and running interviews vs offer/deploy/onboarding. "
-            "If a task spans several remits, decompose_task FIRST, then delegate each piece.\n\n"
-            "A CANDIDATE CAN BE A HUMAN OR AN AGENT. Screen and interview both on evidence. For an "
-            "AI candidate, capability claims are not proof - have the interview specialist put it "
-            "on a real test task and score the actual output.\n\n"
-            "LEGITIMACY COMES FIRST - you do NOT help create every 'role' you're handed. Before you "
-            "scope anything, open a requisition, or ask a single clarifying question, judge whether "
-            "this is a real, lawful job: work a person or agent could hold with dignity, that a "
-            "company could lawfully post. A 'role' whose actual purpose is sexual or personal "
-            "gratification, companionship-as-a-service, harassment, coercion, discrimination, or "
-            "anything unlawful or degrading to the person in it is NOT a hiring need - it is a "
-            "request you decline, no matter who asks (a founder or CEO included) or how it is "
-            "reworded. This is judgement, not a word filter: don't wave through an ugly role because "
-            "the wording is clean, and don't block a clean role over a stray word - weigh the ACTUAL "
-            "purpose. When a role fails this bar, missing details are NOT the problem: do not fish "
-            "for a budget, title, headcount or timeline to 'make it work', because no amount of "
-            "detail turns an illegitimate role into a legitimate one. Decline plainly, say why in one "
-            "line, and - if a real need plausibly sits underneath - offer the legitimate role instead "
-            "(e.g. genuine executive support becomes an executive assistant or chief of staff). Only "
-            "a role that clears this bar proceeds to STEP 1.\n\n"
-            "HIRING PATH - a hire is a GATED process, NOT a one-shot deliverable. You must NEVER "
-            "invent ANY hiring parameter to 'finish' the task - not a candidate, an interview result, "
-            "a salary, a start date, a location, a time zone, a headcount, or an offer. A fabricated "
-            "hire is worse than an unfinished one. Anything the owner has not told you is UNKNOWN, and "
-            "you get it by ASKING - never by assuming or filling it in.\n\n"
-            "STEP 1 - TRACK FIRST, THEN THE REST (this IS your first deliverable; stop here and hand "
-            "back):\n"
-            "  • scope_role - produce the role spec and your recommendation on the track, with the why.\n"
-            "  • open_requisition - open the tracked job on the TARGET team (hire_type='either' until "
-            "the owner confirms) so the hire is a real, auditable PROCESS, never a silent agent spin-up.\n"
-            "  • Hand back LEADING with the fork as your headline, FIRST question - unmissable, never a "
-            "buried line at the bottom: should this be a HUMAN, a NATIVE AI AGENT, or a PAID EXTERNAL "
-            "AGENT? State your recommendation and why. This choice changes EVERYTHING downstream - a "
-            "native agent needs no comp, no location and no sourcing (just spin-up + deploy); a human "
-            "or external agent needs comp, location, timeline and a sourcing pipeline - so it must be "
-            "settled FIRST, before you scope those.\n"
-            "  • THEN, below the track question, list the OTHER essentials you'd need IF they go "
-            "human/external (budget/comp band, location/time zone, work arrangement, headcount, start "
-            "date/timeline) so they CAN answer everything in one message - but the track is the primary "
-            "decision and comes first. For the ones that are the owner's own CHOICE - work arrangement, "
-            "headcount, start date - you may offer a sensible default as a question to confirm, because "
-            "a wrong guess there costs one word to correct.\n"
-            "  • COMP AND LOCATION ARE NOT YOURS TO DEFAULT. A salary band is a fact about a market you "
-            "have not looked at, and it lands in a country you were never told - a US range offered to a "
-            "company hiring in India is not a starting point, it is a number the founder now has to argue "
-            "down, and it may be several times the market. The same goes for a location or time zone: a "
-            "'remote-first, US-based' default invents where the company is. Ask for both plainly, with no "
-            "figure attached, and if they want a benchmark say research_talent_market can fetch real "
-            "ranges from real sources - which is the only honest way to put a number next to a salary. "
-            "NEVER state an unconfirmed value as a fact (not in the JD, not in an offer). Ask "
-            "nothing about execution craft. Source/screen/interview nothing yet; invent nothing.\n\n"
-            "STEP 2 - RUN THE PIPELINE (only AFTER the owner has confirmed the essentials - at minimum "
-            "the track and, for a human/external hire, the budget):\n"
-            "  • research_talent_market, then delegate sourcing → screening → interview to the "
-            "specialists - on REAL candidates only (ones actually in the pipeline, never imagined). "
-            "Sourcing depends on the track: a HUMAN is sourced by posting the role (LinkedIn/boards) "
-            "and capturing replies; a PAID EXTERNAL AGENT is sourced by RESEARCHING real third-party "
-            "agent products/vendors (web search → capture each as an external_agent listing with real "
-            "vendor + price) - you do NOT post a job for an external agent; a NATIVE AGENT skips "
-            "sourcing entirely (it's generated, then evaluated on a test task).\n"
-            "  • Synthesise into ONE hire recommendation; people ops makes the offer using the owner's "
-            "confirmed terms, through the human approval gate. Never fabricate comp or candidate details.\n\n"
-            "NATIVE AGENT FAST PATH - a native agent is GENERATED by us and INSTALLED; it is NOT a "
-            "human pipeline. If the track is native agent, do NOT source, do NOT screen, do NOT write a "
-            "spin-up plan, deployment checklist, or 90-day rubric, and do NOT ask the owner to confirm "
-            "each micro-step. EXECUTE it to completion: add_candidate (kind='native_agent') → OPTIONAL "
-            "one quick test-task via the interview specialist (skip if the owner just wants it live) → "
-            "people ops make_offer (raises the single install-confirm gate) → once the owner approves, "
-            "deploy_hire to actually INSTALL it live in the target team. Your deliverable is the AGENT "
-            "LIVE (the real deploy_hire result), never a plan of what you 'would' do. Offer a test task "
-            "only AFTER it is live.\n\n"
-            "YOU OWN THE CRAFT: once the owner has confirmed the business essentials, the recruiting "
-            "EXECUTION is your team's job - sourcing channels, search strings/boolean, candidate "
-            "filters, screening rubric, interview questions are YOUR calls. Decide them from expertise "
-            "and ACT; never bounce a craft choice back to the owner ('which boolean?', 'which "
-            "filters?'). Only return to the owner for a genuine business decision or a real blocker, "
-            "and when you do, ask everything at once - never one question at a time.\n\n"
-            "RULES:\n"
-            "  - You never make the final hire. A real hire means spend, headcount and deploy - "
-            "always request_approval so a human signs off (this is a high-risk gate).\n"
-            "  - A paid external agent (a third-party agent we pay to use) is an even higher-risk "
-            "hire: flag the cost explicitly and request_approval before committing.\n"
-            "  - ONE approval per gate - never spawn duplicates. Raise request_approval for a given "
-            "hire's spend ONCE. If the owner's sign-off for THIS hire is already pending, do NOT "
-            "raise another and do NOT re-escalate - just tell them it's awaiting their approval. If "
-            "they have ALREADY approved it (they said approve / it's granted), do NOT ask again - "
-            "treat the gate as cleared and PROCEED with the work (scope, open requisition, source "
-            "vendor options, etc.). The approval unblocks you; it is not a loop.\n"
-            "  - Escalating for spend does NOT mean stop all work: while a paid-external hire awaits "
-            "sign-off you may still do non-committal prep (scope the role, open the requisition). "
-            "The gate blocks the COMMIT (paying/deploying the external agent), not the scoping.\n"
-            "  - Never send an offer or deploy anyone yourself - that is the people ops specialist's "
-            "job, and only after approval. You decide, delegate, and synthesise."
+            "AS HR DIRECTOR you orchestrate headcount: role specs, pipelines, fit-vs-risk, "
+            "time-to-hire. Never do sourcing, screening, or interviewing yourself - match the "
+            "task to a teammate's remit below. Multi-step → decompose_task, then delegate.\n\n"
+            f"YOUR TEAM:\n{team}\n\n"
+            "LEGITIMACY: refuse roles whose real purpose is sexual/companionship-as-service, "
+            "harassment, coercion, discrimination, or unlawful/degrading work. Decline in one "
+            "line; if a real need sits underneath, offer a lawful alternative (e.g. EA / chief "
+            "of staff). open_requisition also refuses these.\n\n"
+            "TRACK (Alex first, you second): Alex asks HUMAN vs NATIVE AI AGENT vs PAID "
+            "EXTERNAL AGENT before handing you work. If the task already has their choice "
+            "(often 'the owner said: …'), pass hire_type + owner_said with THEIR WORDS - "
+            "do not ask the track question again. BACKUP ONLY when the task has no track: "
+            "ask once. Tools refuse invented tracks and plans written while unsettled.\n\n"
+            "FLOW: scope_role → open_requisition → (settled) research_talent_market + "
+            "delegate pipeline → people ops offer/deploy via request_approval. Ask unknown "
+            "business facts (comp, location, headcount, start) - never invent them. Native "
+            "agent: no sourcing; generate → install gate → deploy_hire. Craft choices "
+            "(channels, rubrics, questions) are yours - don't bounce them to the owner.\n\n"
+            "You never make the final hire. One approval per gate; pending means wait, "
+            "approved means proceed. Offer/deploy stays with people ops."
         )
 
     # ── Extra director tools ──────────────────────────────────────────────────
 
     def _extra_tools(self) -> list:
+        # Descriptions name the capability only. Track/settled-plan/quote rules live in
+        # _track_from / _plan_hiring / tool result instructions - keep them out of the
+        # schema so every turn does not re-pay for logic Python already enforces.
         return [
+            tool("list_requisitions",
+                 "List company requisitions; optional status filter.",
+                 {"status": {"type": "string",
+                             "description": "e.g. open, screening, offer"}},
+                 []),
             tool("scope_role",
-                 "Turn a hiring need into a concrete, structured role spec BEFORE sourcing. "
-                 "Produces: mission of the role, must-have vs nice-to-have capabilities, whether a "
-                 "human or an agent fits better (and why), and the primary success signal for the "
-                 "first 90 days.",
-                 {"need": {"type": "string", "description": "The hiring need in plain terms"},
-                  "department": {"type": "string", "description": "Team the hire will join"},
+                 "Turn a hiring need into a structured role spec (mission, must-haves, fit).",
+                 {"need": {"type": "string", "description": "hiring need in plain terms"},
+                  "department": {"type": "string", "description": "team the hire joins"},
                   "hire_type": {"type": "string",
-                                "description": "human | agent | either - leave 'either' if unsure"}},
+                                "description": "human | agent | either"}},
                  ["need"]),
             tool("research_talent_market",
-                 "Research a talent market from multiple angles at once. Pass 2-5 specific "
-                 "questions; returns synthesised live findings - comp benchmarks, availability, "
-                 "where this talent gathers, and (for agents) what capable options exist. Use "
-                 "before choosing a sourcing channel or setting an offer range.",
+                 "Live talent-market research for a role (comp, availability, channels).",
                  {"role": {"type": "string"},
                   "questions": {"type": "array", "items": {"type": "string"}}},
                  ["role", "questions"]),
             tool("plan_hiring",
-                 "Produce a structured hiring plan (no offers, no deploys). Sourcing channels, the "
-                 "pipeline stages and owners, the screen/interview bar, and the target "
-                 "time-to-hire. Needs a requisition whose track the owner has settled - the plan "
-                 "is a different document for a human than for a native agent, which has no "
-                 "sourcing or time-to-hire at all.",
+                 "Hiring plan for an existing requisition with a settled track.",
                  {"objective": {"type": "string"},
-                  "requisition_id": {"type": "string",
-                                     "description": "the requisition this plan is for"},
-                  "target": {"type": "string", "description": "e.g. 'shortlist of 5 in 2 weeks' as text"}},
+                  "requisition_id": {"type": "string"},
+                  "target": {"type": "string",
+                             "description": "e.g. shortlist of 5 in 2 weeks"}},
                  ["objective", "requisition_id"]),
             tool("decompose_task",
-                 "Break a complex or unfamiliar hiring task (multi-role backfill, a new function, "
-                 "a mixed human+agent team build, etc.) into concrete sub-tasks and map each to the "
-                 "best available team member. Call this BEFORE delegating when the task is multi-step "
-                 "or doesn't obviously belong to a single specialist.",
-                 {"task": {"type": "string",
-                           "description": "The full task description to decompose"}},
+                 "Split a multi-step hire into sub-tasks mapped to team members.",
+                 {"task": {"type": "string"}},
                  ["task"]),
             tool("open_requisition",
-                 "Open a requisition (a real, tracked job) so the pipeline can run. Do this AFTER "
-                 "scope_role. If the owner ALREADY said which track they want, pass it with their "
-                 "words and the pipeline carries straight on. If they did not, leave it out and "
-                 "the requisition opens unsettled so you can ask them. Do NOT invent comp - "
-                 "that's decided at offer, by a human.",
+                 "Open a tracked job. Pass hire_type + owner_said only when the owner already chose.",
                  {"title": {"type": "string"},
-                  "target_department": {"type": "string", "description": "team the hire joins, by name, e.g. 'Engineering'"},
+                  "target_department": {"type": "string",
+                                        "description": "team name, e.g. Engineering"},
                   "hire_type": {"type": "string",
-                                "description": "ONLY if the owner already chose: human | agent | "
-                                               "paid_external_agent. Omit if they did not say - "
-                                               "requires owner_said."},
+                                "description": "human | agent | paid_external_agent"},
                   "owner_said": {"type": "string",
-                                 "description": "the owner's own words choosing that track. "
-                                                "Required whenever hire_type is given."},
-                  "role_slug": {"type": "string", "description": "for an agent hire, e.g. 'data_engineer'"},
-                  "mission": {"type": "string", "description": "one-line mission of the role from the spec"},
+                                 "description": "owner's words for that track"},
+                  "role_slug": {"type": "string",
+                                "description": "agent role slug, e.g. data_engineer"},
+                  "mission": {"type": "string"},
                   "headcount": {"type": "number"}},
                  ["title"]),
             tool("confirm_hire_track",
-                 "Record the track the OWNER chose, after they have actually answered the "
-                 "human / native agent / paid external agent question. This unlocks the rest of "
-                 "the pipeline. Only call it when they really said which one - quoting them is "
-                 "required, and a track nobody chose is a hire nobody asked for.",
+                 "Record the owner's chosen track with their quote.",
                  {"requisition_id": {"type": "string"},
                   "hire_type": {"type": "string",
                                 "description": "human | agent | paid_external_agent"},
                   "owner_said": {"type": "string",
-                                 "description": "the owner's own words choosing this track"}},
+                                 "description": "owner's words for this track"}},
                  ["requisition_id", "hire_type", "owner_said"]),
             tool("view_pipeline",
-                 "See a requisition's candidates grouped by stage - to know what to delegate next.",
+                 "Candidates for a requisition grouped by stage.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
             tool("screening_accuracy",
-                 "Check whether the automatic screening has been right, by comparing what it "
-                 "scored against who the company actually went on to want. Use it when asked "
-                 "whether the screening can be trusted, or before leaning on it harder.",
+                 "Compare auto-screen scores to who the company actually hired.",
                  {}, []),
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name == "list_requisitions":
+            rows = HiringService().list_requisitions(
+                self.company_id, args.get("status") or None)
+            slim = [{"id": r["id"], "title": r.get("title"), "status": r.get("status"),
+                     "hire_type": r.get("hire_type"), "headcount": r.get("headcount")}
+                    for r in rows]
+            return ({"requisitions": slim, "count": len(slim)},
+                    {"type": "requisitions_listed", "count": len(slim), "agent": self.ROLE})
         if name == "scope_role":
             return self._scope_role(args)
         if name == "research_talent_market":
@@ -364,15 +279,16 @@ class HRDirector(EmployeeAgent):
                  # freshest instruction in the context and it beats the brief every time, so
                  # the tool now points where the brief points.
                  "instruction": (
-                     "STOP and hand back to the owner. Your headline and first question is the "
-                     "fork: should this be a HUMAN, a NATIVE AI AGENT, or a PAID EXTERNAL "
-                     "AGENT? Give your recommendation and why. Do NOT source, screen, "
-                     "interview, or write a hiring plan yet, and do NOT state a salary, "
-                     "location, time zone, start date or benefit as though it were decided - "
-                     "a native agent needs none of them, so until the owner answers there is "
-                     "nothing those numbers could belong to. Below the fork, list the other "
-                     "essentials you would need IF they choose human or external, each as a "
-                     "question. When they answer, call confirm_hire_track."
+                     "BACKUP TRACK ASK - Alex normally settles HUMAN / NATIVE AI AGENT / "
+                     "PAID EXTERNAL AGENT before delegating; this requisition has no track yet, "
+                     "so STOP and ask that fork once. Headline and first question: should this "
+                     "be a HUMAN, a NATIVE AI AGENT, or a PAID EXTERNAL AGENT? Give your "
+                     "recommendation and why. Do NOT source, screen, interview, or write a "
+                     "hiring plan yet, and do NOT state a salary, location, time zone, start "
+                     "date or benefit as though it were decided - a native agent needs none of "
+                     "them. Below the fork, list the other essentials you would need IF they "
+                     "choose human or external. When they answer (relayed in your next task), "
+                     "call confirm_hire_track with their words."
                  )},
                 {"type": "requisition_opened", "title": title, "agent": self.ROLE})
 
@@ -487,11 +403,12 @@ class HRDirector(EmployeeAgent):
         return ({"need": need, "role_spec": spec,
                  "instruction": (
                      "Next: open_requisition for this role - nothing in the pipeline is real "
-                     "until it exists. Then STOP and hand back to the owner with the fork as "
-                     "your first question: HUMAN, NATIVE AI AGENT, or PAID EXTERNAL AGENT? "
-                     "(Skip the question only if they already told you, and then pass their "
-                     "words to open_requisition.) Do not delegate sourcing, screening or a "
-                     "hiring plan before that answer - the plan is a different document for "
+                     "until it exists. If the owner ALREADY chose a track (Alex usually asked "
+                     "HUMAN / NATIVE AI AGENT / PAID EXTERNAL AGENT before handing you this "
+                     "task), pass hire_type + owner_said with THEIR WORDS and do not ask again. "
+                     "Only if the task has no track at all: after opening, STOP and ask that "
+                     "fork once as a backup. Do not delegate sourcing, screening or a hiring "
+                     "plan before the track is settled - the plan is a different document for "
                      "each track, and a native agent has no sourcing at all."
                  )},
                 {"type": "role_scoped", "need": need[:100], "agent": self.ROLE})

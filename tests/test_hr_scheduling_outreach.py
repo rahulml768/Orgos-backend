@@ -32,8 +32,7 @@ def _stub(cls, *, connected=False, candidate=None, requisition=None, hiring_extr
     agent = cls.__new__(cls)
     agent.company_id = "c1"
     agent.node = {"name": "Robin", "department_id": "d1"}
-    object.__setattr__(agent, "_hiring_stub", hiring)
-    type(agent)._hiring = property(lambda self: self._hiring_stub)
+    agent._hiring_svc = hiring
     agent.provider_connected = lambda p: connected
     agent._synth = lambda instruction, system="": "Subject: A role you may like\n\nHi there, quick note."
     return agent, calls

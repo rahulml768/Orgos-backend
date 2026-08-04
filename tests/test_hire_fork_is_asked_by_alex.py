@@ -113,6 +113,30 @@ def test_their_words_travel_with_the_task():
     assert "human" in out.task.lower()
 
 
+def test_a_chat_answer_to_the_fork_still_hands_off_to_hr():
+    """One-word 'human' often comes back as chat from the big router. Leaving it as chat
+    used to free-write the TEAM EXISTENCE CHECK speech - 'HR isn't installed, spin up a
+    temporary one' - even when HR & People was on the roster."""
+    r = _router({"is_hire": True, "track": "human", "quote": "human"})
+    chat = RouteDecision(action="chat", source="llm", reason="short reply")
+    out = r._settle_hire_fork(
+        "human",
+        [
+            {"role": "user", "content": "i need to hire an seo analyst for my marketing team"},
+            {"role": "assistant",
+             "content": "Should this be a human, a native AI agent, or a paid external agent?"},
+        ],
+        chat,
+        ["Marketing", "HR & People"],
+    )
+
+    assert out.action == "delegate"
+    assert out.department == "HR & People"
+    assert out.forced_tool_name() == "delegate_to_department"
+    assert "seo analyst" in out.task.lower()
+    assert "human" in out.task.lower()
+
+
 def test_words_already_in_the_task_are_not_repeated():
     r = _router({"is_hire": True, "track": "agent", "quote": "as a native agent"})
     decision = replace(HR, task="hire an seo analyst as a native agent")

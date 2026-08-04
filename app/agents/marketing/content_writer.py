@@ -1,9 +1,9 @@
 """Blake - Content Writer.
 
-Produces real content assets: blog posts, email sequences, landing page copy,
-social media posts, case studies, and ad copy. All deliverables are exported
-as CSV/XLSX files. Blake does NOT do SEO keyword research (Reese) or set
-brand voice guidelines (Skylar) - but follows them when available.
+Produces real content assets: blog posts, email sequences, social media posts,
+case studies, and ad copy. All deliverables are exported as CSV/XLSX files.
+Blake does NOT own landing pages / homepages (Sage / demand_gen_specialist),
+SEO keyword research (Reese), or brand voice guidelines (Skylar).
 """
 
 from __future__ import annotations
@@ -24,10 +24,12 @@ class ContentWriter(ContentBaseAgent):
     def _specialty_brief(self) -> str:
         return (
             "You are the Content Writer - PRODUCE finished content, not outlines.\n"
-            "DO NOT: keyword research (Reese), brand voice rules (Skylar), "
-            "campaigns (Parker), paid ads (Kai/Logan), live email sends (Elliot), or live social posts (Quinn).\n"
-            "DO: blog posts, email sequences, landing pages, social post drafts, "
-            "case studies, ad copy, content calendars, repurposing.\n"
+            "DO NOT: landing pages / homepages / lead-capture pages (Sage owns those "
+            "end-to-end - refuse and say so if asked), keyword research (Reese), brand "
+            "voice rules (Skylar), campaigns (Parker), paid ads (Kai/Logan), live email "
+            "sends (Elliot), or live social posts (Quinn).\n"
+            "DO: blog posts, email sequences, social post drafts, case studies, ad copy, "
+            "content calendars, repurposing.\n"
             "HUMAN-TOUCH WRITING (non-negotiable for ALL content):\n"
             "- SHAPE FIRST: the giveaway is not vocabulary, it's uniformity. Evenly-sized "
             "sections, each a heading plus three tidy paragraphs, is what AI content looks "
@@ -102,9 +104,9 @@ class ContentWriter(ContentBaseAgent):
                  "repurpose_content"),
             ),
             "CONVERSION": (
-                "copy written to make someone act - landing pages, ads, email sequences "
-                "and case studies that sell or nurture",
-                ("write_landing_page", "write_ad_copy", "write_email_sequence",
+                "copy written to make someone act - ads, email sequences and case "
+                "studies that sell or nurture. NOT full landing/homepages (Sage).",
+                ("write_ad_copy", "write_email_sequence",
                  "write_case_study", "repurpose_content"),
             ),
             "SOCIAL": (
@@ -151,22 +153,6 @@ class ContentWriter(ContentBaseAgent):
                     "tone": {"type": "string"},
                 },
                 ["purpose"],
-            ),
-            tool(
-                "write_landing_page",
-                "Write landing page copy: headline, subhead, benefits, social proof, CTA, "
-                "objection handlers. Exports as structured CSV/xlsx.",
-                {
-                    "offer": {"type": "string", "description": "What the page is selling/promoting"},
-                    "audience": {"type": "string"},
-                    "objective": {"type": "string", "description": "e.g. demo signup, free trial, download"},
-                    "tone": {"type": "string"},
-                    "word_count": {"type": "string",
-                                   "description": "Optional total copy length, e.g. 500, 800, 1000. "
-                                                  "Pass it whenever the user asks for a specific length - "
-                                                  "it is enforced and verified, not a hint."},
-                },
-                ["offer"],
             ),
             tool(
                 "write_social_posts",
@@ -265,6 +251,7 @@ class ContentWriter(ContentBaseAgent):
         if name == "write_email_sequence":
             return self._write_email_sequence(args)
         if name == "write_landing_page":
+            # Kept as a hard refuse if an old plan still calls it — Sage owns pages.
             return self._write_landing_page(args)
         if name == "write_social_posts":
             return self._write_social_posts(args)
@@ -587,102 +574,22 @@ class ContentWriter(ContentBaseAgent):
         )
 
     def _write_landing_page(self, args: dict):
-        offer = (args.get("offer") or "").strip()
-        if not offer:
-            return self._err("write_landing_page", "offer required")
-        audience = args.get("audience") or ""
-        objective = args.get("objective") or "conversion"
-        tone = args.get("tone") or "persuasive"
-        target_words = self._target_words(args.get("word_count"))
-        # Pull any brief a teammate (usually Reese) left for this page and write to ALL of
-        # it - length, keywords, subtopics - so the page reflects the SEO work, not a guess.
-        guidance = self._guidance_block(f"{offer} {self._task}")
-        try:
-            has_brand_profile = bool(self._recall_brand_profile())
-        except Exception:
-            has_brand_profile = False
-
-        data = self._llm_json_ctx(
-            f"Write landing page copy for '{offer}'"
-            f"{self._opt('audience', audience)}, "
-            f"objective: {objective}, tone: {tone}."
-            + (f" Target length: ~{target_words} words of body copy across the sections."
-               if target_words else "") + guidance + "\n"
-            "STRUCTURE IT AS A NARRATIVE THAT SELLS THE POSITIONING, not a generic feature list. "
-            "If a company strategy is given above, its primary message leads the HERO (the "
-            "category and worldview, not a feature or a discount), and the page then moves from "
-            "WHY this new way exists, to HOW it works and what makes it different, to the proof "
-            "and objections, and the CTA LAST - the CTA must reinforce the category, never read "
-            "as a generic 'get started'. A page that opens with features or 'benefits' has "
-            "already conceded the positioning. Choose the sections THIS page needs to carry that "
-            "arc - do not fill a fixed template.\n"
-            "This page speaks FOR the company named in the context above - use that exact name "
-            "and those exact real facts, never a different or invented company/product name or "
-            "category, even as a placeholder or example.\n"
-            + ("" if has_brand_profile else
-               "No brand strategist positioning is on file yet for this company, so you have real "
-               "facts (name, description, industry) but no chosen category or differentiation to "
-               "build a confident category-defining HERO on. Do NOT invent one to fill that gap - "
-               "write the page from the real facts you do have, keep the positioning claims modest "
-               "and grounded rather than declaring a category, and add one line in your reply (not "
-               "in the page copy) noting that a brand strategist pass would sharpen the positioning "
-               "once one exists.\n")
-            + "Return JSON: {\"sections\": [{\"section\": str (your own short label for what this "
-            "section does in the arc), \"headline\": str, \"subheadline\": str, \"body\": str, "
-            "\"cta_text\": str}]}",
-            recall_query=f"landing page {offer} brand voice",
-            max_tokens=3000,
+        """Blake no longer writes pages — Sage owns them. Hard refuse if called."""
+        return (
+            {
+                "error": (
+                    "Landing pages / homepages are owned by Sage (demand_gen_specialist) "
+                    "end-to-end — not the content writer. Re-route to demand_gen_specialist."
+                ),
+                "refused": True,
+                "correct_role": "demand_gen_specialist",
+            },
+            {
+                "type": "error",
+                "tool": "write_landing_page",
+                "message": "landing pages belong to demand_gen_specialist",
+            },
         )
-        sections = data.get("sections") or []
-        if not sections:
-            return self._empty_llm("write_landing_page")
-
-        rows = [[s.get("section"), s.get("headline"), s.get("subheadline"),
-                 s.get("body"), s.get("cta_text")] for s in sections]
-        self._publish_table(f"Landing page - {offer}",
-                            ["section", "headline", "subheadline", "body", "cta_text"], rows)
-
-        # Human-touch gate (website voice - concise/conversion). The FIRST section (the
-        # hero) becomes the page H1, so the title is the on-strategy headline the writer
-        # actually wrote - not the raw `offer` echoed back, which carried the founder's
-        # old off-strategy framing (e.g. "AI-powered departmental automation platform")
-        # straight into the title while the body had already been fixed.
-        body = "\n\n".join(
-            f"{'#' if i == 0 else '##'} {s.get('headline') or s.get('section')}\n\n"
-            f"{s.get('subheadline') or ''}\n\n{s.get('body') or ''}"
-            for i, s in enumerate(sections))
-        report = self._humanize_publish(f"Landing page - {offer}", body, destination="website",
-                                        target_words=target_words)
-
-        self._primary_deliverable = report["final"] if report else body
-
-        self._auto_save(f"Landing page for '{offer}': {len(sections)} sections, obj={objective}")
-        result = {"success": True, "offer": offer, "sections_count": len(sections),
-                  "content": self._primary_deliverable,
-                  "instruction": "Show this full landing page copy to the user verbatim."}
-        if report:
-            result["quality"] = {"ai_score_before": report["ai_score_before"],
-                                 "ai_score_after": report["ai_score_after"],
-                                 "human_touch_passed": report["passed"],
-                                 "human_touch_error": report.get("error")}
-            result["word_count"] = report["word_count"]
-            result["word_count_target"] = report["word_count_target"]
-            result["word_count_met"] = report["word_count_met"]
-            result["instruction"] += (
-                f" The copy is EXACTLY {report['word_count']} words - counted programmatically. "
-                "State THIS number if you mention length; never estimate or invent one."
-            )
-            if not report["word_count_met"]:
-                result["instruction"] += (
-                    f" It is SHORT of the {report['word_count_target']}-word target - say so plainly "
-                    "and offer to expand it, rather than claiming the target was hit."
-                )
-            if report.get("error"):
-                result["instruction"] += (
-                    " The human-touch gate could NOT run, so this copy is un-humanised - "
-                    "tell the user that honestly."
-                )
-        return (result, {"type": "write_landing_page", "offer": offer, "agent": self.ROLE})
 
     def _write_social_posts(self, args: dict):
         topic = (args.get("topic") or "").strip()

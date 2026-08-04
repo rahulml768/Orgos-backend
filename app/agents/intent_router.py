@@ -936,8 +936,10 @@ class IntentRouter:
             "chosen track was actually said by the owner and refuse anything they cannot find, so "
             "a tidied-up paraphrase loses the answer they just gave. "
             "Also this whenever HR / People are asked to run it. This is a real recruitment PROCESS the People/HR "
-            "team owns end-to-end: scope the role, DECIDE human vs AI agent, open a requisition, then "
-            "source, screen, interview and offer. Never downgrade a hire to provision_agent - that "
+            "team owns end-to-end: scope the role, open a requisition, then source, screen, interview "
+            "and offer. The HUMAN vs NATIVE AI vs PAID EXTERNAL track is settled by Alex "
+            "(ask_hire_track) BEFORE HR runs - do not send unsettled hires to Harper to re-ask. "
+            "Never downgrade a hire to provision_agent - that "
             "silently spawns a throwaway agent and skips the whole process. Set \"department\" to the "
             "installed HR / People / Talent team that will RUN the hiring (the team whose job is "
             "hiring), NOT the team the new hire will join - name that joining team inside \"task\". If "
@@ -1145,17 +1147,29 @@ class IntentRouter:
         # Reached here from "chat" means the big classifier missed this entirely. Nothing
         # downstream knows a team is involved, so name one - otherwise the turn asks the
         # question with no idea who would act on the answer.
-        if not decision.department:
-            decision = replace(decision, department=self._hiring_team(dept_names))
+        hr = self._hiring_team(dept_names) or decision.department
+        if not decision.department and hr:
+            decision = replace(decision, department=hr)
 
         track, quote = read.get("track"), (read.get("quote") or "").strip()
         if track in self.HIRE_TRACKS and quote:
-            # They said. Carry their words into the task so the specialist sees the answer
-            # instead of asking again - it is started fresh and this sentence is all it gets.
-            task = (decision.task or message).strip()
-            if quote.lower() not in task.lower():
-                task = f"{task} - the owner said: {quote}"
-            return replace(decision, task=task)
+            # They said. The big router still often labels a one-word track answer as
+            # "chat" - and leaving it there hands Alex a free turn with the TEAM
+            # EXISTENCE CHECK prompt, which is how a workspace WITH HR installed was
+            # told the team was missing and offered a temporary spin-up. Settled track
+            # means hand off to HR (or provision if there truly is no People team).
+            # Carry their words into the task so the specialist sees the answer instead
+            # of asking again - it is started fresh and this sentence is all it gets.
+            task = self._hire_need(message, history, decision, quote)
+            if hr:
+                return replace(
+                    decision, action="delegate", role=None, department=hr, task=task,
+                    reason=decision.reason or "hire track settled → HR runs the pipeline",
+                )
+            return replace(
+                decision, action="provision_agent", role=None, department=None, task=task,
+                reason=decision.reason or "hire track settled, no HR team → provision",
+            )
 
         # They have not. Alex asks, and nobody is woken up to ask on its behalf: the reply
         # comes back into this conversation, which the specialist would never see.
@@ -1166,6 +1180,40 @@ class IntentRouter:
         # forget who the question is about.
         return replace(decision, action="ask_hire_track", role=None, task=None,
                        reason="hire with no track stated")
+
+    @staticmethod
+    def _hire_need(message: str, history: list[dict], decision: "RouteDecision",
+                   quote: str) -> str:
+        """The hire request plus their track words - not the bare one-word answer alone.
+
+        After Alex asks human/native/paid, the next message is often just "human". The
+        big router then has no task, and using that message as the need would hand HR a
+        task of "human" with the original role request lost in the prior turn.
+        """
+        bare = {
+            "human", "agent", "native", "native ai", "native agent", "native ai agent",
+            "ai agent", "paid", "paid external", "paid external agent", "external",
+            "external agent",
+        }
+        track_answers = {s.lower() for s in (quote, message) if (s or "").strip()}
+        task = (decision.task or "").strip()
+        if not task or task.lower() in track_answers or task.lower() in bare:
+            for h in reversed(history or []):
+                if h.get("role") != "user":
+                    continue
+                content = (h.get("content") or "").strip()
+                if not content:
+                    continue
+                low = content.lower()
+                if low in track_answers or low in bare:
+                    continue
+                task = content
+                break
+        if not task:
+            task = (message or "").strip()
+        if quote and quote.lower() not in task.lower():
+            task = f"{task} - the owner said: {quote}"
+        return task
 
     @staticmethod
     def _hiring_team(dept_names: list[str] | None) -> str | None:

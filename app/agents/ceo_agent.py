@@ -36,7 +36,13 @@ from app.core.grok_client import get_grok, get_async_grok, GROK_MODEL, GROK_CHAT
 from app.core.config import GROQ_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
 from app.core.retry import arun_with_retries, run_with_retries
 from app.core.tavily_client import web_search as tavily_search, format_results as fmt_results
-from app.agents.brief_checks import vague_visual_request
+from app.agents.brief_checks import (
+    vague_visual_request,
+    landing_page_request,
+    correct_landing_page_role,
+    LANDING_PAGE_OWNER_ROLE,
+    LANDING_PAGE_FORBIDDEN_ROLES,
+)
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 from app.utils.provider_utils import normalize_provider, resolve_connected_integration, is_email_provider, is_provider_connected
 from app.repositories.task_repository import TaskRepository
@@ -118,11 +124,62 @@ def _harvest_assets(agent_result: dict) -> list[dict]:
 #: something the founder acts on, not something a publishing platform can take.
 _PUBLISHABLE_FORMATS = {"markdown", "md", "doc", "docx", "txt", "text"}
 
+#: Platforms that publish prose drafts. Offering these next to an SEO xlsx/html is a lie.
+_PUBLISH_CONNECT_PROVIDERS = frozenset({
+    "wordpress", "webflow", "ghost", "medium", "substack",
+})
+
 
 def _has_publishable_draft(artifacts: list[dict]) -> bool:
     """Did this turn produce content a publishing platform could actually take?"""
-    return any(str(a.get("format") or "").lower() in _PUBLISHABLE_FORMATS
-               for a in (artifacts or []))
+    for a in artifacts or []:
+        fmt = str(a.get("format") or "").lower()
+        if fmt not in _PUBLISHABLE_FORMATS:
+            continue
+        # SEO reports / audits sometimes ship as .md outlines — still not a blog draft.
+        name = str(a.get("name") or a.get("title") or "").lower()
+        variant = str(a.get("report_variant") or "").lower()
+        if variant.startswith("seo_") or (
+            "seo" in name and ("audit" in name or "deep" in name or "executive" in name)
+        ):
+            continue
+        return True
+    return False
+
+
+def _filter_publish_connect_suggestions(
+    suggestions: list[dict], artifacts: list[dict],
+) -> list[dict]:
+    """Drop WordPress/etc. connect offers unless a real prose draft exists."""
+    if _has_publishable_draft(artifacts):
+        return list(suggestions or [])
+    out = []
+    for cs in suggestions or []:
+        prov = normalize_provider(cs.get("provider") or "")
+        if prov in _PUBLISH_CONNECT_PROVIDERS:
+            continue
+        reason = (cs.get("reason") or "").lower()
+        if "publish" in reason and ("draft" in reason or "wordpress" in reason):
+            continue
+        out.append(cs)
+    return out
+
+
+def _is_seo_audit_handoff(result: dict, artifacts: list[dict]) -> bool:
+    """True when this turn produced an SEO executive/deep-dive report."""
+    for a in artifacts or []:
+        variant = str(a.get("report_variant") or "").lower()
+        if variant.startswith("seo_") or a.get("seo_preview") or a.get("deep_dive_available"):
+            return True
+        name = str(a.get("name") or a.get("title") or "").lower()
+        if "seo" in name and ("audit" in name or "executive" in name or "deep" in name):
+            return True
+    for act in (result.get("actions") or []):
+        if act.get("type") in ("site_audit", "seo_audit_deep_dive"):
+            return True
+        if str(act.get("report_variant") or "").startswith("seo_"):
+            return True
+    return False
 
 
 def _harvest_artifacts(agent_result: dict) -> list[dict]:
@@ -403,6 +460,20 @@ def _delegation_user_instruction(
             "Generation failed - tell the user honestly in 1-2 sentences. "
             "Ask what the image should show if that wasn't clear, or offer to retry. "
             "Do NOT ask if it's 'ready to publish'."
+        )
+
+    # SEO audits already render as Open Report cards — Alex must hand off, not re-author.
+    if _is_seo_audit_handoff(result, artifacts):
+        who = specialist_name or "Reese"
+        return (
+            f"SEO AUDIT HANDOFF ONLY. {who} already produced the report file(s) — they appear "
+            "as Open Report chips below. Do NOT rewrite, expand, or re-author the audit in chat. "
+            "Do NOT invent scores, rankings, traffic numbers, GSC metrics, markets, or issues "
+            "that are not in the tool result / seo_preview. Write a SHORT CoS hand-off: "
+            "(1) one friendly line naming who did it, (2) overall score + critical/warning "
+            "counts ONLY if present in the tool output, (3) at most 2–3 takeaways copied from "
+            "real findings in the result, (4) if deep_dive_available, ask whether they want "
+            "the Deep Dive — nothing else. Never offer WordPress/publish for an audit."
         )
 
     instruction = (
@@ -1549,6 +1620,7 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - DATA-SOURCE REPORTS (analytics / Search Console / ad performance / CRM metrics): a report on these has NO real data unless the source is connected, so read "Connected tools" above BEFORE delegating. If the user asks for a Google Analytics, Search Console, ads or revenue report and that source is NOT in the connected list, do NOT delegate it - the specialist can only come back empty or, worse, invent numbers that look real. Answer DIRECTLY instead: say plainly it isn't connected yet, offer to connect it in Integrations, and note that once connected the report will show real numbers. (This is the opposite of writing: a blog you can still write without WordPress, but you genuinely cannot READ analytics without the source connected - so here you fail fast rather than deliver anyway.)
 - REPORT TIME WINDOW: a periodic data/performance report is always measured over a period - this covers ANY such report, not just Google's: Google Analytics, Search Console, Google/Meta/LinkedIn ads, keyword or GTM or SEMrush/Ahrefs reports, a metrics dashboard, and so on. When the founder asks for one and has NOT said over what period (no "30 days", "last month", "90 days", "this quarter", "last year", specific dates, etc.), ASK ONE short question FIRST, before delegating or running anything: which window - last 30 days, 90 days, 12 months, or a custom date range? Do not silently pick a default and generate. This is the ONE thing to ask for a report - never ask for our own URL or the property (those are automatic). Once they answer (or if they already named a window), proceed immediately - don't ask again. A point-in-time job like an SEO audit needs NO window - don't ask for that one. If the same message bundles a report AND other work (e.g. an audit of some site), ask the window in the same short line, then run everything once they answer.
 - PRESENTING DELIVERABLES - make it clean and pleasant to read. The files (reports, audits, docs) ALREADY appear to the founder as clickable chips below your message, so NEVER paste their raw links into your text: no "/api/v1/deliverables/..." URLs, no "[Download HTML](...)" or "[Download]" markdown, no long file paths - that renders as ugly raw clutter and duplicates the chips. Instead write a short, warm, scannable hand-off: open with one friendly line, then a tidy bulleted list naming each deliverable in plain words ("Google Analytics report", "Search Console report", "SEO audit of the site"), then 2-3 real takeaways worth noticing, then one next step or "ready when you are". Keep it tight and professional - a founder should enjoy reading it, not wade through URLs or a "here's what we can't do" wall.
+- SEO AUDITS: you are Chief of Staff, not the SEO specialist. After Reese produces an audit, hand off only - name who did it, overall score/counts IF in the tool result, 2-3 real takeaways, offer Deep Dive if available. NEVER re-author the full audit in chat, NEVER invent rankings/traffic/GSC numbers, and NEVER offer WordPress publish for an audit spreadsheet or HTML report.
 - CONNECTING A TOOL is a one-step job YOU do yourself - never a specialist's - and only WHEN THE USER WANTS IT. Fire suggest_connect_tool for the provider only once the user shows intent to connect: they ask to connect it, ask for the link/steps, or say yes to your offer. It surfaces the in-app Connect button that runs OUR OWN secure connection flow. Do NOT push the Connect button proactively: when a report can't run because a source isn't connected, first just SAY it's not connected and OFFER in words, then surface the Connect button once they take you up on it. NEVER delegate a 'connect' or 'how do I connect' request to a department/specialist, and never hand back a third party's OWN dashboard steps (e.g. Google's GA-to-Search-Console linking, or 'go to Admin -> Product Linking') - connecting to us happens only in our Integrations, not in the provider's admin panel.
 - WRITING IS NOT PUBLISHING - never make a missing integration a reason to withhold work. A blog is a thing you WRITE; WordPress is where it gets published. An email is a thing you WRITE; Gmail is how it gets sent. If someone asks for a 1500-word blog, they want 1500 words - they will paste it wherever they like. Deliver the draft, and only THEN mention that connecting X would let us publish it for them. Never answer a request for writing with "connect WordPress first?" - that is asking them to do setup for a step they never asked for.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
@@ -2129,6 +2201,64 @@ class CeoAgent:
                     log.info("CeoAgent: router classified this as department work (role=null) - "
                              "redirecting specialist call to delegate_to_department")
 
+                # Router said DELEGATE — do not let Alex escape into write_deliverable /
+                # research theatre on iteration 0 instead of starting the team's work.
+                _delegate_tools = {
+                    "delegate_to_specialist", "delegate_to_department", "coordinate_departments",
+                    "propose_workflow",
+                }
+                if (
+                    iteration == 0
+                    and _force_first_tool
+                    and _rd_action in ("delegate", "propose_workflow", "coordinate", "provision_agent")
+                    and fn_name not in _delegate_tools
+                    and _routed_tool
+                ):
+                    log.info(
+                        f"CeoAgent: router forced {_routed_tool} but model called {fn_name} — redirecting"
+                    )
+                    fn_name = _routed_tool
+                    if fn_name == "delegate_to_specialist":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "role": getattr(route_decision, "role", None) or "content_writer",
+                            "task": getattr(route_decision, "task", None) or user_message,
+                        }
+                    elif fn_name == "delegate_to_department":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "task": getattr(route_decision, "task", None) or user_message,
+                        }
+                    elif fn_name == "propose_workflow":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "goal": getattr(route_decision, "task", None) or user_message,
+                            "inputs": {},
+                        }
+                    elif fn_name == "coordinate_departments":
+                        depts = list(getattr(route_decision, "departments", None) or [])
+                        one = getattr(route_decision, "department", None)
+                        if one and one not in depts:
+                            depts.append(one)
+                        fn_args = {
+                            "task": getattr(route_decision, "task", None) or user_message,
+                            "departments": depts or ["Marketing"],
+                        }
+
+                # Landing-page ownership: rewrite wrong specialist roles before execute.
+                if fn_name == "delegate_to_specialist":
+                    _task = fn_args.get("task") or ""
+                    _role = (fn_args.get("role") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                    if landing_page_request(_task) and _role in LANDING_PAGE_FORBIDDEN_ROLES:
+                        fn_args = {
+                            **fn_args,
+                            "role": LANDING_PAGE_OWNER_ROLE,
+                            "department": "Marketing",
+                        }
+                        log.info(
+                            f"CeoAgent: landing-page role rewrite {_role} → {LANDING_PAGE_OWNER_ROLE}"
+                        )
+
                 log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
                 result, action = self._execute_verified(fn_name, fn_args)
                 actions.append(action)
@@ -2427,6 +2557,9 @@ class CeoAgent:
             return None
         task = decision.task or user_message
         role = decision.role
+        if landing_page_request(task):
+            role = correct_landing_page_role(role) or LANDING_PAGE_OWNER_ROLE
+            return ("Marketing", task, role)
         if role == "creative_designer" and vague_visual_request(task):
             return None
         return (decision.department, task, role)
@@ -3816,6 +3949,18 @@ class CeoAgent:
             return ({"error": "department, role, and task are required"},
                     {"type": "error", "tool": "delegate_to_specialist", "message": "missing args"})
 
+        # Landing/homepage ownership is code-enforced — prompt rules alone were ignored.
+        if landing_page_request(task) and role in LANDING_PAGE_FORBIDDEN_ROLES:
+            corrected = correct_landing_page_role(role) or LANDING_PAGE_OWNER_ROLE
+            log.info(
+                f"CeoAgent: landing-page ask re-routed {role} → {corrected}"
+            )
+            role = corrected
+            if not dept_name or dept_name.lower() in ("", "none"):
+                dept_name = "Marketing"
+            elif "market" not in dept_name.lower():
+                dept_name = "Marketing"
+
         # Writing is not publishing. A missing publish integration is a NOTE to attach to
         # finished work - never a reason to withhold it. This used to return early, so the
         # bare word "blog" in a brief aborted the whole delegation: the specialist never
@@ -3915,9 +4060,13 @@ class CeoAgent:
         # Publish targets the task named that aren't connected: surface them NEXT TO the
         # finished draft, so the work still lands and the user simply learns they'd need
         # the connection for us to publish it for them.
-        _seen = {normalize_provider(cs.get("provider") or "") for cs in connect_suggestions}
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
+        # Strip WordPress/etc. offers unless a real prose draft exists (SEO xlsx/html ≠ draft).
+        connect_suggestions = _filter_publish_connect_suggestions(
+            connect_suggestions, artifacts,
+        )
+        _seen = {normalize_provider(cs.get("provider") or "") for cs in connect_suggestions}
         # Offer the connection only when this turn actually produced something that platform
         # could publish. Asked to optimise an existing page for a keyword, the founder got an
         # on-page checklist and a content brief - two spreadsheets - under a banner reading
@@ -3932,7 +4081,7 @@ class CeoAgent:
         if _has_publishable_draft(artifacts):
             for _p in missing_integrations:
                 _np = normalize_provider(_p)
-                if not _np or _np in _seen:
+                if not _np or _np in _seen or _np not in _PUBLISH_CONNECT_PROVIDERS:
                     continue
                 _seen.add(_np)
                 connect_suggestions.append({
@@ -4278,6 +4427,20 @@ class CeoAgent:
         connect_suggestions = self._merge_creation_tool_suggestions(task, connect_suggestions)
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
+        # Add pre-flight detected missing platforms only when a real draft exists.
+        if pre_flight_missing and _has_publishable_draft(artifacts):
+            seen_providers = {cs.get("provider") for cs in connect_suggestions}
+            for p in pre_flight_missing:
+                np = normalize_provider(p)
+                if p not in seen_providers and np in _PUBLISH_CONNECT_PROVIDERS:
+                    connect_suggestions.append({
+                        "type": "connect_tool_suggestion",
+                        "provider": p,
+                        "reason": f"Required to publish your {p.replace('_', ' ')} content",
+                    })
+        connect_suggestions = _filter_publish_connect_suggestions(
+            connect_suggestions, artifacts,
+        )
         # Register deliverables in the company-wide documents registry.
         if artifacts:
             try:
@@ -4298,16 +4461,6 @@ class CeoAgent:
                        channel=SLACK_WORK_CHANNEL)
             except Exception:
                 pass
-        # Add pre-flight detected missing platforms (dynamic detection)
-        if pre_flight_missing:
-            seen_providers = {cs.get("provider") for cs in connect_suggestions}
-            for p in pre_flight_missing:
-                if p not in seen_providers:
-                    connect_suggestions.append({
-                        "type": "connect_tool_suggestion",
-                        "provider": p,
-                        "reason": f"Required to publish your {p.replace('_', ' ')} content",
-                    })
 
         # Audit trail: persist the department's work as a workspace task.
         task_id = None
@@ -5356,6 +5509,34 @@ class CeoAgent:
             return ({"error": "Too short to be a document - reply in chat instead."},
                     {"type": "error", "message": "content too short for a document"})
 
+        # Same lesson as specialists: a prompt rule is a suggestion; a code check is a
+        # guarantee. Money / % / credential claims must appear in sources Alex actually has.
+        # Lazy import — content_base → marketing → base → ceo_agent is circular at module load.
+        from app.agents.marketing.content_base import unsourced_claims
+        sources = self._fabrication_sources_for_write()
+        flagged = unsourced_claims(markdown, sources)
+        if flagged:
+            log.warning(f"Alex write_deliverable fabrication gate: {flagged[:8]}")
+            return (
+                {
+                    "error": (
+                        "Document blocked — it contains checkable specifics that are not in "
+                        "memory or research from this turn: "
+                        + "; ".join(flagged[:8])
+                        + ". Research first (web_search / deep_research / analyze_*) or remove "
+                        "the invented numbers/credentials, then rewrite."
+                    ),
+                    "unsourced_claims": flagged[:12],
+                    "refused": True,
+                },
+                {
+                    "type": "error",
+                    "tool": "write_deliverable",
+                    "message": "fabrication gate blocked unsourced claims",
+                    "unsourced_claims": flagged[:12],
+                },
+            )
+
         from app.services.research_deliverable_service import ResearchDeliverableService
         manifest = ResearchDeliverableService().write_doc(
             self.company_id, agent_role="ceo", title=title, markdown=markdown)
@@ -5373,6 +5554,26 @@ class CeoAgent:
             {"type": "deliverable_created", "report_id": manifest.get("report_id"),
              "title": title, "artifacts": artifacts},
         )
+
+    def _fabrication_sources_for_write(self) -> str:
+        """What Alex actually knows this turn — used by the write_deliverable gate."""
+        parts: list[str] = []
+        try:
+            for m in (getattr(self, "_chat_history", None) or [])[-8:]:
+                c = (m.get("content") or "").strip()
+                if c:
+                    parts.append(c[:2000])
+        except Exception:
+            pass
+        try:
+            rows = self._memory.search(self.company_id, "company facts metrics", limit=6)
+            for r in rows or []:
+                c = (r.get("content") or "").strip()
+                if c:
+                    parts.append(c[:800])
+        except Exception:
+            pass
+        return "\n".join(parts)
 
     _UNCERTAIN_PHRASES = (
         "i'm not sure", "i think", "might be", "probably", "i believe",
@@ -6915,6 +7116,7 @@ class CeoAgent:
         # If the message maps to department work, inject a strong system nudge so the
         # LLM doesn't skip delegation by answering directly.
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
+        _routed_tool = route_decision.forced_tool_name()
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
 
@@ -7568,6 +7770,11 @@ class CeoAgent:
                             force_tool_next = False
                         elif iteration == 0 and _force_first_tool:
                             kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
+                            if _routed_tool:
+                                only = [t for t in tools
+                                        if t.get("function", {}).get("name") == _routed_tool]
+                                if only:
+                                    kwargs["tools"] = only
                         else:
                             kwargs["tool_choice"] = "auto"
 
@@ -7813,6 +8020,59 @@ class CeoAgent:
                 # Model may emit "null"/non-object args (esp. for no-param tools)
                 if not isinstance(fn_args, dict):
                     fn_args = {}
+
+                _rd_action = getattr(route_decision, "action", None) if route_decision is not None else None
+                _delegate_tools = {
+                    "delegate_to_specialist", "delegate_to_department",
+                    "coordinate_departments", "propose_workflow",
+                }
+                if (
+                    iteration == 0
+                    and _force_first_tool
+                    and _rd_action in ("delegate", "propose_workflow", "coordinate", "provision_agent")
+                    and fn_name not in _delegate_tools
+                    and _routed_tool
+                ):
+                    log.info(
+                        f"CeoAgent stream: router forced {_routed_tool} but model called "
+                        f"{fn_name} — redirecting"
+                    )
+                    fn_name = _routed_tool
+                    if fn_name == "delegate_to_specialist":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "role": getattr(route_decision, "role", None) or "content_writer",
+                            "task": getattr(route_decision, "task", None) or user_message,
+                        }
+                    elif fn_name == "delegate_to_department":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "task": getattr(route_decision, "task", None) or user_message,
+                        }
+                    elif fn_name == "propose_workflow":
+                        fn_args = {
+                            "department": getattr(route_decision, "department", None) or "Marketing",
+                            "goal": getattr(route_decision, "task", None) or user_message,
+                            "inputs": {},
+                        }
+                    elif fn_name == "coordinate_departments":
+                        depts = list(getattr(route_decision, "departments", None) or [])
+                        one = getattr(route_decision, "department", None)
+                        if one and one not in depts:
+                            depts.append(one)
+                        fn_args = {
+                            "task": getattr(route_decision, "task", None) or user_message,
+                            "departments": depts or ["Marketing"],
+                        }
+                if fn_name == "delegate_to_specialist":
+                    _task = fn_args.get("task") or ""
+                    _role = (fn_args.get("role") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                    if landing_page_request(_task) and _role in LANDING_PAGE_FORBIDDEN_ROLES:
+                        fn_args = {
+                            **fn_args,
+                            "role": LANDING_PAGE_OWNER_ROLE,
+                            "department": "Marketing",
+                        }
 
                 log.info(f"CeoAgent stream tool: {fn_name}({list(fn_args.keys())})")
                 if fn_name not in ("delegate_to_department", "delegate_to_specialist"):

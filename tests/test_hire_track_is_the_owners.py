@@ -138,8 +138,7 @@ def test_either_is_the_absence_of_an_answer_not_a_fourth_choice(monkeypatch):
 
 
 def test_opening_tells_the_agent_to_stop_and_ask_not_to_start_sourcing(monkeypatch):
-    """The old result said 'now delegate sourcing', which walked it straight past the one
-    question it had been told to stop on."""
+    """Unsettled open is BACKUP only - Alex normally asked first. Still must not source."""
     class FakeService:
         def open_requisition(self, company_id, title, **kw):
             return {"id": "req1"}
@@ -149,9 +148,21 @@ def test_opening_tells_the_agent_to_stop_and_ask_not_to_start_sourcing(monkeypat
     said = res["instruction"].lower()
 
     assert "stop" in said
+    assert "backup" in said
     assert "delegate sourcing" not in said
     for track in ("human", "native ai agent", "paid external agent"):
         assert track in said
+
+
+def test_harper_brief_defers_primary_track_ask_to_alex():
+    """Harper must not re-own the fork Alex already asked in the founder chat."""
+    d = HRDirector.__new__(HRDirector)
+    d.node = {"name": "Harper", "department_id": "hr"}
+    d._build_team_brief = lambda: "  - (test team)"
+    brief = d._role_brief().lower()
+    assert "alex" in brief
+    assert "do not ask the track question again" in brief
+    assert "backup only" in brief
 
 
 def test_opening_names_what_cannot_be_stated_yet(monkeypatch):
