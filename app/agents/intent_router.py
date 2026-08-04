@@ -1187,13 +1187,15 @@ class IntentRouter:
         """
         if decision.action == "hire":
             return True
-        # "chat" as well, and that is the whole reason this check exists rather than a
-        # paragraph in the router prompt. The big classifier is not stable on this input:
-        # the same sentence, the same roster, came back ask_hire_track on one provider and
-        # chat on another - and on chat nothing steers the turn at all, so Alex free-writes
-        # and reaches for whatever explanation is nearest. Gating the fork on the classifier
-        # already being right means it only helps when it was not needed.
-        if decision.action == "chat" and not decision.department:
+        # Every "chat" turn, with or without a team named. That is the whole reason this
+        # check exists rather than a paragraph in the router prompt: the big classifier is
+        # not stable on this input - the same sentence and roster came back ask_hire_track
+        # on one provider and chat on another - and on chat nothing steers the turn at all,
+        # so Alex free-writes and reaches for whatever explanation is nearest. Requiring
+        # the team to be absent as well was the same mistake one size smaller: it let
+        # through chat-with-a-team, which is how a hire became a task assigned to Harper
+        # with a promise to report back that nothing in this system can keep.
+        if decision.action == "chat":
             return True
         if decision.action != "delegate" or not decision.department or decision.role:
             return False
