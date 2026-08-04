@@ -18,6 +18,42 @@ _BLOCKED_SOURCING_PROVIDERS = frozenset({
 class TalentSourcer(HRSpecialist):
     ROLE = "talent_acquisition_specialist"
 
+    def run(self, task: str, context: str = "") -> dict:
+        """Form-continue → draft; button continues → grounded sourcing (no invented US pay)."""
+        from app.services.hire_listing_draft import (
+            draft_job_listing,
+            hire_listing_next_steps_action,
+            is_hire_pipeline_continue,
+            is_hire_terms_continue,
+            start_sourcing_grounded,
+        )
+
+        self._task = task
+        name = self.node.get("name") or "Quinn"
+
+        if is_hire_terms_continue(task):
+            if self._orch_emit:
+                self._emit_orch(
+                    event="activity",
+                    message=f"{name} (talent acquisition): drafting the job listing…",
+                )
+            reply, action = draft_job_listing(self.company_id, task)
+            actions = [action] if isinstance(action, dict) else []
+            if isinstance(action, dict) and action.get("type") == "job_post_drafted":
+                actions.append(hire_listing_next_steps_action(action.get("requisition")))
+            return self._result(reply, actions, [])
+
+        if is_hire_pipeline_continue(task):
+            if self._orch_emit:
+                self._emit_orch(
+                    event="activity",
+                    message=f"{name} (talent acquisition): continuing with confirmed terms only…",
+                )
+            reply, actions = start_sourcing_grounded(self.company_id, task)
+            return self._result(reply, actions, [])
+
+        return super().run(task, context)
+
     def _role_brief(self) -> str:
         return compose(GROUNDED_RECORDS, SOURCING_BY_TRACK)
 

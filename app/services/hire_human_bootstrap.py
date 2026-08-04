@@ -132,7 +132,13 @@ def _reuse_open_human_req(company_id: str, title: str) -> dict | None:
     return None
 
 
-def bootstrap_human_hire(company_id: str, task: str) -> dict:
+def bootstrap_human_hire(
+    company_id: str,
+    task: str,
+    *,
+    created_by: str = "Harper",
+    hr_department_id: str | None = None,
+) -> dict:
     """Open (or reuse) a human requisition and return the hire-terms form action."""
     need, quote = _need_and_quote(task)
     title = _title_from_need(need)
@@ -144,13 +150,13 @@ def bootstrap_human_hire(company_id: str, task: str) -> dict:
     req = _reuse_open_human_req(company_id, title)
     if not req:
         target_id = _dept_id_by_name(company_id, _target_dept_hint(need))
-        hr_id = _hr_department_id(company_id)
+        hr_id = hr_department_id or _hr_department_id(company_id)
         spec = {
             "mission": need[:400],
             "track_confirmed": {
                 "hire_type": "human",
                 "owner_said": (quote or "Human")[:600],
-                "by": "Alex",
+                "by": created_by,
                 "at": datetime.now(timezone.utc).isoformat(),
             },
         }
@@ -161,7 +167,7 @@ def bootstrap_human_hire(company_id: str, task: str) -> dict:
             role_spec=spec,
             hire_type="human",
             headcount=1,
-            created_by="Alex",
+            created_by=created_by,
         )
     if not req:
         return {

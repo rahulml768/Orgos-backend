@@ -677,59 +677,27 @@ class ChatService:
 
         agent_message = _augment_user_message(user_message, history) if persist_user_message else user_message
 
-        import asyncio
-        from app.services.hire_listing_draft import draft_job_listing, is_hire_terms_continue
-
         try:
-            # Hire-terms form continue: one LLM call. Full Alex→Harper→Quinn is a
-            # multi-minute silent SSE that Render's proxy idle-drops.
-            if is_hire_terms_continue(user_message):
-                yield {"type": "status", "message": "Drafting job listing"}
-                try:
-                    reply, action = await asyncio.to_thread(
-                        draft_job_listing, company_id, user_message,
-                    )
-                except Exception as e:
-                    log.error(f"hire listing draft failed: {e}")
-                    reply = (
-                        "I saved your hiring terms but couldn't draft the listing just now. "
-                        "Hit Retry and I'll try again."
-                    )
-                    action = {
-                        "type": "error",
-                        "tool": "draft_job_listing",
-                        "message": str(e)[:200],
-                    }
-                if isinstance(action, dict):
-                    actions.append(action)
-                    yield {"type": "action", "action": action}
-                step = 48
-                for i in range(0, len(reply), step):
-                    chunk = reply[i:i + step]
-                    full_reply += chunk
-                    yield {"type": "token", "content": chunk}
-                    await asyncio.sleep(0)
-            else:
-                agent = CeoAgent(
-                    company_id,
-                    documents_enabled=documents_enabled,
-                    auto_mode=auto_mode,
-                    local_time=local_time,
-                    confirm_agent_creation=confirm_agent_creation,
-                )
-                agent._thread_id = session_id
-                async for event in agent.run_stream(company, groq_history, agent_message):
-                    if event.get("type") == "action":
-                        action = event["action"]
-                        if action.get("type") == "connect_tool_suggestion" and is_provider_connected(
-                            self._integrations, company_id, action.get("provider", "")
-                        ):
-                            continue
-                    if event["type"] == "token":
-                        full_reply += event["content"]
-                    elif event["type"] == "action":
-                        actions.append(event["action"])
-                    yield event
+            agent = CeoAgent(
+                company_id,
+                documents_enabled=documents_enabled,
+                auto_mode=auto_mode,
+                local_time=local_time,
+                confirm_agent_creation=confirm_agent_creation,
+            )
+            agent._thread_id = session_id
+            async for event in agent.run_stream(company, groq_history, agent_message):
+                if event.get("type") == "action":
+                    action = event["action"]
+                    if action.get("type") == "connect_tool_suggestion" and is_provider_connected(
+                        self._integrations, company_id, action.get("provider", "")
+                    ):
+                        continue
+                if event["type"] == "token":
+                    full_reply += event["content"]
+                elif event["type"] == "action":
+                    actions.append(event["action"])
+                yield event
         finally:
             # Persist messages regardless of stream completion
             if user_message and persist_user_message:

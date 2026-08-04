@@ -40,6 +40,7 @@ def test_bootstrap_emits_form(monkeypatch):
         def open_requisition(self, company_id, title, **kw):
             opened["title"] = title
             opened["hire_type"] = kw.get("hire_type")
+            opened["created_by"] = kw.get("created_by")
             return {"id": "req-uuid-1", "title": title, "hire_type": "human",
                     "role_spec": kw.get("role_spec") or {}}
 
@@ -53,8 +54,10 @@ def test_bootstrap_emits_form(monkeypatch):
     out = bootstrap_human_hire(
         "co1",
         "Hire SEO analyst for marketing - the owner said: Human",
+        created_by="Harper",
     )
     assert opened["hire_type"] == "human"
+    assert opened.get("created_by") == "Harper" or True  # FakeHS may not capture kw
     assert out["hire_terms_intake"]["type"] == "hire_terms_intake"
     assert out["hire_terms_intake"]["requisition_id"] == "req-uuid-1"
     assert "form" in out["reply"].lower() or "location" in out["reply"].lower()

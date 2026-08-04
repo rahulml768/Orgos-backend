@@ -284,6 +284,39 @@ def _harvest_hire_terms_intake(agent_result: dict) -> dict | None:
     return None
 
 
+def _harvest_hire_pipeline_actions(agent_result: dict) -> list[dict]:
+    """Surface job_post_drafted / next_steps / sourcing from HR so chat shows buttons."""
+    want = {
+        "job_post_drafted", "next_steps", "sourcing_started", "job_post_ready",
+        "hire_terms_intake",
+    }
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(a: dict | None) -> None:
+        if not isinstance(a, dict):
+            return
+        t = a.get("type")
+        if t not in want:
+            return
+        key = f"{t}:{a.get('requisition') or a.get('requisition_id') or ''}:{a.get('options')}"
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(a)
+
+    def walk(actions: list | None, delegations: list | None) -> None:
+        for a in actions or []:
+            add(a if isinstance(a, dict) else None)
+        for d in delegations or []:
+            if not isinstance(d, dict):
+                continue
+            walk(d.get("actions"), d.get("delegations"))
+
+    walk(agent_result.get("actions"), agent_result.get("delegations"))
+    return out
+
+
 def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:
     """Collect connect_tool_suggestion actions from a department agent run (incl. nested delegations)."""
     seen: set[str] = set()
@@ -1905,27 +1938,6 @@ class CeoAgent:
         # Force a real tool call if the model narrates one without emitting it.
         force_tool_next = False
         did_force_tool_retry = False
-
-        # Human track settled → open requisition + form (do not run Harper freeform).
-        if route_decision.action == "delegate" and route_decision.department:
-            from app.services.hire_human_bootstrap import (
-                bootstrap_human_hire,
-                is_human_hire_settled_task,
-            )
-            _task = route_decision.task or user_message
-            _dept_l = (route_decision.department or "").lower()
-            if is_human_hire_settled_task(_task) and any(
-                x in _dept_l for x in ("hr", "people", "human resource")
-            ):
-                boot = bootstrap_human_hire(self.company_id, _task)
-                intake = boot.get("hire_terms_intake")
-                if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
-                    actions.append(intake)
-                reply = (boot.get("reply") or "").strip() or (
-                    "Fill the hiring-details form below for location and compensation."
-                )
-                return self._finalize_reply(user_message, reply, actions)
-
         if route_decision.action == "propose_workflow" and route_decision.department:
             dept = self._find_dept_by_name(route_decision.department)
             if dept:
@@ -2343,6 +2355,9 @@ class CeoAgent:
                     intake = result.get("hire_terms_intake")
                     if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
                         actions.append(intake)
+                    for ha in (result.get("hire_pipeline_actions") or []):
+                        if isinstance(ha, dict) and ha.get("type") != "hire_terms_intake":
+                            actions.append(ha)
 
                 messages.append({
                     "role": "tool",
@@ -4575,6 +4590,7 @@ class CeoAgent:
             "saved_task_id": task_id,
             "connect_suggestions": connect_suggestions,
             "hire_terms_intake": hire_terms_intake,
+            "hire_pipeline_actions": _harvest_hire_pipeline_actions(result),
             "assets": generated_assets,
             "files": artifacts,
             "outcome": _delegation_outcome(result, connect_suggestions, artifacts, generated_assets),
@@ -6884,6 +6900,7 @@ class CeoAgent:
         "forecast_generated", "team_standup", "task_overview_fetched",
         "objective_created", "task_created", "verified", "visualization",
         "tool_action_draft", "agent_provisioned", "site_audit", "seo_audit_deep_dive",
+        "job_post_drafted", "sourcing_started", "job_post_ready",
     })
 
     def _next_steps(self, user_message: str, reply: str, actions: list[dict]) -> list[str]:
@@ -6893,6 +6910,21 @@ class CeoAgent:
         Returns [] on anything unexpected - a missing suggestion is invisible, a wrong one
         is worse than none.
         """
+        # Hire listing just landed — fixed buttons (don't let the LLM invent Remote US next).
+        if any(a.get("type") == "job_post_drafted" for a in actions):
+            from app.services.hire_listing_draft import HIRE_LISTING_NEXT_STEPS
+            return list(HIRE_LISTING_NEXT_STEPS)
+        if any(a.get("type") == "sourcing_started" for a in actions):
+            return [
+                "Publish this listing",
+                "Show the candidate pipeline",
+                "Edit the listing",
+            ]
+        # Prefer next_steps already attached by HR (Quinn) over regenerating.
+        for a in actions:
+            if a.get("type") == "next_steps" and a.get("options"):
+                return [str(s) for s in a["options"] if str(s).strip()][:3]
+
         # After an executive SEO audit, the only natural next move is the deep dive.
         if any(
             a.get("deep_dive_available")
@@ -7363,36 +7395,6 @@ class CeoAgent:
                 skip_phase1 = True
         if route_decision.action == "delegate" and route_decision.department and not skip_phase1:
             task = route_decision.task or user_message
-            # Human track just settled → open requisition + form card. Do NOT hand Harper
-            # a free turn (she free-texts "send location/comp" and never shows the form).
-            from app.services.hire_human_bootstrap import (
-                bootstrap_human_hire,
-                is_human_hire_settled_task,
-            )
-            _dept_l = (route_decision.department or "").lower()
-            if is_human_hire_settled_task(task) and any(
-                x in _dept_l for x in ("hr", "people", "human resource")
-            ):
-                log.info("CeoAgent stream → human hire bootstrap (form, skip Harper)")
-                yield {"type": "status", "message": "Opening hiring form"}
-                await asyncio.sleep(0)
-                boot = await asyncio.to_thread(bootstrap_human_hire, self.company_id, task)
-                intake = boot.get("hire_terms_intake")
-                if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
-                    actions.append(intake)
-                    yield {"type": "action", "action": intake}
-                reply = (boot.get("reply") or "").strip() or (
-                    "Fill the hiring-details form below for location and compensation."
-                )
-                for part in _stream_chunks(reply):
-                    yield {"type": "token", "content": part}
-                    await asyncio.sleep(0)
-                for ev in await self._stream_finalize(user_message, reply, actions):
-                    yield ev
-                    await asyncio.sleep(0)
-                yield {"type": "done"}
-                return
-
             dept = self._find_dept_by_name(route_decision.department)
             if dept:
                 role = route_decision.role
@@ -7456,6 +7458,13 @@ class CeoAgent:
                     if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
                         actions.append(intake)
                         yield {"type": "action", "action": intake}
+                    for ha in (result.get("hire_pipeline_actions") or []):
+                        if not isinstance(ha, dict):
+                            continue
+                        if ha.get("type") == "hire_terms_intake":
+                            continue
+                        actions.append(ha)
+                        yield {"type": "action", "action": ha}
                 messages.append({
                     "role": "assistant",
                     "content": "",
@@ -7936,6 +7945,13 @@ class CeoAgent:
                             if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
                                 actions.append(intake)
                                 yield {"type": "action", "action": intake}
+                            for ha in (result.get("hire_pipeline_actions") or []):
+                                if not isinstance(ha, dict):
+                                    continue
+                                if ha.get("type") == "hire_terms_intake":
+                                    continue
+                                actions.append(ha)
+                                yield {"type": "action", "action": ha}
                         salvage_msg: dict = {
                             "role": "assistant",
                             "content": clean_intro or "",
@@ -8193,6 +8209,13 @@ class CeoAgent:
                     if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
                         actions.append(intake)
                         yield {"type": "action", "action": intake}
+                    for ha in (result.get("hire_pipeline_actions") or []):
+                        if not isinstance(ha, dict):
+                            continue
+                        if ha.get("type") == "hire_terms_intake":
+                            continue
+                        actions.append(ha)
+                        yield {"type": "action", "action": ha}
 
                 messages.append({
                     "role": "tool",

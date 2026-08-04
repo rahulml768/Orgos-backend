@@ -1166,27 +1166,30 @@ class IntentRouter:
     def _hire_continue_decision(
         self, message: str, dept_names: list[str] | None,
     ) -> "RouteDecision | None":
-        """Form submit continue → HR drafts the listing; never ask_media."""
-        if not self._is_hire_or_job_listing(message):
-            return None
-        # Only the continue / draft path - bare "hire seo" still goes through the fork.
-        low = message.lower()
-        if not any(p in low for p in (
+        """Form submit continue / hire next-step buttons → HR; never ask_media."""
+        from app.services.hire_listing_draft import is_hire_pipeline_continue
+
+        low = (message or "").lower()
+        is_terms = self._is_hire_or_job_listing(message) and any(p in low for p in (
             "hiring terms confirmed", "continue the human hire", "continue the hire",
             "job post using only these terms", "draft the job post",
             "draft the recruiting job listing", "job listing using only these terms",
-        )):
+        ))
+        is_pipeline = is_hire_pipeline_continue(message)
+        if not is_terms and not is_pipeline:
             return None
         hr = self._hiring_team(dept_names)
         if hr:
             return RouteDecision(
                 action="delegate", department=hr, role=None,
                 task=message.strip(), source="keyword",
-                reason="hire terms confirmed → HR drafts job listing",
+                reason=("hire pipeline button → HR"
+                        if is_pipeline else
+                        "hire terms confirmed → HR drafts job listing"),
             )
         return RouteDecision(
             action="chat", source="keyword",
-            reason="hire terms confirmed but no HR team installed",
+            reason="hire continue but no HR team installed",
         )
 
     def _settle_hire_fork(self, message: str, history: list[dict],

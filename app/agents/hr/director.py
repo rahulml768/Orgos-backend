@@ -43,6 +43,82 @@ class HRDirector(EmployeeAgent):
         # delegate_to / research / plan cannot run before the hire-details form.
         self._awaiting_owner_terms = False
 
+    def run(self, task: str, context: str = "") -> dict:
+        """HR owns human-hire form open + listing draft — not Alex short-circuits.
+
+        Soft LLM turns kept free-texting or dumping plans; these two paths are
+        deterministic inside Harper/Quinn so the UI still shows HR agents working.
+        """
+        self._task = task
+        try:
+            from app.core.token_context import set_agent_ctx
+            set_agent_ctx(
+                self.company_id,
+                agent_id=getattr(self, "_agent_id", None),
+                department_id=getattr(self, "_dept_id", None) or self.node.get("department_id"),
+            )
+        except Exception:
+            pass
+
+        from app.services.hire_human_bootstrap import (
+            bootstrap_human_hire,
+            is_human_hire_settled_task,
+        )
+        from app.services.hire_listing_draft import (
+            is_hire_pipeline_continue,
+            is_hire_terms_continue,
+        )
+
+        name = self.node.get("name") or "Harper"
+        role = (self.node.get("role") or "hr director").replace("_", " ")
+
+        if is_human_hire_settled_task(task):
+            if self._orch_emit:
+                self._emit_orch(
+                    event="activity",
+                    message=f"{name} ({role}): opening the hiring-details form…",
+                )
+            boot = bootstrap_human_hire(
+                self.company_id,
+                task,
+                created_by=name,
+                hr_department_id=self.node.get("department_id"),
+            )
+            self._awaiting_owner_terms = True
+            actions = []
+            intake = boot.get("hire_terms_intake")
+            if isinstance(intake, dict):
+                actions.append({**intake, "agent": self.ROLE})
+            return self._result(boot.get("reply") or "", actions, [])
+
+        if is_hire_terms_continue(task) or is_hire_pipeline_continue(task):
+            if self._orch_emit:
+                self._emit_orch(
+                    event="activity",
+                    message=f"{name} ({role}): handing off to talent acquisition…",
+                )
+            delegations: list = []
+            res, _ = self._delegate(
+                {"target": "talent_acquisition_specialist", "subtask": task},
+                delegations,
+            )
+            actions: list = []
+            for d in delegations:
+                for a in (d.get("actions") or []):
+                    if isinstance(a, dict):
+                        actions.append(a)
+            output = (res or {}).get("output") or ""
+            if not output and delegations:
+                output = delegations[-1].get("output") or ""
+            if not output:
+                output = (
+                    "Quinn couldn't finish that hire step — retry and we'll use only "
+                    "your confirmed location and compensation."
+                )
+            return self._result(output, actions, delegations)
+
+        return super().run(task, context)
+
     # ── Dynamic team brief ────────────────────────────────────────────────────
 
     def _build_team_brief(self) -> str:
