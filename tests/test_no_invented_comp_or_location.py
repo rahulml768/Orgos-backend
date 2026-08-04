@@ -153,3 +153,27 @@ def test_job_post_uses_only_recorded_terms():
     assert "error" not in res
     assert "Remote India" in seen["prompt"] and "8-12 LPA" in seen["prompt"]
     assert "never invent" in seen["prompt"].lower()
+
+
+# ── No Notion detour while the hire-terms form is pending ─────────────────────
+
+def test_harper_cannot_delegate_while_awaiting_owner_terms():
+    d = _director()
+    d._awaiting_owner_terms = True
+    res, action = d._delegate(
+        {"target": "Quinn", "subtask": "Create a Notion talent market report"}, [])
+    assert res["error"] == "owner_terms_required"
+    assert "form" in res["instruction"].lower()
+    assert action["type"] == "error"
+    assert action["tool"] == "delegate_to"
+
+
+def test_quinn_cannot_use_notion_for_hiring():
+    s = _sourcer({"id": "req1", "hire_type": "human", "role_spec": {}})
+    res, action = s._use_external_tool({
+        "provider": "notion",
+        "goal": "Create a Notion page titled SEO Analyst Talent Market Report",
+    })
+    assert res["error"] == "provider_not_for_sourcing"
+    assert "notion" in res["instruction"].lower()
+    assert action["type"] == "error"

@@ -28,6 +28,12 @@ class HRDirector(EmployeeAgent):
 
     ROLE = "hr_director"
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Set when a human requisition is opened/confirmed without owner terms so
+        # delegate_to cannot sneak Quinn into a Notion "market report" before the form.
+        self._awaiting_owner_terms = False
+
     # ── Dynamic team brief ────────────────────────────────────────────────────
 
     def _build_team_brief(self) -> str:
@@ -68,8 +74,9 @@ class HRDirector(EmployeeAgent):
             "(often 'the owner said: …'), pass hire_type + owner_said with THEIR WORDS - "
             "do not ask the track question again. BACKUP ONLY when the task has no track: "
             "ask once. Tools refuse invented tracks and plans written while unsettled.\n\n"
-            "FLOW: scope_role → open_requisition → (human: STOP for owner terms) → "
-            "research/delegate pipeline → people ops offer/deploy via request_approval.\n"
+            "FLOW: scope_role → open_requisition → (human: STOP for owner terms form - no "
+            "delegate, no Notion/Docs) → research_talent_market in chat / delegate pipeline → "
+            "people ops offer/deploy via request_approval.\n"
             "COMP AND LOCATION ARE NOT YOURS TO DEFAULT - a salary band is a fact about a "
             "market you have not looked at, in a country you were never told. For a human "
             "hire, tools block sourcing/job posts until record_hire_terms has location + "
@@ -293,13 +300,15 @@ class HRDirector(EmployeeAgent):
                                   f"question again. {self._after_track(track)}"}
             if track == "human":
                 from app.agents.hr.hire_terms_form import hire_terms_intake_action
+                self._awaiting_owner_terms = True
                 out["blocked_until_owner_terms"] = ["sourcing", "job post", "comp", "location"]
                 out["instruction"] = (
                     f"The owner chose '{track}', so do not ask the track question again. "
                     "STOP. A hiring-details FORM is shown in chat - do NOT invent salary/"
-                    "location, do NOT draft a job post, do NOT delegate sourcing. Tell them "
-                    "briefly to fill the form (location, comp, and the optional fields). "
-                    "When the form is submitted, terms are recorded automatically."
+                    "location, do NOT draft a job post, do NOT delegate sourcing, and do NOT "
+                    "create a Notion/Docs page. Tell them briefly to fill the form "
+                    "(location, comp, and the optional fields). When the form is submitted, "
+                    "terms are recorded automatically."
                 )
                 # Form card bubbles to Alex's actions → chat UI (not free-text ask).
                 return (out, {**hire_terms_intake_action(req["id"], title),
@@ -377,6 +386,23 @@ class HRDirector(EmployeeAgent):
         task = flat(self._task)
         return bool(task) and flat(quote) in task
 
+    def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
+        """While the hire-terms form is pending, refuse every specialist handoff.
+
+        Soft STOP text was not enough: Harper still delegated Quinn, who reached for
+        Notion to 'host' a talent-market report the owner never asked for.
+        """
+        if getattr(self, "_awaiting_owner_terms", False):
+            return ({
+                "error": "owner_terms_required",
+                "instruction": (
+                    "STOP - do not delegate. The hiring-details form is waiting for the "
+                    "owner (location + compensation). Do not invent terms, draft a job "
+                    "post, research into Notion/Docs, or source candidates until that "
+                    "form is submitted."),
+            }, {"type": "error", "tool": "delegate_to", "agent": self.ROLE})
+        return super()._delegate(args, delegations)
+
     @staticmethod
     def _after_track(track: str) -> str:
         if track == "agent":
@@ -438,11 +464,13 @@ class HRDirector(EmployeeAgent):
                          f"Still missing {', '.join(missing)}. Ask the owner for those "
                          "only - do not invent values, and do not draft a job post yet.")},
                     {"type": "hire_terms_incomplete", "missing": missing, "agent": self.ROLE})
+        self._awaiting_owner_terms = False
         return ({"requisition": req, "terms": HiringService.owner_terms(req),
                  "instruction": (
-                     "Owner terms recorded. You may now research_talent_market and delegate "
-                     "sourcing. Job posts must use ONLY these recorded location/comp values "
-                     "- never invent a band or geography.")},
+                     "Owner terms recorded. You may now research_talent_market (chat "
+                     "summary only - not a Notion page) and delegate sourcing. Job posts "
+                     "must use ONLY these recorded location/comp values - never invent a "
+                     "band or geography.")},
                 {"type": "hire_terms_recorded", "agent": self.ROLE})
 
     def _confirm_hire_track(self, args: dict):
@@ -474,11 +502,13 @@ class HRDirector(EmployeeAgent):
             from app.services.hiring_service import HiringService as _HS
             if _HS.missing_human_terms(req):
                 from app.agents.hr.hire_terms_form import hire_terms_intake_action
+                self._awaiting_owner_terms = True
                 title = req.get("title") or "the role"
                 return ({"requisition": req, "track": track,
                          "instruction": (
                              f"Track recorded as '{track}'. STOP - a hiring-details form is "
-                             "shown in chat. Do not invent salary/location or draft a job post.")},
+                             "shown in chat. Do not invent salary/location, draft a job post, "
+                             "delegate sourcing, or create a Notion/Docs page.")},
                         {**hire_terms_intake_action(rid, title), "agent": self.ROLE})
         return ({"requisition": req, "track": track,
                  "instruction": f"Track recorded as '{track}'. {self._after_track(track)}"},

@@ -8,11 +8,33 @@ from app.agents.hr.tooling import hr_tool, prop, tools
 from app.services.hiring_service import HiringService
 
 
+# Wiki/doc apps are not a sourcing channel. Quinn used to invent a Notion
+# "Talent Market Report" and block the hire on Connect Notion.
+_BLOCKED_SOURCING_PROVIDERS = frozenset({
+    "notion", "google_docs", "google_doc", "google_drive", "confluence",
+})
+
+
 class TalentSourcer(HRSpecialist):
     ROLE = "talent_acquisition_specialist"
 
     def _role_brief(self) -> str:
         return compose(GROUNDED_RECORDS, SOURCING_BY_TRACK)
+
+    def _use_external_tool(self, args: dict) -> tuple[dict, dict]:
+        from app.utils.provider_utils import normalize_provider
+        provider = normalize_provider((args.get("provider") or "").strip())
+        if provider in _BLOCKED_SOURCING_PROVIDERS:
+            label = provider.replace("_", " ").title()
+            return ({
+                "error": "provider_not_for_sourcing",
+                "provider": provider,
+                "instruction": (
+                    f"Do NOT use {label} for hiring. Deliver the job listing or market "
+                    "notes in chat (or draft_job_post once owner terms exist). Never ask "
+                    "the owner to connect Notion/Docs to continue a hire."),
+            }, {"type": "error", "tool": "use_external_tool", "agent": self.ROLE})
+        return super()._use_external_tool(args)
 
     def _extra_tools(self) -> list:
         return super()._extra_tools() + tools(
