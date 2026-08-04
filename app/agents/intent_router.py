@@ -76,7 +76,8 @@ def _extract_json(raw: str, require_key: str = "action") -> dict | None:
 
 
 # Valid routing actions.
-ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "coordinate", "provision_agent", "hire", "review_approval", "chat")
+ACTIONS = ("propose_workflow", "delegate", "ask_media", "ask_owner", "ask_hire_track",
+           "coordinate", "provision_agent", "hire", "review_approval", "chat")
 
 # A periodic data/performance report (analytics, ads, a dashboard...) is measured OVER a time
 # window, so Alex asks which window before running one. WHICH requests those are is judged by
@@ -351,6 +352,11 @@ class RouteDecision:
         """True ⇒ Alex MUST call a tool on iteration 0, not answer from memory."""
         return self.action in ("delegate", "propose_workflow", "provision_agent", "coordinate", "review_approval")
 
+    @property
+    def asks_the_owner(self) -> bool:
+        """Alex answers this one itself - no team is woken up to ask a question."""
+        return self.action in ("ask_media", "ask_owner", "ask_hire_track")
+
     def forced_tool_name(self) -> str | None:
         """The ONE tool this decision means, when there is exactly one.
 
@@ -444,6 +450,21 @@ class RouteDecision:
                 f"delegate_to_department('{self.department or ''}', <their exact request>) immediately. "
                 "Do NOT write content, do NOT start a campaign, do NOT delegate work to existing "
                 "specialists. The system will create (or recognise) the agent and confirm."
+            )
+        if self.action == "ask_hire_track":
+            return (
+                "[SYSTEM - ASK THE TRACK, NOTHING ELSE] The user wants to hire, but has not "
+                "said WHICH KIND of hire. Ask exactly this, in your own words and in one "
+                "short message: should this be a HUMAN, a NATIVE AI AGENT, or a PAID "
+                "EXTERNAL AGENT? Give a one-line recommendation with the reason, since you "
+                "know the role. Then STOP.\n"
+                "Do NOT delegate, do NOT open a requisition, do NOT write a hiring plan, and "
+                "do NOT state a salary, location, time zone, start date or benefit - a native "
+                "agent needs none of those, so until they answer there is nothing those "
+                "numbers could belong to. You may list, as questions, what you would need IF "
+                "they pick human or external. The answer comes back to YOU: this question is "
+                "asked here rather than by the hiring team because the team is started fresh "
+                "for each task and would not see the reply."
             )
         if self.action == "ask_media":
             return (
@@ -650,6 +671,18 @@ class IntentRouter:
                                    role_homes=role_homes)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
+
+        # ── The hire fork, decided here rather than downstream ────────────────
+        # Asked to hire without saying which KIND, the big router kept choosing "delegate"
+        # and the hiring team was started just to ask a question - then started fresh again
+        # for the reply, which it read as a new request and asked the same thing twice.
+        #
+        # Adding another paragraph to this prompt was not going to fix that. It is already
+        # ~36k characters, and roughly forty of its rules exist because of one incident
+        # each; a new one arrives with almost no weight. So the question is asked on its own,
+        # in a call small enough that it is the only thing being decided - and the answer is
+        # applied here, deterministically, whatever the big model picked.
+        decision = self._settle_hire_fork(message, history or [], decision)
 
         msg_low = message.lower()
         if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
@@ -877,12 +910,25 @@ class IntentRouter:
             "no hiring/recruiting framing, and no work to run yet. Set \"department\" to the team they "
             "named or the best fit. This ONLY adds the specialist. IMPORTANT: to HIRE or RECRUIT a "
             "role or person is NOT this - use \"hire\".\n"
+            "  • \"ask_hire_track\" - they want to hire, but have NOT said which kind: a human, a "
+            "native AI agent we build, or a paid external agent we subscribe to. That choice "
+            "decides everything after it - a native agent has no comp, no location and nothing to "
+            "source - so it is asked BEFORE anyone is handed the work. Alex asks it directly and "
+            "nothing is delegated, because the hiring team is started fresh for each task and "
+            "would never see the reply. Note that asking to 'hire' says nothing about which: in "
+            "this product all three are hired.\n"
             "  • \"hire\" - what the user wants is a PERSON, not work. Judge that by what is being "
             "asked FOR, never by whether a hiring word is present: naming a role and a team to put "
             "them on is a request for somebody to fill that seat, and most people phrase it as a "
             "need rather than as recruitment. The craft the role belongs to is irrelevant here - "
             "every role belongs to some craft, and routing on the craft sends a request for a "
             "colleague to the person who already does that job, who then does the work instead. "
+            "Use this - NOT ask_hire_track - once the track is settled, including when THIS "
+            "message is the answer to that question: if the previous turn asked which kind of "
+            "hire and they have now replied, that reply is the decision. Put it in \"task\" using "
+            "THEIR OWN WORDS, verbatim, alongside the role - the downstream tools check that the "
+            "chosen track was actually said by the owner and refuse anything they cannot find, so "
+            "a tidied-up paraphrase loses the answer they just gave. "
             "Also this whenever HR / People are asked to run it. This is a real recruitment PROCESS the People/HR "
             "team owns end-to-end: scope the role, DECIDE human vs AI agent, open a requisition, then "
             "source, screen, interview and offer. Never downgrade a hire to provision_agent - that "
@@ -913,7 +959,16 @@ class IntentRouter:
             "The tell is tense and reference: asking to START something unassigned is ask_owner; "
             "asking who is ALREADY on existing tasks is chat.\n"
             + approval_block +
-            "\nWhen action is propose_workflow or delegate, write \"task\": clean restatement of work.\n"
+            "\nWhen action is propose_workflow, delegate or hire, write \"task\": a clean "
+            "restatement of the work - but a restatement NEVER drops a decision the user just "
+            "made. When this message answers a question the previous turn asked (which kind of "
+            "hire, which team, which format, which budget), that answer is the most important "
+            "thing in it: carry it into \"task\" IN THEIR OWN WORDS, verbatim, alongside the work "
+            "it belongs to. Tidying it away is how a one-word reply becomes invisible and the "
+            "specialist asks the same question again - the person is started fresh for each task "
+            "and sees nothing but this sentence. Downstream tools also check that a decision was "
+            "actually stated by the owner and refuse anything they cannot find, so a paraphrase "
+            "loses the answer entirely.\n"
             "Use conversation context (e.g. user asked how to grow, then said 'ok do meta campaign').\n\n"
             "\"department\": ALWAYS report the team the user is referring to, whatever its name - "
             "even when that team is NOT in the installed list above and even when action is "
@@ -1055,6 +1110,100 @@ class IntentRouter:
             log.warning(f"IntentRouter LLM failed, using keyword fallback: {e}")
             return None
 
+    #: The three real tracks. Not a keyword list to match against a message - the model is
+    #: what reads the message. These are the values the requisition can actually hold, so a
+    #: fourth answer is not a routing choice, it is a row that will not save.
+    HIRE_TRACKS = ("human", "agent", "paid_external_agent")
+
+    def _settle_hire_fork(self, message: str, history: list[dict],
+                          decision: "RouteDecision") -> "RouteDecision":
+        """Adding someone? Then the kind has to be settled before anyone is handed work.
+
+        Only asked when the big router already believes this is about hiring, so an ordinary
+        HR request ("update the leave policy") never sees it. The narrow call answers two
+        things at once and nothing else: is this about adding somebody, and did they say
+        which kind - quoting the words they used.
+
+        The quote matters as much as the answer. Downstream refuses a track it cannot find in
+        what was actually said, precisely because an agent handed that field once simply
+        wrote "Human" into it. Carrying their real words through is what keeps the answer
+        theirs.
+        """
+        if not self._looks_like_hiring(decision):
+            return decision
+        read = self._read_hire_track(message, history)
+        if not read.get("is_hire"):
+            return decision
+
+        track, quote = read.get("track"), (read.get("quote") or "").strip()
+        if track in self.HIRE_TRACKS and quote:
+            # They said. Carry their words into the task so the specialist sees the answer
+            # instead of asking again - it is started fresh and this sentence is all it gets.
+            task = (decision.task or message).strip()
+            if quote.lower() not in task.lower():
+                task = f"{task} - the owner said: {quote}"
+            return replace(decision, task=task)
+
+        # They have not. Alex asks, and nobody is woken up to ask on its behalf: the reply
+        # comes back into this conversation, which the specialist would never see.
+        return RouteDecision(action="ask_hire_track", source=decision.source,
+                             reason="hire with no track stated")
+
+    @staticmethod
+    def _looks_like_hiring(decision: "RouteDecision") -> bool:
+        """Cheap enough to run on every turn, so the narrow call is not.
+
+        A named specialist rules it out: work goes to a person, a hire does not - nobody is
+        recruited by delegating to the recruiter. That single condition also keeps ordinary
+        HR work off this path, which is what a dossier delegated to an analyst who happens
+        to sit in HR turned out to be.
+        """
+        if decision.action == "hire":
+            return True
+        if decision.action != "delegate" or not decision.department or decision.role:
+            return False
+        name = decision.department.lower()
+        return any(w in name for w in ("hr", "people", "talent", "recruit"))
+
+    @staticmethod
+    def _llm_json(prompt: str, *, max_tokens: int = 300) -> dict:
+        """A focused JSON question, on the fast model. Same route the main call takes."""
+        kwargs = dict(messages=[{"role": "user", "content": prompt}], temperature=0,
+                      max_tokens=max_tokens, response_format={"type": "json_object"})
+        try:
+            resp = _llm_call(False, model=GROQ_MODEL, **kwargs)
+        except Exception:
+            resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **kwargs)
+        data = _extract_json((resp.choices[0].message.content or "").strip())
+        return data if isinstance(data, dict) else {}
+
+    def _read_hire_track(self, message: str, history: list[dict]) -> dict:
+        """One small question, on its own, so nothing else is competing for the answer."""
+        recent = "\n".join(
+            f"{h.get('role')}: {str(h.get('content') or '')[:400]}" for h in history[-4:])
+        try:
+            data = self._llm_json(
+                "A founder is talking to their AI chief of staff about their team.\n\n"
+                f"RECENT CONVERSATION:\n{recent or '(none)'}\n\n"
+                f"THEIR LATEST MESSAGE:\n{message}\n\n"
+                "Two questions, about the latest message read in that context:\n"
+                "1. Is it about ADDING SOMEONE to the company - a role to fill, a seat on a "
+                "team, capacity added? (Not work to be done, and not a policy or admin "
+                "question about people who already work there.)\n"
+                "2. If so, did they say WHICH KIND: a human, a native AI agent the company "
+                "builds itself, or a paid external agent it subscribes to? This counts "
+                "however they phrase it, in any language, including as the answer to a "
+                "question asked in the conversation above - a one-word reply like 'human' "
+                "IS an answer. Asking to 'hire' says nothing about which: all three are hired "
+                "here. If they did not say, return null - do not infer it from the role.\n\n"
+                'Return JSON: {"is_hire": true|false, '
+                '"track": "human"|"agent"|"paid_external_agent"|null, '
+                '"quote": "their own words that chose it, verbatim, or empty"}')
+        except Exception as e:
+            log.warning(f"hire-track read failed: {e}")
+            return {"is_hire": False}
+        return data if isinstance(data, dict) else {"is_hire": False}
+
     def _decision_from(
         self, data: dict, dept_names: list[str],
         roles_table: dict[str, str] | None = None,
@@ -1101,6 +1250,11 @@ class IntentRouter:
             # Alex picks the plausible candidates itself from its Active AI teams.
             return RouteDecision(action="ask_owner", options=options,
                                  source="llm", reason=reason)
+
+        if action == "ask_hire_track":
+            # Nothing is delegated and no department is resolved: the whole point is that
+            # nobody is woken up to ask a question whose answer would come back to Alex.
+            return RouteDecision(action="ask_hire_track", source="llm", reason=reason)
 
         if action == "hire":
             # A real hire is a recruitment PROCESS the HR/People team owns end-to-end -

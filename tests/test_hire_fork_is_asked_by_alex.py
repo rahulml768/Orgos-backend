@@ -1,0 +1,130 @@
+"""Which kind of hire is asked where the conversation lives.
+
+Asked to hire without saying which kind, the big router kept choosing "delegate", so the
+hiring team was started only to ask a question - and then started fresh again for the
+reply, which it read as a new request and asked the same thing twice.
+
+Another paragraph in the router prompt was not going to fix that. It is already ~36k
+characters and around forty of its rules exist because of one incident each, so a new one
+arrives with almost no weight. The question is asked on its own instead, in a call small
+enough that it is the only thing being decided, and applied here deterministically.
+"""
+
+from dataclasses import replace
+
+from app.agents.intent_router import IntentRouter, RouteDecision
+
+
+def _router(read):
+    r = IntentRouter.__new__(IntentRouter)
+    r._read_hire_track = lambda message, history: dict(read)
+    return r
+
+
+HR = RouteDecision(action="delegate", department="HR & People", task="hire an seo analyst")
+MARKETING = RouteDecision(action="delegate", department="Marketing", role="seo_specialist",
+                          task="do a technical seo audit")
+
+
+# ── When the question is even asked ──────────────────────────────────────────
+
+def test_ordinary_work_never_sees_the_fork():
+    """The narrow call only runs where the router already thinks this is hiring, so a
+    technical audit is not asked which kind of person it is."""
+    called = []
+    r = IntentRouter.__new__(IntentRouter)
+    r._read_hire_track = lambda m, h: called.append(1) or {"is_hire": True}
+
+    out = r._settle_hire_fork("do a technical seo audit", [], MARKETING)
+
+    assert called == []
+    assert out is MARKETING
+
+
+def test_work_handed_to_a_named_specialist_is_not_a_hire():
+    """Nobody is recruited by delegating to the recruiter. A dossier routed to an analyst
+    who happens to sit in HR was reaching the fork and being turned into a question."""
+    called = []
+    r = IntentRouter.__new__(IntentRouter)
+    r._read_hire_track = lambda m, h: called.append(1) or {"is_hire": True}
+    dossier = replace(HR, role="research_analyst", task="dossier on a competitor")
+
+    assert r._settle_hire_fork("dossier on someone", [], dossier) is dossier
+    assert called == []
+
+
+def test_other_hr_work_is_left_alone():
+    """"Update the leave policy" reaches HR and is not about adding anybody."""
+    r = _router({"is_hire": False})
+    policy = replace(HR, task="update our leave policy")
+
+    assert r._settle_hire_fork("update our leave policy", [], policy) is policy
+
+
+def test_a_hire_action_is_checked_even_without_a_department():
+    r = _router({"is_hire": True, "track": None, "quote": ""})
+    out = r._settle_hire_fork("hire someone", [], RouteDecision(action="hire"))
+    assert out.action == "ask_hire_track"
+
+
+# ── No track stated ──────────────────────────────────────────────────────────
+
+def test_with_no_track_alex_asks_and_nobody_is_delegated():
+    """The reply comes back into this conversation, which a freshly started specialist
+    would never see - so nobody is woken up to ask on its behalf."""
+    r = _router({"is_hire": True, "track": None, "quote": ""})
+    out = r._settle_hire_fork("i need to hire an seo analyst", [], HR)
+
+    assert out.action == "ask_hire_track"
+    assert out.department is None
+
+
+def test_a_track_with_no_words_behind_it_is_treated_as_unanswered():
+    """An answer nobody can point to in what was said is an inference, and downstream
+    refuses it anyway - asking is better than sending on something that will bounce."""
+    r = _router({"is_hire": True, "track": "human", "quote": ""})
+    assert r._settle_hire_fork("hire an analyst", [], HR).action == "ask_hire_track"
+
+
+def test_a_track_outside_the_three_is_not_accepted():
+    r = _router({"is_hire": True, "track": "contractor", "quote": "a contractor"})
+    assert r._settle_hire_fork("hire an analyst", [], HR).action == "ask_hire_track"
+
+
+# ── Track stated ─────────────────────────────────────────────────────────────
+
+def test_their_words_travel_with_the_task():
+    """The specialist is started fresh and this sentence is all it gets, so an answer that
+    is not in it is an answer it will ask for again."""
+    r = _router({"is_hire": True, "track": "human", "quote": "human"})
+    out = r._settle_hire_fork("human", [], HR)
+
+    assert out.action == "delegate"
+    assert "human" in out.task.lower()
+
+
+def test_words_already_in_the_task_are_not_repeated():
+    r = _router({"is_hire": True, "track": "agent", "quote": "as a native agent"})
+    decision = replace(HR, task="hire an seo analyst as a native agent")
+    out = r._settle_hire_fork("i need an seo analyst as a native agent", [], decision)
+
+    assert out.task.lower().count("as a native agent") == 1
+
+
+def test_a_stated_track_does_not_start_the_question_again():
+    r = _router({"is_hire": True, "track": "paid_external_agent",
+                 "quote": "a paid external agent"})
+    out = r._settle_hire_fork("get me a paid external agent", [], HR)
+
+    assert out.action == "delegate"
+    assert out.department == "HR & People"
+
+
+# ── When the small call fails ────────────────────────────────────────────────
+
+def test_a_failed_read_changes_nothing():
+    """A routing decision that already exists is better than one lost to a hiccup."""
+    r = IntentRouter.__new__(IntentRouter)
+    r._read_hire_track = lambda m, h: {"is_hire": False}
+
+    assert r._settle_hire_fork("hire an analyst", [], HR) is HR
