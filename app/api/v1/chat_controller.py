@@ -16,6 +16,68 @@ from app.core.logger import get_logger
 router = APIRouter(prefix="/chat", tags=["chat"])
 log = get_logger(__name__)
 
+# Render (and most reverse proxies) idle-drop SSE if nothing is written for ~30–60s.
+# Agent work can be silent that long; pump a comment-frame heartbeat regardless.
+_SSE_KEEPALIVE_S = 10.0
+
+
+def _sse_json(event: dict) -> str:
+    try:
+        return json.dumps(event, default=str)
+    except Exception:
+        return json.dumps({"type": "error", "message": "event serialization failed"})
+
+
+async def _sse_with_heartbeat(event_iter):
+    """Yield SSE frames from an async event iterator, with idle keepalives."""
+    q: asyncio.Queue = asyncio.Queue()
+
+    async def _produce():
+        try:
+            async for event in event_iter:
+                await q.put(("event", event))
+        except Exception as e:
+            log.error(f"SSE stream error: {e}")
+            await q.put(("error", e))
+        finally:
+            await q.put(("done", None))
+
+    producer = asyncio.create_task(_produce())
+    try:
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(q.get(), timeout=_SSE_KEEPALIVE_S)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if kind == "done":
+                break
+            if kind == "error":
+                yield f"data: {_sse_json({'type': 'error', 'message': str(payload)})}\n\n"
+                break
+            yield f"data: {_sse_json(payload)}\n\n"
+            await asyncio.sleep(0)
+    finally:
+        if not producer.done():
+            producer.cancel()
+            try:
+                await producer
+            except (asyncio.CancelledError, Exception):
+                pass
+        yield "data: [DONE]\n\n"
+
+
+def _sse_response(generate):
+    return StreamingResponse(
+        generate,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
 
 @router.get("/sessions")
 def list_sessions(
@@ -111,39 +173,20 @@ async def send_message_stream(
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
 
-    async def generate():
-        try:
-            async for event in container.chat.send_message_stream(
-                company_id=company_id,
-                company=company,
-                user_message=body.message,
-                session_id=body.session_id,
-                documents_enabled=body.documents_enabled,
-                auto_mode=body.auto_mode,
-                local_time=body.local_time,
-                confirm_agent_creation=body.confirm_agent_creation,
-            ):
-                yield f"data: {json.dumps(event)}\n\n"
-                # Comment-frame keepalives are ignored by EventSource clients but
-                # refresh intermediary idle timers when the payload is sparse.
-                if event.get("type") == "status":
-                    yield ": keepalive\n\n"
-                await asyncio.sleep(0)  # flush chunk to client (avoid buffering burst)
-        except Exception as e:
-            log.error(f"SSE stream error: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
-        finally:
-            yield "data: [DONE]\n\n"
+    async def events():
+        async for event in container.chat.send_message_stream(
+            company_id=company_id,
+            company=company,
+            user_message=body.message,
+            session_id=body.session_id,
+            documents_enabled=body.documents_enabled,
+            auto_mode=body.auto_mode,
+            local_time=body.local_time,
+            confirm_agent_creation=body.confirm_agent_creation,
+        ):
+            yield event
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    return _sse_response(_sse_with_heartbeat(events()))
 
 
 @router.post("/execute")
@@ -171,33 +214,18 @@ async def resume_after_connect(
     company_id = auth["session"]["active_company_id"]
     company = auth["session"].get("companies") or {}
 
-    async def generate():
-        try:
-            async for event in container.chat.resume_after_connect_stream(
-                company_id=company_id,
-                company=company,
-                session_id=body.session_id,
-                provider=body.provider,
-                documents_enabled=body.documents_enabled,
-                auto_mode=body.auto_mode,
-            ):
-                yield f"data: {json.dumps(event)}\n\n"
-                await asyncio.sleep(0)
-        except Exception as e:
-            log.error(f"Resume-after-connect stream error: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
-        finally:
-            yield "data: [DONE]\n\n"
+    async def events():
+        async for event in container.chat.resume_after_connect_stream(
+            company_id=company_id,
+            company=company,
+            session_id=body.session_id,
+            provider=body.provider,
+            documents_enabled=body.documents_enabled,
+            auto_mode=body.auto_mode,
+        ):
+            yield event
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    return _sse_response(_sse_with_heartbeat(events()))
 
 
 @router.post("/workflow-intake")

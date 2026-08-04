@@ -1780,7 +1780,7 @@ class CeoAgent:
             except Exception:
                 pass
 
-    async def _stream_orch_until(self, future, *, keepalive_s: float = 12.0):
+    async def _stream_orch_until(self, future, *, keepalive_s: float = 8.0):
         """Drain live orch events while a delegated job runs.
 
         Hire / department runs can go silent for 30–90s between tool activities (LLM
