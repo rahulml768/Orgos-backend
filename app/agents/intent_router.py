@@ -1174,6 +1174,7 @@ class IntentRouter:
         if not any(p in low for p in (
             "hiring terms confirmed", "continue the human hire", "continue the hire",
             "job post using only these terms", "draft the job post",
+            "draft the recruiting job listing", "job listing using only these terms",
         )):
             return None
         hr = self._hiring_team(dept_names)

@@ -1780,6 +1780,42 @@ class CeoAgent:
             except Exception:
                 pass
 
+    async def _stream_orch_until(self, future, *, keepalive_s: float = 12.0):
+        """Drain live orch events while a delegated job runs.
+
+        Hire / department runs can go silent for 30–90s between tool activities (LLM
+        thinking). Proxies and browsers then idle-drop the SSE socket, and the chat
+        shows 'connection dropped - nothing ran' even though the worker is still
+        going. Emit a light status heartbeat so the stream stays alive.
+        """
+        last = time.monotonic()
+        q = self._orch_queue
+        while not future.done():
+            emitted = False
+            if q is not None:
+                try:
+                    while True:
+                        item = q.get_nowait()
+                        yield {"type": "orchestration", **item}
+                        emitted = True
+                        last = time.monotonic()
+                        await asyncio.sleep(0)
+                except queue.Empty:
+                    pass
+            if not emitted and (time.monotonic() - last) >= keepalive_s:
+                yield {"type": "status", "message": "Still working"}
+                last = time.monotonic()
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.05)
+        if q is not None:
+            try:
+                while True:
+                    item = q.get_nowait()
+                    yield {"type": "orchestration", **item}
+                    await asyncio.sleep(0)
+            except queue.Empty:
+                pass
+
     def run(
         self,
         company: dict,
@@ -7238,23 +7274,9 @@ class CeoAgent:
                 None, lambda a=fn_args: self._execute_verified("coordinate_departments", a),
             )
             try:
-                while not future.done():
-                    try:
-                        while True:
-                            item = self._orch_queue.get_nowait()
-                            yield {"type": "orchestration", **item}
-                            await asyncio.sleep(0)
-                    except queue.Empty:
-                        pass
-                    await asyncio.sleep(0.05)
+                async for ev in self._stream_orch_until(future):
+                    yield ev
                 result, action = await future
-                try:
-                    while True:
-                        item = self._orch_queue.get_nowait()
-                        yield {"type": "orchestration", **item}
-                        await asyncio.sleep(0)
-                except queue.Empty:
-                    pass
             finally:
                 self._orch_queue = None
             actions.append(action)
@@ -7366,23 +7388,9 @@ class CeoAgent:
                     lambda n=fn_name, a=fn_args: self._execute_verified(n, a),
                 )
                 try:
-                    while not future.done():
-                        try:
-                            while True:
-                                item = self._orch_queue.get_nowait()
-                                yield {"type": "orchestration", **item}
-                                await asyncio.sleep(0)
-                        except queue.Empty:
-                            pass
-                        await asyncio.sleep(0.05)
+                    async for ev in self._stream_orch_until(future):
+                        yield ev
                     result, action = await future
-                    try:
-                        while True:
-                            item = self._orch_queue.get_nowait()
-                            yield {"type": "orchestration", **item}
-                            await asyncio.sleep(0)
-                    except queue.Empty:
-                        pass
                 finally:
                     self._orch_queue = None
                 actions.append(action)
@@ -7860,23 +7868,9 @@ class CeoAgent:
                             None, lambda n=fn_name, a=fn_args: self._execute_verified(n, a),
                         )
                         try:
-                            while not future.done():
-                                try:
-                                    while True:
-                                        item = self._orch_queue.get_nowait()
-                                        yield {"type": "orchestration", **item}
-                                        await asyncio.sleep(0)
-                                except queue.Empty:
-                                    pass
-                                await asyncio.sleep(0.05)
+                            async for ev in self._stream_orch_until(future):
+                                yield ev
                             result, action = await future
-                            try:
-                                while True:
-                                    item = self._orch_queue.get_nowait()
-                                    yield {"type": "orchestration", **item}
-                                    await asyncio.sleep(0)
-                            except queue.Empty:
-                                pass
                         finally:
                             self._orch_queue = None
                         actions.append(action)
@@ -7961,23 +7955,9 @@ class CeoAgent:
                                 lambda: self._execute_verified(fn_name, fn_args),
                             )
                             try:
-                                while not future.done():
-                                    try:
-                                        while True:
-                                            item = self._orch_queue.get_nowait()
-                                            yield {"type": "orchestration", **item}
-                                            await asyncio.sleep(0)
-                                    except queue.Empty:
-                                        pass
-                                    await asyncio.sleep(0.05)
+                                async for ev in self._stream_orch_until(future):
+                                    yield ev
                                 result, action = await future
-                                try:
-                                    while True:
-                                        item = self._orch_queue.get_nowait()
-                                        yield {"type": "orchestration", **item}
-                                        await asyncio.sleep(0)
-                                except queue.Empty:
-                                    pass
                             finally:
                                 self._orch_queue = None
                             actions.append(action)
@@ -8144,23 +8124,9 @@ class CeoAgent:
                     None, lambda n=fn_name, a=fn_args: self._execute_verified(n, a),
                 )
                 try:
-                    while not future.done():
-                        try:
-                            while True:
-                                item = self._orch_queue.get_nowait()
-                                yield {"type": "orchestration", **item}
-                                await asyncio.sleep(0)
-                        except queue.Empty:
-                            pass
-                        await asyncio.sleep(0.05)
+                    async for ev in self._stream_orch_until(future):
+                        yield ev
                     result, action = await future
-                    try:
-                        while True:
-                            item = self._orch_queue.get_nowait()
-                            yield {"type": "orchestration", **item}
-                            await asyncio.sleep(0)
-                    except queue.Empty:
-                        pass
                 finally:
                     self._orch_queue = None
 

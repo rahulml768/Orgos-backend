@@ -123,7 +123,11 @@ async def send_message_stream(
                 local_time=body.local_time,
                 confirm_agent_creation=body.confirm_agent_creation,
             ):
-                yield f"data: {json.dumps(event)}\n\n"
+        yield f"data: {json.dumps(event)}\n\n"
+                # Comment-frame keepalives are ignored by EventSource clients but
+                # refresh intermediary idle timers when the payload is sparse.
+                if event.get("type") == "status":
+                    yield ": keepalive\n\n"
                 await asyncio.sleep(0)  # flush chunk to client (avoid buffering burst)
         except Exception as e:
             log.error(f"SSE stream error: {e}")
