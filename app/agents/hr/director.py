@@ -24,6 +24,15 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 
+# After the owner picks HUMAN, these look like progress but dump invented markets /
+# 6-week plans before location + comp exist. Soft STOP text was not enough.
+_BLOCKED_UNTIL_OWNER_TERMS = frozenset({
+    "research_talent_market",
+    "plan_hiring",
+    "decompose_task",
+})
+
+
 class HRDirector(EmployeeAgent):
 
     ROLE = "hr_director"
@@ -31,7 +40,7 @@ class HRDirector(EmployeeAgent):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # Set when a human requisition is opened/confirmed without owner terms so
-        # delegate_to cannot sneak Quinn into a Notion "market report" before the form.
+        # delegate_to / research / plan cannot run before the hire-details form.
         self._awaiting_owner_terms = False
 
     # ── Dynamic team brief ────────────────────────────────────────────────────
@@ -75,8 +84,9 @@ class HRDirector(EmployeeAgent):
             "do not ask the track question again. BACKUP ONLY when the task has no track: "
             "ask once. Tools refuse invented tracks and plans written while unsettled.\n\n"
             "FLOW: scope_role → open_requisition → (human: STOP for owner terms form - no "
-            "delegate, no Notion/Docs) → research_talent_market in chat / delegate pipeline → "
-            "people ops offer/deploy via request_approval.\n"
+            "research dump, no hiring plan, no delegate, no Notion) → after form: "
+            "research_talent_market in chat / delegate pipeline → people ops via "
+            "request_approval.\n"
             "COMP AND LOCATION ARE NOT YOURS TO DEFAULT - a salary band is a fact about a "
             "market you have not looked at, in a country you were never told. For a human "
             "hire, tools block sourcing/job posts until record_hire_terms has location + "
@@ -170,6 +180,9 @@ class HRDirector(EmployeeAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        blocked = self._owner_terms_block(name)
+        if blocked:
+            return blocked
         if name == "list_requisitions":
             rows = HiringService().list_requisitions(
                 self.company_id, args.get("status") or None)
@@ -304,11 +317,12 @@ class HRDirector(EmployeeAgent):
                 out["blocked_until_owner_terms"] = ["sourcing", "job post", "comp", "location"]
                 out["instruction"] = (
                     f"The owner chose '{track}', so do not ask the track question again. "
-                    "STOP. A hiring-details FORM is shown in chat - do NOT invent salary/"
-                    "location, do NOT draft a job post, do NOT delegate sourcing, and do NOT "
-                    "create a Notion/Docs page. Tell them briefly to fill the form "
-                    "(location, comp, and the optional fields). When the form is submitted, "
-                    "terms are recorded automatically."
+                    "STOP. A hiring-details FORM is shown in chat. Your ENTIRE reply is "
+                    "ONE short sentence telling them to fill the form (location + "
+                    "compensation). Do NOT paste the role spec, talent-market tables, "
+                    "hiring plan, salary bands, or channel lists. Do NOT invent salary/"
+                    "location, draft a job post, delegate, research, or plan. When the "
+                    "form is submitted, terms are recorded automatically."
                 )
                 # Form card bubbles to Alex's actions → chat UI (not free-text ask).
                 return (out, {**hire_terms_intake_action(req["id"], title),
@@ -386,13 +400,43 @@ class HRDirector(EmployeeAgent):
         task = flat(self._task)
         return bool(task) and flat(quote) in task
 
-    def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
-        """While the hire-terms form is pending, refuse every specialist handoff.
+    def _task_chose_human_track(self) -> bool:
+        """True when this turn already carries the owner's HUMAN choice (Alex relay)."""
+        t = (self._task or "").lower()
+        if "hiring terms confirmed" in t:
+            return False
+        if "the owner said:" in t:
+            after = t.split("the owner said:", 1)[1][:120]
+            if any(x in after for x in (
+                    "native", "paid external", "paid_external", "ai agent")):
+                return False
+            return "human" in after
+        stripped = " ".join(t.split())
+        return stripped in ("human", "a human", "hire a human", "human hire")
 
-        Soft STOP text was not enough: Harper still delegated Quinn, who reached for
-        Notion to 'host' a talent-market report the owner never asked for.
-        """
+    def _should_wait_for_owner_terms(self) -> bool:
         if getattr(self, "_awaiting_owner_terms", False):
+            return True
+        return self._task_chose_human_track()
+
+    def _owner_terms_block(self, tool: str) -> tuple[dict, dict] | None:
+        if tool not in _BLOCKED_UNTIL_OWNER_TERMS:
+            return None
+        if not self._should_wait_for_owner_terms():
+            return None
+        return ({
+            "error": "owner_terms_required",
+            "instruction": (
+                "STOP - location + compensation are not recorded yet. Call "
+                "open_requisition (human + owner_said) if the role is not open, then "
+                "hand back: the hiring-details FORM is in chat. Do NOT research the "
+                "talent market, write a hiring plan, or paste salary tables for US/UK/"
+                "India. One short sentence pointing at the form is the whole reply."),
+        }, {"type": "error", "tool": tool, "agent": self.ROLE})
+
+    def _delegate(self, args: dict, delegations: list) -> tuple[dict, dict]:
+        """While human hire awaits owner terms, refuse every specialist handoff."""
+        if self._should_wait_for_owner_terms():
             return ({
                 "error": "owner_terms_required",
                 "instruction": (
@@ -533,17 +577,26 @@ class HRDirector(EmployeeAgent):
         # step after it was left to whatever the agent remembered from a brief a thousand
         # words up - and it delegated sourcing instead, reaching neither the requisition nor
         # the question. The next step now travels with the result that precedes it.
-        return ({"need": need, "role_spec": spec,
-                 "instruction": (
-                     "Next: open_requisition for this role - nothing in the pipeline is real "
-                     "until it exists. If the owner ALREADY chose a track (Alex usually asked "
-                     "HUMAN / NATIVE AI AGENT / PAID EXTERNAL AGENT before handing you this "
-                     "task), pass hire_type + owner_said with THEIR WORDS and do not ask again. "
-                     "Only if the task has no track at all: after opening, STOP and ask that "
-                     "fork once as a backup. Do not delegate sourcing, screening or a hiring "
-                     "plan before the track is settled - the plan is a different document for "
-                     "each track, and a native agent has no sourcing at all."
-                 )},
+        if self._task_chose_human_track():
+            next_step = (
+                "HUMAN track already chosen. Next ONLY: open_requisition with "
+                "hire_type=human and owner_said (their words). Then STOP for the "
+                "hiring-details form. Do NOT call research_talent_market or "
+                "plan_hiring. Do NOT paste this role_spec to the owner - keep it "
+                "internal for the requisition mission line."
+            )
+        else:
+            next_step = (
+                "Next: open_requisition for this role - nothing in the pipeline is real "
+                "until it exists. If the owner ALREADY chose a track (Alex usually asked "
+                "HUMAN / NATIVE AI AGENT / PAID EXTERNAL AGENT before handing you this "
+                "task), pass hire_type + owner_said with THEIR WORDS and do not ask again. "
+                "Only if the task has no track at all: after opening, STOP and ask that "
+                "fork once as a backup. Do not delegate sourcing, screening or a hiring "
+                "plan before the track is settled - the plan is a different document for "
+                "each track, and a native agent has no sourcing at all."
+            )
+        return ({"need": need, "role_spec": spec, "instruction": next_step},
                 {"type": "role_scoped", "need": need[:100], "agent": self.ROLE})
 
     def _research_talent_market(self, args: dict):
@@ -590,6 +643,17 @@ class HRDirector(EmployeeAgent):
                               "confirm_hire_track.",
                      "requisition_id": rid, "track": "unconfirmed"},
                     {"type": "error", "tool": "plan_hiring"})
+        if track == "human":
+            # Real classmethod - tests often stub HiringService for get_requisition only.
+            from app.services.hiring_service import HiringService as _HS
+            missing = _HS.missing_human_terms(req)
+            if missing:
+                return ({"error": "owner_terms_required", "missing": missing,
+                         "instruction": (
+                             "No hiring plan until location + compensation are on the "
+                             "requisition (hiring-details form). Do not invent US/UK salary "
+                             "tables or a 6-week timeline as a stand-in.")},
+                        {"type": "error", "tool": "plan_hiring"})
 
         role = req.get("title") or "the role"
         target = args.get("target")

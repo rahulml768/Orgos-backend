@@ -298,10 +298,30 @@ def test_the_plan_takes_its_track_from_the_record_not_from_the_agent(monkeypatch
     assert "Hire type: agent" in seen["prompt"]
 
 
-def test_the_plan_is_told_not_to_state_comp_it_was_not_given(monkeypatch):
+def test_human_plan_refused_until_owner_terms(monkeypatch):
+    """A 6-week plan with US salary tables is not a stand-in for the hire-terms form."""
     class FakeService:
         def get_requisition(self, rid):
-            return {"id": rid, "title": "SEO Analyst", "hire_type": "human"}
+            return {"id": rid, "title": "SEO Analyst", "hire_type": "human",
+                    "role_spec": {}}
+
+    monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
+    d = _director()
+    d._synthesise = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not synthesise a plan without owner terms"))
+    res, action = d._plan_hiring({"objective": "hire", "requisition_id": "req1"})
+
+    assert res["error"] == "owner_terms_required"
+    assert "location" in res["missing"] and "comp_band" in res["missing"]
+    assert action["type"] == "error"
+
+
+def test_human_plan_with_terms_still_forbids_inventing_comp(monkeypatch):
+    class FakeService:
+        def get_requisition(self, rid):
+            return {"id": rid, "title": "SEO Analyst", "hire_type": "human",
+                    "role_spec": {"owner_terms": {
+                        "location": "Mohali", "comp_band": "20k"}}}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
     d = _director()

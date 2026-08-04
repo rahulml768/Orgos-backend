@@ -177,3 +177,32 @@ def test_quinn_cannot_use_notion_for_hiring():
     assert res["error"] == "provider_not_for_sourcing"
     assert "notion" in res["instruction"].lower()
     assert action["type"] == "error"
+
+
+# ── No market-research / hiring-plan dump before the form ─────────────────────
+
+def test_human_choice_blocks_research_before_terms():
+    d = _director(task="Hire SEO analyst for Marketing - the owner said: Human")
+    res, action = d._execute_extra("research_talent_market", {
+        "role": "SEO Analyst", "questions": ["salary bands"],
+    })
+    assert res["error"] == "owner_terms_required"
+    assert action["tool"] == "research_talent_market"
+
+
+def test_human_choice_blocks_plan_hiring_before_terms():
+    d = _director(task="Hire SEO analyst - the owner said: Human")
+    res, action = d._execute_extra("plan_hiring", {
+        "objective": "fill SEO role", "requisition_id": "req1",
+    })
+    assert res["error"] == "owner_terms_required"
+    assert action["tool"] == "plan_hiring"
+
+
+def test_terms_confirmed_turn_allows_research_gate_clear():
+    """After the form submit continue message, research is no longer pre-blocked."""
+    d = _director(task=(
+        "Hiring terms confirmed for SEO Analyst: location: Mohali; comp_band: 20k. "
+        "Continue the human hire — draft the recruiting job listing."
+    ))
+    assert d._should_wait_for_owner_terms() is False
