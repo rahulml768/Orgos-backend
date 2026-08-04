@@ -187,20 +187,18 @@ def _hr_department_id(company_id: str) -> str | None:
 
 
 def _reuse_open_human_req(company_id: str, title: str) -> dict | None:
+    """Reuse an incomplete same-title opening so we don't spawn parallel forms."""
     hs = HiringService()
-    rows = hs.list_requisitions(company_id) or []
-    title_l = title.lower()
-    for r in rows:
+    key = HiringService.role_match_key(title)
+    closed = {"closed", "cancelled", "filled"}
+    for r in hs.list_requisitions(company_id) or []:
         if (r.get("hire_type") or "") != "human":
             continue
-        if HiringService.missing_human_terms(r) != ["location", "comp_band"] and \
-           HiringService.missing_human_terms(r):
-            # missing something else - still reusable if title matches and terms incomplete
-            pass
-        if not HiringService.missing_human_terms(r):
+        if (r.get("status") or "") in closed:
             continue
-        rt = (r.get("title") or "").lower()
-        if title_l in rt or rt in title_l or title_l.split()[0] in rt:
+        if HiringService.role_match_key(r.get("title") or "") != key:
+            continue
+        if HiringService.missing_human_terms(r):
             return r
     return None
 
@@ -253,11 +251,39 @@ def bootstrap_human_hire(
         }
 
     intake = hire_terms_intake_action(req["id"], req.get("title") or title)
-    reply = (
-        f"Human track locked for **{req.get('title') or title}**. "
-        "Fill the hiring-details form below (location + compensation required) — "
-        "we won't invent either."
-    )
+    existing = None
+    key = HiringService.role_match_key(title)
+    for r in hs.list_requisitions(company_id) or []:
+        if r.get("id") == req.get("id"):
+            continue
+        if (r.get("hire_type") or "") != "human":
+            continue
+        if (r.get("status") or "") in {"closed", "cancelled", "filled"}:
+            continue
+        if HiringService.role_match_key(r.get("title") or "") != key:
+            continue
+        if not HiringService.missing_human_terms(r):
+            existing = r
+            break
+    if existing:
+        terms = HiringService.owner_terms(existing)
+        loc = terms.get("location") or existing.get("location") or "locked location"
+        sen = terms.get("seniority") or "locked seniority"
+        hc = existing.get("headcount") or 1
+        reply = (
+            f"Human track locked for **{req.get('title') or title}**. "
+            f"Note: you already have an open hire for this role "
+            f"({loc}, {sen}, headcount **{hc}**). "
+            "Submit the **same** location + seniority in the form below and we'll "
+            "add a seat on that listing (no new careers URL). "
+            "A different location or seniority keeps this as a separate role."
+        )
+    else:
+        reply = (
+            f"Human track locked for **{req.get('title') or title}**. "
+            "Fill the hiring-details form below (location + compensation required) — "
+            "we won't invent either."
+        )
     return {
         "reply": reply,
         "hire_terms_intake": intake,

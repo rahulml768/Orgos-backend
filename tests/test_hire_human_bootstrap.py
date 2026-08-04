@@ -53,8 +53,13 @@ def test_title_from_hire_need():
 
 def test_bootstrap_emits_form(monkeypatch):
     opened = {}
+    from app.services.hiring_service import HiringService as RealHS
 
     class FakeHS:
+        role_match_key = staticmethod(RealHS.role_match_key)
+        missing_human_terms = staticmethod(RealHS.missing_human_terms)
+        owner_terms = staticmethod(RealHS.owner_terms)
+
         def list_requisitions(self, company_id, status=None):
             return []
 

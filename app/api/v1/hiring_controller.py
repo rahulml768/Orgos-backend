@@ -296,26 +296,47 @@ async def apply_to_public_job(
     if result.get("error"):
         return error(result["error"], code="APPLY_FAILED", status_code=400)
 
-    # The receipt goes out after the application is safely stored, and the applicant never
-    # waits on SMTP to see their confirmation - a slow mail server should not look like a
-    # failed application. A duplicate gets no second email.
-    if result.get("candidate_id"):
+    # Duplicate: already on the board — no second receipt (avoids inbox spam).
+    if result.get("duplicate"):
+        return success(data={"applied": True, "duplicate": True, "receipt_email": "already"})
+
+    receipt_status = "skipped"
+    # Send the receipt before responding. BackgroundTasks + nested async was silently
+    # dropping mail on some hosts; awaiting here makes the UI honest about delivery.
+    if result.get("candidate_id") and result.get("applicant_email"):
         try:
+            import asyncio
             from app.core.email import send_application_received_email
 
-            async def _send_receipt():
-                await send_application_received_email(
+            sent = await asyncio.wait_for(
+                send_application_received_email(
                     to=result["applicant_email"],
                     applicant_name=result.get("applicant_name") or "there",
                     role_title=result.get("role_title") or "the role",
                     company_name=company.get("name") or "the company",
-                )
-
-            # BackgroundTasks survives the response; bare create_task could be cancelled
-            # when the request ended, which silently dropped receipts in production.
-            background_tasks.add_task(_send_receipt)
+                ),
+                timeout=12.0,
+            )
+            receipt_status = "sent" if sent else "failed"
         except Exception as e:
-            log.warning(f"application receipt not queued: {e}")
+            receipt_status = "failed"
+            log.warning(f"application receipt not sent: {e}")
+            # Last chance: queue a sync-style retry after the response so a slow SMTP
+            # blip does not permanently lose the confirmation.
+            try:
+                from app.core.email import send_application_received_email as _send
+
+                async def _retry_receipt():
+                    await _send(
+                        to=result["applicant_email"],
+                        applicant_name=result.get("applicant_name") or "there",
+                        role_title=result.get("role_title") or "the role",
+                        company_name=company.get("name") or "the company",
+                    )
+
+                background_tasks.add_task(_retry_receipt)
+            except Exception as e2:
+                log.warning(f"application receipt retry not queued: {e2}")
         # The receipt is the first thing on the thread, so a reply to it has something to
         # sit under - a message with nothing before it reads as a stranger writing in.
         try:
@@ -329,9 +350,7 @@ async def apply_to_public_job(
         except Exception as e:
             log.warning(f"application receipt not threaded: {e}")
 
-    # A duplicate reads as success to the applicant - they did apply, and telling them
-    # otherwise only invites a third attempt.
-    return success(data={"applied": True})
+    return success(data={"applied": True, "receipt_email": receipt_status})
 
 
 # ── Listings (the pool) ───────────────────────────────────────────────────────

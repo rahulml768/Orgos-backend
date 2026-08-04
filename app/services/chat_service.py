@@ -1039,13 +1039,19 @@ class ChatService:
         if missing:
             raise ValueError("Still missing: " + ", ".join(missing))
 
+        # Same role + location + seniority already open → bump that listing's headcount
+        # instead of publishing seo-analyst-marketing-2.
+        hs = HiringService()
+        updated, merged = hs.merge_duplicate_human_hire(company_id, updated)
+        rid = updated.get("id") or rid
+
         if session_id and self._sessions.belongs_to_company(session_id, company_id):
             history = self._messages.get_by_session(session_id)
             for m in reversed(history or []):
                 if m.get("role") != "assistant":
                     continue
                 pending = (m.get("metadata") or {}).get("pending_hire_terms_intake")
-                if pending and pending.get("requisition_id") == rid:
+                if pending and pending.get("requisition_id") in {requisition_id, rid}:
                     self._messages.update_metadata(
                         m["id"],
                         {"pending_hire_terms_intake": None, "hire_terms_intake": None},
@@ -1053,11 +1059,22 @@ class ChatService:
                     break
 
         title = updated.get("title") or "the role"
-        continue_msg = (
-            f"Hiring terms confirmed for {title} (requisition_id={rid}): {owner_said}. "
-            "Continue the human hire — have HR draft the recruiting job listing "
-            "using ONLY these terms (no invented salary, location, or benefits)."
-        )
+        terms_now = HiringService.owner_terms(updated)
+        hc = updated.get("headcount") or terms_now.get("headcount") or 1
+        if merged:
+            continue_msg = (
+                f"Hiring terms confirmed for {title} (requisition_id={rid}): {owner_said}. "
+                f"Matched an existing opening — headcount is now {hc} on the same careers "
+                "listing (no new job URL). Continue the human hire — have HR draft the "
+                "recruiting job listing using ONLY these terms (no invented salary, "
+                "location, or benefits)."
+            )
+        else:
+            continue_msg = (
+                f"Hiring terms confirmed for {title} (requisition_id={rid}): {owner_said}. "
+                "Continue the human hire — have HR draft the recruiting job listing "
+                "using ONLY these terms (no invented salary, location, or benefits)."
+            )
         return {
             "requisition_id": rid,
             "terms": HiringService.owner_terms(updated),

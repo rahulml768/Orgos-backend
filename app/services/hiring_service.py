@@ -87,6 +87,130 @@ class HiringService:
     def list_requisitions(self, company_id: str, status: str | None = None) -> list:
         return self._reqs.list_for_company(company_id, status)
 
+    @staticmethod
+    def role_match_key(title: str) -> str:
+        """Normalize titles so 'SEO Analyst – Marketing' and 'Seo Analyst' collide."""
+        import re
+        t = (title or "").lower().replace("–", "-").replace("—", "-")
+        t = re.sub(r"\s*-\s*marketing\s*$", "", t)
+        t = re.sub(r"[^a-z0-9]+", " ", t)
+        return " ".join(t.split())
+
+    @staticmethod
+    def _norm_place(value: str | None) -> str:
+        import re
+        return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+
+    @staticmethod
+    def _norm_seniority(value: str | None) -> str:
+        return " ".join((value or "").lower().split())
+
+    def find_duplicate_human_hire(
+        self,
+        company_id: str,
+        title: str,
+        *,
+        location: str | None = None,
+        seniority: str | None = None,
+        exclude_id: str | None = None,
+    ) -> dict | None:
+        """Open human req with same role + location + seniority (if known), else None."""
+        key = self.role_match_key(title)
+        if not key:
+            return None
+        want_loc = self._norm_place(location)
+        want_sen = self._norm_seniority(seniority)
+        closed = {"closed", "cancelled", "filled"}
+        for r in self.list_requisitions(company_id) or []:
+            if exclude_id and r.get("id") == exclude_id:
+                continue
+            if (r.get("hire_type") or "") != "human":
+                continue
+            if (r.get("status") or "") in closed:
+                continue
+            if self.role_match_key(r.get("title") or "") != key:
+                continue
+            terms = self.owner_terms(r)
+            have_loc = self._norm_place(terms.get("location") or r.get("location"))
+            have_sen = self._norm_seniority(terms.get("seniority"))
+            # Need location on both sides to call it the same opening.
+            if not want_loc or not have_loc or want_loc != have_loc:
+                continue
+            # Seniority: if both set, must match; if either blank, still same seat.
+            if want_sen and have_sen and want_sen != have_sen:
+                continue
+            return r
+        return None
+
+    def bump_headcount(self, req_id: str, *, by: int = 1, add: int | None = None) -> dict | None:
+        """Increase seats on an existing opening — do not mint a second careers slug."""
+        req = self._reqs.get_by_id(req_id)
+        if not req:
+            return None
+        extra = add if add is not None else by
+        try:
+            extra = max(1, int(extra))
+        except (TypeError, ValueError):
+            extra = 1
+        current = req.get("headcount") or 1
+        try:
+            current = max(1, int(current))
+        except (TypeError, ValueError):
+            current = 1
+        new_hc = current + extra
+        spec = dict(req.get("role_spec") or {})
+        terms = dict(spec.get("owner_terms") or {})
+        terms["headcount"] = new_hc
+        spec["owner_terms"] = terms
+        return self._reqs.set_public(req_id, {"headcount": new_hc, "role_spec": spec})
+
+    def merge_duplicate_human_hire(self, company_id: str, req: dict) -> tuple[dict, bool]:
+        """If another open req is the same role/location/seniority, bump it and retire this one.
+
+        Returns (keeper_req, did_merge).
+        """
+        if not req or (req.get("hire_type") or "") != "human":
+            return req, False
+        terms = self.owner_terms(req)
+        loc = terms.get("location") or req.get("location")
+        sen = terms.get("seniority")
+        if not loc:
+            return req, False
+        other = self.find_duplicate_human_hire(
+            company_id,
+            req.get("title") or "",
+            location=loc,
+            seniority=sen,
+            exclude_id=req.get("id"),
+        )
+        if not other or other.get("id") == req.get("id"):
+            return req, False
+
+        add = req.get("headcount") or terms.get("headcount") or 1
+        try:
+            add = max(1, int(add))
+        except (TypeError, ValueError):
+            add = 1
+        keeper = self.bump_headcount(other["id"], add=add) or other
+
+        # Retire the duplicate so careers does not grow seo-analyst-marketing-2.
+        try:
+            if req.get("published_at"):
+                self.unpublish_requisition(company_id, req["id"])
+            self._reqs.set_status(req["id"], "cancelled")
+            spec = dict(req.get("role_spec") or {})
+            spec["merged_into"] = keeper.get("id")
+            spec["merged_at"] = _now()
+            self._reqs.set_public(req["id"], {"role_spec": spec})
+        except Exception as e:
+            log.warning(f"retire duplicate requisition failed: {e}")
+
+        log.info(
+            f"Merged human hire {req.get('id')} → {keeper.get('id')} "
+            f"(headcount now {keeper.get('headcount')})"
+        )
+        return keeper, True
+
     # ── Owner terms (human hire) ──────────────────────────────────────────────
     # Location and comp are facts about a market / country the owner must state.
     # Soft brief text was not enough: agents drafted "$65-85k / Remote US" for
