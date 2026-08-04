@@ -8,7 +8,7 @@ blocked until the offer approval is approved - enforced in the service).
 
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
@@ -262,12 +262,19 @@ async def _read_application(request: Request) -> tuple[dict, tuple[str, bytes] |
         return fields, None, f"Résumé must be under {_MAX_RESUME_BYTES // (1024 * 1024)} MB"
     if not data:
         return fields, None, None
+    from app.services.candidate_document_service import validate_resume_bytes
+    bad = validate_resume_bytes(upload.filename or "resume", data)
+    if bad:
+        # Refuse BEFORE creating a candidate so a bad attachment doesn't leave a
+        # half-finished application the person then can't fix with the same email.
+        return fields, None, bad
     return fields, (upload.filename or "resume", data), None
 
 
 @router.post("/public/{company_ref}/jobs/{slug}/apply")
 async def apply_to_public_job(
     request: Request,
+    background_tasks: BackgroundTasks,
     company_ref: str = Path(...),
     slug: str = Path(...),
 ):
@@ -294,14 +301,19 @@ async def apply_to_public_job(
     # failed application. A duplicate gets no second email.
     if result.get("candidate_id"):
         try:
-            import asyncio
             from app.core.email import send_application_received_email
-            asyncio.create_task(send_application_received_email(
-                to=result["applicant_email"],
-                applicant_name=result.get("applicant_name") or "there",
-                role_title=result.get("role_title") or "the role",
-                company_name=company.get("name") or "the company",
-            ))
+
+            async def _send_receipt():
+                await send_application_received_email(
+                    to=result["applicant_email"],
+                    applicant_name=result.get("applicant_name") or "there",
+                    role_title=result.get("role_title") or "the role",
+                    company_name=company.get("name") or "the company",
+                )
+
+            # BackgroundTasks survives the response; bare create_task could be cancelled
+            # when the request ended, which silently dropped receipts in production.
+            background_tasks.add_task(_send_receipt)
         except Exception as e:
             log.warning(f"application receipt not queued: {e}")
         # The receipt is the first thing on the thread, so a reply to it has something to
