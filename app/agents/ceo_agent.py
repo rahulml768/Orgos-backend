@@ -1905,6 +1905,27 @@ class CeoAgent:
         # Force a real tool call if the model narrates one without emitting it.
         force_tool_next = False
         did_force_tool_retry = False
+
+        # Human track settled → open requisition + form (do not run Harper freeform).
+        if route_decision.action == "delegate" and route_decision.department:
+            from app.services.hire_human_bootstrap import (
+                bootstrap_human_hire,
+                is_human_hire_settled_task,
+            )
+            _task = route_decision.task or user_message
+            _dept_l = (route_decision.department or "").lower()
+            if is_human_hire_settled_task(_task) and any(
+                x in _dept_l for x in ("hr", "people", "human resource")
+            ):
+                boot = bootstrap_human_hire(self.company_id, _task)
+                intake = boot.get("hire_terms_intake")
+                if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                    actions.append(intake)
+                reply = (boot.get("reply") or "").strip() or (
+                    "Fill the hiring-details form below for location and compensation."
+                )
+                return self._finalize_reply(user_message, reply, actions)
+
         if route_decision.action == "propose_workflow" and route_decision.department:
             dept = self._find_dept_by_name(route_decision.department)
             if dept:
@@ -7341,10 +7362,40 @@ class CeoAgent:
                 })
                 skip_phase1 = True
         if route_decision.action == "delegate" and route_decision.department and not skip_phase1:
+            task = route_decision.task or user_message
+            # Human track just settled → open requisition + form card. Do NOT hand Harper
+            # a free turn (she free-texts "send location/comp" and never shows the form).
+            from app.services.hire_human_bootstrap import (
+                bootstrap_human_hire,
+                is_human_hire_settled_task,
+            )
+            _dept_l = (route_decision.department or "").lower()
+            if is_human_hire_settled_task(task) and any(
+                x in _dept_l for x in ("hr", "people", "human resource")
+            ):
+                log.info("CeoAgent stream → human hire bootstrap (form, skip Harper)")
+                yield {"type": "status", "message": "Opening hiring form"}
+                await asyncio.sleep(0)
+                boot = await asyncio.to_thread(bootstrap_human_hire, self.company_id, task)
+                intake = boot.get("hire_terms_intake")
+                if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                    actions.append(intake)
+                    yield {"type": "action", "action": intake}
+                reply = (boot.get("reply") or "").strip() or (
+                    "Fill the hiring-details form below for location and compensation."
+                )
+                for part in _stream_chunks(reply):
+                    yield {"type": "token", "content": part}
+                    await asyncio.sleep(0)
+                for ev in await self._stream_finalize(user_message, reply, actions):
+                    yield ev
+                    await asyncio.sleep(0)
+                yield {"type": "done"}
+                return
+
             dept = self._find_dept_by_name(route_decision.department)
             if dept:
                 role = route_decision.role
-                task = route_decision.task or user_message
                 fn_name = "delegate_to_specialist" if role else "delegate_to_department"
                 fn_args = (
                     {"department": dept["name"], "role": role, "task": task}

@@ -48,9 +48,10 @@ def test_brief_still_forbids_defaulting_comp_and_location():
 def test_human_track_stops_before_sourcing():
     said = HRDirector._after_track("human").lower()
     assert "stop" in said
-    assert "record_hire_terms" in said
-    assert "do not draft" in said or "do not delegate sourcing" in said
-    assert "budget" in said and "location" in said
+    assert "open_requisition" in said
+    assert "form" in said
+    assert "location" in said and "compensation" in said
+    assert "free text" in said or "do not ask" in said
 
 
 # ── Service: missing terms ────────────────────────────────────────────────────

@@ -456,15 +456,11 @@ class HRDirector(EmployeeAgent):
             return ("Source this by RESEARCHING real vendors and their real prices - never post "
                     "a job for it, and never invent a vendor or a price.")
         return (
-            "STOP and hand back NOW. Do NOT delegate sourcing, do NOT draft a job post, and "
-            "do NOT state any salary, city, country, benefits, or time zone. Ask the owner in "
-            "ONE short message for: (1) compensation / budget band - or confirm they want "
-            "research_talent_market first for a real range; (2) location / time zone / remote "
-            "policy; (3) work arrangement, headcount, and start timing - you may offer a "
-            "sensible default for these three only, as a question to confirm. When they "
-            "answer, call record_hire_terms with THEIR words. COMP AND LOCATION ARE NOT "
-            "YOURS TO DEFAULT - invent nothing. Job posts stay blocked until those terms "
-            "are recorded."
+            "STOP. Call open_requisition with hire_type=human and owner_said NOW if the "
+            "role is not open yet. A hiring-details FORM appears in chat for location + "
+            "compensation - do NOT ask for those in free text, do NOT invent them, do NOT "
+            "research or plan or delegate until the form is submitted. Job posts stay "
+            "blocked until those terms are recorded."
         )
 
     def _record_hire_terms(self, args: dict):
