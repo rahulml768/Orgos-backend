@@ -1146,8 +1146,13 @@ class IntentRouter:
 
         # They have not. Alex asks, and nobody is woken up to ask on its behalf: the reply
         # comes back into this conversation, which the specialist would never see.
-        return RouteDecision(action="ask_hire_track", source=decision.source,
-                             reason="hire with no track stated")
+        #
+        # The team is still named. Dropping it read as "no team was implied", and Alex uses
+        # that to decide which team to say is MISSING - so a workspace with HR installed was
+        # told it had none and offered a temporary one. Asking a question is not a reason to
+        # forget who the question is about.
+        return replace(decision, action="ask_hire_track", role=None, task=None,
+                       reason="hire with no track stated")
 
     @staticmethod
     def _looks_like_hiring(decision: "RouteDecision") -> bool:

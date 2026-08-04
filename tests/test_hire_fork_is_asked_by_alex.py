@@ -76,7 +76,17 @@ def test_with_no_track_alex_asks_and_nobody_is_delegated():
     out = r._settle_hire_fork("i need to hire an seo analyst", [], HR)
 
     assert out.action == "ask_hire_track"
-    assert out.department is None
+    assert out.role is None and out.task is None      # nothing is handed to anybody
+
+
+def test_asking_does_not_forget_whose_question_it_is():
+    """Dropping the team read as "no team was implied", and Alex uses that to decide which
+    team to report as MISSING - so a workspace with HR installed was told it had none and
+    offered a temporary one."""
+    r = _router({"is_hire": True, "track": None, "quote": ""})
+    out = r._settle_hire_fork("i need to hire an seo analyst", [], HR)
+
+    assert out.department == "HR & People"
 
 
 def test_a_track_with_no_words_behind_it_is_treated_as_unanswered():
