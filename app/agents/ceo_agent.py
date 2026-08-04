@@ -2192,12 +2192,26 @@ class CeoAgent:
                     "search_config": lambda: self._search_cfg.get(cid),
                 },
                 defaults={
-                    "connected": [], "departments": [], "pending_approvals": 0,
+                    # None, not [] - "we failed to find out" is not "this company has no
+                    # teams". The prompt below states the team list is the only source of
+                    # truth for what exists, so an empty list from a slow read is not a gap,
+                    # it is a confident false statement: a workspace with HR installed was
+                    # told it had none and offered a temporary one. The router already
+                    # carried this exact fix; its sibling here did not.
+                    "connected": [], "departments": None, "pending_approvals": 0,
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
                     "insights": [], "search_config": None,
                 },
             )
+            departments = data["departments"]
+            if departments is None:
+                departments = self._cached_departments()
+                log.warning(
+                    f"Alex prompt: department fetch failed - using the last good snapshot "
+                    f"({len(departments)} teams)"
+                )
+            data["departments"] = departments
             base = build_system_prompt(
                 company=company,
                 connected_integrations=data["connected"],
@@ -2213,7 +2227,11 @@ class CeoAgent:
                 pending_tasks_count=data["pending_tasks"],
                 overdue_tasks_count=data["overdue_tasks"],
             )
-            _snapshot_cache[cid] = (_time.time(), base, data["departments"])
+            # A prompt built without the team list is not worth keeping for two minutes.
+            # The read failing is a blip; caching what it produced turns one slow query into
+            # every answer for the next TTL insisting the company has no teams.
+            if data["departments"]:
+                _snapshot_cache[cid] = (_time.time(), base, data["departments"])
 
         # Stamp accurate client local time (overrides the cached server-time value)
         if self.local_time:
