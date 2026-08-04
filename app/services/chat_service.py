@@ -866,8 +866,8 @@ class ChatService:
         title = updated.get("title") or "the role"
         continue_msg = (
             f"Hiring terms confirmed for {title}: {owner_said}. "
-            "Continue the human hire — draft the job post using ONLY these terms "
-            "(no invented salary, location, or benefits)."
+            "Continue the human hire — have HR draft the recruiting job listing "
+            "using ONLY these terms (no invented salary, location, or benefits)."
         )
         return {
             "requisition_id": rid,

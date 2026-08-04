@@ -666,6 +666,16 @@ class IntentRouter:
             self._memo[key] = decision
             return decision
 
+        # Hire-terms form submit → continue message. Contains "job post" + "draft", which
+        # both the LLM and the keyword fallback read as a social post and answer with
+        # ask_media ("text-only, image, video, or carousel?"). A recruiting job listing is
+        # not a social creative - hand it straight to HR.
+        hire_cont = self._hire_continue_decision(message, dept_names)
+        if hire_cont is not None:
+            self._memo[key] = hire_cont
+            _route_cache_set(shared_key, hire_cont)
+            return hire_cont
+
         # NOTE: no keyword greeting fast-path here on purpose. A greeting can be in
         # ANY language ("namaste", "hola", "salut", "oi") or a typo - a fixed word
         # list can't cover that and mis-routes everything it misses. The router LLM
@@ -689,6 +699,13 @@ class IntentRouter:
         # in a call small enough that it is the only thing being decided - and the answer is
         # applied here, deterministically, whatever the big model picked.
         decision = self._settle_hire_fork(message, history or [], decision, dept_names)
+
+        # Belt: even if the LLM returned ask_media after a hire-terms continue somehow
+        # bypassed the early return, never ask social media format for a recruiting post.
+        if decision.action == "ask_media" and self._is_hire_or_job_listing(message):
+            decision = self._hire_continue_decision(message, dept_names) or RouteDecision(
+                action="chat", source="keyword",
+                reason="job listing is not a social media ask")
 
         msg_low = message.lower()
         if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
@@ -944,7 +961,10 @@ class IntentRouter:
             "installed HR / People / Talent team that will RUN the hiring (the team whose job is "
             "hiring), NOT the team the new hire will join - name that joining team inside \"task\". If "
             "NO HR/People team is installed, use provision_agent instead.\n"
-            "  • \"ask_media\" - social post requested but image/video/carousel/text-only not specified.\n"
+            "  • \"ask_media\" - SOCIAL MEDIA post (LinkedIn/Instagram/etc. creative) requested but "
+            "image/video/carousel/text-only not specified. NEVER use this for a hiring job "
+            "post / job listing / requisition draft - that is HR work (\"hire\" / \"delegate\" "
+            "to HR), not a media-format question.\n"
             "  • \"ask_owner\" - NEW WORK where the user did not name a team AND the choice of owner "
             "would change WHAT THEY RECEIVE, in a way they would want a say in. The test is the "
             "deliverable, not the org chart: ask only when two owners would hand back genuinely "
@@ -1122,6 +1142,51 @@ class IntentRouter:
     #: what reads the message. These are the values the requisition can actually hold, so a
     #: fourth answer is not a routing choice, it is a row that will not save.
     HIRE_TRACKS = ("human", "agent", "paid_external_agent")
+
+    @staticmethod
+    def _is_hire_or_job_listing(message: str) -> bool:
+        """Recruiting copy / hire-terms continue - not a social creative."""
+        low = (message or "").lower()
+        return any(
+            p in low for p in (
+                "hiring terms confirmed",
+                "continue the human hire",
+                "continue the hire",
+                "job post using only these terms",
+                "draft the job post",
+                "job listing",
+                "open a requisition",
+                "record_hire_terms",
+                "comp_band",
+            )
+        ) or ("job post" in low and any(
+            p in low for p in ("hire", "hiring", "requisition", "location:", "salary", "comp")
+        ))
+
+    def _hire_continue_decision(
+        self, message: str, dept_names: list[str] | None,
+    ) -> "RouteDecision | None":
+        """Form submit continue → HR drafts the listing; never ask_media."""
+        if not self._is_hire_or_job_listing(message):
+            return None
+        # Only the continue / draft path - bare "hire seo" still goes through the fork.
+        low = message.lower()
+        if not any(p in low for p in (
+            "hiring terms confirmed", "continue the human hire", "continue the hire",
+            "job post using only these terms", "draft the job post",
+        )):
+            return None
+        hr = self._hiring_team(dept_names)
+        if hr:
+            return RouteDecision(
+                action="delegate", department=hr, role=None,
+                task=message.strip(), source="keyword",
+                reason="hire terms confirmed → HR drafts job listing",
+            )
+        return RouteDecision(
+            action="chat", source="keyword",
+            reason="hire terms confirmed but no HR team installed",
+        )
 
     def _settle_hire_fork(self, message: str, history: list[dict],
                           decision: "RouteDecision",
@@ -1436,10 +1501,13 @@ class IntentRouter:
         if not marketing:
             return RouteDecision(action="chat", source="keyword", reason="no marketing team")
 
-        # Only obvious social-post media question when LLM unavailable
+        # Only obvious social-post media question when LLM unavailable.
+        # "job post" / "draft the job post" must NOT match - that is recruiting copy.
         follow_up = self._is_follow_up(history)
         has_media_choice = any(k in msg for k in _MEDIA_KW)
-        is_social = any(k in msg for k in _SOCIAL_KW) or "post" in msg
+        is_social = any(k in msg for k in _SOCIAL_KW) or (
+            "post" in msg and not self._is_hire_or_job_listing(message)
+        )
         has_action = any(k in msg for k in _ACTION_KW)
         if is_social and has_action and not has_media_choice and not follow_up:
             return RouteDecision(action="ask_media", source="keyword",

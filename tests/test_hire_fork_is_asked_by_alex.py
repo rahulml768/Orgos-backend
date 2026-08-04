@@ -162,3 +162,30 @@ def test_a_failed_read_changes_nothing():
     r._read_hire_track = lambda m, h: {"is_hire": False}
 
     assert r._settle_hire_fork("hire an analyst", [], HR) is HR
+
+
+# ── Hire-terms form continue must not become ask_media ───────────────────────
+
+def test_hire_terms_continue_goes_to_hr_not_ask_media():
+    """'draft the job post' contains 'post'+'draft' - keyword path used to ask image/video."""
+    r = IntentRouter.__new__(IntentRouter)
+    msg = (
+        "Hiring terms confirmed for SEO Analyst – Marketing: location: mohali,India; "
+        "comp_band: 20k. Continue the human hire — draft the job post using ONLY these terms."
+    )
+    out = r._hire_continue_decision(msg, ["Marketing", "HR & People"])
+
+    assert out is not None
+    assert out.action == "delegate"
+    assert out.department == "HR & People"
+    assert out.forced_tool_name() == "delegate_to_department"
+
+
+def test_keyword_ask_media_skips_job_listings():
+    r = IntentRouter.__new__(IntentRouter)
+    out = r._route_keyword(
+        "draft the job post for the SEO analyst hire in mohali",
+        [],
+        ["Marketing", "HR & People"],
+    )
+    assert out.action != "ask_media"
