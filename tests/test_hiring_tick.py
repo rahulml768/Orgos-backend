@@ -40,10 +40,15 @@ def _tick(*, candidates, reqs=None, verdict=None, live=None):
         calls["patch"].append((cid, data))
         return row
 
-    def screen_candidate(cid, *, score, passed, notes="", by="human"):
+    def screen_candidate(cid, *, score, passed, notes="", by="human", ats=None):
         calls["screen"].append({"id": cid, "score": score, "passed": passed,
-                                "notes": notes, "by": by})
-        get_by_id(cid)["stage"] = "screened" if passed else "rejected"
+                                "notes": notes, "by": by, "ats": ats})
+        row = get_by_id(cid)
+        row["stage"] = "screened" if passed else "rejected"
+        if ats:
+            sc = dict(row.get("scorecard") or {})
+            sc["ats"] = ats
+            row["scorecard"] = sc
 
     def interview_candidate(cid, *, score, passed, notes="", evidence=None):
         calls["interview"].append({"id": cid, "score": score, "passed": passed,
@@ -76,8 +81,8 @@ def _tick(*, candidates, reqs=None, verdict=None, live=None):
 def _person(**over):
     row = {"id": "c1", "company_id": "co1", "requisition_id": "req1", "kind": "human",
            "stage": "sourced", "name": "Real Applicant", "scorecard": {},
-           "profile": {"resume": "Six years running a support desk for a payments company, "
-                                 "hired and trained four people, owned the escalation path."}}
+           "profile": {"resume_text": "Six years running a support desk for a payments company, "
+                                      "hired and trained four people, owned the escalation path."}}
     row.update(over)
     return row
 
@@ -317,3 +322,52 @@ def test_a_person_at_screened_is_never_auto_interviewed():
     assert calls["interview"] == []
     assert calls["asked"] == 0
     assert cands[0]["stage"] == "screened"
+
+
+def test_ats_must_miss_auto_rejects_without_llm(monkeypatch):
+    """Hard checklist fail - no AI screen, candidate rejected with ATS notes."""
+    monkeypatch.setattr(
+        "app.services.ats_skills_screen.llm_adjacent_covers",
+        lambda *a, **k: {},
+    )
+    tick, cands, calls = _tick(
+        candidates=[_person()],
+        reqs=[{"id": "req1", "title": "Backend Engineer", "status": "open",
+               "hire_type": "human",
+               "role_spec": {"must_haves": ["Kubernetes", "Go"],
+                             "nice_to_haves": ["Rust"]}}],
+        verdict={"score": 9, "pass": True, "reasons": "Should not be asked."},
+    )
+    counts = tick.run_for_all_companies()
+
+    assert calls["asked"] == 0
+    assert calls["screen"][0]["passed"] is False
+    assert calls["screen"][0]["by"] == "ats"
+    assert "Kubernetes" in calls["screen"][0]["notes"]
+    assert cands[0]["stage"] == "rejected"
+    assert counts["screened"] == 1
+
+
+def test_ats_must_pass_still_runs_ai_screen(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.ats_skills_screen.llm_adjacent_covers",
+        lambda *a, **k: {},
+    )
+    tick, cands, calls = _tick(
+        candidates=[_person(profile={
+            "resume_text": "Six years Go and Kubernetes in production payments support."
+        })],
+        reqs=[{"id": "req1", "title": "Backend Engineer", "status": "open",
+               "hire_type": "human",
+               "role_spec": {"must_haves": ["Kubernetes", "Go"],
+                             "nice_to_haves": ["Rust"]}}],
+        verdict={"score": 8, "pass": True, "reasons": "Strong platform experience."},
+    )
+    counts = tick.run_for_all_companies()
+
+    assert calls["asked"] == 1
+    assert calls["screen"][0]["passed"] is True
+    assert calls["screen"][0]["by"] == "tick"
+    assert calls["screen"][0]["ats"]["matched_must"] == ["Kubernetes", "Go"]
+    assert cands[0]["stage"] == "screened"
+    assert counts["advanced"] == 1

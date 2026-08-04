@@ -473,8 +473,18 @@ class HiringService:
 
         # Applying twice is a normal human thing to do (a browser refresh, a second thought
         # about the cover note). It should not produce two cards in the recruiter's board.
+        # A new résumé on a re-apply DOES replace the file and clears a stuck auto-screen
+        # hold - otherwise a missing/ephemeral upload can never be fixed.
         for existing in self._cands.list_for_requisition(req["id"]):
             if ((existing.get("profile") or {}).get("email") or "").lower() == email:
+                if resume:
+                    self._attach_resume(company_id, existing, resume, application)
+                    return {
+                        "applied": True, "duplicate": True, "resume_updated": True,
+                        "candidate_id": existing["id"],
+                        "applicant_name": name, "applicant_email": email,
+                        "role_title": req.get("title"),
+                    }
                 return {"applied": True, "duplicate": True}
 
         links = [str(u).strip()[:300] for u in (application.get("links") or [])
@@ -498,16 +508,7 @@ class HiringService:
             return {"error": "could not record the application"}
 
         if resume:
-            filename, data = resume
-            from app.services.candidate_document_service import CandidateDocumentService
-            try:
-                stored = CandidateDocumentService().save(company_id, cand["id"], filename, data)
-                profile = {**profile, "resume_file": stored}
-                self._cands.patch(cand["id"], {"profile": profile})
-            except Exception as e:
-                # The application itself is already saved. Losing the attachment is worth
-                # a log line, not throwing away someone's application.
-                log.warning(f"résumé not stored for candidate {cand['id']}: {e}")
+            self._attach_resume(company_id, cand, resume, application)
 
         log.info(f"Careers application for {req.get('title')} ({company_id}): {email}")
         # The caller responds with {"applied": True} and nothing else - the stored row
@@ -516,6 +517,45 @@ class HiringService:
         # send the receipt email; they are not part of the HTTP response.
         return {"applied": True, "candidate_id": cand["id"], "applicant_name": name,
                 "applicant_email": email, "role_title": req.get("title")}
+
+    def _attach_resume(self, company_id: str, cand: dict, resume: tuple[str, bytes],
+                       application: dict | None = None) -> None:
+        """Persist the file, extract text for screening, clear a prior empty auto-hold."""
+        filename, data = resume
+        from app.services.candidate_document_service import (
+            CandidateDocumentService, extract_resume_text,
+        )
+        profile = dict(cand.get("profile") or {})
+        try:
+            stored = CandidateDocumentService().save(company_id, cand["id"], filename, data)
+            profile["resume_file"] = stored
+        except Exception as e:
+            log.warning(f"résumé not stored for candidate {cand['id']}: {e}")
+            return
+
+        typed = ((application or {}).get("resume_text") or "").strip()[:20000]
+        extracted = extract_resume_text(filename, data)
+        profile["resume_text"] = (typed or extracted or profile.get("resume_text") or "")[:20000] or None
+        if application:
+            cover = (application.get("cover_note") or "").strip()[:5000]
+            if cover:
+                profile["cover_note"] = cover
+
+        patch: dict = {"profile": profile}
+        # If the tick already held them for "no resume content", let the next tick
+        # re-judge with the real text instead of leaving awaiting_human forever.
+        scorecard = dict(cand.get("scorecard") or {})
+        screen = dict(scorecard.get("screen") or {})
+        if screen.get("awaiting_human"):
+            scorecard.pop("screen", None)
+            auto = dict(scorecard.get("auto") or {})
+            auto["attempts"] = 0
+            auto.pop("needs_human", None)
+            scorecard["auto"] = auto
+            patch["scorecard"] = scorecard
+            patch["screen_score"] = None
+
+        self._cands.patch(cand["id"], patch)
 
     # ── Marketplace (verified third-party agents - Model A) ──────────────────────
 
@@ -625,7 +665,8 @@ class HiringService:
             log.warning(f"candidate not told about stage '{row.get('stage')}': {e}")
 
     def screen_candidate(self, candidate_id: str, *, score: float, passed: bool,
-                         notes: str = "", by: str = "human") -> dict | None:
+                         notes: str = "", by: str = "human",
+                         ats: dict | None = None) -> dict | None:
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
@@ -637,6 +678,8 @@ class HiringService:
         # from the scheduled pass or a person is the question every later comparison turns
         # on, and reading it back out of a sentence breaks the day the sentence is reworded.
         scorecard["screen"] = {"score": score, "notes": notes, "at": _now(), "by": by}
+        if ats:
+            scorecard["ats"] = ats
         patch = {"screen_score": score, "scorecard": scorecard,
                  "stage": "screened" if passed else "rejected"}
         if not passed:
@@ -1012,9 +1055,17 @@ class HiringService:
         by_stage: dict[str, list] = {}
         for c in cands:
             profile = c.get("profile") if isinstance(c.get("profile"), dict) else {}
+            screen_meta = ((c.get("scorecard") or {}).get("screen")
+                           if isinstance(c.get("scorecard"), dict) else None) or {}
+            ats_meta = ((c.get("scorecard") or {}).get("ats")
+                        if isinstance(c.get("scorecard"), dict) else None)
             by_stage.setdefault(c.get("stage") or "sourced", []).append(
                 {"id": c["id"], "name": c.get("name"), "kind": c.get("kind"),
                  "screen": c.get("screen_score"), "interview": c.get("interview_score"),
+                 # Auto-screen can leave a human at sourced with a score while a person
+                 # decides - surface that so the board does not look idle.
+                 "awaiting_decision": bool(screen_meta.get("awaiting_human")),
+                 "ats": ats_meta if isinstance(ats_meta, dict) else None,
                  # Where they came from, and how to reach them: an application off the
                  # careers page is useless if the recruiter has to open a row to find
                  # the email the person just typed in.

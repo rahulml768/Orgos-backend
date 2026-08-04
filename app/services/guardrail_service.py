@@ -28,6 +28,11 @@ DEFAULT_GUARDRAILS: dict = {
     # teammate covers it so the workflow can move. Set to None to never cover -
     # then the run waits for that person however long it takes.
     "cover_human_task_after_hours": 48,
+    # Hiring ATS: strict=True means every must-have required (default).
+    # Set strict=False and ats_minimum_must_match=80 for flexible companies
+    # (80% of must-haves is enough to pass the hard gate).
+    "ats_strict": True,
+    "ats_minimum_must_match": 100,
 }
 
 _FAILURE_ACTIONS = frozenset({

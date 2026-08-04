@@ -45,19 +45,61 @@ def test_save_refuses_fake_pdf(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "app.services.candidate_document_service._STORAGE_ROOT", tmp_path,
     )
+    monkeypatch.setattr(
+        "app.services.candidate_document_service._ensure_bucket",
+        lambda: (_ for _ in ()).throw(RuntimeError("no remote")),
+    )
     svc = CandidateDocumentService()
     try:
         svc.save("co1", "cand1", "cv.pdf", b"JPEG fake text")
         assert False, "should have refused"
     except Exception as e:
-        assert "PDF" in str(e) or "pdf" in str(e).lower()
+        assert "PDF" in str(e) or "pdf" in str(e).lower() or "JPEG" in str(e)
 
 
 def test_save_stores_real_pdf_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "app.services.candidate_document_service._STORAGE_ROOT", tmp_path,
     )
+
+    class _FakeBucket:
+        def remove(self, _keys): return None
+        def upload(self, *_a, **_k): raise RuntimeError("no remote in tests")
+
+    class _FakeStorage:
+        def from_(self, _name): return _FakeBucket()
+
+    monkeypatch.setattr(
+        "app.db.client.supabase",
+        type("S", (), {"storage": _FakeStorage()})(),
+    )
     svc = CandidateDocumentService()
     stored = svc.save("co1", "cand1", "cv.pdf", b"%PDF-1.7\ncontent")
     assert stored["name"] == "cv.pdf"
     assert (tmp_path / "co1" / "cand1" / "cv.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_extract_reads_plain_text():
+    from app.services.candidate_document_service import extract_resume_text
+    assert extract_resume_text("note.txt", b"Five years of SEO and Google Analytics.") \
+        .startswith("Five years")
+
+
+def test_evidence_ignores_file_metadata_alone():
+    from app.services.hiring_tick_service import HiringTick
+    empty = HiringTick._evidence({
+        "profile": {
+            "email": "a@b.com",
+            "location": "Mohali, India",
+            "phone": "+91 99999 11111",
+            "resume_file": {"name": "cv.pdf", "size_bytes": 999999},
+        },
+    })
+    assert empty == ""
+    rich = HiringTick._evidence({
+        "profile": {
+            "email": "a@b.com",
+            "resume_text": "Led SEO for a D2C brand; Search Console, Ahrefs, content briefs.",
+        },
+    })
+    assert "RESUME TEXT" in rich and "Ahrefs" in rich

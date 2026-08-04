@@ -296,14 +296,23 @@ async def apply_to_public_job(
     if result.get("error"):
         return error(result["error"], code="APPLY_FAILED", status_code=400)
 
-    # Duplicate: already on the board — no second receipt (avoids inbox spam).
-    if result.get("duplicate"):
+    # Duplicate with a new résumé: still screen (bytes just landed / hold cleared).
+    if result.get("duplicate") and not result.get("candidate_id"):
+        return success(data={"applied": True, "duplicate": True, "receipt_email": "already"})
+
+    if result.get("duplicate") and not result.get("resume_updated"):
         return success(data={"applied": True, "duplicate": True, "receipt_email": "already"})
 
     receipt_status = "skipped"
+    # Re-apply that only refreshed the résumé: no second confirmation email.
+    send_receipt = bool(
+        result.get("candidate_id")
+        and result.get("applicant_email")
+        and not result.get("duplicate")
+    )
     # Send the receipt before responding. BackgroundTasks + nested async was silently
     # dropping mail on some hosts; awaiting here makes the UI honest about delivery.
-    if result.get("candidate_id") and result.get("applicant_email"):
+    if send_receipt:
         try:
             import asyncio
             from app.core.email import send_application_received_email
@@ -350,7 +359,28 @@ async def apply_to_public_job(
         except Exception as e:
             log.warning(f"application receipt not threaded: {e}")
 
-    return success(data={"applied": True, "receipt_email": receipt_status})
+    # Don't make a real applicant wait up to 30 min for the heartbeat. Screen as soon
+    # as the row exists; the scheduled tick remains the backstop for anything this
+    # misses (worker restart mid-task, model blip, etc.).
+    if result.get("candidate_id"):
+        def _screen_now(company_id: str = company["id"]) -> None:
+            try:
+                from app.services.hiring_tick_service import HiringTick
+                out = HiringTick().run_for_company(company_id)
+                if out.get("screened") or out.get("held") or out.get("failed"):
+                    log.info(f"post-apply hiring screen: {out}")
+            except Exception as e:
+                log.warning(f"post-apply hiring screen failed: {e}")
+
+        background_tasks.add_task(_screen_now)
+
+    return success(data={
+        "applied": True,
+        "duplicate": bool(result.get("duplicate")),
+        "resume_updated": bool(result.get("resume_updated")),
+        "receipt_email": receipt_status if send_receipt or not result.get("duplicate")
+        else "already",
+    })
 
 
 # ── Listings (the pool) ───────────────────────────────────────────────────────
@@ -533,7 +563,7 @@ def download_resume(
     """A candidate's résumé. Behind auth and scoped to the company that received the
     application - it is a stranger's personal data, not workspace content, and the public
     routes must never be able to reach it."""
-    from fastapi.responses import FileResponse
+    from fastapi.responses import Response
 
     svc = _svc()
     cand = svc._cands.get_by_id(candidate_id)
@@ -543,14 +573,25 @@ def download_resume(
     if not isinstance(stored, dict) or not stored.get("name"):
         return error("No résumé on this application", code="NOT_FOUND", status_code=404)
 
-    from app.services.candidate_document_service import CandidateDocumentService
-    path = CandidateDocumentService.resolve_path(cand["company_id"], candidate_id, stored["name"])
-    if not path:
-        return error("Résumé file is missing", code="NOT_FOUND", status_code=404)
-    # Downloaded, never rendered inline: whatever the file turns out to be, it opens in
-    # the reader's own application rather than in the browsing session it arrived through.
-    return FileResponse(path, filename=stored["name"], media_type="application/octet-stream",
-                        content_disposition_type="attachment")
+    from app.services.candidate_document_service import CandidateDocumentService, mime_for
+    data = CandidateDocumentService.read_bytes(cand["company_id"], candidate_id, stored)
+    if not data:
+        return error(
+            "Résumé file is missing — the applicant may need to re-apply with the PDF. "
+            "Older uploads were lost when the server restarted.",
+            code="NOT_FOUND", status_code=404,
+        )
+    name = stored["name"]
+    # Correct MIME so the browser can open a PDF; disposition=attachment forces download
+    # rather than a blank tab when the blob type was previously octet-stream.
+    return Response(
+        content=data,
+        media_type=mime_for(name),
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post("/candidates/{candidate_id}/screen")

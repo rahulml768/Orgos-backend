@@ -100,6 +100,15 @@ def _persist_listing_draft(req: dict, post: str) -> None:
         spec = dict(req.get("role_spec") or {})
         spec["job_listing_draft"] = post[:8000]
         spec["job_listing_drafted_at"] = datetime.now(timezone.utc).isoformat()
+        # Per-role ATS checklist from THIS draft when missing - never a static domain list.
+        has_skills = bool((spec.get("screening_skills") or {}).get("must") or spec.get("must_haves"))
+        if not has_skills:
+            from app.services.ats_skills_screen import extract_skills_from_role_text
+            extracted = extract_skills_from_role_text(req.get("title") or "", post)
+            if extracted and extracted.get("must"):
+                spec["screening_skills"] = extracted
+                spec["must_haves"] = [s["label"] for s in extracted.get("must") or []]
+                spec["nice_to_haves"] = [s["label"] for s in extracted.get("nice") or []]
         HiringService()._reqs.set_public(req["id"], {"role_spec": spec})
     except Exception as e:
         log.warning(f"persist job_listing_draft failed: {e}")
@@ -625,11 +634,7 @@ def draft_job_listing(company_id: str, message: str) -> tuple[str, dict]:
     # Remember the grounded draft so "start sourcing" / publish cannot rewrite it
     # into Remote US / $70k.
     try:
-        from datetime import datetime, timezone
-        spec = dict(req.get("role_spec") or {})
-        spec["job_listing_draft"] = post[:8000]
-        spec["job_listing_drafted_at"] = datetime.now(timezone.utc).isoformat()
-        HiringService()._reqs.set_public(req["id"], {"role_spec": spec})
+        _persist_listing_draft(req, post)
     except Exception as e:
         log.warning(f"persist job_listing_draft failed: {e}")
 

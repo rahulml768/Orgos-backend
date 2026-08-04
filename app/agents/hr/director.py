@@ -218,7 +218,9 @@ class HRDirector(EmployeeAgent):
                  {"task": {"type": "string"}},
                  ["task"]),
             tool("open_requisition",
-                 "Open a tracked job. Pass hire_type + owner_said only when the owner already chose.",
+                 "Open a tracked job. Pass hire_type + owner_said only when the owner already chose. "
+                 "Pass screening_skills from the latest scope_role result when available "
+                 "(must/nice for THIS role only - never a generic template).",
                  {"title": {"type": "string"},
                   "target_department": {"type": "string",
                                         "description": "team name, e.g. Engineering"},
@@ -229,6 +231,16 @@ class HRDirector(EmployeeAgent):
                   "role_slug": {"type": "string",
                                 "description": "agent role slug, e.g. data_engineer"},
                   "mission": {"type": "string"},
+                  "screening_skills": {
+                      "type": "object",
+                      "description":
+                          "From scope_role for THIS role: "
+                          "{must:[{label,aliases}], nice:[{label,aliases}]}. "
+                          "Not a fixed SEO/eng list.",
+                  },
+                  "must_haves": {"type": "array", "items": {"type": "string"},
+                                 "description": "legacy string list if structured skills unavailable"},
+                  "nice_to_haves": {"type": "array", "items": {"type": "string"}},
                   "headcount": {"type": "number"}},
                  ["title"]),
             tool("confirm_hire_track",
@@ -370,6 +382,22 @@ class HRDirector(EmployeeAgent):
 
         target_id = self._resolve_department_id(args.get("target_department") or "")
         spec = {"mission": mission} if mission else {}
+        from app.services.ats_skills_screen import parse_screening_skills_blob, normalize_skills
+        skills = parse_screening_skills_blob(args.get("screening_skills"))
+        if not skills:
+            # Legacy string lists from an older scope turn.
+            skills = normalize_skills({
+                "must_haves": args.get("must_haves") or [],
+                "nice_to_haves": args.get("nice_to_haves") or [],
+            })
+            if not skills.get("must") and not skills.get("nice"):
+                skills = None
+            else:
+                skills = {"must": skills["must"], "nice": skills["nice"]}
+        if skills and (skills.get("must") or skills.get("nice")):
+            spec["screening_skills"] = skills
+            spec["must_haves"] = [s["label"] for s in skills.get("must") or []]
+            spec["nice_to_haves"] = [s["label"] for s in skills.get("nice") or []]
         if track:
             spec["track_confirmed"] = {
                 "hire_type": track, "owner_said": said[:600],
@@ -635,13 +663,53 @@ class HRDirector(EmployeeAgent):
             return {"error": "need required"}, {"type": "error", "tool": "scope_role"}
         department = args.get("department") or "the requesting team"
         hire_type = args.get("hire_type") or "either"
-        spec = self._synthesise(
+        raw = self._synthesise(
             f"Write a tight role spec from this hiring need.\nNeed: {need}\nTeam: {department}\n"
             f"Preferred hire type: {hire_type}\n"
-            "Include: the mission of the role in one line, must-have capabilities, nice-to-haves, "
-            "a clear recommendation on whether a human or an AI agent fits better and WHY, and the "
-            "single success signal for the first 90 days. Be concrete; do not invent salary or "
-            "budget numbers - if comp is needed, mark it 'needs research'.")
+            "Return ONLY compact JSON (no markdown fences) with keys:\n"
+            '  "mission": one-line mission of the role,\n'
+            '  "must": array of {{"label","aliases"}} - required skills/tools for THIS role only,\n'
+            '  "nice": array of {{"label","aliases"}} - helpful but not required,\n'
+            '  "fit": one line on human vs AI agent fit and why,\n'
+            '  "success_90d": single first-90-days success signal,\n'
+            '  "prose": short paragraph a recruiter can skim.\n'
+            "3-8 must, 0-8 nice. Ground skills in THIS need only: a Node.js developer "
+            "gets Node.js / JavaScript ecosystem musts (put NestJS, Express, Fastify as "
+            "aliases under Node.js) - never invent Kubernetes, Docker, or unrelated "
+            "stacks unless the need explicitly asks for them. SEO need → SEO skills; "
+            "sales need → sales skills. Do not invent salary or budget; "
+            "if comp is needed mark it in prose as 'needs research'.")
+        from app.services.ats_skills_screen import parse_screening_skills_blob
+        parsed = parse_screening_skills_blob(raw) or {}
+        mission = ""
+        prose = raw
+        fit = ""
+        success = ""
+        try:
+            start, end = raw.find("{"), raw.rfind("}")
+            if start >= 0 and end > start:
+                data = json.loads(raw[start:end + 1])
+                mission = str(data.get("mission") or "").strip()
+                prose = str(data.get("prose") or raw).strip()
+                fit = str(data.get("fit") or "").strip()
+                success = str(data.get("success_90d") or "").strip()
+                if not parsed:
+                    parsed = parse_screening_skills_blob(data) or {}
+        except Exception:
+            pass
+
+        screening_skills = parsed if parsed.get("must") or parsed.get("nice") else None
+        spec = {
+            "mission": mission or prose[:400],
+            "scoped_prose": prose[:4000],
+            "fit": fit[:600] or None,
+            "success_90d": success[:400] or None,
+        }
+        if screening_skills:
+            spec["screening_skills"] = screening_skills
+            spec["must_haves"] = [s["label"] for s in screening_skills.get("must") or []]
+            spec["nice_to_haves"] = [s["label"] for s in screening_skills.get("nice") or []]
+
         # Where the last one went wrong. This returned the spec and nothing else, so the
         # step after it was left to whatever the agent remembered from a brief a thousand
         # words up - and it delegated sourcing instead, reaching neither the requisition nor
@@ -649,23 +717,27 @@ class HRDirector(EmployeeAgent):
         if self._task_chose_human_track():
             next_step = (
                 "HUMAN track already chosen. Next ONLY: open_requisition with "
-                "hire_type=human and owner_said (their words). Then STOP for the "
-                "hiring-details form. Do NOT call research_talent_market or "
+                "hire_type=human and owner_said (their words). Pass mission + "
+                "screening_skills from this result (must/nice for THIS role). Then STOP "
+                "for the hiring-details form. Do NOT call research_talent_market or "
                 "plan_hiring. Do NOT paste this role_spec to the owner - keep it "
                 "internal for the requisition mission line."
             )
         else:
             next_step = (
-                "Next: open_requisition for this role - nothing in the pipeline is real "
-                "until it exists. If the owner ALREADY chose a track (Alex usually asked "
-                "HUMAN / NATIVE AI AGENT / PAID EXTERNAL AGENT before handing you this "
-                "task), pass hire_type + owner_said with THEIR WORDS and do not ask again. "
-                "Only if the task has no track at all: after opening, STOP and ask that "
-                "fork once as a backup. Do not delegate sourcing, screening or a hiring "
-                "plan before the track is settled - the plan is a different document for "
-                "each track, and a native agent has no sourcing at all."
+                "Next: open_requisition for this role - pass mission + screening_skills "
+                "from this result. Nothing in the pipeline is real until it exists. If "
+                "the owner ALREADY chose a track (Alex usually asked HUMAN / NATIVE AI "
+                "AGENT / PAID EXTERNAL AGENT before handing you this task), pass hire_type "
+                "+ owner_said with THEIR WORDS and do not ask again. Only if the task has "
+                "no track at all: after opening, STOP and ask that fork once as a backup. "
+                "Do not delegate sourcing, screening or a hiring plan before the track is "
+                "settled - the plan is a different document for each track, and a native "
+                "agent has no sourcing at all."
             )
-        return ({"need": need, "role_spec": spec, "instruction": next_step},
+        return ({"need": need, "role_spec": spec,
+                 "screening_skills": screening_skills,
+                 "instruction": next_step},
                 {"type": "role_scoped", "need": need[:100], "agent": self.ROLE})
 
     def _research_talent_market(self, args: dict):

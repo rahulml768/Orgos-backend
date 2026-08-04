@@ -21,6 +21,21 @@ from app.services.hiring_service import HiringService
 def storage_in_tmp(tmp_path, monkeypatch):
     """Never write into the real storage folder from a test."""
     monkeypatch.setattr(cds, "_STORAGE_ROOT", tmp_path / "candidates")
+
+    class _FakeBucket:
+        def remove(self, _keys): return None
+        def upload(self, *_a, **_k): raise RuntimeError("no remote in tests")
+        def download(self, _key): raise RuntimeError("no remote in tests")
+
+    class _FakeStorage:
+        def from_(self, _name): return _FakeBucket()
+        def list_buckets(self): return []
+        def create_bucket(self, *_a, **_k): return {"name": cds._BUCKET}
+
+    monkeypatch.setattr(
+        "app.db.client.supabase",
+        type("S", (), {"storage": _FakeStorage()})(),
+    )
     return tmp_path / "candidates"
 
 
@@ -35,9 +50,16 @@ def test_a_resume_lands_under_its_own_candidate_folder(storage_in_tmp):
     assert rec["relative_path"] == "storage/candidates/co1/cand1/Alex_CV.pdf"
 
 
-@pytest.mark.parametrize("filename", ["cv.pdf", "cv.docx", "cv.odt", "cv.rtf", "cv.txt", "cv.md"])
-def test_document_types_are_accepted(filename):
-    assert CandidateDocumentService().save("co1", "c1", filename, b"data")["name"] == filename
+@pytest.mark.parametrize("filename,data", [
+    ("cv.pdf", b"%PDF-1.4 ok"),
+    ("cv.docx", b"PK\x03\x04" + b"x" * 20),
+    ("cv.odt", b"PK\x03\x04" + b"x" * 20),
+    ("cv.rtf", b"{\\rtf1}"),
+    ("cv.txt", b"plain text resume"),
+    ("cv.md", b"# Resume"),
+])
+def test_document_types_are_accepted(filename, data):
+    assert CandidateDocumentService().save("co1", "c1", filename, data)["name"] == filename
 
 
 @pytest.mark.parametrize("filename", [
@@ -60,12 +82,12 @@ def test_an_empty_file_is_refused():
 
 def test_re_uploading_replaces_rather_than_piling_up(storage_in_tmp):
     svc = CandidateDocumentService()
-    svc.save("co1", "c1", "cv.pdf", b"first")
-    svc.save("co1", "c1", "cv.pdf", b"second")
+    svc.save("co1", "c1", "cv.pdf", b"%PDF-1.4 first")
+    svc.save("co1", "c1", "cv.pdf", b"%PDF-1.4 second")
 
     folder = storage_in_tmp / "co1" / "c1"
     assert [p.name for p in folder.iterdir()] == ["cv.pdf"]
-    assert (folder / "cv.pdf").read_bytes() == b"second"
+    assert (folder / "cv.pdf").read_bytes() == b"%PDF-1.4 second"
 
 
 # ── Nothing escapes the company's folder ─────────────────────────────────────
@@ -85,7 +107,7 @@ def test_resolve_refuses_a_candidate_id_that_is_really_a_path():
 
 
 def test_resolve_finds_a_real_file_and_nothing_else():
-    CandidateDocumentService().save("co1", "c1", "cv.pdf", b"data")
+    CandidateDocumentService().save("co1", "c1", "cv.pdf", b"%PDF-1.4 data")
 
     assert CandidateDocumentService.resolve_path("co1", "c1", "cv.pdf") is not None
     # Right file, wrong company - a resolve that ignored this would hand one workspace's

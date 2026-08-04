@@ -136,6 +136,50 @@ class HiringTick:
                 continue
 
             budget -= 1
+
+            # Hard ATS gate first: must-haves come from THIS role's role_spec only.
+            # No static domain checklist. Empty must → skip gate and go to AI.
+            # Pass rule from company guardrails (ats_strict / ats_minimum_must_match)
+            # or role_spec.ats_policy override.
+            from app.services.ats_skills_screen import (
+                ats_reject_notes, ats_scorecard_payload, ats_verdict,
+                ensure_screening_skills_on_req, format_ats_evidence,
+            )
+            try:
+                ensure_screening_skills_on_req(req, persist=True)
+            except Exception as e:
+                log.warning(f"ensure screening_skills failed: {e}")
+            guardrails = None
+            try:
+                from app.services.guardrail_service import GuardrailService
+                guardrails = GuardrailService().get_guardrails(company_id)
+            except Exception as e:
+                log.warning(f"ATS guardrails load failed: {e}")
+            ats = ats_verdict(
+                evidence, req.get("role_spec"),
+                role_title=req.get("title") or "",
+                company_guardrails=guardrails,
+            )
+            if not ats.get("skipped") and not ats.get("passed"):
+                fresh = self._cands.get_by_id(cand["id"])
+                if not fresh or fresh.get("stage") != "sourced":
+                    counts["skipped"] += 1
+                    continue
+                self._hiring.screen_candidate(
+                    cand["id"], score=0, passed=False,
+                    notes=ats_reject_notes(ats), by="ats",
+                    ats=ats_scorecard_payload(ats))
+                counts["screened"] += 1
+                counts["skipped"] += 1
+                continue
+
+            if not ats.get("skipped"):
+                extra = format_ats_evidence(ats)
+                if extra:
+                    evidence = f"{evidence}\n\n{extra}"
+                # Record pass checklist even if AI later holds them.
+                self._stamp_ats(cand, ats_scorecard_payload(ats))
+
             verdict = self._judge(req, cand, evidence)
             if not verdict:
                 self._record_attempt(cand, "the screen could not be read back as a verdict")
@@ -152,7 +196,9 @@ class HiringTick:
             score, passed, reasons = verdict
             if passed or cand.get("kind") != "human":
                 self._hiring.screen_candidate(cand["id"], score=score, passed=passed,
-                                              notes=self._signed(reasons), by="tick")
+                                              notes=self._signed(reasons), by="tick",
+                                              ats=None if ats.get("skipped")
+                                              else ats_scorecard_payload(ats))
                 counts["screened"] += 1
                 counts["advanced" if passed else "skipped"] += 1
                 continue
@@ -162,16 +208,25 @@ class HiringTick:
             # its reasoning are written so nobody re-reads the resume, but the rejection
             # itself waits for a human: a rejection no person ever saw is the one outcome
             # a public careers page must not hand to a scheduled job.
-            self._hold(cand, score, reasons)
+            self._hold(cand, score, reasons,
+                       ats=None if ats.get("skipped") else ats_scorecard_payload(ats))
             counts["screened"] += 1
             counts["held"] += 1
         return budget
 
-    def _hold(self, cand: dict, score: float, reasons: str) -> None:
+    def _stamp_ats(self, cand: dict, ats: dict) -> None:
+        scorecard = dict(cand.get("scorecard") or {})
+        scorecard["ats"] = ats
+        self._cands.patch(cand["id"], {"scorecard": scorecard})
+        cand["scorecard"] = scorecard
+
+    def _hold(self, cand: dict, score: float, reasons: str, *, ats: dict | None = None) -> None:
         """Record a failing screen for a human without rejecting them."""
         scorecard = dict(cand.get("scorecard") or {})
         scorecard["screen"] = {"score": score, "notes": self._signed(reasons),
                                "at": _now(), "by": "tick", "awaiting_human": True}
+        if ats:
+            scorecard["ats"] = ats
         self._cands.patch(cand["id"], {"screen_score": score, "scorecard": scorecard})
 
     # ── screened → interviewed, for agents we can actually test ──────────────
@@ -291,9 +346,43 @@ class HiringTick:
 
     @staticmethod
     def _evidence(cand: dict) -> str:
+        """What the tick is allowed to judge on.
+
+        Must include something to read about the person (resume / cover / links /
+        capabilities). Contact fields alone used to pass the length check via
+        resume_file metadata and produced fake 2/10 scores with notes like
+        "no resume content" - a screen that should never have run.
+        """
         profile = cand.get("profile") or {}
-        text = json.dumps(profile) if isinstance(profile, dict) else str(profile)
-        return "" if len(text.strip()) < 40 else text
+        if not isinstance(profile, dict):
+            return str(profile) if len(str(profile).strip()) >= 40 else ""
+
+        parts: list[str] = []
+        resume = (profile.get("resume_text") or profile.get("resume") or "").strip()
+        if resume:
+            parts.append(f"RESUME TEXT:\n{resume[:8000]}")
+        cover = (profile.get("cover_note") or "").strip()
+        if cover:
+            parts.append(f"COVER NOTE:\n{cover[:3000]}")
+        caps = (profile.get("capabilities") or "").strip()
+        if caps:
+            parts.append(f"CAPABILITIES:\n{caps[:4000]}")
+        links = [str(u).strip() for u in (profile.get("links") or []) if str(u or "").strip()]
+        if links:
+            parts.append("LINKS:\n" + "\n".join(links[:5]))
+
+        # No substance → do not ask the model. Email/location alone is not a screen.
+        if not parts:
+            return ""
+
+        bits = []
+        for key in ("email", "phone", "location"):
+            if profile.get(key):
+                bits.append(f"{key}: {profile[key]}")
+        if bits:
+            parts.append("CONTACT:\n" + "\n".join(bits))
+        text = "\n\n".join(parts).strip()
+        return text if len(text) >= 40 else ""
 
     @staticmethod
     def _already_screened(cand: dict) -> bool:
