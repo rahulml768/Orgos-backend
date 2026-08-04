@@ -1,55 +1,155 @@
 """A salary band is not something to default.
 
-Asked to hire, the director offered "$80k - $110k base (US market)" and "Remote-first,
-US-based" as suggested defaults - to a company hiring in India. That is not a starting
-point the founder nudges; it is a figure they now have to argue down, in a currency and a
-market nobody mentioned, possibly several times what the role costs where they are.
-
-The brief asked for it: "suggest a sensible default for each" covered comp and location
-alongside headcount and start date. Those are not the same kind of thing. Headcount is the
-owner's own choice and a wrong guess costs a word to correct. A salary band is a fact about
-a market, and the only honest way to put a number beside one is to go and look it up.
+Asked to hire, the team offered "$65k-$85k" and "Remote US" without asking - to a
+founder who never named a country or budget. Soft brief text was not enough; tools
+now refuse the job post until record_hire_terms has the owner's words.
 """
 
 from app.agents.hr.director import HRDirector
+from app.agents.hr.talent_sourcer import TalentSourcer
+from app.services.hiring_service import HiringService
 
 
-def _brief() -> str:
+def _director(task="remote India, 8-12 LPA budget"):
     d = HRDirector.__new__(HRDirector)
-    d.node = {"name": "Harper", "department_id": "hr"}
-    d._team_lines = lambda: ""
-    return d._role_brief()
+    d.company_id = "test-co"
+    d.node = {"name": "Harper", "department_id": "hr-dept"}
+    d._task = task
+    d._build_team_brief = lambda: "  - (test)"
+    return d
 
 
-def test_the_owners_own_choices_may_still_carry_a_default():
-    """Work arrangement, headcount and start date are theirs to pick - offering one saves
-    a round trip and costs a word to correct."""
-    brief = _brief().lower()
-    assert "sensible default" in brief
-    for field in ("work arrangement", "headcount", "start date"):
-        assert field in brief
+def _sourcer(req):
+    s = TalentSourcer.__new__(TalentSourcer)
+    s.company_id = "co1"
+    s.node = {"name": "Quinn", "department_id": "hr"}
+
+    class Hiring:
+        def get_requisition(self, rid):
+            return req if rid == "req1" else None
+
+    s._hiring_svc = Hiring()
+    s._synth = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("draft must not synth without owner terms"))
+    return s
 
 
-def test_comp_and_location_are_excluded_by_name():
-    brief = _brief()
+# ── Brief still names the rule (short form) ───────────────────────────────────
+
+def test_brief_still_forbids_defaulting_comp_and_location():
+    brief = _director()._role_brief()
     assert "COMP AND LOCATION ARE NOT YOURS TO DEFAULT" in brief
-
-
-def test_the_reason_names_the_real_failure_not_just_the_rule():
-    """A rule with no reason attached is one the model talks itself out of."""
-    brief = _brief().lower()
-    assert "market you have not looked at" in brief
-    assert "country you were never told" in brief
-
-
-def test_it_points_at_the_honest_way_to_get_a_number():
-    """Refusing to invent is only half an answer if there is a real one available."""
-    brief = _brief()
+    assert "sensible default" in brief.lower()
     assert "research_talent_market" in brief
-    assert "real ranges from real sources" in brief
-
-
-def test_inventing_a_value_is_still_forbidden_outright():
-    brief = _brief()
     assert "NEVER state an unconfirmed value as a fact" in brief
-    assert "invent nothing" in brief
+    assert "invent nothing" in brief.lower()
+
+
+def test_human_track_stops_before_sourcing():
+    said = HRDirector._after_track("human").lower()
+    assert "stop" in said
+    assert "record_hire_terms" in said
+    assert "do not draft" in said or "do not delegate sourcing" in said
+    assert "budget" in said and "location" in said
+
+
+# ── Service: missing terms ────────────────────────────────────────────────────
+
+def test_human_req_without_terms_is_not_ready():
+    req = {"hire_type": "human", "role_spec": {}}
+    assert HiringService.missing_human_terms(req) == ["location", "comp_band"]
+
+
+def test_native_agent_needs_no_human_terms():
+    assert HiringService.missing_human_terms({"hire_type": "agent"}) == []
+
+
+def test_recorded_terms_clear_the_gap(monkeypatch):
+    saved = {}
+
+    class FakeReqs:
+        def get_by_id(self, rid):
+            return {"id": rid, "hire_type": "human", "role_spec": {}}
+
+        def set_public(self, rid, patch):
+            saved.update(patch)
+            return {"id": rid, "hire_type": "human", **patch}
+
+    svc = HiringService()
+    svc._reqs = FakeReqs()
+    out = svc.record_owner_terms(
+        "req1", location="Remote India", comp_band="8-12 LPA",
+        owner_said="remote India, 8-12 LPA", by="Harper")
+
+    assert out["role_spec"]["owner_terms"]["location"] == "Remote India"
+    assert HiringService.missing_human_terms(out) == []
+
+
+# ── Director: record_hire_terms grounded in owner words ───────────────────────
+
+def test_invented_remote_us_is_refused(monkeypatch):
+    monkeypatch.setattr("app.agents.hr.director.HiringService.record_owner_terms",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("must not write invented terms")))
+    d = _director(task="i need to hire an seo analyst - the owner said: human")
+    res, _ = d._record_hire_terms({
+        "requisition_id": "req1",
+        "location": "Remote US",
+        "comp_band": "$65,000 – $85,000",
+    })
+    assert "error" in res
+    assert "inference" in res["error"]
+
+
+def test_owners_words_are_recorded(monkeypatch):
+    monkeypatch.setattr(
+        "app.agents.hr.director.HiringService.record_owner_terms",
+        lambda *a, **k: {
+            "id": "req1", "hire_type": "human",
+            "role_spec": {"owner_terms": {
+                "location": "Remote India", "comp_band": "8-12 LPA"}},
+        })
+    monkeypatch.setattr(
+        "app.agents.hr.director.HiringService.missing_human_terms",
+        lambda req: [])
+    monkeypatch.setattr(
+        "app.agents.hr.director.HiringService.owner_terms",
+        lambda req: req["role_spec"]["owner_terms"])
+
+    d = _director(task="lets do remote India at 8-12 LPA")
+    res, action = d._record_hire_terms({
+        "requisition_id": "req1",
+        "location": "remote India",
+        "comp_band": "8-12 LPA",
+        "owner_said": "lets do remote India at 8-12 LPA",
+    })
+    assert "error" not in res
+    assert action["type"] == "hire_terms_recorded"
+
+
+# ── Quinn: draft blocked without terms ────────────────────────────────────────
+
+def test_job_post_refused_without_owner_terms():
+    s = _sourcer({"id": "req1", "hire_type": "human", "title": "SEO Analyst",
+                  "role_spec": {}})
+    res, action = s._draft_job_post({"requisition_id": "req1"})
+    assert res["error"] == "owner_terms_required"
+    assert "location" in res["missing"] and "comp_band" in res["missing"]
+    assert action["type"] == "error"
+
+
+def test_job_post_uses_only_recorded_terms():
+    terms = {"location": "Remote India", "comp_band": "8-12 LPA"}
+    seen = {}
+
+    s = _sourcer({
+        "id": "req1", "hire_type": "human", "title": "SEO Analyst",
+        "location": "Remote India",
+        "role_spec": {"owner_terms": terms},
+    })
+    s._synth = lambda prompt, **k: seen.setdefault("prompt", prompt) or "a grounded post"
+    res, _ = s._draft_job_post({"requisition_id": "req1"})
+
+    assert "error" not in res
+    assert "Remote India" in seen["prompt"] and "8-12 LPA" in seen["prompt"]
+    assert "never invent" in seen["prompt"].lower()

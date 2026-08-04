@@ -14,6 +14,7 @@ log = get_logger(__name__)
 DRAFT_TYPES = {"tool_action_draft"}
 SUGGEST_TYPES = {"connect_tool_suggestion"}
 WORKFLOW_INTAKE_TYPES = {"workflow_intake"}
+HIRE_TERMS_INTAKE_TYPES = {"hire_terms_intake"}
 WORKFLOW_PLAN_TYPES = {"workflow_plan"}
 WORKFLOW_STARTED_TYPES = {"workflow_started"}
 
@@ -281,12 +282,13 @@ def _build_assistant_metadata(
     connect_suggestions = _collect_connect_suggestions(actions, integrations, company_id)
     connect_suggestion = connect_suggestions[0] if connect_suggestions else None
     workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
+    hire_terms_intake = next((a for a in actions if a["type"] in HIRE_TERMS_INTAKE_TYPES), None)
     workflow_plan = next((a for a in actions if a["type"] in WORKFLOW_PLAN_TYPES), None)
     workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
     completed_actions = [
         a for a in actions
         if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
-        | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
+        | HIRE_TERMS_INTAKE_TYPES | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
     ]
 
     meta: dict = {}
@@ -309,6 +311,17 @@ def _build_assistant_metadata(
             "missing_fields": workflow_intake.get("missing_fields") or [],
             "input_specs": workflow_intake.get("input_specs") or [],
             "inputs_partial": workflow_intake.get("inputs_partial") or {},
+            "original_message": user_message,
+        }
+    if hire_terms_intake:
+        meta["hire_terms_intake"] = hire_terms_intake
+        meta["pending_hire_terms_intake"] = {
+            "requisition_id": hire_terms_intake.get("requisition_id"),
+            "title": hire_terms_intake.get("title"),
+            "name": hire_terms_intake.get("name"),
+            "description": hire_terms_intake.get("description"),
+            "missing_fields": hire_terms_intake.get("missing_fields") or [],
+            "input_specs": hire_terms_intake.get("input_specs") or [],
             "original_message": user_message,
         }
     if workflow_plan:
@@ -523,11 +536,12 @@ class ChatService:
         pending_action = next((a for a in actions if a["type"] in DRAFT_TYPES), None)
         connect_suggestion = connect_suggestions[0] if connect_suggestions else None
         workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
+        hire_terms_intake = next((a for a in actions if a["type"] in HIRE_TERMS_INTAKE_TYPES), None)
         workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
         completed_actions = [
             a for a in actions
             if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
-            | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
+            | HIRE_TERMS_INTAKE_TYPES | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
         ]
 
         # 5. Persist messages
@@ -557,6 +571,7 @@ class ChatService:
             "connect_suggestion": connect_suggestion,
             "connect_suggestions": connect_suggestions or None,
             "workflow_intake": workflow_intake,
+            "hire_terms_intake": hire_terms_intake,
             "workflow_started": workflow_started,
         }
 
@@ -772,6 +787,93 @@ class ChatService:
             if event.get("type") == "session":
                 continue
             yield event
+
+    def submit_hire_terms_intake(
+        self,
+        company_id: str,
+        requisition_id: str,
+        inputs: dict,
+        *,
+        session_id: str | None = None,
+    ) -> dict:
+        """Save owner hire terms from the chat form, then continue the hire."""
+        from app.services.hiring_service import HiringService
+
+        rid = (requisition_id or "").strip()
+        if not rid:
+            raise ValueError("requisition_id is required")
+        req = HiringService().get_requisition(rid)
+        if not req or req.get("company_id") != company_id:
+            raise ValueError("requisition not found")
+
+        location = (inputs.get("location") or "").strip()
+        comp_band = (inputs.get("comp_band") or "").strip()
+        if not location or not comp_band:
+            raise ValueError("location and compensation / budget are required")
+
+        parts = [f"{k}: {v.strip()}" for k, v in (inputs or {}).items() if str(v or "").strip()]
+        owner_said = "; ".join(parts)
+        headcount = None
+        raw_hc = (inputs.get("headcount") or "").strip()
+        if raw_hc:
+            try:
+                headcount = int(float(raw_hc))
+            except (TypeError, ValueError):
+                headcount = None
+
+        updated = HiringService().record_owner_terms(
+            rid,
+            location=location,
+            comp_band=comp_band,
+            work_arrangement=(inputs.get("work_arrangement") or "").strip() or None,
+            headcount=headcount,
+            start_date=(inputs.get("start_date") or "").strip() or None,
+            owner_said=owner_said,
+            by="owner",
+        )
+        if not updated:
+            raise ValueError("could not save hire terms")
+
+        # Extra fields ride in role_spec.owner_terms for the job post.
+        terms = HiringService.owner_terms(updated)
+        for key in ("employment_type", "seniority", "timezone", "notes"):
+            val = (inputs.get(key) or "").strip()
+            if val:
+                terms[key] = val[:300]
+        if any(k in terms for k in ("employment_type", "seniority", "timezone", "notes")):
+            spec = dict(updated.get("role_spec") or {})
+            spec["owner_terms"] = terms
+            HiringService()._reqs.set_public(rid, {"role_spec": spec})
+            updated = HiringService().get_requisition(rid) or updated
+
+        missing = HiringService.missing_human_terms(updated)
+        if missing:
+            raise ValueError("Still missing: " + ", ".join(missing))
+
+        if session_id and self._sessions.belongs_to_company(session_id, company_id):
+            history = self._messages.get_by_session(session_id)
+            for m in reversed(history or []):
+                if m.get("role") != "assistant":
+                    continue
+                pending = (m.get("metadata") or {}).get("pending_hire_terms_intake")
+                if pending and pending.get("requisition_id") == rid:
+                    self._messages.update_metadata(
+                        m["id"],
+                        {"pending_hire_terms_intake": None, "hire_terms_intake": None},
+                    )
+                    break
+
+        title = updated.get("title") or "the role"
+        continue_msg = (
+            f"Hiring terms confirmed for {title}: {owner_said}. "
+            "Continue the human hire — draft the job post using ONLY these terms "
+            "(no invented salary, location, or benefits)."
+        )
+        return {
+            "requisition_id": rid,
+            "terms": HiringService.owner_terms(updated),
+            "continue_message": continue_msg,
+        }
 
     def submit_workflow_intake(
         self,

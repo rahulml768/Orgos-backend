@@ -229,15 +229,19 @@ def test_a_native_agent_is_told_it_needs_no_comp_or_sourcing(monkeypatch):
 
 
 def test_a_human_track_is_told_the_budget_comes_before_sourcing(monkeypatch):
+    """Human track without owner terms surfaces the chat form, not a free-text ask."""
     class FakeService:
         def confirm_track(self, req_id, hire_type, *, owner_said="", by=None):
-            return {"id": req_id, "hire_type": hire_type}
+            return {"id": req_id, "hire_type": hire_type, "title": "SEO Analyst",
+                    "role_spec": {}}
 
     monkeypatch.setattr("app.agents.hr.director.HiringService", FakeService)
-    res, _ = _director(task="a person please, not an agent")._confirm_hire_track(
+    res, action = _director(task="a person please, not an agent")._confirm_hire_track(
         {"requisition_id": "req1", "hire_type": "human", "owner_said": "a person please"})
 
-    assert "budget" in res["instruction"].lower()
+    assert action["type"] == "hire_terms_intake"
+    assert "form" in res["instruction"].lower()
+    assert any(f.get("key") == "comp_band" for f in action.get("missing_fields") or [])
 
 
 # ── Not reaching the gate at all ─────────────────────────────────────────────

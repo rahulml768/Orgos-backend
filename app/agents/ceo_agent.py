@@ -273,6 +273,17 @@ def _harvest_artifacts(agent_result: dict) -> list[dict]:
     return out
 
 
+def _harvest_hire_terms_intake(agent_result: dict) -> dict | None:
+    """Pull the chat hire-terms form out of a specialist/director run."""
+    for a in (agent_result.get("actions") or []):
+        if isinstance(a, dict) and a.get("type") == "hire_terms_intake":
+            return a
+    nested = agent_result.get("hire_terms_intake")
+    if isinstance(nested, dict) and nested.get("type") == "hire_terms_intake":
+        return nested
+    return None
+
+
 def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:
     """Collect connect_tool_suggestion actions from a department agent run (incl. nested delegations)."""
     seen: set[str] = set()
@@ -1850,6 +1861,10 @@ class CeoAgent:
             _force_first_tool = True
 
         actions: list[dict] = []
+        # Hire-track fork: Human / Native / Paid chips with Alex's recommendation text.
+        if route_decision.action == "ask_hire_track":
+            from app.agents.hr.hire_terms_form import hire_track_clarification
+            actions.append(hire_track_clarification())
         skip_phase1 = False
         # Force a real tool call if the model narrates one without emitting it.
         force_tool_next = False
@@ -2262,11 +2277,15 @@ class CeoAgent:
                 log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
                 result, action = self._execute_verified(fn_name, fn_args)
                 actions.append(action)
-                if fn_name == "delegate_to_department" and action.get("type") != "integrations_needed":
+                if fn_name in ("delegate_to_department", "delegate_to_specialist") \
+                        and action.get("type") != "integrations_needed":
                     for cs in result.get("connect_suggestions") or []:
                         p = cs.get("provider", "")
                         if p and not is_provider_connected(self._integrations, self.company_id, p):
                             actions.append(cs)
+                    intake = result.get("hire_terms_intake")
+                    if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                        actions.append(intake)
 
                 messages.append({
                     "role": "tool",
@@ -4057,6 +4076,7 @@ class CeoAgent:
 
         connect_suggestions = _harvest_connect_suggestions(result)
         connect_suggestions = self._merge_creation_tool_suggestions(task, connect_suggestions)
+        hire_terms_intake = _harvest_hire_terms_intake(result)
         # Publish targets the task named that aren't connected: surface them NEXT TO the
         # finished draft, so the work still lands and the user simply learns they'd need
         # the connection for us to publish it for them.
@@ -4152,6 +4172,7 @@ class CeoAgent:
             "deliverable": strip_embedded_tool_markup(result.get("output") or ""),
             "saved_task_id": task_id,
             "connect_suggestions": connect_suggestions,
+            "hire_terms_intake": hire_terms_intake,
             "assets": generated_assets,
             "files": artifacts,
             "outcome": _delegation_outcome(result, connect_suggestions, artifacts, generated_assets),
@@ -4425,6 +4446,7 @@ class CeoAgent:
         )
         connect_suggestions = _harvest_connect_suggestions(result)
         connect_suggestions = self._merge_creation_tool_suggestions(task, connect_suggestions)
+        hire_terms_intake = _harvest_hire_terms_intake(result)
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
         # Add pre-flight detected missing platforms only when a real draft exists.
@@ -4495,6 +4517,7 @@ class CeoAgent:
             "deliverable": strip_embedded_tool_markup(result.get("output") or ""),
             "saved_task_id": task_id,
             "connect_suggestions": connect_suggestions,
+            "hire_terms_intake": hire_terms_intake,
             "assets": generated_assets,
             "files": artifacts,
             "outcome": _delegation_outcome(result, connect_suggestions, artifacts, generated_assets),
@@ -7133,6 +7156,14 @@ class CeoAgent:
         did_force_tool_retry = False
         lead_in = ""  # conversational acknowledgment streamed before a delegation
 
+        # Hire-track fork: show Human / Native / Paid as chat buttons alongside Alex's ask.
+        if route_decision.action == "ask_hire_track":
+            from app.agents.hr.hire_terms_form import hire_track_clarification
+            clar = hire_track_clarification()
+            actions.append(clar)
+            yield {"type": "action", "action": clar}
+            await asyncio.sleep(0)
+
         # Fast path - vague image/graphic ask: one clarifying question, no delegation LLM loop.
         if vague_visual_request(user_message):
             q = (
@@ -7362,6 +7393,10 @@ class CeoAgent:
                         if p and not is_provider_connected(self._integrations, self.company_id, p):
                             actions.append(cs)
                             yield {"type": "action", "action": cs}
+                    intake = result.get("hire_terms_intake")
+                    if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                        actions.append(intake)
+                        yield {"type": "action", "action": intake}
                 messages.append({
                     "role": "assistant",
                     "content": "",
@@ -7852,6 +7887,10 @@ class CeoAgent:
                                 if p and not is_provider_connected(self._integrations, self.company_id, p):
                                     actions.append(cs)
                                     yield {"type": "action", "action": cs}
+                            intake = result.get("hire_terms_intake")
+                            if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                                actions.append(intake)
+                                yield {"type": "action", "action": intake}
                         salvage_msg: dict = {
                             "role": "assistant",
                             "content": clean_intro or "",
@@ -8133,6 +8172,10 @@ class CeoAgent:
                         if p and not is_provider_connected(self._integrations, self.company_id, p):
                             actions.append(cs)
                             yield {"type": "action", "action": cs}
+                    intake = result.get("hire_terms_intake")
+                    if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
+                        actions.append(intake)
+                        yield {"type": "action", "action": intake}
 
                 messages.append({
                     "role": "tool",

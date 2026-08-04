@@ -87,6 +87,65 @@ class HiringService:
     def list_requisitions(self, company_id: str, status: str | None = None) -> list:
         return self._reqs.list_for_company(company_id, status)
 
+    # ── Owner terms (human hire) ──────────────────────────────────────────────
+    # Location and comp are facts about a market / country the owner must state.
+    # Soft brief text was not enough: agents drafted "$65-85k / Remote US" for
+    # companies that never said either. Tools refuse sourcing/posting until these
+    # are recorded from the owner's words (or an explicit "TBD / research first").
+
+    @staticmethod
+    def owner_terms(req: dict | None) -> dict:
+        return dict(((req or {}).get("role_spec") or {}).get("owner_terms") or {})
+
+    @classmethod
+    def missing_human_terms(cls, req: dict | None) -> list[str]:
+        """What a human requisition still needs before any job post or sourcing."""
+        if not req or (req.get("hire_type") or "") != "human":
+            return []
+        terms = cls.owner_terms(req)
+        missing: list[str] = []
+        if not (terms.get("location") or req.get("location") or "").strip():
+            missing.append("location")
+        if not (terms.get("comp_band") or terms.get("comp") or "").strip():
+            missing.append("comp_band")
+        return missing
+
+    def record_owner_terms(
+        self, req_id: str, *, location: str | None = None, comp_band: str | None = None,
+        work_arrangement: str | None = None, headcount: int | None = None,
+        start_date: str | None = None, owner_said: str = "", by: str | None = None,
+    ) -> dict | None:
+        """Persist what the owner confirmed - never invent defaults here."""
+        req = self._reqs.get_by_id(req_id)
+        if not req:
+            return None
+        spec = dict(req.get("role_spec") or {})
+        terms = dict(spec.get("owner_terms") or {})
+        if (location or "").strip():
+            terms["location"] = location.strip()[:200]
+        if (comp_band or "").strip():
+            terms["comp_band"] = comp_band.strip()[:200]
+        if (work_arrangement or "").strip():
+            terms["work_arrangement"] = work_arrangement.strip()[:120]
+        if start_date is not None and str(start_date).strip():
+            terms["start_date"] = str(start_date).strip()[:80]
+        if headcount is not None:
+            try:
+                terms["headcount"] = max(1, int(headcount))
+            except (TypeError, ValueError):
+                pass
+        if (owner_said or "").strip():
+            terms["owner_said"] = owner_said.strip()[:600]
+        terms["by"] = by
+        terms["at"] = _now()
+        spec["owner_terms"] = terms
+        patch: dict = {"role_spec": spec}
+        if terms.get("location"):
+            patch["location"] = terms["location"][:120]
+        if terms.get("headcount"):
+            patch["headcount"] = terms["headcount"]
+        return self._reqs.set_public(req_id, patch)
+
     # ── Listings (the pool / inbound) ───────────────────────────────────────────
 
     def post_listing(self, company_id: str, title: str, kind: str, *, source: str = "manual",

@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.agents.hr.base_hr_specialist import HRSpecialist
 from app.agents.hr.prompts import GROUNDED_RECORDS, SOURCING_BY_TRACK, SYNTH_RECRUITER_EMAIL, compose
 from app.agents.hr.tooling import hr_tool, prop, tools
+from app.services.hiring_service import HiringService
 
 
 class TalentSourcer(HRSpecialist):
@@ -193,20 +194,43 @@ class TalentSourcer(HRSpecialist):
                         "that plainly rather than implying it has."))},
                 {"type": "candidate_message_drafted", "candidate": cid, "agent": self.ROLE})
 
+    def _human_terms_block(self, req: dict | None, tool: str):
+        """Refuse job posts that would invent US remote + salary the owner never gave."""
+        missing = HiringService.missing_human_terms(req)
+        if not missing:
+            return None
+        return ({"error": "owner_terms_required",
+                 "missing": missing,
+                 "instruction": (
+                     "Do NOT draft or post a job yet, and do NOT invent a salary band, city, "
+                     "country, or benefits. Hand back: Harper must ask the owner for "
+                     f"{', '.join(missing)} and call record_hire_terms first.")},
+                {"type": "error", "tool": tool})
+
     def _draft_job_post(self, args: dict):
         rid = (args.get("requisition_id") or "").strip()
         req = self._hiring.get_requisition(rid) if rid else None
         if not req:
             return ({"error": "requisition not found"}, {"type": "error", "tool": "draft_job_post"})
+        blocked = self._human_terms_block(req, "draft_job_post")
+        if blocked:
+            return blocked
         spec = req.get("role_spec") or {}
+        terms = HiringService.owner_terms(req)
         post = self._synth(
             f"Write a {args.get('channel') or 'LinkedIn'} post to attract candidates for this role.\n"
             f"Title: {req.get('title')}\nHire type: {req.get('hire_type')}\n"
             f"Role spec: {spec}\n"
+            f"OWNER-CONFIRMED TERMS (use ONLY these; never invent others):\n"
+            f"  location: {terms.get('location') or req.get('location')}\n"
+            f"  comp_band: {terms.get('comp_band') or terms.get('comp')}\n"
+            f"  work_arrangement: {terms.get('work_arrangement') or '(not stated - omit)'}\n"
             "Short, specific, human. State what they'll own and what makes a great fit. "
-            "Do NOT invent salary/comp - omit it or say 'competitive, DOE'.")
-        return ({"requisition_id": rid, "post": post,
-                 "instruction": "Publish with use_external_tool (channel connected?) or hand to the human."},
+            "Include location and comp ONLY as given above. Do NOT invent benefits, "
+            "401(k), visa, country, or a salary number that is not in OWNER-CONFIRMED TERMS.")
+        return ({"requisition_id": rid, "post": post, "terms_used": terms,
+                 "instruction": "Publish with use_external_tool (channel connected?) or hand to the human. "
+                                "If anything in the draft is not in owner terms, strip it before sending."},
                 {"type": "job_post_drafted", "requisition": rid, "agent": self.ROLE})
 
     def _post_role(self, args: dict):
@@ -222,6 +246,9 @@ class TalentSourcer(HRSpecialist):
         if not req or not text:
             return ({"error": "a requisition_id and the post text are both required"},
                     {"type": "error", "tool": "post_role_to_linkedin"})
+        blocked = self._human_terms_block(req, "post_role_to_linkedin")
+        if blocked:
+            return blocked
         if not self.provider_connected("linkedin"):
             return self._err("post_role_to_linkedin",
                              "LinkedIn isn't connected, so nothing was posted. Connect it, "

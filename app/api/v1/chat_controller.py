@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import StreamingResponse
 from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
-    ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, WorkflowPlanApproveRequest,
+    ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, HireTermsIntakeSubmitRequest,
+    WorkflowPlanApproveRequest,
     MessageFeedbackRequest,
 )
 from app.core.container import container
@@ -216,6 +217,28 @@ def submit_workflow_intake(
         log.error(f"workflow-intake error: {e}")
         return error(str(e), status_code=500)
     return success(data=result, message="Workflow started")
+
+
+@router.post("/hire-terms-intake")
+def submit_hire_terms_intake(
+    body: HireTermsIntakeSubmitRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Save location/comp (and optional fields) from the chat hire-terms form."""
+    company_id = auth["session"]["active_company_id"]
+    try:
+        result = container.chat.submit_hire_terms_intake(
+            company_id=company_id,
+            requisition_id=body.requisition_id,
+            inputs=body.inputs or {},
+            session_id=body.session_id,
+        )
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    except Exception as e:
+        log.error(f"hire-terms-intake error: {e}")
+        return error(str(e), status_code=500)
+    return success(data=result, message="Hire terms saved")
 
 
 @router.post("/workflow-plan/approve")

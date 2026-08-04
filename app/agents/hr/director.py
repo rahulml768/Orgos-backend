@@ -68,9 +68,15 @@ class HRDirector(EmployeeAgent):
             "(often 'the owner said: …'), pass hire_type + owner_said with THEIR WORDS - "
             "do not ask the track question again. BACKUP ONLY when the task has no track: "
             "ask once. Tools refuse invented tracks and plans written while unsettled.\n\n"
-            "FLOW: scope_role → open_requisition → (settled) research_talent_market + "
-            "delegate pipeline → people ops offer/deploy via request_approval. Ask unknown "
-            "business facts (comp, location, headcount, start) - never invent them. Native "
+            "FLOW: scope_role → open_requisition → (human: STOP for owner terms) → "
+            "research/delegate pipeline → people ops offer/deploy via request_approval.\n"
+            "COMP AND LOCATION ARE NOT YOURS TO DEFAULT - a salary band is a fact about a "
+            "market you have not looked at, in a country you were never told. For a human "
+            "hire, tools block sourcing/job posts until record_hire_terms has location + "
+            "comp_band from the owner (or their explicit TBD / research-first). You may "
+            "offer a sensible default only for work arrangement, headcount, and start date. "
+            "NEVER state an unconfirmed value as a fact; invent nothing. research_talent_market "
+            "can fetch real ranges from real sources when they want a benchmark. Native "
             "agent: no sourcing; generate → install gate → deploy_hire. Craft choices "
             "(channels, rubrics, questions) are yours - don't bounce them to the owner.\n\n"
             "You never make the final hire. One approval per gate; pending means wait, "
@@ -134,6 +140,20 @@ class HRDirector(EmployeeAgent):
                   "owner_said": {"type": "string",
                                  "description": "owner's words for this track"}},
                  ["requisition_id", "hire_type", "owner_said"]),
+            tool("record_hire_terms",
+                 "Save location + comp (and optional work arrangement / headcount / start) "
+                 "the owner confirmed for a human hire. Required before any job post.",
+                 {"requisition_id": {"type": "string"},
+                  "location": {"type": "string",
+                               "description": "e.g. Remote India, Bangalore, US East - THEIR words"},
+                  "comp_band": {"type": "string",
+                                "description": "budget/band THEY gave, or 'TBD - research market'"},
+                  "work_arrangement": {"type": "string"},
+                  "headcount": {"type": "number"},
+                  "start_date": {"type": "string"},
+                  "owner_said": {"type": "string",
+                                 "description": "their words for these terms"}},
+                 ["requisition_id"]),
             tool("view_pipeline",
                  "Candidates for a requisition grouped by stage.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
@@ -163,6 +183,8 @@ class HRDirector(EmployeeAgent):
             return self._open_requisition(args)
         if name == "confirm_hire_track":
             return self._confirm_hire_track(args)
+        if name == "record_hire_terms":
+            return self._record_hire_terms(args)
         if name == "screening_accuracy":
             from app.services.screening_accuracy_service import ScreeningAccuracyService
 
@@ -266,10 +288,23 @@ class HRDirector(EmployeeAgent):
             note = f"Note: no department named '{args.get('target_department')}' found - set the target before deploy."
         if track:
             # The owner already said. Asking again is not caution, it is not listening.
-            return ({"requisition": req, "note": note, "track": track,
-                     "instruction": f"The owner chose '{track}', so do not ask the track "
-                                    f"question again. {self._after_track(track)}"},
-                    {"type": "requisition_opened", "title": title, "agent": self.ROLE})
+            out = {"requisition": req, "note": note, "track": track,
+                   "instruction": f"The owner chose '{track}', so do not ask the track "
+                                  f"question again. {self._after_track(track)}"}
+            if track == "human":
+                from app.agents.hr.hire_terms_form import hire_terms_intake_action
+                out["blocked_until_owner_terms"] = ["sourcing", "job post", "comp", "location"]
+                out["instruction"] = (
+                    f"The owner chose '{track}', so do not ask the track question again. "
+                    "STOP. A hiring-details FORM is shown in chat - do NOT invent salary/"
+                    "location, do NOT draft a job post, do NOT delegate sourcing. Tell them "
+                    "briefly to fill the form (location, comp, and the optional fields). "
+                    "When the form is submitted, terms are recorded automatically."
+                )
+                # Form card bubbles to Alex's actions → chat UI (not free-text ask).
+                return (out, {**hire_terms_intake_action(req["id"], title),
+                              "agent": self.ROLE})
+            return (out, {"type": "requisition_opened", "title": title, "agent": self.ROLE})
         return ({"requisition": req, "note": note,
                  "track": "unconfirmed",
                  "blocked_until_track_confirmed": ["sourcing", "screening", "interviewing",
@@ -350,8 +385,65 @@ class HRDirector(EmployeeAgent):
         if track == "paid_external_agent":
             return ("Source this by RESEARCHING real vendors and their real prices - never post "
                     "a job for it, and never invent a vendor or a price.")
-        return ("This track needs comp, location and a sourcing pipeline. If the owner has not "
-                "given the budget yet, ask for it before sourcing anything.")
+        return (
+            "STOP and hand back NOW. Do NOT delegate sourcing, do NOT draft a job post, and "
+            "do NOT state any salary, city, country, benefits, or time zone. Ask the owner in "
+            "ONE short message for: (1) compensation / budget band - or confirm they want "
+            "research_talent_market first for a real range; (2) location / time zone / remote "
+            "policy; (3) work arrangement, headcount, and start timing - you may offer a "
+            "sensible default for these three only, as a question to confirm. When they "
+            "answer, call record_hire_terms with THEIR words. COMP AND LOCATION ARE NOT "
+            "YOURS TO DEFAULT - invent nothing. Job posts stay blocked until those terms "
+            "are recorded."
+        )
+
+    def _record_hire_terms(self, args: dict):
+        rid = (args.get("requisition_id") or "").strip()
+        if not rid:
+            return ({"error": "requisition_id required"},
+                    {"type": "error", "tool": "record_hire_terms"})
+        said = (args.get("owner_said") or "").strip()
+        loc = (args.get("location") or "").strip()
+        comp = (args.get("comp_band") or "").strip()
+        # Same bar as hire_type: a field the agent can fill is a decision it will make,
+        # so location/comp must appear in what the owner actually said.
+        for label, val in (("location", loc), ("comp_band", comp), ("owner_said", said)):
+            if val and not self._was_actually_said(val):
+                return ({"error": f"{label} is not in what the owner said, so it would be "
+                                  "your inference. Ask them for location and comp/budget in "
+                                  "their own words - do not invent Remote US or a salary band.",
+                         "they_said": (self._task or "")[:300]},
+                        {"type": "error", "tool": "record_hire_terms"})
+        if not loc and not comp and not said:
+            return ({"error": "pass location and/or comp_band from the owner's words "
+                              "(or owner_said covering them)."},
+                    {"type": "error", "tool": "record_hire_terms"})
+        req = HiringService().record_owner_terms(
+            rid,
+            location=loc or None,
+            comp_band=comp or None,
+            work_arrangement=args.get("work_arrangement"),
+            headcount=args.get("headcount"),
+            start_date=args.get("start_date"),
+            owner_said=said,
+            by=self.node.get("name"),
+        )
+        if not req:
+            return ({"error": "requisition not found"},
+                    {"type": "error", "tool": "record_hire_terms"})
+        missing = HiringService.missing_human_terms(req)
+        if missing:
+            return ({"requisition": req, "missing": missing,
+                     "instruction": (
+                         f"Still missing {', '.join(missing)}. Ask the owner for those "
+                         "only - do not invent values, and do not draft a job post yet.")},
+                    {"type": "hire_terms_incomplete", "missing": missing, "agent": self.ROLE})
+        return ({"requisition": req, "terms": HiringService.owner_terms(req),
+                 "instruction": (
+                     "Owner terms recorded. You may now research_talent_market and delegate "
+                     "sourcing. Job posts must use ONLY these recorded location/comp values "
+                     "- never invent a band or geography.")},
+                {"type": "hire_terms_recorded", "agent": self.ROLE})
 
     def _confirm_hire_track(self, args: dict):
         """Write down the track the owner chose - and what they said when they chose it.
@@ -377,6 +469,17 @@ class HRDirector(EmployeeAgent):
         if not req:
             return ({"error": "requisition not found"},
                     {"type": "error", "tool": "confirm_hire_track"})
+        if track == "human":
+            # Use the real classmethod even when tests stub HiringService for writes.
+            from app.services.hiring_service import HiringService as _HS
+            if _HS.missing_human_terms(req):
+                from app.agents.hr.hire_terms_form import hire_terms_intake_action
+                title = req.get("title") or "the role"
+                return ({"requisition": req, "track": track,
+                         "instruction": (
+                             f"Track recorded as '{track}'. STOP - a hiring-details form is "
+                             "shown in chat. Do not invent salary/location or draft a job post.")},
+                        {**hire_terms_intake_action(rid, title), "agent": self.ROLE})
         return ({"requisition": req, "track": track,
                  "instruction": f"Track recorded as '{track}'. {self._after_track(track)}"},
                 {"type": "hire_track_confirmed", "track": track, "agent": self.ROLE})
