@@ -65,7 +65,11 @@ _SNAPSHOT_TTL = 120
 _snapshot_cache: dict[str, tuple] = {}  
 
 # cold TLS handshakes (each thread warms its Supabase client on first use).
-_COLLECT_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="orgos-snap-")
+# Wide enough for every snapshot query to start at once. At ten it was two short of the
+# twelve submitted, so on a cold process - where each connection's first round trip is
+# seconds, not milliseconds - the last two waited for a free thread and then ran out of
+# their own budget. A query that never started reads exactly like one that came back empty.
+_COLLECT_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="orgos-snap-")
 
 # Action types that change something in the snapshot → must bust the cache.
 _SNAPSHOT_MUTATORS = {
@@ -7481,10 +7485,19 @@ class CeoAgent:
             # long as the router didn't steer us somewhere else and isn't forcing a tool
             # (it was made with tool_choice="auto"). Claim it; it has been running the
             # whole time the router was thinking, so it is usually already done.
+            #
+            # A nudge disqualifies it, whether or not it forces a tool. The nudge IS the
+            # steering, and it reached `messages` after this call was launched - so the
+            # guess answered a question nobody was asking any more. The forcing check alone
+            # missed every ask-the-owner branch: told to ask which kind of hire and nothing
+            # else, the turn instead served the unsteered guess, which reached for the one
+            # script in the prompt that explains not handing work over - and announced that
+            # a team the company has installed did not exist.
             if (
                 msg is None
                 and iteration == 0
                 and spec_task is not None
+                and not dept_nudge
                 and not _force_first_tool
                 and not force_tool_next
             ):

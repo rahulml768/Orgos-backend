@@ -458,6 +458,12 @@ class RouteDecision:
                 "short message: should this be a HUMAN, a NATIVE AI AGENT, or a PAID "
                 "EXTERNAL AGENT? Give a one-line recommendation with the reason, since you "
                 "know the role. Then STOP.\n"
+                "THE HIRING TEAM EXISTS AND IS READY. The ONLY reason you are not handing "
+                "this over yet is that the kind of hire has not been chosen - say that, in "
+                "those terms. Do NOT say any team is missing, not installed, or unavailable, "
+                "and do NOT offer to spin one up or to add one from the Departments page: "
+                "none of that is true here, and forbidding the handover without giving the "
+                "real reason is how the nearest-looking explanation gets borrowed instead.\n"
                 "Do NOT delegate, do NOT open a requisition, do NOT write a hiring plan, and "
                 "do NOT state a salary, location, time zone, start date or benefit - a native "
                 "agent needs none of those, so until they answer there is nothing those "
@@ -682,7 +688,7 @@ class IntentRouter:
         # each; a new one arrives with almost no weight. So the question is asked on its own,
         # in a call small enough that it is the only thing being decided - and the answer is
         # applied here, deterministically, whatever the big model picked.
-        decision = self._settle_hire_fork(message, history or [], decision)
+        decision = self._settle_hire_fork(message, history or [], decision, dept_names)
 
         msg_low = message.lower()
         if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
@@ -1116,7 +1122,8 @@ class IntentRouter:
     HIRE_TRACKS = ("human", "agent", "paid_external_agent")
 
     def _settle_hire_fork(self, message: str, history: list[dict],
-                          decision: "RouteDecision") -> "RouteDecision":
+                          decision: "RouteDecision",
+                          dept_names: list[str] | None = None) -> "RouteDecision":
         """Adding someone? Then the kind has to be settled before anyone is handed work.
 
         Only asked when the big router already believes this is about hiring, so an ordinary
@@ -1134,6 +1141,12 @@ class IntentRouter:
         read = self._read_hire_track(message, history)
         if not read.get("is_hire"):
             return decision
+
+        # Reached here from "chat" means the big classifier missed this entirely. Nothing
+        # downstream knows a team is involved, so name one - otherwise the turn asks the
+        # question with no idea who would act on the answer.
+        if not decision.department:
+            decision = replace(decision, department=self._hiring_team(dept_names))
 
         track, quote = read.get("track"), (read.get("quote") or "").strip()
         if track in self.HIRE_TRACKS and quote:
@@ -1155,6 +1168,15 @@ class IntentRouter:
                        reason="hire with no track stated")
 
     @staticmethod
+    def _hiring_team(dept_names: list[str] | None) -> str | None:
+        """The installed team that would run a hire, or None if there is not one."""
+        for name in (dept_names or []):
+            low = name.lower()
+            if any(w in low for w in ("hr", "people", "talent", "recruit")):
+                return name
+        return None
+
+    @staticmethod
     def _looks_like_hiring(decision: "RouteDecision") -> bool:
         """Cheap enough to run on every turn, so the narrow call is not.
 
@@ -1164,6 +1186,14 @@ class IntentRouter:
         to sit in HR turned out to be.
         """
         if decision.action == "hire":
+            return True
+        # "chat" as well, and that is the whole reason this check exists rather than a
+        # paragraph in the router prompt. The big classifier is not stable on this input:
+        # the same sentence, the same roster, came back ask_hire_track on one provider and
+        # chat on another - and on chat nothing steers the turn at all, so Alex free-writes
+        # and reaches for whatever explanation is nearest. Gating the fork on the classifier
+        # already being right means it only helps when it was not needed.
+        if decision.action == "chat" and not decision.department:
             return True
         if decision.action != "delegate" or not decision.department or decision.role:
             return False
