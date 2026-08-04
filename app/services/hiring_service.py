@@ -1065,6 +1065,8 @@ class HiringService:
                  # Auto-screen can leave a human at sourced with a score while a person
                  # decides - surface that so the board does not look idle.
                  "awaiting_decision": bool(screen_meta.get("awaiting_human")),
+                 "screen_notes": (screen_meta.get("notes") or "")[:400] or None,
+                 "reject_reason": (c.get("reject_reason") or "")[:400] or None,
                  "ats": ats_meta if isinstance(ats_meta, dict) else None,
                  # Where they came from, and how to reach them: an application off the
                  # careers page is useless if the recruiter has to open a row to find

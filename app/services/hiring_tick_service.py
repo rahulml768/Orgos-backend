@@ -126,10 +126,12 @@ class HiringTick:
 
             evidence = self._evidence(cand)
             if not evidence:
-                # Nothing to read is not a bad candidate. Scoring an empty profile would
-                # invent the one thing a screen is supposed to be evidence for, so it is
-                # left for whoever can go and find the resume.
-                counts["skipped"] += 1
+                # A PDF that stored but yielded no text (scan / image-only) used to either
+                # sit forever or get an invented AI 2/10. If the role has must-haves, that
+                # is an ATS fail - nothing to match. Otherwise flag for a human, no LLM.
+                handled = self._no_readable_resume(cand, req, counts)
+                if not handled:
+                    counts["skipped"] += 1
                 continue
             if self._attempts(cand) >= MAX_ATTEMPTS:
                 counts["skipped"] += 1
@@ -213,6 +215,71 @@ class HiringTick:
             counts["screened"] += 1
             counts["held"] += 1
         return budget
+
+    def _no_readable_resume(self, cand: dict, req: dict, counts: dict) -> bool:
+        """Handle sourced candidates with a file but no extractable text (or empty profile).
+
+        Returns True when this candidate was acted on (reject or hold).
+        """
+        profile = cand.get("profile") if isinstance(cand.get("profile"), dict) else {}
+        has_file = bool(isinstance(profile.get("resume_file"), dict)
+                        and profile["resume_file"].get("name"))
+        if not has_file and not (profile.get("cover_note") or "").strip():
+            return False
+
+        from app.services.ats_skills_screen import (
+            ats_scorecard_payload, ensure_screening_skills_on_req, normalize_skills,
+        )
+        try:
+            ensure_screening_skills_on_req(req, persist=True)
+        except Exception as e:
+            log.warning(f"ensure screening_skills (empty resume) failed: {e}")
+
+        skills = normalize_skills(req.get("role_spec"))
+        note = (
+            "[ATS] résumé file had no readable text (scanned/image PDF or empty extract), "
+            "so must-have skills could not be matched."
+        )
+        if skills.get("must"):
+            # Role requires skills and we cannot read the file → hard fail.
+            missed = [s["label"] for s in skills["must"]]
+            ats = {
+                "skipped": False,
+                "passed": False,
+                "matched_must": [],
+                "missed_must": missed,
+                "matched_nice": [],
+                "missed_nice": [s["label"] for s in skills.get("nice") or []],
+                "adjacent_must": {},
+                "must_match_pct": 0.0,
+                "must_total": len(missed),
+                "must_matched_count": 0,
+                "policy": {"strict": True, "minimum_must_match": 100},
+                "explanation": {
+                    "matched": [],
+                    "missing": [{"skill": s} for s in missed],
+                    "adjacent": [],
+                    "nice_matched": [],
+                    "nice_missing": [],
+                    "summary": (
+                        "Matched:\n(none)\n\nMissing:\n"
+                        + "\n".join(f"✗ {s}" for s in missed)
+                        + "\n\nMust-have match: 0% · unreadable résumé · FAIL"
+                    ),
+                },
+            }
+            self._hiring.screen_candidate(
+                cand["id"], score=0, passed=False, notes=note, by="ats",
+                ats=ats_scorecard_payload(ats))
+            counts["screened"] += 1
+            counts["skipped"] += 1
+            return True
+
+        # No checklist on the role: do not invent an AI score from an empty file.
+        self._hold(cand, 0, note + " Ask them to re-upload a text PDF, or screen by hand.")
+        counts["screened"] += 1
+        counts["held"] += 1
+        return True
 
     def _stamp_ats(self, cand: dict, ats: dict) -> None:
         scorecard = dict(cand.get("scorecard") or {})
