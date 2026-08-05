@@ -3,8 +3,23 @@
 Skills lists are ALWAYS per-role (role_spec.screening_skills or legacy must_haves).
 Nothing here invents a default checklist for SEO, engineering, or any other field -
 a Backend Engineer and an SEO Analyst get different must/nice lists from scoping /
-JD extract. The synonym map only helps match aliases when THAT role already lists
-the skill (e.g. role says "Google Analytics" and the résumé says "GA4").
+JD extract.
+
+Nor is there a vocabulary in this file. There used to be a synonym table (Node.js ↔
+NestJS, Google Analytics ↔ GA4) and it was wrong in both directions: it silently
+credited relationships that only hold in some roles, and it knew nothing at all about
+the domains nobody had typed in yet - a finance or logistics role got no aliases,
+because none of them were web tools. What is left is two things that generalise:
+
+  * **Structure.** "Node.js", "node js" and "nodejs" are the same string with different
+    punctuation, and "Google Search Console" has an obvious initialism. Those are facts
+    about spelling, true in every domain, and are derived from the label itself.
+  * **Meaning**, when the role supplies it (aliases written on the skill) or when the
+    text search comes up empty and a model is asked one narrow question about THIS
+    résumé (`llm_adjacent_covers`). Every credit it gives is recorded per skill.
+
+So an unmatched skill is now escalated to judgement instead of being decided by whether
+somebody remembered to add a row to a table.
 """
 
 from __future__ import annotations
@@ -17,35 +32,91 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-# Optional aliases when a role already requires the skill. Not a global required set.
-# Adjacent stacks (NestJS → Node) are primarily judged by LLM; these are cheap exact hits.
-_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "google analytics": ("ga4", "ga 4", "google analytic", "universal analytics"),
-    "google search console": ("gsc", "search console", "webmaster tools"),
-    "ahrefs": ("ahref",),
-    "semrush": ("sem rush",),
-    "javascript": ("js", "ecmascript", "node.js", "nodejs", "node js"),
-    "node.js": ("nodejs", "node js", "node", "nestjs", "nest.js", "nest js",
-                "express", "express.js", "expressjs", "fastify", "koa"),
-    "nodejs": ("node.js", "node js", "node", "nestjs", "nest.js", "express"),
-    "typescript": ("ts",),
-    "react": ("reactjs", "react.js", "next.js", "nextjs", "next js"),
-    "next.js": ("nextjs", "next js"),
-    "python": ("py", "django", "flask", "fastapi"),
-    "postgresql": ("postgres", "psql"),
-    "mongodb": ("mongo", "mongoose"),
-    "kubernetes": ("k8s",),
-    "amazon web services": ("aws",),
-    "google cloud": ("gcp", "google cloud platform"),
-    "microsoft azure": ("azure",),
-    "search engine optimization": ("seo",),
-    "pay per click": ("ppc",),
-    "customer relationship management": ("crm",),
-}
+#: Terms this short get no plural tolerance - at two letters "GA" would find "gas",
+#: which is exactly the false positive the word boundary exists to stop.
+_PLURAL_FROM = 3
 
 
 def _fold(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").casefold()).strip()
+
+
+def _pattern_for(term: str) -> re.Pattern | None:
+    """A term as a regex that tolerates spelling, and nothing else.
+
+    Three structural liberties, each true of any name in any language of business:
+
+      * separators INSIDE the term are elastic - "Node.js" also reads "Node JS" and
+        "nodejs". Separators at the ends stay literal, so "C++" cannot match a bare "C".
+      * a letter↔digit boundary may take a separator - "GA4" also reads "GA 4".
+      * a trailing plural is allowed on anything long enough to be unambiguous.
+
+    Both ends are anchored to a word boundary. That anchor is the whole safety property:
+    without it "Java" matches inside "JavaScript" and a front-end CV silently clears a
+    Java requirement - a false positive far more expensive than a miss, because a miss
+    goes on to the adjacency pass and gets looked at, while this one never surfaces.
+    """
+    folded = _fold(term)
+    if not folded:
+        return None
+    core = folded.strip()
+    lead = re.match(r"^[^a-z0-9]+", core)
+    trail = re.search(r"[^a-z0-9]+$", core)
+    body = core[len(lead.group()) if lead else 0: core.rfind(trail.group()) if trail else len(core)]
+    if not body:
+        return None
+
+    parts: list[str] = []
+    previous = ""
+    for chunk in re.split(r"([^a-z0-9]+)", body):
+        if not chunk:
+            continue
+        if re.fullmatch(r"[^a-z0-9]+", chunk):
+            parts.append(r"[^a-z0-9]*")
+            previous = ""
+            continue
+        for char in chunk:
+            if previous and previous.isalpha() != char.isalpha():
+                parts.append(r"[^a-z0-9]*")
+            parts.append(re.escape(char))
+            previous = char
+
+    pattern = (re.escape(lead.group()) if lead else "") + "".join(parts)
+    pattern += (re.escape(trail.group()) if trail else "")
+    if len(body) >= _PLURAL_FROM:
+        pattern += "s?"
+    try:
+        return re.compile(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])")
+    except re.error:
+        return None
+
+
+#: Function words, skipped when building an initialism - people write HVAC for "Heating
+#: Ventilation and Air Conditioning" and GST for "Goods and Services Tax". This is a
+#: closed class of English grammar, not a list of skills: it does not grow when a new
+#: tool, certification or trade is invented, and it privileges no field over another.
+_CONNECTORS = frozenset({"and", "or", "of", "the", "for", "in", "on", "to", "a", "an", "with"})
+
+
+def _initialisms(label: str) -> list[str]:
+    """'Google Search Console' → ['gsc']; 'Goods and Services Tax' → ['gast', 'gst'].
+
+    Both readings are produced because both are written by real people, and the wrong
+    one simply never appears in a résumé. A structural derivation, not a dictionary: it
+    works for a term first written down tomorrow, in any field. Results are matched on a
+    word boundary, so this stays cheap and hard to fool.
+    """
+    words = [w for w in re.split(r"[^a-z0-9]+", (label or "").casefold()) if w]
+    if len(words) < 2:
+        return []
+    out = []
+    for candidate_words in (words, [w for w in words if w not in _CONNECTORS]):
+        if len(candidate_words) < 2:
+            continue
+        letters = "".join(w[0] for w in candidate_words)
+        if len(letters) >= 2 and letters not in out:
+            out.append(letters)
+    return out
 
 
 def _skill_entry(raw: Any) -> dict | None:
@@ -102,20 +173,18 @@ def normalize_skills(role_spec: dict | None) -> dict:
 
 
 def _terms_for(skill: dict) -> list[str]:
+    """Every spelling of this skill worth searching for: the label, whatever aliases the
+    role itself supplied, and the label's initialism. Nothing from a global table."""
     label = skill.get("label") or ""
     terms = [_fold(label)]
     for a in skill.get("aliases") or []:
         t = _fold(str(a))
         if t:
             terms.append(t)
-    for syn in _SYNONYMS.get(_fold(label), ()):
-        terms.append(_fold(syn))
-    # Dedupe, drop empties and very short noise (except known 2-letter tools like JS).
+    terms.extend(_initialisms(label))
     out, seen = [], set()
     for t in terms:
-        if not t or t in seen:
-            continue
-        if len(t) < 2:
+        if not t or t in seen or len(t) < 2:
             continue
         seen.add(t)
         out.append(t)
@@ -124,11 +193,8 @@ def _terms_for(skill: dict) -> list[str]:
 
 def _matches(haystack: str, skill: dict) -> bool:
     for term in _terms_for(skill):
-        if len(term) <= 3:
-            # Short tokens (JS, GA, SQL): word-ish boundary so "gas" ≠ "ga".
-            if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", haystack):
-                return True
-        elif term in haystack:
+        pattern = _pattern_for(term)
+        if pattern and pattern.search(haystack):
             return True
     return False
 
@@ -160,7 +226,11 @@ def llm_adjacent_covers(
 ) -> dict[str, str]:
     """Which missed checklist items the résumé still covers via adjacent skills.
 
-    Example: must has "Node.js", résumé says "NestJS + Express" → Node.js is covered.
+    This is where the old synonym table went. Asking about THIS résumé and THIS role's
+    missed skills works for a domain nobody anticipated - a logistics role asking about
+    a customs regime gets the same treatment a web role gets - and the answer arrives
+    per skill with a reason attached, so a recruiter can disagree with it.
+
     Returns {skill_label: reason}. Empty on failure - never invents coverage.
     """
     missed = [m for m in (missed or []) if str(m).strip()]
@@ -173,11 +243,15 @@ def llm_adjacent_covers(
             [
                 {"role": "system",
                  "content":
-                     "You judge whether a résumé covers required skills via the SAME or "
-                     "CLOSELY RELATED stack (NestJS/Express → Node.js, Next.js → React, "
-                     "Django → Python). Adjacent = same primary language/runtime/ecosystem "
-                     "or a framework built on that skill. NOT adjacent = unrelated domains "
-                     "(Kubernetes does not cover Node.js; Java does not cover Node.js). "
+                     "You judge whether a résumé already demonstrates a required skill "
+                     "under a different name. Credit it when the evidence shows: the same "
+                     "thing by another name or spelling; a tool, framework or standard "
+                     "built directly ON the required one, so using it means using that; "
+                     "or a strictly broader qualification that contains it. Do NOT credit "
+                     "a peer that merely sits nearby in the same job - two tools used by "
+                     "the same role, or two products of one vendor, are not each other. "
+                     "Judge by that relationship in whatever field this role is in, not by "
+                     "a list of technologies. When unsure, leave it missing. "
                      "Only credit what the evidence actually shows. "
                      'Return ONLY JSON: {"covered":[{"skill":"<exact label from list>",'
                      '"via":"<what on the resume covers it>"}]} '
@@ -544,12 +618,13 @@ def extract_skills_from_role_text(title: str, role_text: str) -> dict | None:
                      "Return ONLY JSON: "
                      '{"must":[{"label":"...","aliases":["..."]}],'
                      '"nice":[{"label":"...","aliases":["..."]}]} '
-                     "Ground every label in the role: a 'Node.js Developer' must list "
-                     "Node.js / JavaScript ecosystem skills (Express, NestJS, TypeScript as "
-                     "aliases where relevant) - NOT Kubernetes, Docker, or unrelated stacks "
-                     "unless the text explicitly requires them. Same rule for every domain: "
-                     "SEO role → SEO skills; sales role → sales skills. "
-                     "On each must item, put close-stack aliases (NestJS/Express under Node.js). "
+                     "Ground every label in what THIS text asks for. Never add a skill "
+                     "because it is common in the field, only because the role calls for "
+                     "it. Whatever the domain is - engineering, marketing, finance, "
+                     "clinical, trades - the checklist is that domain's own skills. "
+                     "On each item put the other names a candidate would plausibly write "
+                     "for the SAME skill: abbreviations, initialisms, vendor or older "
+                     "product names, and the standard spelling variants. "
                      "Must = required for THIS job; nice = helpful. 3-8 must, 0-8 nice. "
                      "If the text has no clear skills, return {\"must\":[],\"nice\":[]}."},
                 {"role": "user",

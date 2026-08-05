@@ -34,8 +34,15 @@ def test_no_must_haves_skips_the_ats_gate():
 
 
 def test_aliases_and_case_match():
+    """Aliases come from the ROLE now, not from a shared synonym table.
+
+    The table that used to make "GA4" match "Google Analytics" for everyone was removed:
+    it asserted relationships that only hold in some roles and knew nothing about any
+    domain nobody had typed into it. A role that wants the alias declares it, and that
+    declaration travels with the requisition it is true for.
+    """
     skills = normalize_skills({
-        "must_haves": ["Google Analytics", "Python"],
+        "must_haves": [{"label": "Google Analytics", "aliases": ["GA4"]}, "Python"],
         "nice_to_haves": ["Ahrefs"],
     })
     hit = match_skills("Built dashboards in GA4 and wrote python services.", skills)
@@ -44,18 +51,38 @@ def test_aliases_and_case_match():
     assert hit["missed_nice"] == ["Ahrefs"]
 
 
-def test_nestjs_counts_as_nodejs_without_llm():
-    """Node.js developer role - NestJS on the résumé clears Node.js via synonyms."""
+def test_nestjs_is_escalated_to_the_llm_rather_than_assumed():
+    """NestJS covering Node.js is a judgement about THIS résumé, not a spelling fact.
+
+    This test used to assert the opposite - that the synonym table cleared it with no
+    model involved. That table is gone, so with the adjacency pass switched off the
+    requirement is correctly reported as missed and handed on. The LLM pass credits it
+    in production, with a reason attached that a recruiter can overrule.
+    """
     out = ats_verdict(
         "3 years NestJS and Express APIs, TypeScript, MongoDB.",
         {"must_haves": ["Node.js", "TypeScript"], "nice_to_haves": ["GraphQL"]},
         role_title="Node.js Developer",
         use_llm_adjacent=False,
     )
+    assert "TypeScript" in out["matched_must"]
+    assert out["missed_must"] == ["Node.js"]
+    assert out["passed"] is False
+    assert "GraphQL" in out["missed_nice"]
+
+
+def test_a_role_that_declares_the_alias_still_matches_deterministically():
+    """The escape hatch: a role that knows its own field states the alias and gets an
+    exact, model-free match - the same answer the old table gave, scoped to the role
+    it is actually true for."""
+    out = ats_verdict(
+        "3 years NestJS and Express APIs, TypeScript, MongoDB.",
+        {"must_haves": [{"label": "Node.js", "aliases": ["NestJS", "Express"]}, "TypeScript"]},
+        role_title="Node.js Developer",
+        use_llm_adjacent=False,
+    )
     assert out["passed"] is True
     assert "Node.js" in out["matched_must"]
-    assert "TypeScript" in out["matched_must"]
-    assert "GraphQL" in out["missed_nice"]
 
 
 def test_missing_must_fails_verdict():
@@ -154,14 +181,16 @@ def test_resolve_ats_policy_from_company_and_role():
     assert role_wins["minimum_must_match"] == 100.0
 
 
-def test_explanation_lists_adjacent_arrow():
+def test_explanation_lists_what_matched_and_what_did_not():
+    """The summary is what a recruiter reads, so both halves have to be in it - a
+    checklist that only prints its hits reads like a pass."""
     out = ats_verdict(
         "3 years NestJS and Express APIs, TypeScript.",
-        {"must_haves": ["Node.js", "TypeScript"]},
+        {"must_haves": [{"label": "Node.js", "aliases": ["NestJS"]}, "TypeScript", "Redis"]},
         use_llm_adjacent=False,
     )
     summary = out["explanation"]["summary"]
     assert "Matched:" in summary
-    assert "✓ Node.js" in summary or "✓ TypeScript" in summary
-    # NestJS synonym → Node counted as exact synonym path, adjacent section may be empty
-    assert out["passed"] is True
+    assert "✓ Node.js" in summary and "✓ TypeScript" in summary
+    assert "Missing:" in summary and "✗ Redis" in summary
+    assert out["passed"] is False

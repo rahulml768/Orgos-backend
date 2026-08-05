@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from app.services import hiring_service as hs
+from app.services.hiring import careers as careers_module
 from app.services.hiring_service import HiringService
 
 
@@ -52,12 +52,40 @@ def _svc(*, reqs=None, listings=None, candidates=None):
             (r for r in reqs if r.get("company_id") == cid and r.get("public_slug") == slug), None),
         set_status=lambda rid, status: None,
     )
+    def list_all(cid, kind=None, limit=200):
+        return [l for l in listings if l.get("company_id") == cid]
+
+    def search(cid, query="", limit=200):
+        """Stands in for the SQL the repository now runs.
+
+        Filtering moved into the database so the pool stays searchable past the first
+        page of rows - see ListingRepository.search. This fake mirrors that predicate
+        exactly (company scope, then a substring over the same five fields) so these
+        tests keep asserting the search CONTRACT rather than an implementation that no
+        longer exists in the service.
+        """
+        rows = list_all(cid, limit=limit)
+        term = (query or "").strip().lower()
+        if not term:
+            return rows
+        out = []
+        for l in rows:
+            profile = l.get("profile") or {}
+            haystack = " ".join(str(v) for v in [
+                l.get("title"), l.get("contact_email"), l.get("source"),
+                profile.get("resume_text"), profile.get("location"),
+            ] if v).lower()
+            if term in haystack:
+                out.append(l)
+        return out
+
     svc._listings = types.SimpleNamespace(
         find_by_email=find_by_email,
         create_listing=create_listing,
         patch=patch_listing,
         get_by_id=lambda lid: next((l for l in listings if l["id"] == lid), None),
-        list_all=lambda cid, kind=None, limit=200: [l for l in listings if l.get("company_id") == cid],
+        list_all=list_all,
+        search=search,
     )
     svc._cands = types.SimpleNamespace(
         create_candidate=create_candidate,
@@ -80,7 +108,7 @@ def _req(**over):
 
 @pytest.fixture(autouse=True)
 def no_department_lookup(monkeypatch):
-    monkeypatch.setattr(hs, "_dept_names", lambda ids: {})
+    monkeypatch.setattr(careers_module, "dept_names", lambda ids: {})
 
 
 # ── Recognising the same person ──────────────────────────────────────────────

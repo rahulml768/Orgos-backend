@@ -105,6 +105,46 @@ class CandidateRepository(BaseRepository):
             log.warning(f"Candidate batch history lookup failed: {e}")
             return []
 
+    def list_for_company(self, company_id: str, limit: int = 2000) -> list:
+        """Every candidate in the workspace, newest first.
+
+        Only the columns the board's headline numbers are counted from. Résumé text lives
+        in `profile` and would make this the heaviest query on the page for data no
+        counter reads.
+        """
+        try:
+            return (self._db.table(self._table)
+                    .select("id,requisition_id,stage,kind,source,created_at,updated_at,"
+                            "screen_score,interview_score,scorecard")
+                    .eq("company_id", company_id)
+                    .order("created_at", desc=True).limit(limit).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate company list failed: {e}")
+            return []
+
+    def stage_counts_for_requisitions(self, requisition_ids: list) -> dict:
+        """{requisition_id: {"total": n, "by_stage": {...}}} in one round trip.
+
+        The board shows a candidate count on every requisition card. One query per card
+        is how a list of twenty roles turns into twenty round trips.
+        """
+        ids = [i for i in dict.fromkeys(requisition_ids) if i]
+        if not ids:
+            return {}
+        try:
+            rows = (self._db.table(self._table).select("requisition_id,stage")
+                    .in_("requisition_id", ids).execute().data) or []
+        except Exception as e:
+            log.warning(f"Candidate count lookup failed: {e}")
+            return {}
+        out: dict[str, dict] = {}
+        for row in rows:
+            bucket = out.setdefault(row["requisition_id"], {"total": 0, "by_stage": {}})
+            stage = row.get("stage") or "sourced"
+            bucket["total"] += 1
+            bucket["by_stage"][stage] = bucket["by_stage"].get(stage, 0) + 1
+        return out
+
     def companies_with_waiting(self, stages: tuple) -> list:
         """Which companies have anyone sitting at these stages - one round trip.
 

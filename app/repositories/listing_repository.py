@@ -64,6 +64,45 @@ class ListingRepository(BaseRepository):
             log.warning(f"Listing list_all failed: {e}")
             return []
 
+    def search(self, company_id: str, query: str = "", limit: int = 200) -> list:
+        """Pool records matching free text, filtered by the database.
+
+        This is the query that decides whether the talent pool works at scale. Reading
+        rows and filtering them in Python is correct at two hundred people and silently
+        wrong at a hundred thousand: the person a recruiter is looking for is simply not
+        in the page that was fetched, so the search returns nothing and looks broken
+        rather than slow.
+
+        The `or` runs across the columns a person is actually found by - their name,
+        their email, where they came from - plus the two text fields inside the jsonb
+        profile that carry everything else. Migration 075 puts a trigram index behind
+        exactly these, so an `ilike '%term%'` stays an index scan instead of becoming a
+        full table read.
+
+        An empty query is a browse, not a search, and returns the most recent records.
+        """
+        term = (query or "").strip()
+        if not term:
+            return self.list_all(company_id, limit=limit)
+        # Wildcards in user input would otherwise let one character match every row.
+        safe = term.replace("%", r"\%").replace("_", r"\_").replace(",", " ")
+        pattern = f"%{safe}%"
+        try:
+            return (self._db.table(self._table).select("*")
+                    .eq("company_id", company_id)
+                    .or_(f"title.ilike.{pattern},"
+                         f"contact_email.ilike.{pattern},"
+                         f"source.ilike.{pattern},"
+                         f"profile->>resume_text.ilike.{pattern},"
+                         f"profile->>location.ilike.{pattern}")
+                    .order("created_at", desc=True)
+                    .limit(limit).execute().data) or []
+        except Exception as e:
+            # A malformed filter must not take the pool page down - fall back to the
+            # recent-records browse, which is wrong-but-usable rather than an error page.
+            log.warning(f"Listing search failed, falling back to recent: {e}")
+            return self.list_all(company_id, limit=limit)
+
     def set_status(self, listing_id: str, status: str) -> dict | None:
         try:
             res = self._db.table(self._table).update({"status": status}).eq("id", listing_id).execute()

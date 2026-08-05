@@ -18,6 +18,7 @@ from app.core.logger import get_logger
 from app.services.hiring_service import HiringService
 from app.repositories.entitlement_repository import EntitlementRepository
 from app.repositories.company_repository import CompanyRepository
+from app.repositories.requisition_repository import RequisitionRepository
 
 router = APIRouter(prefix="/hiring", tags=["hiring"])
 log = get_logger(__name__)
@@ -89,6 +90,102 @@ def get_pipeline(
     auth: dict = Depends(get_current_user_with_session),
 ):
     return success(data=_svc().pipeline(requisition_id))
+
+
+@router.get("/board-stats")
+def board_stats(
+    days: int = Query(7, ge=1, le=90, description="length of the comparison window"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """The board's five headline numbers, each with its movement over the last `days`.
+
+    A delta is None where the previous window had nothing to compare against, rather
+    than a percentage computed off zero.
+    """
+    return success(data=_svc().board_stats(_company(auth), days=days))
+
+
+@router.get("/candidates/{candidate_id}/score")
+def candidate_score(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """How this candidate's score was arrived at - checklist arithmetic and AI judgement
+    kept apart, so nobody reads the match percentage as a model's opinion."""
+    data = _svc().candidate_score(candidate_id)
+    if not data:
+        return error("candidate not found", code="NOT_FOUND", status_code=404)
+    return success(data=data)
+
+
+# ── Compliance: bias audit, retention, erasure ────────────────────────────────
+
+@router.get("/bias-audit")
+def bias_audit(
+    days: int = Query(365, ge=30, le=1825, description="look-back window"),
+    requisition_id: Optional[str] = Query(None),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Selection rates by group at each automated decision point, with the four-fifths
+    impact ratio. Groups too small to measure are reported as counts with no rate -
+    a percentage over eleven people is noise wearing a decimal point."""
+    from app.services.bias_audit_service import BiasAuditService
+    return success(data=BiasAuditService().report(
+        _company(auth), days=days, requisition_id=requisition_id))
+
+
+@router.post("/candidates/{candidate_id}/repair-intake")
+def repair_intake(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Finish an application whose post-submit steps failed.
+
+    Taking an application spans three systems that share no transaction, so a step can
+    fail after the candidate row exists. This retries what is still owed; it is safe to
+    call repeatedly, and it says what it could not recover rather than reporting success.
+    """
+    from app.services.hiring.intake import ApplicationIntake
+    result = ApplicationIntake().resume_pending(_company(auth), candidate_id)
+    if result.get("error"):
+        return error(result["error"], code="NOT_FOUND", status_code=404)
+    return success(data=result)
+
+
+@router.get("/retention")
+def retention_policy(auth: dict = Depends(get_current_user_with_session)):
+    """How long candidate data is kept here, and who is currently past that."""
+    from app.services.candidate_privacy_service import CandidatePrivacyService
+    svc = CandidatePrivacyService()
+    company_id = _company(auth)
+    return success(data={**svc.policy(company_id), "due": svc.due_for_erasure(company_id)})
+
+
+@router.post("/retention/sweep")
+def retention_sweep(auth: dict = Depends(get_current_user_with_session)):
+    """Erase everyone past the retention clock. Irreversible; safe to run repeatedly."""
+    from app.services.candidate_privacy_service import CandidatePrivacyService
+    return success(data=CandidatePrivacyService().sweep(_company(auth)),
+                   message="Retention sweep complete")
+
+
+@router.post("/candidates/{candidate_id}/erase")
+def erase_candidate(
+    candidate_id: str = Path(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Destroy one candidate's personal data on request.
+
+    Irreversible. The stage they reached and their scores survive as an anonymous
+    tombstone, so fairness reporting published earlier does not change retroactively.
+    """
+    from app.services.candidate_privacy_service import CandidatePrivacyService
+    result = CandidatePrivacyService().erase(
+        _company(auth), candidate_id, reason="request",
+        requested_by=(auth.get("user") or {}).get("email") or "owner")
+    if result.get("error"):
+        return error(result["error"], code="ERASE_FAILED", status_code=400)
+    return success(data=result, message="Personal data erased")
 
 
 @router.get("/report")
@@ -222,7 +319,35 @@ def get_public_job(company_ref: str = Path(...), slug: str = Path(...)):
     job = _svc().public_job(company["id"], slug)
     if not job:
         return error("Role not found", code="NOT_FOUND", status_code=404)
-    return success(data={"company": _company_brand(company), "job": job})
+    return success(data={"company": _company_brand(company), "job": job,
+                         "ai_notice": _ai_notice_for(company, slug)})
+
+
+def _ai_notice_for(company: dict, slug: str) -> dict | None:
+    """The automated-screening notice for this role, or None if it cannot be built.
+
+    Served with the job rather than behind its own click, because "before use" is the
+    only timing the law accepts and the application form is on this page.
+    """
+    from app.services.ai_notice_service import notice_for_role
+    try:
+        req = RequisitionRepository().get_by_slug(company["id"], slug)
+        return notice_for_role(req, company_name=company.get("name")) if req else None
+    except Exception as e:
+        log.warning(f"AI notice not built for {slug}: {e}")
+        return None
+
+
+@router.get("/public/{company_ref}/jobs/{slug}/ai-notice")
+def public_ai_notice(company_ref: str = Path(...), slug: str = Path(...)):
+    """The automated-screening notice on its own, for linking to or printing."""
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    notice = _ai_notice_for(company, slug)
+    if not notice:
+        return error("Role not found", code="NOT_FOUND", status_code=404)
+    return success(data=notice)
 
 
 _MAX_RESUME_BYTES = 10 * 1024 * 1024
@@ -251,6 +376,15 @@ async def _read_application(request: Request) -> tuple[dict, tuple[str, bytes] |
     links = [v for v in form.getlist("links") if isinstance(v, str) and v.strip()]
     if links:
         fields["links"] = links
+
+    # Voluntary self-identification arrives as flat form fields and is lifted into its
+    # own object here, so it travels through the service as a separate thing all the way
+    # to a separate table - never as loose keys that could be merged into a profile.
+    demographics = {key: fields.pop(f"demographic_{key}")
+                    for key in ("gender", "race_ethnicity", "disability", "veteran_status")
+                    if fields.get(f"demographic_{key}")}
+    if demographics:
+        fields["demographics"] = demographics
 
     upload = form.get("resume")
     if upload is None or isinstance(upload, str):
@@ -426,10 +560,21 @@ def create_listing(
 @router.get("/talent")
 def search_talent(
     q: Optional[str] = Query(None, description="name, email, location or résumé text"),
+    skill: Optional[str] = Query(None, description="a skill from the parsed résumé"),
+    min_experience_years: Optional[float] = Query(
+        None, ge=0, le=60, description="years of experience, stated or parsed"),
+    limit: int = Query(50, ge=1, le=200),
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """Everyone this company has ever met, not just who is in a pipeline right now."""
-    return success(data=_svc().search_talent(_company(auth), q or ""))
+    """Everyone this company has ever met, not just who is in a pipeline right now.
+
+    The text search runs in the database; `skill` and `min_experience_years` filter on the
+    structured fields the résumé parser writes, so a pool of any size can be narrowed
+    without reading it into this process first.
+    """
+    return success(data=_svc().search_talent(
+        _company(auth), q or "", limit=limit,
+        skill=skill, min_experience_years=min_experience_years))
 
 
 @router.get("/talent/{listing_id}")

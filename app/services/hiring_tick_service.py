@@ -93,7 +93,19 @@ class HiringTick:
 
     def run_for_company(self, company_id: str, budget: int = MAX_PER_TICK) -> dict:
         counts = {"screened": 0, "advanced": 0, "held": 0, "waiting_on_a_person": 0,
-                  "tested": 0, "skipped": 0, "failed": 0}
+                  "tested": 0, "skipped": 0, "failed": 0, "intake_repaired": 0}
+
+        # Applications whose later steps never finished are picked up first: a candidate
+        # with no parsed résumé is about to be screened on less than they sent, and the
+        # repair is cheap next to the screen that follows it.
+        try:
+            from app.services.hiring.intake import ApplicationIntake
+
+            repair = ApplicationIntake().repair_company(company_id, limit=10)
+            counts["intake_repaired"] = repair.get("repaired", 0)
+        except Exception as e:
+            log.warning(f"intake repair pass failed: {e}")
+
         reqs = self._workable_reqs(company_id)
         if not reqs:
             return counts
@@ -196,6 +208,19 @@ class HiringTick:
                 continue
 
             score, passed, reasons = verdict
+            # A score read off a document that may not be this person's cannot be allowed
+            # to move them forward on its own. The screen is still recorded - the reading
+            # is useful either way - but the stage does not change until someone has
+            # opened the file. Advancing here is the more expensive mistake: it puts a
+            # stranger's career into an interview under the applicant's name.
+            identity = self._identity_flag(cand)
+            if identity:
+                self._hold(cand, score, f"{identity} {reasons}",
+                           ats=None if ats.get("skipped") else ats_scorecard_payload(ats))
+                counts["screened"] += 1
+                counts["held"] += 1
+                continue
+
             if passed or cand.get("kind") != "human":
                 self._hiring.screen_candidate(cand["id"], score=score, passed=passed,
                                               notes=self._signed(reasons), by="tick",
@@ -280,6 +305,15 @@ class HiringTick:
         counts["screened"] += 1
         counts["held"] += 1
         return True
+
+    @staticmethod
+    def _identity_flag(cand: dict) -> str:
+        """The one-line warning to lead a held screen with, or "" when the résumé checks out."""
+        profile = cand.get("profile") if isinstance(cand.get("profile"), dict) else {}
+        check = profile.get("identity_check") if isinstance(profile.get("identity_check"), dict) else {}
+        if not check.get("needs_human"):
+            return ""
+        return f"[{check.get('headline') or 'résumé identity unverified'}]"
 
     def _stamp_ats(self, cand: dict, ats: dict) -> None:
         scorecard = dict(cand.get("scorecard") or {})
@@ -448,6 +482,12 @@ class HiringTick:
                 bits.append(f"{key}: {profile[key]}")
         if bits:
             parts.append("CONTACT:\n" + "\n".join(bits))
+        # Stated separately from the résumé because it is the applicant's own answer, not
+        # something inferred from dates - and because a role with a seniority bar should be
+        # judged against a claim that can be checked rather than one nobody made.
+        if profile.get("experience_years") is not None:
+            parts.append(f"STATED EXPERIENCE:\n{profile['experience_years']} years "
+                         f"(self-reported on the application form)")
         text = "\n\n".join(parts).strip()
         return text if len(text) >= 40 else ""
 

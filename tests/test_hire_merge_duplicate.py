@@ -1,5 +1,6 @@
 """Same role + location + seniority → bump headcount, not a second careers slug."""
 
+from app.services.hiring import CareersService, RequisitionService
 from app.services.hiring_service import HiringService
 
 
@@ -42,7 +43,10 @@ def test_find_duplicate_matches_location_and_seniority(monkeypatch):
         },
     ]
     hs = HiringService()
-    monkeypatch.setattr(hs, "list_requisitions", lambda *a, **k: rows)
+    # Patched on the class that owns the method, not on the facade instance: the facade
+    # delegates to a freshly composed RequisitionService, so an instance attribute on the
+    # facade is never the one that runs.
+    monkeypatch.setattr(RequisitionService, "list_requisitions", lambda self, *a, **k: rows)
     hit = hs.find_duplicate_human_hire(
         "co1", "SEO Analyst", location="Mohali, India", seniority="Junior",
     )
@@ -88,7 +92,8 @@ def test_merge_bumps_headcount_and_cancels_duplicate(monkeypatch):
     calls = {"status": None, "unpublish": False}
 
     hs = HiringService()
-    monkeypatch.setattr(hs, "list_requisitions", lambda *a, **k: list(store.values()))
+    monkeypatch.setattr(RequisitionService, "list_requisitions",
+                        lambda self, *a, **k: list(store.values()))
     monkeypatch.setattr(hs._reqs, "get_by_id", lambda rid: store.get(rid))
 
     def set_public(rid, patch):
@@ -106,8 +111,8 @@ def test_merge_bumps_headcount_and_cancels_duplicate(monkeypatch):
         lambda rid, status: calls.__setitem__("status", (rid, status)) or store[rid].__setitem__("status", status) or store[rid],
     )
     monkeypatch.setattr(
-        hs, "unpublish_requisition",
-        lambda *a, **k: calls.__setitem__("unpublish", True) or {"published": False},
+        CareersService, "unpublish_requisition",
+        lambda self, *a, **k: calls.__setitem__("unpublish", True) or {"published": False},
     )
 
     out, merged = hs.merge_duplicate_human_hire("co1", newbie)

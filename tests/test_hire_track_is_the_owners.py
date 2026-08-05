@@ -336,8 +336,13 @@ def test_human_plan_with_terms_still_forbids_inventing_comp(monkeypatch):
 # ── The service side ─────────────────────────────────────────────────────────
 
 def test_the_quote_is_stored_next_to_the_track():
-    """One write, so a confirmed track can never end up without the words behind it."""
+    """One write, so a confirmed track can never end up without the words behind it.
+
+    Read off RequisitionService, which owns this method since the hiring engine was split
+    - HiringService.confirm_track is now a one-line delegate and its source says nothing
+    about what gets written.
+    """
     src = inspect.getsource(
-        __import__("app.services.hiring_service", fromlist=["x"]).HiringService.confirm_track)
+        __import__("app.services.hiring", fromlist=["x"]).RequisitionService.confirm_track)
     assert "track_confirmed" in src
     assert "owner_said" in src

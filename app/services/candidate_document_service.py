@@ -270,6 +270,39 @@ class CandidateDocumentService:
         }
 
     @staticmethod
+    def delete(company_id: str, candidate_id: str, stored: dict) -> bool:
+        """Remove a stored résumé from durable Storage AND the local mirror.
+
+        Used as the compensating action when the row that was supposed to point at these
+        bytes could not be written. A file nobody can reach from a candidate is worse than
+        no file: the retention sweep walks candidates, so an orphan is never found and
+        never deleted - it just sits there being personal data forever.
+
+        Both backends, or it reports False: a deletion that only cleared one of the two
+        is worse than none, because it is believed.
+        """
+        name = safe_name((stored or {}).get("name") or "")
+        if not name:
+            return False
+        key = (stored or {}).get("key") or _object_key(company_id, candidate_id, name)
+        removed = False
+        try:
+            from app.db.client import supabase
+
+            supabase.storage.from_(_BUCKET).remove([key])
+            removed = True
+        except Exception as e:
+            log.warning(f"résumé not removed from Storage ({key}): {e}")
+        try:
+            path = CandidateDocumentService.resolve_path(company_id, candidate_id, name)
+            if path:
+                path.unlink()
+                removed = True
+        except Exception as e:
+            log.warning(f"résumé not removed from disk ({candidate_id}): {e}")
+        return removed
+
+    @staticmethod
     def read_bytes(company_id: str, candidate_id: str, stored: dict) -> bytes | None:
         """Bytes for download, preferring durable Storage then local disk."""
         name = safe_name((stored or {}).get("name") or "")

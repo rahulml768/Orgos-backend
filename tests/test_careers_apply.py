@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from app.services import hiring_service as hs
+from app.services.hiring import careers as careers_module
 from app.services.hiring_service import HiringService
 
 
@@ -72,7 +72,10 @@ def _req(**over):
 
 @pytest.fixture(autouse=True)
 def no_department_lookup(monkeypatch):
-    monkeypatch.setattr(hs, "_dept_names", lambda ids: {"d1": "Engineering"})
+    # Patched where the careers module reads it. The team name is the one field on a
+    # public job that comes from another table, and these tests are about the shape of
+    # what is published, not about a departments join.
+    monkeypatch.setattr(careers_module, "dept_names", lambda ids: {"d1": "Engineering"})
 
 
 # ── What a stranger can read ─────────────────────────────────────────────────
