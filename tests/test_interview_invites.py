@@ -49,7 +49,9 @@ def _svc(candidate=None, invites=None, busy=None):
     svc._filter_busy = lambda company_id, times, duration: (
         [t for t in times if t.isoformat() not in (busy or [])],
         [t for t in times if t.isoformat() in (busy or [])], True)
-    svc._book = lambda invite, chosen: booked.append(chosen) or "cal1"
+    # (calendar_item_id, google) - the Google half is empty here; the workspaces in these
+    # tests have no calendar connected, which is the case that must keep working.
+    svc._book = lambda invite, chosen: (booked.append(chosen) or "cal1", {})
     return svc, store, booked
 
 
@@ -166,8 +168,11 @@ def test_the_view_never_leaks_more_than_this_one_invitation():
 def test_a_calendar_that_refuses_does_not_tell_the_candidate_it_failed():
     """The booking is theirs; a calendar that would not take it is our problem."""
     svc, store, _ = _svc()
-    svc._book = lambda invite, chosen: None
+    svc._book = lambda invite, chosen: (None, {})
     svc.offer("co1", "c1", times=[_at(24)])
 
     out = svc.choose(store[0]["token"], store[0]["options"][0])
     assert out["status"] == "booked"
+    # And no joining address is claimed when no meeting could be created.
+    assert out["join_url"] is None
+    assert out["invited_by_google"] is False

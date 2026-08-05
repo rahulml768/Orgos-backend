@@ -146,7 +146,11 @@ def test_job_post_uses_only_recorded_terms():
     s = _sourcer({
         "id": "req1", "hire_type": "human", "title": "SEO Analyst",
         "location": "Remote India",
-        "role_spec": {"owner_terms": terms},
+        # Terms are one gate; the steps the company runs are the other. A post that goes
+        # out before either is answered is a post whose replies have nowhere to go.
+        "role_spec": {"owner_terms": terms,
+                      "hiring_process": {"steps": [
+                          {"key": "screen", "name": "Screen", "stage": "screened"}]}},
     })
     s._synth = lambda prompt, **k: seen.setdefault("prompt", prompt) or "a grounded post"
     res, _ = s._draft_job_post({"requisition_id": "req1"})
@@ -154,6 +158,20 @@ def test_job_post_uses_only_recorded_terms():
     assert "error" not in res
     assert "Remote India" in seen["prompt"] and "8-12 LPA" in seen["prompt"]
     assert "never invent" in seen["prompt"].lower()
+
+
+def test_job_post_waits_for_the_hiring_steps_too():
+    """Terms recorded, process not: the role still cannot be advertised. A candidate told
+    'we will be in touch about next steps' by a company that has not decided what those
+    are is how a pipeline fills up with people nobody can move."""
+    s = _sourcer({
+        "id": "req1", "hire_type": "human", "title": "SEO Analyst",
+        "location": "Remote India",
+        "role_spec": {"owner_terms": {"location": "Remote India", "comp_band": "8-12 LPA"}},
+    })
+    res, action = s._draft_job_post({"requisition_id": "req1"})
+    assert res["error"] == "hiring_process_required"
+    assert action["type"] == "error"
 
 
 # ── No Notion detour while the hire-terms form is pending ─────────────────────

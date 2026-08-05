@@ -5,7 +5,7 @@ from fastapi.responses import StreamingResponse
 from app.schemas.chat_schema import (
     SendMessageRequest, SaveMemoryRequest, ExecuteActionRequest,
     ResumeAfterConnectRequest, WorkflowIntakeSubmitRequest, HireTermsIntakeSubmitRequest,
-    WorkflowPlanApproveRequest,
+    HiringProcessIntakeSubmitRequest, WorkflowPlanApproveRequest,
     MessageFeedbackRequest,
 )
 from app.core.container import container
@@ -272,6 +272,30 @@ def submit_hire_terms_intake(
         log.error(f"hire-terms-intake error: {e}")
         return error(str(e), status_code=500)
     return success(data=result, message="Hire terms saved")
+
+
+@router.post("/hiring-process-intake")
+def submit_hiring_process_intake(
+    body: HiringProcessIntakeSubmitRequest,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Attach the owner's hiring steps to a role - the gate the job post waits behind."""
+    company_id = auth["session"]["active_company_id"]
+    try:
+        result = container.chat.submit_hiring_process_intake(
+            company_id=company_id,
+            requisition_id=body.requisition_id,
+            steps=body.steps or [],
+            name=body.name or "",
+            save_as_default=bool(body.save_as_default),
+            session_id=body.session_id,
+        )
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    except Exception as e:
+        log.error(f"hiring-process-intake error: {e}")
+        return error(str(e), status_code=500)
+    return success(data=result, message="Hiring steps saved")
 
 
 @router.post("/workflow-plan/approve")

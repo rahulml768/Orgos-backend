@@ -147,6 +147,27 @@ class InterviewService:
                         f"split - {positive} for, {negative} against"),
         }
 
+    def count_feedback(self, company_id: str, candidate_id: str, *,
+                       round_name: str | None = None) -> int:
+        """How many write-ups this candidate has, optionally for one round only.
+
+        A count rather than a read, because the caller asking is a gate ("is this round
+        finished?") and it must not need permission to see what the panel wrote to answer
+        it. Rounds are matched loosely: a step can be filed against by its key or by its
+        display name, and feedback saved before the process existed carries no round at
+        all - counting that as zero for every round would hold a candidate forever.
+        """
+        cand = self._cands.get_by_id(candidate_id)
+        if not cand or cand.get("company_id") != company_id:
+            return 0
+        rows = self._feedback.list_for_candidate(candidate_id) or []
+        if not round_name:
+            return len(rows)
+        wanted = str(round_name).strip().lower()
+        return sum(1 for r in rows
+                   if (r.get("round") or "").strip().lower() in (wanted, "")
+                   or _slug(r.get("round")) == _slug(round_name))
+
     def panel_summary(self, company_id: str, candidate_id: str) -> dict:
         """The aggregate alone, for a board that shows many candidates at once."""
         cand = self._cands.get_by_id(candidate_id)
@@ -156,6 +177,11 @@ class InterviewService:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+def _slug(value) -> str:
+    """'Technical Round 1' and 'technical_round_1' are the same round under two names."""
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
 
 def _view(row: dict) -> dict:
     return {

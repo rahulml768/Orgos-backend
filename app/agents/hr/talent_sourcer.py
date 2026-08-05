@@ -264,17 +264,29 @@ class TalentSourcer(HRSpecialist):
                 {"type": "candidate_message_drafted", "candidate": cid, "agent": self.ROLE})
 
     def _human_terms_block(self, req: dict | None, tool: str):
-        """Refuse job posts that would invent US remote + salary the owner never gave."""
+        """Refuse job posts that would invent US remote + salary the owner never gave -
+        or that would go out before anyone agreed what happens to the replies."""
         missing = HiringService.missing_human_terms(req)
-        if not missing:
-            return None
-        return ({"error": "owner_terms_required",
-                 "missing": missing,
-                 "instruction": (
-                     "Do NOT draft or post a job yet, and do NOT invent a salary band, city, "
-                     "country, or benefits. Hand back: Harper must ask the owner for "
-                     f"{', '.join(missing)} and call record_hire_terms first.")},
-                {"type": "error", "tool": tool})
+        if missing:
+            return ({"error": "owner_terms_required",
+                     "missing": missing,
+                     "instruction": (
+                         "Do NOT draft or post a job yet, and do NOT invent a salary band, city, "
+                         "country, or benefits. Hand back: Harper must ask the owner for "
+                         f"{', '.join(missing)} and call record_hire_terms first.")},
+                    {"type": "error", "tool": tool})
+        from app.services.hiring.process import HiringProcessService
+
+        if HiringProcessService.missing_process(req):
+            return ({"error": "hiring_process_required",
+                     "instruction": (
+                         "Do NOT draft or post this job yet. The owner has not set the hiring "
+                         "steps, so every reply this post attracts would land in a pipeline "
+                         "with no agreed stages. Hand back: the hiring-steps card is in chat "
+                         "for them to confirm. Do NOT invent an interview process or promise "
+                         "candidates a number of rounds.")},
+                    {"type": "error", "tool": tool})
+        return None
 
     def _draft_job_post(self, args: dict):
         rid = (args.get("requisition_id") or "").strip()

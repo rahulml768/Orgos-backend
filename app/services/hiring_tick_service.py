@@ -113,7 +113,61 @@ class HiringTick:
         budget = self._screen_waiting(company_id, reqs, budget, counts)
         if budget > 0:
             self._test_waiting_agents(company_id, reqs, budget, counts)
+        counts["chased"] = self._chase_overdue_steps(company_id, reqs)
         return counts
+
+    # ── steps that have run past their own deadline ──────────────────────────
+
+    def _chase_overdue_steps(self, company_id: str, reqs: dict) -> int:
+        """Raise a task for every candidate sitting past the step's own `sla_days`.
+
+        The company wrote that number down. Until something read it, it was a field in a
+        form nobody was held to - which is worse than never asking, because it looks like
+        a commitment. This is the thing that reads it.
+
+        Chased once per breach, not once per tick: a reminder that arrives every five
+        minutes is one that gets muted, and then the genuinely stalled candidate is behind
+        a filter with all the others.
+        """
+        from app.services.hiring.process import HiringProcessService
+        from app.services.task_service import TaskService
+
+        chased = 0
+        for req in reqs.values():
+            if not HiringProcessService.steps_of(req):
+                continue
+            for cand in self._cands.list_for_requisition(req["id"]):
+                if cand.get("stage") in ("rejected", "withdrawn", "hired", "deployed",
+                                         "onboarded"):
+                    continue
+                overdue = HiringProcessService.overdue_by(cand, req)
+                if not overdue:
+                    continue
+                step = overdue["step"]
+                marker = f"{step.get('key')}:{overdue['days_at_step']}"
+                sc = cand.get("scorecard") if isinstance(cand.get("scorecard"), dict) else {}
+                if (sc.get("sla_chased") or {}).get(step.get("key")) == marker:
+                    continue
+                try:
+                    TaskService().create_task(company_id, {
+                        "title": f"Overdue: {cand.get('name')} — {step.get('name')}",
+                        "description": (
+                            f"{cand.get('name')} has been at '{step.get('name')}' for "
+                            f"{overdue['days_at_step']} days; this step is meant to take "
+                            f"{overdue['sla_days']}. Role: {req.get('title')}. "
+                            "Move them on, or put them on hold so the clock stops."),
+                        "status": "pending",
+                        "department_id": req.get("hr_department_id"),
+                        "source": "hiring_sla",
+                    })
+                    chased += 1
+                    updated = dict(sc)
+                    updated["sla_chased"] = {**(sc.get("sla_chased") or {}),
+                                             step.get("key"): marker}
+                    self._cands.patch(cand["id"], {"scorecard": updated})
+                except Exception as e:
+                    log.warning(f"sla chase failed for {cand.get('id')}: {e}")
+        return chased
 
     # ── sourced → screened ───────────────────────────────────────────────────
 

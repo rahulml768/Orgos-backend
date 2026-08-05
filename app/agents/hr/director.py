@@ -166,9 +166,16 @@ class HRDirector(EmployeeAgent):
             "do not ask the track question again. BACKUP ONLY when the task has no track: "
             "ask once. Tools refuse invented tracks and plans written while unsettled.\n\n"
             "FLOW: scope_role → open_requisition → (human: STOP for owner terms form - no "
-            "research dump, no hiring plan, no delegate, no Notion) → after form: "
+            "research dump, no hiring plan, no delegate, no Notion) → hiring-steps card "
+            "(the owner's own process; it opens itself after the terms form) → after both: "
             "research_talent_market in chat / delegate pipeline → people ops via "
             "request_approval.\n"
+            "THE PROCESS IS THEIRS, THE STAGES ARE OURS. Companies hire differently - a "
+            "take-home first, three panels, a founder call, no interview at all. Their steps "
+            "are recorded against our fixed stages (sourced/screened/interviewed/offer/"
+            "onboarded) so reporting still works, but WHICH steps and how many is the "
+            "owner's answer, not yours. Job posts stay blocked until they have it, and you "
+            "never tell a candidate about a round that is not in the recorded steps.\n"
             "COMP AND LOCATION ARE NOT YOURS TO DEFAULT - a salary band is a fact about a "
             "market you have not looked at, in a country you were never told. For a human "
             "hire, tools block sourcing/job posts until record_hire_terms has location + "
@@ -265,6 +272,28 @@ class HRDirector(EmployeeAgent):
                   "owner_said": {"type": "string",
                                  "description": "their words for these terms"}},
                  ["requisition_id"]),
+            tool("view_hiring_process",
+                 "The steps this role runs candidates through, and the company default.",
+                 {"requisition_id": {"type": "string"}}, ["requisition_id"]),
+            tool("set_hiring_process",
+                 "Record the hiring steps the owner described in their own words. "
+                 "Each step names one stage: sourced | screened | interviewed | offer | "
+                 "onboarded. Several steps may share a stage (three rounds = three steps "
+                 "on 'interviewed'). Use open_hiring_process_form instead when they have "
+                 "not said what their process is.",
+                 {"requisition_id": {"type": "string"},
+                  "name": {"type": "string", "description": "what they call this process"},
+                  "steps": {"type": "array", "items": {"type": "object"},
+                            "description":
+                                "[{name, stage, owner:'ai'|'human'|'hybrid', required, "
+                                "interview:{mode, duration_minutes, focus}}] in the order "
+                                "they run"},
+                  "save_as_default": {"type": "boolean",
+                                      "description": "reuse for future roles"}},
+                 ["requisition_id", "steps"]),
+            tool("open_hiring_process_form",
+                 "Show the owner the editable hiring-steps card for a role.",
+                 {"requisition_id": {"type": "string"}}, ["requisition_id"]),
             tool("view_pipeline",
                  "Candidates for a requisition grouped by stage.",
                  {"requisition_id": {"type": "string"}}, ["requisition_id"]),
@@ -274,50 +303,71 @@ class HRDirector(EmployeeAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        """Route a director tool to its implementation.
+
+        A table rather than a chain of `if name ==`. With ten tools the chain read fine;
+        the point at which it stops is not obvious from inside it, and every tool added
+        after that quietly costs a comparison and a re-read. The table also makes the one
+        rule that applies to ALL of them - the owner-terms block above - impossible to
+        skip by adding a branch above it, which is exactly how that kind of gate gets lost.
+
+        Built per call: the values are bound methods, and binding them once at class level
+        would need a lookup by name anyway.
+        """
         blocked = self._owner_terms_block(name)
         if blocked:
             return blocked
-        if name == "list_requisitions":
-            rows = HiringService().list_requisitions(
-                self.company_id, args.get("status") or None)
-            slim = [{"id": r["id"], "title": r.get("title"), "status": r.get("status"),
-                     "hire_type": r.get("hire_type"), "headcount": r.get("headcount")}
-                    for r in rows]
-            return ({"requisitions": slim, "count": len(slim)},
-                    {"type": "requisitions_listed", "count": len(slim), "agent": self.ROLE})
-        if name == "scope_role":
-            return self._scope_role(args)
-        if name == "research_talent_market":
-            return self._research_talent_market(args)
-        if name == "plan_hiring":
-            return self._plan_hiring(args)
-        if name == "decompose_task":
-            return self._decompose_task(args)
-        if name == "open_requisition":
-            return self._open_requisition(args)
-        if name == "confirm_hire_track":
-            return self._confirm_hire_track(args)
-        if name == "record_hire_terms":
-            return self._record_hire_terms(args)
-        if name == "screening_accuracy":
-            from app.services.screening_accuracy_service import ScreeningAccuracyService
+        handlers = {
+            "list_requisitions": self._list_requisitions,
+            "scope_role": self._scope_role,
+            "research_talent_market": self._research_talent_market,
+            "plan_hiring": self._plan_hiring,
+            "decompose_task": self._decompose_task,
+            "open_requisition": self._open_requisition,
+            "confirm_hire_track": self._confirm_hire_track,
+            "record_hire_terms": self._record_hire_terms,
+            "screening_accuracy": self._screening_accuracy,
+            "view_pipeline": self._view_pipeline,
+            # Three views of one question, so one implementation that is told which.
+            "view_hiring_process": self._hiring_process_tool,
+            "set_hiring_process": self._hiring_process_tool,
+            "open_hiring_process_form": self._hiring_process_tool,
+        }
+        handler = handlers.get(name)
+        if not handler:
+            return None                    # not ours - the base agent's tools handle it
+        if handler is self._hiring_process_tool:
+            return handler(name, args)
+        return handler(args)
 
-            res = ScreeningAccuracyService().review(self.company_id)
-            res["instruction"] = (
-                "Lead with the verdict as it is written - if it says there is not enough "
-                "evidence, say that and do NOT produce a percentage anyway. Where people "
-                "were scored low and hired regardless, name them: those are the ones nobody "
-                "would otherwise hear about, and they are the reason to read this at all."
-            )
-            return (res, {"type": "screening_reviewed",
-                          "decided": res.get("decided"), "agent": self.ROLE})
-        if name == "view_pipeline":
-            rid = (args.get("requisition_id") or "").strip()
-            if not rid:
-                return ({"error": "requisition_id required"}, {"type": "error", "tool": "view_pipeline"})
-            return (HiringService().pipeline(rid),
-                    {"type": "pipeline_viewed", "requisition": rid, "agent": self.ROLE})
-        return None
+    def _list_requisitions(self, args: dict):
+        rows = HiringService().list_requisitions(
+            self.company_id, args.get("status") or None)
+        slim = [{"id": r["id"], "title": r.get("title"), "status": r.get("status"),
+                 "hire_type": r.get("hire_type"), "headcount": r.get("headcount")}
+                for r in rows]
+        return ({"requisitions": slim, "count": len(slim)},
+                {"type": "requisitions_listed", "count": len(slim), "agent": self.ROLE})
+
+    def _screening_accuracy(self, args: dict):
+        from app.services.screening_accuracy_service import ScreeningAccuracyService
+
+        res = ScreeningAccuracyService().review(self.company_id)
+        res["instruction"] = (
+            "Lead with the verdict as it is written - if it says there is not enough "
+            "evidence, say that and do NOT produce a percentage anyway. Where people "
+            "were scored low and hired regardless, name them: those are the ones nobody "
+            "would otherwise hear about, and they are the reason to read this at all."
+        )
+        return (res, {"type": "screening_reviewed",
+                      "decided": res.get("decided"), "agent": self.ROLE})
+
+    def _view_pipeline(self, args: dict):
+        rid = (args.get("requisition_id") or "").strip()
+        if not rid:
+            return ({"error": "requisition_id required"}, {"type": "error", "tool": "view_pipeline"})
+        return (HiringService().pipeline(rid),
+                {"type": "pipeline_viewed", "requisition": rid, "agent": self.ROLE})
 
     def _resolve_department_id(self, name: str) -> str | None:
         name = (name or "").strip().lower()
@@ -613,6 +663,82 @@ class HRDirector(EmployeeAgent):
                      "must use ONLY these recorded location/comp values - never invent a "
                      "band or geography.")},
                 {"type": "hire_terms_recorded", "agent": self.ROLE})
+
+    def _hiring_process_tool(self, name: str, args: dict):
+        """Read, record or re-open the company's hiring steps for one role.
+
+        Three tools, one implementation, because they are three views of a single question
+        and splitting them would mean three copies of "which requisition, and does it
+        exist".
+        """
+        from app.agents.hr.hiring_process_form import hiring_process_intake_action
+        from app.services.hiring.process import HiringProcessService
+
+        rid = (args.get("requisition_id") or "").strip()
+        if not rid:
+            return ({"error": "requisition_id required"}, {"type": "error", "tool": name})
+        svc = HiringProcessService()
+        req = HiringService().get_requisition(rid)
+        if not req:
+            return ({"error": "requisition not found"}, {"type": "error", "tool": name})
+
+        if name == "view_hiring_process":
+            attached = HiringProcessService.process_for(req)
+            default = svc.default_process(self.company_id, hire_type=req.get("hire_type"),
+                                          department_id=req.get("target_department_id"))
+            return ({"requisition_id": rid,
+                     "process": attached or None,
+                     "company_default": (default or {}).get("name"),
+                     "instruction": (
+                         "Describe the steps as they are. If none are set, say so and open "
+                         "the form - do not describe a process the owner never agreed to.")},
+                    {"type": "hiring_process_viewed", "requisition": rid, "agent": self.ROLE})
+
+        if name == "set_hiring_process":
+            result = svc.attach_to_requisition(
+                rid, steps=args.get("steps") or [], name=args.get("name") or "",
+                by=self.node.get("name"))
+            if result.get("error"):
+                return ({"error": result["error"], "details": result.get("errors")},
+                        {"type": "error", "tool": name})
+            if args.get("save_as_default"):
+                svc.save_process(self.company_id, name=args.get("name") or "",
+                                 steps=result["process"]["steps"],
+                                 hire_type=req.get("hire_type"),
+                                 department_id=req.get("target_department_id"),
+                                 created_by=self.node.get("name"))
+            steps = result["process"]["steps"]
+            return ({"process": result["process"],
+                     "reordered": result.get("reordered"),
+                     "instruction": (
+                         "Read the steps back in one line so the owner can correct them, "
+                         + ("and say you reordered them to run in pipeline order. "
+                            if result.get("reordered") else "")
+                         + "then continue with the job listing.")},
+                    {"type": "hiring_process_set", "requisition": rid,
+                     "steps": len(steps), "agent": self.ROLE})
+
+        # open_hiring_process_form
+        steps = HiringProcessService.steps_of(req)
+        source = "saved" if steps else "spine"
+        if not steps:
+            default = svc.default_process(self.company_id, hire_type=req.get("hire_type"),
+                                          department_id=req.get("target_department_id"))
+            if default and default.get("steps"):
+                steps, source = default["steps"], "saved"
+            else:
+                from app.services.hiring.process_suggest import suggest_steps
+
+                steps, source = suggest_steps(req, terms=HiringService.owner_terms(req))
+        card = hiring_process_intake_action(
+            rid, req.get("title") or "the role", steps=steps, source=source,
+            process_name=HiringProcessService.process_for(req).get("name") or "")
+        return ({"opened": True,
+                 "instruction": (
+                     "STOP. The hiring-steps card is shown in chat. Your entire reply is one "
+                     "short sentence asking them to confirm or edit the steps. Do NOT list "
+                     "the steps in prose, invent rounds, or promise candidates a timeline.")},
+                {**card, "agent": self.ROLE})
 
     def _confirm_hire_track(self, args: dict):
         """Write down the track the owner chose - and what they said when they chose it.

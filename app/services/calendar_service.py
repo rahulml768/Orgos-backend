@@ -13,7 +13,18 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _VALID_STATUS = frozenset({"draft", "scheduled", "published", "cancelled"})
-_VALID_TYPES = frozenset({"post", "email", "campaign", "blog", "other"})
+# 'event' is a real meeting - an interview, a call - rather than something to be
+# published. It was missing, so every interview slot the hiring pipeline booked was
+# stored as 'other' and counted as content in anything that reads this calendar.
+_VALID_TYPES = frozenset({"post", "email", "campaign", "blog", "event", "other"})
+
+# Rows that stand for something in a provider's calendar. Passed through rather than
+# dropped: without them a synced meeting has no identity over there, and the next push
+# creates a second copy of a meeting that already exists.
+_EXTERNAL_FIELDS = (
+    "external_source", "external_id", "external_calendar_id", "external_link",
+    "external_hangout_link", "external_updated_at", "external_synced_at",
+)
 _WEEKDAY = {
     "mon": 0, "monday": 0, "tue": 1, "tuesday": 1, "wed": 2, "wednesday": 2,
     "thu": 3, "thursday": 3, "fri": 4, "friday": 4, "sat": 5, "saturday": 5,
@@ -65,6 +76,7 @@ class CalendarService:
         for key in (
             "title", "content_type", "platform", "status", "scheduled_at",
             "published_at", "body", "author_name", "author_role", "metadata", "approval_id",
+            *_EXTERNAL_FIELDS,
         ):
             if key in data and data[key] is not None:
                 patch[key] = data[key]
@@ -124,7 +136,10 @@ class CalendarService:
             "content_type": ctype,
             "platform": platform,
             "status": status,
-            "scheduled_at": data.get("scheduled_at"),
+            # `scheduled_for` is what the hiring pipeline has always called it. Reading
+            # only `scheduled_at` meant every interview it booked was written with no
+            # time at all - a slot that exists and cannot be shown on any calendar.
+            "scheduled_at": data.get("scheduled_at") or data.get("scheduled_for"),
             "published_at": data.get("published_at"),
             "body": (data.get("body") or "")[:20000] or None,
             "author_name": data.get("author_name"),
@@ -133,6 +148,7 @@ class CalendarService:
             "task_id": data.get("task_id"),
             "approval_id": data.get("approval_id"),
             "metadata": data.get("metadata") or {},
+            **{k: data[k] for k in _EXTERNAL_FIELDS if data.get(k) is not None},
         }
 
     def _slot_to_record(

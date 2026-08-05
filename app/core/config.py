@@ -109,9 +109,42 @@ GOOGLE_ADS_CLIENT_ID = (
 GOOGLE_ADS_CLIENT_SECRET = (
     os.getenv("GOOGLE_ADS_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET") or ""
 ).strip()
+#: Where THIS backend is reachable from the public internet - the address a provider
+#: redirects a browser back to after consent, and therefore not the frontend's address:
+#: the callback endpoints live here, not there.
+#:
+#: One variable rather than one per provider, because the failure it prevents has already
+#: happened once: every OAuth redirect defaulted to localhost independently, so deploying
+#: without setting each one sent real users' consent back to their own machine, where
+#: nothing is listening. A per-provider override still wins when a provider needs a
+#: different host.
+PUBLIC_BACKEND_URL = (
+    os.getenv("PUBLIC_BACKEND_URL") or os.getenv("BACKEND_URL") or "http://localhost:8000"
+).strip().rstrip("/")
+
+
+def _callback_url(provider: str) -> str:
+    return f"{PUBLIC_BACKEND_URL}/api/v1/integrations/{provider}/callback"
+
+
 GOOGLE_ADS_REDIRECT_URI = (
-    os.getenv("GOOGLE_ADS_REDIRECT_URI")
-    or "http://localhost:8000/api/v1/integrations/google-ads/callback"
+    os.getenv("GOOGLE_ADS_REDIRECT_URI") or _callback_url("google-ads")
+).strip()
+
+# Google Calendar is authorised by us rather than through Pipedream for one concrete
+# reason: a Meet link only exists if the event is created with conferenceData in the same
+# request (conferenceDataVersion=1), and a prebuilt connector that does not expose that
+# field cannot produce one at all. Our own client can. It is the same Cloud OAuth client
+# as Ads - one client can serve several Google APIs - so only the redirect URI and the
+# calendar scope need adding in the console.
+GOOGLE_CALENDAR_CLIENT_ID = (
+    os.getenv("GOOGLE_CALENDAR_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID") or ""
+).strip()
+GOOGLE_CALENDAR_CLIENT_SECRET = (
+    os.getenv("GOOGLE_CALENDAR_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET") or ""
+).strip()
+GOOGLE_CALENDAR_REDIRECT_URI = (
+    os.getenv("GOOGLE_CALENDAR_REDIRECT_URI") or _callback_url("google-calendar")
 ).strip()
 
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")

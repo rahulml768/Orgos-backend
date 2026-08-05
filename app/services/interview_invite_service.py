@@ -22,7 +22,9 @@ filled in January, and the person who accepted it is owed an answer nobody expec
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
@@ -192,7 +194,9 @@ class InterviewInviteService:
             return {"error": "not found"}
         if invite.get("chosen_at"):
             return {"status": "booked", "chosen_slot": invite.get("chosen_slot"),
-                    "duration_minutes": invite.get("duration_minutes")}
+                    "duration_minutes": invite.get("duration_minutes"),
+                    "join_url": invite.get("join_url"),
+                    "note": invite.get("note")}
         expires = _parse(invite.get("expires_at"))
         if expires and expires < _now():
             return {"status": "expired"}
@@ -208,7 +212,7 @@ class InterviewInviteService:
             # Someone clicking twice, or a link opened on two devices. Their existing
             # booking is the answer, not an error.
             return {"status": "booked", "chosen_slot": invite.get("chosen_slot"),
-                    "already": True}
+                    "join_url": invite.get("join_url"), "already": True}
         expires = _parse(invite.get("expires_at"))
         if expires and expires < _now():
             return {"error": "this invitation has expired - the team will send new times"}
@@ -220,15 +224,38 @@ class InterviewInviteService:
             # agreed to and nobody will be at.
             return {"error": "that time was not one of the options"}
 
-        item_id = self._book(invite, chosen)
+        item_id, google = self._book(invite, chosen)
         self._invites.patch(invite["id"], {
             "chosen_slot": _iso(chosen), "chosen_at": _iso(_now()),
-            "calendar_item_id": item_id})
+            "calendar_item_id": item_id,
+            # Kept on the invitation itself. A candidate who books on Monday and opens the
+            # same link on Thursday for the joining details was being shown a confirmation
+            # with nothing to join - the address existed only in an email they may never
+            # have received.
+            "join_url": google.get("hangoutLink"),
+            "calendar_link": google.get("htmlLink"),
+            "external_event_id": google.get("id")})
         return {"status": "booked", "chosen_slot": _iso(chosen),
-                "duration_minutes": invite.get("duration_minutes")}
+                "duration_minutes": invite.get("duration_minutes"),
+                # Given back so the confirmation page can show the joining address rather
+                # than "we'll email you the link", which is a promise somebody then has to
+                # remember to keep.
+                "join_url": google.get("hangoutLink"),
+                "calendar_link": google.get("htmlLink"),
+                "invited_by_google": bool(google.get("id"))}
 
-    def _book(self, invite: dict, chosen: datetime) -> str | None:
+    def _book(self, invite: dict, chosen: datetime) -> tuple[str | None, dict]:
+        """Turn the candidate's choice into a real meeting. Returns (item_id, google).
+
+        The Google event is created HERE rather than when the times were offered, because
+        until now there was no time to create it at. This is the moment a video interview
+        gets an address: the Meet link is minted with the event, and Google sends the
+        invitation to the candidate and whoever is running the round. Offering five slots
+        and booking the one they picked is the whole reason this flow exists - it would be
+        a strange place to stop and leave them to receive nothing.
+        """
         cand = self._cands.get_by_id(invite["candidate_id"]) or {}
+        google = self._google_event(invite, cand, chosen)
         try:
             from app.services.calendar_service import CalendarService
 
@@ -240,11 +267,49 @@ class InterviewInviteService:
                 "notes": invite.get("note") or "",
                 "metadata": {"kind": "interview", "candidate_id": invite["candidate_id"],
                              "requisition_id": invite.get("requisition_id"),
-                             "chosen_by": "candidate"},
+                             "chosen_by": "candidate",
+                             "duration_minutes": invite.get("duration_minutes") or 45,
+                             "join_url": google.get("hangoutLink")},
+                # Already in Google - so the next sync reconciles this row instead of
+                # creating a second copy of the same meeting.
+                "external_id": google.get("id"),
+                "external_link": google.get("htmlLink"),
+                "external_hangout_link": google.get("hangoutLink"),
             })
-            return (item or {}).get("id")
+            return (item or {}).get("id"), google
         except Exception as e:
             # The booking is the candidate's; a calendar that would not take it is our
             # problem to fix, not a reason to tell them it did not happen.
             log.warning(f"interview chosen but not put on the calendar: {e}")
-            return None
+            return None, google
+
+    def _google_event(self, invite: dict, cand: dict, chosen: datetime) -> dict:
+        """The real event, if this workspace has connected a calendar. Best effort.
+
+        Never raises: the candidate has chosen a time and that choice must survive a
+        Google outage. What it must not do is look successful when it is not - the caller
+        checks for a link rather than assuming one.
+        """
+        try:
+            from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+            from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+
+            company_id = invite["company_id"]
+            if not GoogleCalendarOAuthService().connected(company_id):
+                return {}
+            attendees = [e for e in [(cand.get("profile") or {}).get("email")] if e]
+            coro = GoogleCalendarSyncService().create_meeting(
+                company_id,
+                title=f"Interview - {cand.get('name') or 'candidate'}",
+                starts_at=_iso(chosen),
+                duration_minutes=int(invite.get("duration_minutes") or 45),
+                description=invite.get("note") or "",
+                attendees=attendees, video=True)
+            try:
+                return asyncio.run(coro)
+            except RuntimeError:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    return pool.submit(asyncio.run, coro).result()
+        except Exception as e:
+            log.warning(f"google event for chosen interview slot failed: {e}")
+            return {}

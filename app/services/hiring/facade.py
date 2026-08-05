@@ -35,6 +35,7 @@ from app.services.hiring.careers import CareersService
 from app.services.hiring.candidates import CandidateService
 from app.services.hiring.deployment import DeploymentService
 from app.services.hiring.interviews import InterviewService
+from app.services.hiring.process import HiringProcessService
 from app.services.hiring.reporting import ReportingService
 from app.services.hiring.requisitions import RequisitionService
 
@@ -98,6 +99,10 @@ class HiringService:
         return CareersService(**self._repos())
 
     @property
+    def process(self) -> HiringProcessService:
+        return HiringProcessService(**self._repos())
+
+    @property
     def reporting(self) -> ReportingService:
         return ReportingService(**self._repos())
 
@@ -134,6 +139,32 @@ class HiringService:
     missing_human_terms = RequisitionService.missing_human_terms
     _norm_place = RequisitionService._norm_place
     _norm_seniority = RequisitionService._norm_seniority
+
+    # ── Hiring process (the company's own steps, on our spine) ────────────────
+
+    process_for = HiringProcessService.process_for
+    process_steps = HiringProcessService.steps_of
+    missing_hiring_process = HiringProcessService.missing_process
+    step_progress = HiringProcessService.progress
+    skipped_required_steps = HiringProcessService.skipped_required_steps
+
+    def list_hiring_processes(self, *a, **k):
+        return self.process.list_processes(*a, **k)
+
+    def default_hiring_process(self, *a, **k):
+        return self.process.default_process(*a, **k)
+
+    def save_hiring_process(self, *a, **k):
+        return self.process.save_process(*a, **k)
+
+    def attach_hiring_process(self, *a, **k):
+        return self.process.attach_to_requisition(*a, **k)
+
+    def complete_process_step(self, *a, **k):
+        return self.process.complete_step(*a, **k)
+
+    def lift_process_hold(self, *a, **k):
+        return self.process.lift_hold(*a, **k)
 
     # ── Pool and candidates ───────────────────────────────────────────────────
 

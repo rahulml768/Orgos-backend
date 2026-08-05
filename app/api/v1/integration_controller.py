@@ -66,6 +66,57 @@ async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
                 "your safety limits.")
 
 
+@router.get("/google-calendar/authorize")
+async def google_calendar_authorize(auth: dict = Depends(get_current_user_with_session)):
+    """Start Google Calendar consent.
+
+    Authorised by us rather than through Pipedream because a Meet link only exists if the
+    event is created with conferenceData in the same request - a prebuilt connector that
+    does not expose that field cannot produce one at all.
+    """
+    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    company_id = auth["session"]["active_company_id"]
+    if not company_id:
+        raise AppException(400, "NO_WORKSPACE", "No active workspace")
+    svc = GoogleCalendarOAuthService()
+    if not svc.configured():
+        raise AppException(400, "NOT_CONFIGURED",
+                           "Google Calendar OAuth is not configured on the server "
+                           "(GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / "
+                           "GOOGLE_CALENDAR_REDIRECT_URI).")
+    return success(data={"authorize_url": svc.authorize_url(company_id)})
+
+
+@router.get("/google-calendar/callback")
+async def google_calendar_callback(code: str = "", state: str = "", error: str = ""):
+    """Google redirects here after consent. `state` carries the company id."""
+    from fastapi.responses import HTMLResponse
+    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    from app.core.config import FRONTEND_URL
+
+    def page(title: str, detail: str) -> HTMLResponse:
+        return HTMLResponse(
+            f"<html><body style='font-family:system-ui;padding:40px;max-width:32rem'>"
+            f"<h2>{title}</h2><p>{detail}</p>"
+            f"<p><a href='{FRONTEND_URL}/planner'>Back to your calendar</a></p></body></html>"
+        )
+
+    if error:
+        return page("Google Calendar not connected", f"Google returned: {error}")
+    if not code or not state:
+        return page("Google Calendar not connected", "Missing authorisation code.")
+
+    result = await GoogleCalendarOAuthService().exchange_code(state, code)
+    if not result.get("success"):
+        return page("Google Calendar not connected",
+                    result.get("error", "Token exchange failed."))
+    account = result.get("account") or "your Google account"
+    return page("Google Calendar connected ✅",
+                f"Connected as {account}. Your events will appear in the calendar, and "
+                "meetings booked here - interviews included - go into Google with a Meet "
+                "link and an invitation to everyone on them.")
+
+
 @router.post("/connect")
 async def connect_integration(
     body: dict = Body(...),

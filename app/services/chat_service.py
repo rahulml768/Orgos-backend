@@ -15,6 +15,7 @@ DRAFT_TYPES = {"tool_action_draft"}
 SUGGEST_TYPES = {"connect_tool_suggestion"}
 WORKFLOW_INTAKE_TYPES = {"workflow_intake"}
 HIRE_TERMS_INTAKE_TYPES = {"hire_terms_intake"}
+HIRING_PROCESS_INTAKE_TYPES = {"hiring_process_intake"}
 WORKFLOW_PLAN_TYPES = {"workflow_plan"}
 WORKFLOW_STARTED_TYPES = {"workflow_started"}
 
@@ -283,12 +284,15 @@ def _build_assistant_metadata(
     connect_suggestion = connect_suggestions[0] if connect_suggestions else None
     workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
     hire_terms_intake = next((a for a in actions if a["type"] in HIRE_TERMS_INTAKE_TYPES), None)
+    hiring_process_intake = next(
+        (a for a in actions if a["type"] in HIRING_PROCESS_INTAKE_TYPES), None)
     workflow_plan = next((a for a in actions if a["type"] in WORKFLOW_PLAN_TYPES), None)
     workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
     completed_actions = [
         a for a in actions
         if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
-        | HIRE_TERMS_INTAKE_TYPES | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
+        | HIRE_TERMS_INTAKE_TYPES | HIRING_PROCESS_INTAKE_TYPES
+        | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
     ]
 
     meta: dict = {}
@@ -322,6 +326,16 @@ def _build_assistant_metadata(
             "description": hire_terms_intake.get("description"),
             "missing_fields": hire_terms_intake.get("missing_fields") or [],
             "input_specs": hire_terms_intake.get("input_specs") or [],
+            "original_message": user_message,
+        }
+    if hiring_process_intake:
+        meta["hiring_process_intake"] = hiring_process_intake
+        meta["pending_hiring_process_intake"] = {
+            "requisition_id": hiring_process_intake.get("requisition_id"),
+            "title": hiring_process_intake.get("title"),
+            "name": hiring_process_intake.get("name"),
+            "description": hiring_process_intake.get("description"),
+            "steps": hiring_process_intake.get("steps") or [],
             "original_message": user_message,
         }
     if workflow_plan:
@@ -537,11 +551,14 @@ class ChatService:
         connect_suggestion = connect_suggestions[0] if connect_suggestions else None
         workflow_intake = next((a for a in actions if a["type"] in WORKFLOW_INTAKE_TYPES), None)
         hire_terms_intake = next((a for a in actions if a["type"] in HIRE_TERMS_INTAKE_TYPES), None)
+        hiring_process_intake = next(
+            (a for a in actions if a["type"] in HIRING_PROCESS_INTAKE_TYPES), None)
         workflow_started = next((a for a in actions if a["type"] in WORKFLOW_STARTED_TYPES), None)
         completed_actions = [
             a for a in actions
             if a["type"] not in DRAFT_TYPES | SUGGEST_TYPES | WORKFLOW_INTAKE_TYPES
-            | HIRE_TERMS_INTAKE_TYPES | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
+            | HIRE_TERMS_INTAKE_TYPES | HIRING_PROCESS_INTAKE_TYPES
+            | WORKFLOW_PLAN_TYPES | WORKFLOW_STARTED_TYPES
         ]
 
         # 5. Persist messages
@@ -572,6 +589,7 @@ class ChatService:
             "connect_suggestions": connect_suggestions or None,
             "workflow_intake": workflow_intake,
             "hire_terms_intake": hire_terms_intake,
+            "hiring_process_intake": hiring_process_intake,
             "workflow_started": workflow_started,
         }
 
@@ -1061,6 +1079,24 @@ class ChatService:
         title = updated.get("title") or "the role"
         terms_now = HiringService.owner_terms(updated)
         hc = updated.get("headcount") or terms_now.get("headcount") or 1
+
+        # The hiring steps are asked for HERE, between the terms and the job post, because
+        # this is the last moment the question is cheap. One card later the role is live,
+        # applications are arriving, and any process agreed after that is a process
+        # designed around the people already standing in it.
+        process_card = self._hiring_process_card(company_id, updated, terms_now)
+        if process_card:
+            return {
+                "requisition_id": rid,
+                "terms": terms_now,
+                "hiring_process_intake": process_card,
+                "merged": merged,
+                "message": (
+                    f"Terms saved for {title}. Last thing before it goes live — "
+                    "confirm the steps you run candidates through."
+                ),
+            }
+
         if merged:
             continue_msg = (
                 f"Hiring terms confirmed for {title} (requisition_id={rid}): {owner_said}. "
@@ -1078,6 +1114,110 @@ class ChatService:
         return {
             "requisition_id": rid,
             "terms": HiringService.owner_terms(updated),
+            "continue_message": continue_msg,
+        }
+
+    # ── Hiring process: the steps this company runs ───────────────────────────
+
+    @staticmethod
+    def _hiring_process_card(company_id: str, req: dict, terms: dict) -> dict | None:
+        """The step editor to show next, or None when this hire does not need one.
+
+        Returns None for a requisition that already carries a process (a re-submitted
+        terms form must not re-open a question the owner answered) and for tracks where
+        the question is meaningless - a native agent has nobody to interview.
+        """
+        from app.agents.hr.hiring_process_form import hiring_process_intake_action
+        from app.services.hiring.process import HiringProcessService
+
+        if not HiringProcessService.missing_process(req):
+            return None
+
+        svc = HiringProcessService()
+        title = req.get("title") or "the role"
+        saved = svc.default_process(company_id, hire_type=req.get("hire_type"),
+                                    department_id=req.get("target_department_id"))
+        if saved and saved.get("steps"):
+            return hiring_process_intake_action(
+                req.get("id"), title, steps=saved["steps"], source="saved",
+                process_name=saved.get("name") or "", saved_process_id=saved.get("id"))
+
+        from app.services.hiring.process_suggest import suggest_steps
+
+        steps, source = suggest_steps(req, terms=terms)
+        return hiring_process_intake_action(req.get("id"), title, steps=steps, source=source)
+
+    def submit_hiring_process_intake(
+        self,
+        company_id: str,
+        requisition_id: str,
+        steps: list,
+        *,
+        name: str = "",
+        save_as_default: bool = False,
+        session_id: str | None = None,
+    ) -> dict:
+        """Attach the owner's steps to this role, then let the job post proceed."""
+        from app.services.hiring.process import HiringProcessService
+        from app.services.hiring_service import HiringService
+
+        rid = (requisition_id or "").strip()
+        if not rid:
+            raise ValueError("requisition_id is required")
+        req = HiringService().get_requisition(rid)
+        if not req or req.get("company_id") != company_id:
+            raise ValueError("requisition not found")
+
+        svc = HiringProcessService()
+        process_id = None
+        if save_as_default:
+            # Saved before it is attached, so the reusable copy exists even if the
+            # attachment fails - the owner designed it once and should not do it twice.
+            saved = svc.save_process(
+                company_id, name=name, steps=steps, hire_type=req.get("hire_type"),
+                department_id=req.get("target_department_id"), created_by="owner")
+            if saved.get("error"):
+                raise ValueError(saved["error"])
+            process_id = (saved.get("process") or {}).get("id")
+
+        attached = svc.attach_to_requisition(rid, steps=steps, name=name,
+                                             process_id=process_id, by="owner")
+        if attached.get("error"):
+            raise ValueError(attached["error"])
+
+        if session_id and self._sessions.belongs_to_company(session_id, company_id):
+            history = self._messages.get_by_session(session_id)
+            for m in reversed(history or []):
+                if m.get("role") != "assistant":
+                    continue
+                pending = (m.get("metadata") or {}).get("pending_hiring_process_intake")
+                if pending and pending.get("requisition_id") == rid:
+                    self._messages.update_metadata(
+                        m["id"],
+                        {"pending_hiring_process_intake": None, "hiring_process_intake": None},
+                    )
+                    break
+
+        process = attached["process"]
+        updated = attached.get("requisition") or req
+        title = updated.get("title") or "the role"
+        terms = HiringService.owner_terms(updated)
+        owner_said = "; ".join(f"{k}: {v}" for k, v in terms.items()
+                               if k not in ("by", "at", "owner_said") and str(v or "").strip())
+        step_list = " → ".join(s.get("name") or "" for s in process.get("steps") or [])
+        # Phrased to re-enter the same fast path the terms form used, so the listing is
+        # drafted by HR rather than re-planned from scratch by the orchestrator.
+        continue_msg = (
+            f"Hiring terms confirmed for {title} (requisition_id={rid}): {owner_said}. "
+            f"Hiring steps confirmed: {step_list}. "
+            "Continue the human hire — have HR draft the recruiting job listing using "
+            "ONLY these terms (no invented salary, location, or benefits), and describe "
+            "the process to candidates using ONLY these steps."
+        )
+        return {
+            "requisition_id": rid,
+            "process": process,
+            "saved_as_default": bool(process_id),
             "continue_message": continue_msg,
         }
 

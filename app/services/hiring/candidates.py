@@ -232,9 +232,27 @@ class CandidateService(HiringModule):
         The repository stops the write either way. This exists so the person on the other
         end learns WHICH step is missing instead of watching a button do nothing.
         """
-        why = stage_refusal(cand.get("stage"), target, kind=cand.get("kind"))
+        why = stage_refusal(cand.get("stage"), target, kind=cand.get("kind"),
+                            stages=self._process_stages(cand))
         return {"error": why, "stage": cand.get("stage"),
                 "candidate_id": cand.get("id")} if why else None
+
+    def _process_stages(self, cand: dict) -> list[str] | None:
+        """The spine stages this candidate's requisition actually runs, if it has a process.
+
+        A company whose process goes application → offer has no interview stage, and
+        telling them an interview "never happened" would be refusing the process they
+        configured. None - no process - keeps the original behaviour of assuming all
+        stages apply.
+        """
+        from app.repositories.candidate_repository import process_stages
+
+        try:
+            req = self._reqs.get_by_id(cand.get("requisition_id")) or {}
+        except Exception:
+            return None
+        proc = (req.get("role_spec") or {}).get("hiring_process")
+        return process_stages((proc or {}).get("steps") if isinstance(proc, dict) else None)
 
     def _tell_candidate(self, row: dict | None) -> None:
         """Whatever the new stage owes the person, sent from where the stage changed.

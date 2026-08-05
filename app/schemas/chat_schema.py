@@ -50,6 +50,18 @@ class HireTermsIntakeSubmitRequest(BaseModel):
     inputs: dict
 
 
+class HiringProcessIntakeSubmitRequest(BaseModel):
+    session_id: Optional[str] = None
+    requisition_id: str
+    #: [{key?, name, stage, owner?, required?, sla_days?, interview?{…}}] - the owner's
+    #: own steps. Validated in HiringProcessService, which is also what the agent tools
+    #: and the settings screen go through, so one definition of a valid step serves all
+    #: three rather than a stricter model here and a looser one everywhere else.
+    steps: list = []
+    name: Optional[str] = ""
+    save_as_default: bool = False
+
+
 class WorkflowPlanApproveRequest(BaseModel):
     session_id: Optional[str] = None
     department_id: str

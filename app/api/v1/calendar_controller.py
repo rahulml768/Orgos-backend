@@ -76,3 +76,52 @@ def delete_calendar_item(
     except ValueError as e:
         return error(str(e), status_code=404)
     return success(message="Deleted")
+
+
+# ── Google Calendar: one diary, two places ────────────────────────────────────
+# Connect / Sync / Disconnect live here rather than with the generic integrations because
+# what they do is calendar work: the connection is only interesting for what it puts in
+# and takes out of this calendar.
+
+
+@router.get("/google/status")
+def google_calendar_status(auth: dict = Depends(get_current_user_with_session)):
+    """Whether it is connected, whose account, and when it last reconciled."""
+    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+
+    return success(data=GoogleCalendarOAuthService().status(
+        auth["session"]["active_company_id"]))
+
+
+@router.post("/google/sync")
+async def google_calendar_sync(
+    direction: str = Query("both", description="both | in | out"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Pull the Google diary in and push this workspace's meetings out.
+
+    Safe to run repeatedly: rows are matched on the provider's own event id, so a second
+    press reconciles rather than duplicating.
+    """
+    from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+
+    result = await GoogleCalendarSyncService().sync(
+        auth["session"]["active_company_id"],
+        direction=direction if direction in ("both", "in", "out") else "both")
+    if result.get("error"):
+        return error(result["error"], code=result.get("code"), status_code=400)
+    return success(data=result, message="Calendar synced")
+
+
+@router.delete("/google")
+async def google_calendar_disconnect(auth: dict = Depends(get_current_user_with_session)):
+    """Hand the grant back to Google and take its diary back out of this calendar.
+
+    Meetings this workspace created are LEFT in Google - other people hold them in their
+    own calendars, and some have accepted. Only imported copies are removed here.
+    """
+    from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+
+    result = await GoogleCalendarSyncService().disconnect(
+        auth["session"]["active_company_id"])
+    return success(data=result, message="Google Calendar disconnected")

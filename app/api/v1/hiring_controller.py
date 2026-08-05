@@ -204,6 +204,195 @@ def hiring_analytics(
     return success(data=HiringAnalyticsService().report(_company(auth), requisition_id))
 
 
+# ── Hiring process: the steps this company runs ───────────────────────────────
+# The board and the settings screen both need to read and write these; the chat card
+# writes the same thing through /chat/hiring-process-intake. One service underneath all
+# three, so a step saved from the board is the same shape as one saved from chat.
+
+
+class HiringProcessRequest(BaseModel):
+    name: Optional[str] = ""
+    steps: list = []
+    hire_type: Optional[str] = None
+    department_id: Optional[str] = None
+    process_id: Optional[str] = None
+    make_default: bool = True
+
+
+@router.get("/processes")
+def list_hiring_processes(auth: dict = Depends(authed_with("hiring.view"))):
+    """Saved processes, plus the vocabulary a UI needs to offer choices."""
+    from app.services.hiring.process import (
+        CONFIGURABLE_STAGES, INTERVIEW_MODES, STEP_OWNER_TYPES,
+    )
+    from app.agents.hr.hiring_process_form import STAGE_LABELS
+    from app.services.hiring.automation import action_catalog
+
+    return success(data={
+        "processes": _svc().list_hiring_processes(_company(auth)),
+        "stages": list(STAGE_LABELS),
+        "stage_options": list(CONFIGURABLE_STAGES),
+        "interview_modes": list(INTERVIEW_MODES),
+        "owner_options": list(STEP_OWNER_TYPES),
+        "actions": action_catalog(),
+    })
+
+
+@router.post("/processes")
+def save_hiring_process(
+    body: HiringProcessRequest,
+    auth: dict = Depends(authed_with("hiring.manage")),
+):
+    result = _svc().save_hiring_process(
+        _company(auth), name=body.name or "", steps=body.steps or [],
+        hire_type=body.hire_type, department_id=body.department_id,
+        process_id=body.process_id, make_default=body.make_default,
+        created_by="owner",
+    )
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    return success(data=result, message="Hiring process saved")
+
+
+@router.get("/requisitions/{requisition_id}/process")
+def get_requisition_process(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.view")),
+):
+    from app.services.hiring.process import HiringProcessService
+
+    req = _svc().get_requisition(requisition_id)
+    if not req or req.get("company_id") != _company(auth):
+        return error("requisition not found", code="NOT_FOUND", status_code=404)
+    return success(data={
+        "requisition_id": requisition_id,
+        "process": HiringProcessService.process_for(req) or None,
+        "required": HiringProcessService.requires_process(req),
+        "missing": HiringProcessService.missing_process(req),
+    })
+
+
+@router.put("/requisitions/{requisition_id}/process")
+def set_requisition_process(
+    body: HiringProcessRequest,
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.manage")),
+):
+    """Attach steps to ONE role. Kept separate from saving a company process because a
+    role that is already running must not be re-cut every time the template changes."""
+    req = _svc().get_requisition(requisition_id)
+    if not req or req.get("company_id") != _company(auth):
+        return error("requisition not found", code="NOT_FOUND", status_code=404)
+    result = _svc().attach_hiring_process(
+        requisition_id, steps=body.steps or [], name=body.name or "",
+        process_id=body.process_id, by="owner")
+    if result.get("error"):
+        return error(result["error"], status_code=400)
+    if body.make_default and body.process_id is None:
+        _svc().save_hiring_process(
+            _company(auth), name=body.name or "", steps=result["process"]["steps"],
+            hire_type=req.get("hire_type"), department_id=req.get("target_department_id"),
+            created_by="owner")
+    return success(data=result, message="Hiring steps saved")
+
+
+class CompleteStepRequest(BaseModel):
+    step_key: Optional[str] = ""
+    #: passed | failed | hold - or the company's own word, which is treated as "carry on".
+    #: `hold` keeps them exactly where they are; it is a decision, not an omission.
+    outcome: str = "passed"
+    notes: Optional[str] = ""
+    #: Proceed even though the round's write-ups are not all in. Deliberate and recorded,
+    #: rather than a gate that quietly does not apply.
+    force: bool = False
+
+
+@router.post("/candidates/{candidate_id}/step")
+def complete_candidate_step(
+    body: CompleteStepRequest,
+    candidate_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.manage")),
+):
+    """Mark where a candidate got to in the company's own steps, and move them on."""
+    result = _svc().complete_process_step(
+        candidate_id, step_key=body.step_key or "", outcome=body.outcome,
+        notes=body.notes or "", by="owner", force=body.force)
+    if result.get("error"):
+        return error(result["error"], code=result.get("code") or "STEP_REFUSED",
+                     status_code=400)
+    return success(data=result)
+
+
+@router.post("/candidates/{candidate_id}/lift-hold")
+def lift_candidate_hold(
+    candidate_id: str = Path(...),
+    notes: Optional[str] = Body(None, embed=True),
+    auth: dict = Depends(authed_with("hiring.manage")),
+):
+    """Take a candidate off hold, leaving them at the same step.
+
+    Deliberately not "advance". A hold is lifted because the reason for it went away; what
+    happens in the round is still a decision somebody has to make.
+    """
+    result = _svc().lift_process_hold(candidate_id, notes=notes or "", by="owner")
+    if result.get("error"):
+        return error(result["error"], code=result.get("code") or "LIFT_FAILED",
+                     status_code=400)
+    return success(data=result, message="Hold lifted")
+
+
+# ── When this company can interview ──────────────────────────────────────────
+# Recorded once, used by everything that proposes a time. Without it, scheduling stays a
+# task for a person - the alternative is guessing a time zone on a candidate's behalf.
+
+
+class SchedulingRequest(BaseModel):
+    timezone: Optional[str] = None          # IANA, e.g. Asia/Kolkata
+    work_days: Optional[list] = None        # 0 = Monday … 6 = Sunday
+    work_start: Optional[str] = None        # "10:00"
+    work_end: Optional[str] = None          # "18:00"
+    slot_minutes: Optional[int] = None
+    lead_time_hours: Optional[int] = None
+    horizon_days: Optional[int] = None
+    options_offered: Optional[int] = None
+
+
+@router.get("/scheduling")
+def get_scheduling(auth: dict = Depends(authed_with("hiring.view"))):
+    from app.services.hiring.scheduling import HiringSchedulingService
+
+    return success(data=HiringSchedulingService().get(_company(auth)))
+
+
+@router.put("/scheduling")
+def save_scheduling(
+    body: SchedulingRequest,
+    auth: dict = Depends(authed_with("hiring.manage")),
+):
+    from app.services.hiring.scheduling import HiringSchedulingService
+
+    result = HiringSchedulingService().save(
+        _company(auth), body.model_dump(exclude_none=True), by="owner")
+    if result.get("error"):
+        return error(result["error"], code="SCHEDULING_INVALID", status_code=400)
+    return success(data=result, message="Interview hours saved")
+
+
+@router.get("/scheduling/preview")
+def preview_scheduling(
+    duration_minutes: int = Query(45, ge=15, le=480),
+    auth: dict = Depends(authed_with("hiring.view")),
+):
+    """The times a candidate would actually be offered, before anyone is sent any."""
+    from app.services.hiring.scheduling import HiringSchedulingService
+
+    result = HiringSchedulingService().propose_slots(
+        _company(auth), duration_minutes=duration_minutes)
+    if result.get("error"):
+        return error(result["error"], code=result.get("code"), status_code=400)
+    return success(data=result)
+
+
 # ── Careers page: publishing (owner) ──────────────────────────────────────────
 
 class PublishRequisitionRequest(BaseModel):
@@ -228,7 +417,9 @@ def publish_requisition(
         employment_type=body.employment_type, slug=body.slug,
     )
     if result.get("error"):
-        return error(result["error"], status_code=400)
+        # The code matters here: a UI that sees PROCESS_REQUIRED can open the steps card
+        # instead of showing a sentence and leaving the owner to find it.
+        return error(result["error"], code=result.get("code"), status_code=400)
 
     # The company's own public address is minted here rather than at signup: it only has
     # to exist the moment something of this company's becomes public, and that is now.

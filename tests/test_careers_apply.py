@@ -78,7 +78,13 @@ def _req(**over):
             "status": "open", "hire_type": "human", "target_department_id": "d1",
             "public_description": "Own the API.\nSecond line.",
             "role_spec": {"mission": "own the API", "must_haves": ["8y python"],
-                          "internal_note": "budget is 30L"},
+                          "internal_note": "budget is 30L",
+                          # Publishing is gated on the company having said how it hires -
+                          # a live role collects applications into a pipeline. These tests
+                          # are about what gets published, not about that gate.
+                          "hiring_process": {"name": "Ours", "steps": [
+                              {"key": "screen", "name": "Screen", "stage": "screened"},
+                              {"key": "offer", "name": "Offer", "stage": "offer"}]}},
             "location": "Remote", "employment_type": "Full-time", **over}
 
 
@@ -238,6 +244,17 @@ def test_publishing_mints_a_slug_once_and_then_keeps_it():
     svc2.publish_requisition("c1", "r1")
     # Already has an address - re-publishing must not move it.
     assert "public_slug" not in patched2[0][1]
+
+
+def test_a_role_cannot_go_live_before_the_company_says_how_it_hires():
+    """Applications arrive the hour a role is published. Whatever process is not agreed
+    by then is one designed around the people already standing in it."""
+    req = _req(published_at=None)
+    req["role_spec"] = {k: v for k, v in req["role_spec"].items() if k != "hiring_process"}
+    svc, _, patched = _svc(reqs=[req])
+    out = svc.publish_requisition("c1", "r1")
+    assert out["code"] == "PROCESS_REQUIRED"
+    assert patched == []
 
 
 def test_an_agent_requisition_cannot_be_put_on_the_careers_page():

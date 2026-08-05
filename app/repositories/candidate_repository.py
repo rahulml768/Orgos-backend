@@ -29,13 +29,36 @@ TERMINAL_STAGES = frozenset({"rejected", "withdrawn"})
 UNASSESSED_KINDS = frozenset({"native_agent"})
 
 
-def stage_refusal(current: str | None, target: str, *, kind: str | None = None) -> str | None:
+def process_stages(steps) -> list[str] | None:
+    """The spine stages a company's configured process actually visits, in spine order.
+
+    A company whose process goes application → offer has no interview stage, and the guard
+    below must not accuse it of skipping one. `hired` is always included (a process exists
+    to reach it) and so is `sourced` (everyone enters somewhere). None means no process is
+    configured, which is a different thing from a process that happens to be short - only
+    the first should fall back to assuming all seven stages apply.
+    """
+    if not isinstance(steps, list) or not steps:
+        return None
+    used = {s.get("stage") for s in steps if isinstance(s, dict)}
+    used |= {"sourced", "hired"}
+    return [s for s in sorted(STAGE_ORDER, key=lambda x: STAGE_ORDER[x]) if s in used]
+
+
+def stage_refusal(current: str | None, target: str, *, kind: str | None = None,
+                  stages: list[str] | None = None) -> str | None:
     """Why this move is not allowed, or None if it is.
 
     One rule: a candidate cannot jump forward over a stage that never happened. An offer to
     someone nobody interviewed is not a fast pipeline, it is a record of a decision that was
     never made - and once it is written, no report built on it can be corrected, because
     nobody can see which step is missing.
+
+    `stages` narrows that to the stages THIS company's process uses. A stage its process
+    never had is not a skipped stage - it does not exist for this pipeline, and refusing a
+    correct move on the strength of a stage nobody agreed to is how the canonical spine
+    would have turned into a straitjacket. Without it, all seven apply, which is the
+    behaviour every caller had before processes existed.
 
     Moving backwards is allowed on purpose: an offer gets pulled back for another round, a
     reference falls over. So is rejecting or withdrawing from anywhere.
@@ -46,14 +69,17 @@ def stage_refusal(current: str | None, target: str, *, kind: str | None = None) 
         return f"unknown stage '{target}'"
     if kind in UNASSESSED_KINDS:
         return None
+    in_use = [s for s in (stages or STAGE_ORDER) if s in STAGE_ORDER]
+    if target not in in_use:
+        in_use = sorted(set(in_use) | {target}, key=lambda s: STAGE_ORDER[s])
     now = STAGE_ORDER.get(current or "sourced", 0)
     if current in TERMINAL_STAGES:
         now = 0                  # reconsidering someone starts them over, not mid-pipeline
-    if STAGE_ORDER[target] > now + 1:
-        missing = sorted({s for s, i in STAGE_ORDER.items() if now < i < STAGE_ORDER[target]},
-                         key=lambda s: STAGE_ORDER[s])
+    missing = sorted({s for s in in_use if now < STAGE_ORDER[s] < STAGE_ORDER[target]},
+                     key=lambda s: STAGE_ORDER[s])
+    if missing:
         return (f"cannot move from '{current or 'sourced'}' to '{target}' - "
-                f"{' then '.join(missing) or 'a stage'} never happened")
+                f"{' then '.join(missing)} never happened")
     return None
 
 
@@ -177,6 +203,25 @@ class CandidateRepository(BaseRepository):
             log.warning(f"Candidate stage lookup failed: {e}")
             return []
 
+    def process_stages_for(self, requisition_id: str | None) -> list[str] | None:
+        """Which spine stages this candidate's requisition actually runs.
+
+        Read here, one small select, rather than passed down from the services: the guard
+        in `patch` is the backstop precisely because callers forget things, and a backstop
+        that depends on the caller remembering to hand it the process is not one.
+        """
+        if not requisition_id:
+            return None
+        try:
+            row = (self._db.table("requisitions").select("role_spec")
+                   .eq("id", requisition_id).maybe_single().execute())
+            spec = ((row.data if row else None) or {}).get("role_spec") or {}
+        except Exception as e:
+            log.info(f"process lookup failed for requisition {requisition_id}: {e}")
+            return None
+        proc = spec.get("hiring_process") if isinstance(spec, dict) else None
+        return process_stages((proc or {}).get("steps") if isinstance(proc, dict) else None)
+
     def patch(self, candidate_id: str, data: dict) -> dict | None:
         # Every stage write in the product goes through here, which is the point: a guard
         # any caller can route around only guards the callers that remember it, and the
@@ -184,7 +229,8 @@ class CandidateRepository(BaseRepository):
         # stage_refusal themselves first - this is the backstop underneath them.
         if "stage" in data:
             row = self.get_by_id(candidate_id) or {}
-            why = stage_refusal(row.get("stage"), data["stage"], kind=row.get("kind"))
+            why = stage_refusal(row.get("stage"), data["stage"], kind=row.get("kind"),
+                                stages=self.process_stages_for(row.get("requisition_id")))
             if why:
                 log.warning(f"stage refused for candidate {candidate_id}: {why}")
                 return None

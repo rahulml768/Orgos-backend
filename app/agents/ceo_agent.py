@@ -1361,6 +1361,18 @@ TOOLS = [
     _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
+    _tool("calendar_connection",
+          "Google Calendar for this workspace: whether it is connected, whose account, when "
+          "it last synced, and - with action='sync' - reconcile it now, or action='disconnect' "
+          "to hand the grant back. Sync is safe to repeat: events are matched on Google's own "
+          "id, so running it twice reconciles rather than duplicating. Connecting itself needs "
+          "the user (Google consent), so when it is not connected, say so and point at Connect "
+          "on the calendar - never claim to have connected it yourself.",
+          {"action": {"type": "string", "enum": ["status", "sync", "disconnect"]},
+           "direction": {"type": "string", "enum": ["both", "in", "out"],
+                         "description": "sync only: 'in' pulls Google's diary, 'out' pushes "
+                                        "meetings booked here. Default both."}},
+          ["action"]),
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
     _tool("delegate_to_specialist", "FAST PATH - directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO WORK → role='seo_specialist', email sequences → role='email_ops', landing page / homepage / lead-capture page → role='demand_gen_specialist' (NEVER creative_designer or presentation_specialist - those make image mocks or slide decks, not pages), images/graphics (ONLY if user explicitly asks for visuals and NOT a landing page) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy - use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team - all of those go to delegate_to_department(Marketing) so the director coordinates. Every mapping above is the WORK, never a request for the person who does it: asking for someone to fill a role names a seat, not a task, and that is hiring - HR & People - however squarely the role sits in one of these crafts. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something - every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | demand_gen_specialist | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise - you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
@@ -1456,6 +1468,7 @@ def build_system_prompt(
     company: dict,
     connected_integrations: list,
     departments: list,
+    broken_grants: list | None = None,
     all_employees: list | None = None,
     open_commitments: list | None = None,
     preferences: list | None = None,
@@ -1625,6 +1638,31 @@ def build_system_prompt(
         insights_str = ""
 
     from datetime import datetime
+    # A connection the provider has stopped honouring. It is in the snapshot rather than
+    # left for a tool call because nobody thinks to ask "is my calendar still connected?" -
+    # they notice weeks later when a meeting they expected to see was never there. Alex
+    # holds the one piece of information that makes the question askable, so Alex raises it.
+    broken = [g for g in (broken_grants or []) if g.get("provider")]
+    broken_str = ""
+    if broken:
+        lines = "\n".join(
+            f"  • {g['provider'].replace('_', ' ').title()}"
+            + (f" - {g['reason']}" if g.get("reason") else "")
+            + (f" (since {str(g['since'])[:10]})" if g.get("since") else "")
+            for g in broken
+        )
+        broken_str = (
+            f"\n\n⚠ CONNECTIONS THAT STOPPED WORKING ({len(broken)}) - the provider revoked "
+            "or expired the grant, so anything relying on them is silently doing nothing:\n"
+            f"{lines}\n"
+            "Raise this once, early, in your own words - do not wait to be asked, and do not "
+            "repeat it every turn. Say what is not happening because of it (a calendar that "
+            "no longer shows their meetings, interviews that will not reach anyone's diary), "
+            "then OFFER to reconnect. You cannot reconnect it yourself: it needs them to "
+            "approve at Google. Give them the link from calendar_connection or point at "
+            "Connect on the calendar page - never say you have reconnected it."
+        )
+
     current_dt = datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
 
     return f"""You are Alex, Chief of Staff at {company_name}. You are embedded in this company - you know the team, context, and priorities. Speak like a trusted operator, not a generic chatbot. Warm, direct, executive. Never say "I am an AI."
@@ -1634,7 +1672,7 @@ Company: {company_name} | Industry: {company.get('industry', 'N/A')} | Now: {cur
 Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
-Connected tools: {integrations_str}{email_note}
+Connected tools: {integrations_str}{email_note}{broken_str}
 Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals - answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
@@ -2441,6 +2479,7 @@ class CeoAgent:
             data = self._collect(
                 {
                     "connected": self._get_active_providers,
+                    "broken_grants": lambda: self._broken_grants(cid),
                     "departments": lambda: self._departments.get_by_company(cid),
                     "pending_approvals": lambda: self._approvals.count_pending(cid),
                     "pending_tasks": lambda: self._tasks.count_pending(cid),
@@ -2460,7 +2499,8 @@ class CeoAgent:
                     # it is a confident false statement: a workspace with HR installed was
                     # told it had none and offered a temporary one. The router already
                     # carried this exact fix; its sibling here did not.
-                    "connected": [], "departments": None, "pending_approvals": 0,
+                    "connected": [], "broken_grants": [], "departments": None,
+                    "pending_approvals": 0,
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
                     "insights": [], "search_config": None,
@@ -2477,6 +2517,7 @@ class CeoAgent:
             base = build_system_prompt(
                 company=company,
                 connected_integrations=data["connected"],
+                broken_grants=data["broken_grants"],
                 departments=data["departments"],
                 all_employees=data["all_employees"],
                 open_commitments=data["open_commitments"],
@@ -2577,6 +2618,28 @@ class CeoAgent:
         except Exception as e:
             log.warning(f"Failed to fetch active integrations: {e}")
             return []
+
+    def _broken_grants(self, company_id: str) -> list:
+        """Connections the provider has stopped honouring.
+
+        Read from every integration row rather than one provider's service, because the
+        shape is not calendar-specific: any direct-OAuth connection can have its grant
+        revoked from the provider's own account page, and the symptom is always the same -
+        a workspace that believes it is connected and quietly does nothing.
+        """
+        try:
+            rows = self._integrations.get_by_company(company_id) or []
+        except Exception as e:
+            log.warning(f"Failed to fetch integrations for grant check: {e}")
+            return []
+        out = []
+        for row in rows:
+            config = row.get("config") or {}
+            if config.get("needs_reconnect"):
+                out.append({"provider": row.get("provider"),
+                            "reason": config.get("reconnect_reason"),
+                            "since": config.get("grant_failed_at")})
+        return out
 
     def _make_alex_reply_fn(self, delegated_task: str):
         """Returns a reply callback so a specialist/director can ask Alex one clarifying question.
@@ -2920,6 +2983,9 @@ class CeoAgent:
 
             if name == "get_okrs":
                 return self._get_okrs(args)
+
+            if name == "calendar_connection":
+                return self._calendar_connection(args)
 
             if name == "set_search_profile":
                 return self._set_search_profile(args)
@@ -3471,6 +3537,71 @@ class CeoAgent:
             {"success": True, "commitment_id": commitment_id, "status": status},
             {"type": "commitment_resolved", "commitment_id": commitment_id, "status": status},
         )
+
+    def _calendar_connection(self, args: dict) -> tuple[dict, dict]:
+        """Read, sync or disconnect the workspace's Google Calendar.
+
+        Connecting is not here on purpose: it needs a person at a Google consent screen,
+        and a tool that appears able to do it invites a reply claiming the calendar is
+        connected when nothing of the sort has happened.
+        """
+        import asyncio
+
+        from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+        from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+
+        action = (args.get("action") or "status").strip().lower()
+        oauth = GoogleCalendarOAuthService()
+        status = oauth.status(self.company_id)
+
+        # The link is handed over rather than followed: consent happens at Google, in their
+        # browser, signed in as them. A tool that appeared to do it would produce a reply
+        # claiming the calendar is connected while nothing has changed.
+        if status.get("configured") and (status.get("needs_reconnect")
+                                         or not status.get("connected")):
+            status["reconnect_url"] = oauth.authorize_url(self.company_id)
+
+        if status.get("needs_reconnect"):
+            return ({**status, "did": "nothing",
+                     "instruction": (
+                         "The connection exists but Google stopped honouring it, so the "
+                         "calendar has been doing nothing since then. Say that in one line, "
+                         "say what it means for them (meetings not showing, interviews not "
+                         "reaching anyone's diary), and offer the reconnect_url as a link. "
+                         "You cannot reconnect it yourself - they approve at Google.")},
+                    {"type": "calendar_needs_reconnect", "provider": "google_calendar"})
+
+        if action == "status" or not status.get("connected"):
+            if action != "status":
+                return ({**status, "did": "nothing",
+                         "instruction": "Google Calendar is not connected, so this could not "
+                                        "run. Tell them plainly, offer reconnect_url as a "
+                                        "link or point at Connect on the calendar page - do "
+                                        "not imply you connected it."},
+                        {"type": "calendar_connection_checked", "connected": False})
+            return (status, {"type": "calendar_connection_checked",
+                             "connected": bool(status.get("connected"))})
+
+        svc = GoogleCalendarSyncService()
+        coro = (svc.disconnect(self.company_id) if action == "disconnect"
+                else svc.sync(self.company_id,
+                              direction=(args.get("direction") or "both")))
+        try:
+            result = asyncio.run(coro)
+        except RuntimeError:
+            # Already inside a loop (streamed turn) - run it on its own.
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                result = pool.submit(asyncio.run, coro).result()
+
+        if action == "disconnect":
+            result["instruction"] = (
+                "Say what was removed and what was NOT: meetings this workspace created "
+                "stay in their Google Calendar because other people already hold them.")
+            return (result, {"type": "calendar_disconnected", "agent": "alex"})
+        return (result, {"type": "calendar_synced",
+                         "pulled": result.get("pulled"), "pushed": result.get("pushed")})
 
     def _task_overview(self, args: dict) -> tuple[dict, dict]:  # noqa: ARG002
         overview = self._tasks.get_overview(self.company_id)

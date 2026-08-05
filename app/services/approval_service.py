@@ -545,6 +545,12 @@ class ApprovalService:
                     "task_id": payload.get("task_id"),
                     "workflow_run_id": payload.get("workflow_run_id"),
                 }
+            if type_ == "hiring_step_action":
+                # Anything a candidate can see waits for a person. The step recorded what
+                # it wanted; approving is what makes it happen.
+                from app.services.hiring.automation import HiringAutomation
+
+                return HiringAutomation().execute_approved(payload)
             if type_ == "social_post":
                 return self._execute_social_post(payload)
             if type_ == "email_campaign":

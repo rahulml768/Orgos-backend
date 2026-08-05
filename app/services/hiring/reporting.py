@@ -55,6 +55,7 @@ class ReportingService(HiringModule):
             if row.get("requisition_id") != requisition_id:
                 prior[row["listing_id"]] = prior.get(row["listing_id"], 0) + 1
 
+        from app.services.hiring.process import HiringProcessService
         from app.services.score_explainer import compact_score_reason
 
         by_stage: dict[str, list] = {}
@@ -108,11 +109,16 @@ class ReportingService(HiringModule):
                  # "no résumé attached because the upload failed" rather than assume the
                  # applicant sent nothing.
                  "intake_pending": _pending_steps(c),
+                 # Which of THIS company's steps they are standing in. The stage says how
+                 # far along our spine they are; this says what the recruiter is waiting
+                 # for, which is the question they actually came to the board with.
+                 "step": HiringProcessService.progress(c, req),
                  "listing_id": c.get("listing_id"),
                  "prior_applications": prior.get(c.get("listing_id"), 0)})
         return {"requisition": {"id": req.get("id"), "title": req.get("title"),
                                 "status": req.get("status"), "hire_type": req.get("hire_type"),
                                 "headcount": req.get("headcount")},
+                "process": HiringProcessService.process_for(req) or None,
                 "candidates_by_stage": by_stage, "total": len(cands)}
 
     def candidate_score(self, candidate_id: str) -> dict | None:

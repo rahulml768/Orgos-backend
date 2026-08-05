@@ -46,6 +46,16 @@ class CareersService(HiringModule):
                              "take applications from people. Set hire type to human or either."}
         if req.get("status") in ("closed", "cancelled", "filled"):
             return {"error": f"requisition is {req.get('status')} - reopen it before publishing"}
+        # A role goes live and applications start arriving the same hour. Whatever process
+        # is not agreed by then gets designed around whoever has already applied.
+        from app.services.hiring.process import HiringProcessService
+
+        if HiringProcessService.missing_process(req):
+            return {"error": "set the hiring steps for this role before it goes live - "
+                             "once it is published, applications arrive into a pipeline "
+                             "that has no stages agreed",
+                    "code": "PROCESS_REQUIRED",
+                    "requisition_id": req_id}
 
         patch: dict = {"published_at": now_iso()}
         # The slug is minted once and then kept, so re-publishing a role returns it to the
