@@ -130,6 +130,13 @@ SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME") or os.getenv("SENDER_NAME") or "Zav
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 
+#: Where this API answers from on the public internet. Job boards fetch the careers feed
+#: from here on their own schedule, so it has to be an address they can reach - not the
+#: internal one the frontend proxies to. Defaults to localhost, which is correct in
+#: development and obviously wrong in production, where the feed URL is copied into a
+#: board's settings once and then never looked at again.
+BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "http://localhost:8000").rstrip("/")
+
 CLERK_JWKS_URL = os.getenv(
     "CLERK_JWKS_URL",
     "https://healthy-hedgehog-91.clerk.accounts.dev/.well-known/jwks.json",

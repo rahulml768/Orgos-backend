@@ -127,14 +127,25 @@ def _svc(req):
         set_status=lambda rid, status: None,
     )
 
+    # One stored row, so the intake steps that re-read and update the candidate after it
+    # is created see what the step before them wrote.
+    store: dict = {}
+
     def create_candidate(data):
         created.append(data)
-        return {"id": "cand1", **data}
+        store["cand1"] = {"id": "cand1", **data}
+        return dict(store["cand1"])
+
+    def patch_candidate(cid, data):
+        patched.append((cid, data))
+        store[cid] = {**store.get(cid, {"id": cid}), **data}
+        return dict(store[cid])
 
     svc._cands = types.SimpleNamespace(
         list_for_requisition=lambda rid, stage=None: [],
         create_candidate=create_candidate,
-        patch=lambda cid, data: patched.append((cid, data)) or {"id": cid, **data},
+        get_by_id=lambda cid: dict(store[cid]) if cid in store else None,
+        patch=patch_candidate,
     )
     # The pool is exercised in test_talent_pool; here it just has to exist so an
     # application can pass through it.
@@ -172,8 +183,17 @@ def test_a_refused_resume_does_not_throw_away_the_application(storage_in_tmp):
 
     assert out["applied"] is True
     assert len(created) == 1
-    assert patched == []                      # no résumé recorded on the profile
     assert not (storage_in_tmp / "c1").exists()
+
+    # No résumé is recorded on the profile. The row IS still written to - intake records
+    # that the step failed, which is the difference between a candidate who sent nothing
+    # and one whose upload was refused. Silence there was the old behaviour and it is
+    # what made a torn application indistinguishable from an empty one.
+    written = {}
+    for _, data in patched:
+        written.update(data.get("profile") or {})
+    assert "resume_file" not in written
+    assert written["intake"]["resume_stored"]["ok"] is False
 
 
 def test_a_rejected_application_never_leaves_a_file_behind(storage_in_tmp):

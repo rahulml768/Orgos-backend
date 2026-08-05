@@ -9,10 +9,10 @@ blocked until the offer approval is approved - enforced in the service).
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
-from app.core.dependencies import get_current_user_with_session
+from app.core.dependencies import authed_with, get_current_user_with_session  # noqa: F401
 from app.core.response import success, error
 from app.core.logger import get_logger
 from app.services.hiring_service import HiringService
@@ -61,7 +61,7 @@ class CreateRequisitionRequest(BaseModel):
 @router.get("/requisitions")
 def list_requisitions(
     status: Optional[str] = Query(None),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     return success(data=_svc().list_requisitions(_company(auth), status))
 
@@ -69,7 +69,7 @@ def list_requisitions(
 @router.post("/requisitions")
 def create_requisition(
     body: CreateRequisitionRequest,
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     req = _svc().open_requisition(
         _company(auth), body.title,
@@ -87,7 +87,7 @@ def create_requisition(
 @router.get("/requisitions/{requisition_id}/pipeline")
 def get_pipeline(
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     return success(data=_svc().pipeline(requisition_id))
 
@@ -95,7 +95,7 @@ def get_pipeline(
 @router.get("/board-stats")
 def board_stats(
     days: int = Query(7, ge=1, le=90, description="length of the comparison window"),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """The board's five headline numbers, each with its movement over the last `days`.
 
@@ -108,7 +108,7 @@ def board_stats(
 @router.get("/candidates/{candidate_id}/score")
 def candidate_score(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """How this candidate's score was arrived at - checklist arithmetic and AI judgement
     kept apart, so nobody reads the match percentage as a model's opinion."""
@@ -124,7 +124,7 @@ def candidate_score(
 def bias_audit(
     days: int = Query(365, ge=30, le=1825, description="look-back window"),
     requisition_id: Optional[str] = Query(None),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.audit")),
 ):
     """Selection rates by group at each automated decision point, with the four-fifths
     impact ratio. Groups too small to measure are reported as counts with no rate -
@@ -137,7 +137,7 @@ def bias_audit(
 @router.post("/candidates/{candidate_id}/repair-intake")
 def repair_intake(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     """Finish an application whose post-submit steps failed.
 
@@ -153,7 +153,7 @@ def repair_intake(
 
 
 @router.get("/retention")
-def retention_policy(auth: dict = Depends(get_current_user_with_session)):
+def retention_policy(auth: dict = Depends(authed_with("hiring.audit"))):
     """How long candidate data is kept here, and who is currently past that."""
     from app.services.candidate_privacy_service import CandidatePrivacyService
     svc = CandidatePrivacyService()
@@ -162,7 +162,7 @@ def retention_policy(auth: dict = Depends(get_current_user_with_session)):
 
 
 @router.post("/retention/sweep")
-def retention_sweep(auth: dict = Depends(get_current_user_with_session)):
+def retention_sweep(auth: dict = Depends(authed_with("hiring.data.erase"))):
     """Erase everyone past the retention clock. Irreversible; safe to run repeatedly."""
     from app.services.candidate_privacy_service import CandidatePrivacyService
     return success(data=CandidatePrivacyService().sweep(_company(auth)),
@@ -172,7 +172,7 @@ def retention_sweep(auth: dict = Depends(get_current_user_with_session)):
 @router.post("/candidates/{candidate_id}/erase")
 def erase_candidate(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.data.erase")),
 ):
     """Destroy one candidate's personal data on request.
 
@@ -189,14 +189,14 @@ def erase_candidate(
 
 
 @router.get("/report")
-def company_report(auth: dict = Depends(get_current_user_with_session)):
+def company_report(auth: dict = Depends(authed_with("hiring.view"))):
     return success(data=_svc().company_report(_company(auth)))
 
 
 @router.get("/analytics")
 def hiring_analytics(
     requisition_id: Optional[str] = Query(None, description="narrow to one role"),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """Funnel, time-to-hire and source effectiveness - measured, never estimated.
     Every figure carries the sample it came from."""
@@ -217,7 +217,7 @@ class PublishRequisitionRequest(BaseModel):
 def publish_requisition(
     body: PublishRequisitionRequest,
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.publish")),
 ):
     """Put a role on the public careers page. Deliberately separate from opening the
     requisition: 'we are hiring for this' and 'this text is ready to be read by the
@@ -237,18 +237,79 @@ def publish_requisition(
     result["company_slug"] = company_slug
     result["careers_path"] = (f"/careers/{company_slug}/{result['slug']}"
                               if company_slug and result.get("slug") else None)
+
+    # Reaching people who are not already on this company's website. Best-effort on
+    # purpose: a job board having a bad afternoon must not stop a role going live on the
+    # careers page, which is the one piece of this the company actually owns.
+    result["distribution"] = _distribute(company, result.get("requisition"))
     return success(data=result, message="Role is live on your careers page")
+
+
+def _distribute(company: dict | None, req: dict | None, *, withdraw: bool = False) -> list:
+    if not company or not req:
+        return []
+    try:
+        from app.services.distribution import DistributionService
+
+        svc = DistributionService()
+        return svc.withdraw(company, req) if withdraw else svc.distribute(company, req)
+    except Exception as e:
+        log.warning(f"job distribution skipped for {req.get('id')}: {e}")
+        return []
 
 
 @router.delete("/requisitions/{requisition_id}/publish")
 def unpublish_requisition(
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.publish")),
 ):
     result = _svc().unpublish_requisition(_company(auth), requisition_id)
     if result.get("error"):
         return error(result["error"], status_code=400)
+    company = _companies.find_one(id=_company(auth))
+    result["distribution"] = _distribute(company, result.get("requisition"), withdraw=True)
     return success(data=result, message="Role removed from the careers page")
+
+
+@router.get("/distribution")
+def distribution_channels(auth: dict = Depends(authed_with("hiring.view"))):
+    """Where roles can go, and the feed addresses to hand to each board."""
+    from app.services.distribution import DistributionService
+
+    company = _companies.find_one(id=_company(auth)) or {}
+    return success(data=DistributionService().channels(
+        _company(auth), company.get("public_slug")))
+
+
+@router.get("/requisitions/{requisition_id}/distribution")
+def distribution_status(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.view")),
+):
+    """Where this specific role has been sent, and how far each channel got."""
+    from app.services.distribution import DistributionService
+
+    return success(data=DistributionService().status_for(requisition_id))
+
+
+@router.post("/requisitions/{requisition_id}/distribution/retry")
+def distribution_retry(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.publish")),
+):
+    """Re-run distribution for a role that is already published.
+
+    For the channel that was down when the role went live, and for the board that was
+    connected afterwards - neither of which should need unpublishing and republishing.
+    """
+    company = _companies.find_one(id=_company(auth))
+    req = _svc().get_requisition(requisition_id)
+    if not req or req.get("company_id") != _company(auth):
+        return error("requisition not found", code="NOT_FOUND", status_code=404)
+    if not req.get("published_at"):
+        return error("publish the role before distributing it", code="NOT_PUBLISHED",
+                     status_code=400)
+    return success(data=_distribute(company, req), message="Distribution re-run")
 
 
 # ── Careers page: public (no auth) ────────────────────────────────────────────
@@ -336,6 +397,37 @@ def _ai_notice_for(company: dict, slug: str) -> dict | None:
     except Exception as e:
         log.warning(f"AI notice not built for {slug}: {e}")
         return None
+
+
+@router.get("/public/{company_ref}/feed.xml")
+def public_feed_xml(company_ref: str = Path(...)):
+    """The job feed aggregators crawl. Public and unauthenticated by necessity - Indeed
+    and Google cannot log in, and that is the entire delivery model.
+
+    Serves exactly what the careers page serves: published, still-hiring roles, through
+    the same serializer. There is no second path to job data here that could drift.
+    """
+    from app.services.distribution import DistributionService
+
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    xml = DistributionService().feed(company, "xml")
+    # Crawlers re-fetch on their own schedule; a short cache keeps a popular feed from
+    # being rebuilt per request without letting a taken-down role linger for long.
+    return Response(content=xml, media_type="application/xml",
+                    headers={"Cache-Control": "public, max-age=600"})
+
+
+@router.get("/public/{company_ref}/feed.json")
+def public_feed_json(company_ref: str = Path(...)):
+    """The same feed as JSON, for boards that would rather not parse XML."""
+    from app.services.distribution import DistributionService
+
+    company = _resolve_company(company_ref)
+    if not company:
+        return error("Unknown workspace", code="NOT_FOUND", status_code=404)
+    return success(data=DistributionService().feed(company, "json"))
 
 
 @router.get("/public/{company_ref}/jobs/{slug}/ai-notice")
@@ -534,7 +626,7 @@ class CreateListingRequest(BaseModel):
 @router.get("/listings")
 def list_listings(
     kind: Optional[str] = Query(None),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     return success(data=_svc().list_pool(_company(auth), kind))
 
@@ -542,7 +634,7 @@ def list_listings(
 @router.post("/listings")
 def create_listing(
     body: CreateListingRequest,
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     row = _svc().post_listing(
         _company(auth), body.title, body.kind, source=body.source,
@@ -564,7 +656,7 @@ def search_talent(
     min_experience_years: Optional[float] = Query(
         None, ge=0, le=60, description="years of experience, stated or parsed"),
     limit: int = Query(50, ge=1, le=200),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """Everyone this company has ever met, not just who is in a pipeline right now.
 
@@ -580,7 +672,7 @@ def search_talent(
 @router.get("/talent/{listing_id}")
 def talent_history(
     listing_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """One person's whole history: every role they applied to and how far they got."""
     result = _svc().talent_history(_company(auth), listing_id)
@@ -618,7 +710,7 @@ class OnboardRequest(BaseModel):
 def add_candidate(
     body: AddCandidateRequest,
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     svc = _svc()
     if body.listing_id:
@@ -643,7 +735,7 @@ class OfferTimesRequest(BaseModel):
 def offer_interview_times(
     body: OfferTimesRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     """Offer a candidate some times and let them pick one."""
     from app.services.interview_invite_service import InterviewInviteService
@@ -686,7 +778,7 @@ def choose_interview_slot(body: ChooseSlotRequest, token: str = Path(...)):
 @router.get("/candidates/{candidate_id}/thread")
 def candidate_thread(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """Everything said to this candidate and back, oldest first."""
     from app.repositories.candidate_message_repository import CandidateMessageRepository
@@ -703,7 +795,7 @@ def candidate_thread(
 @router.get("/candidates/{candidate_id}/resume")
 def download_resume(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """A candidate's résumé. Behind auth and scoped to the company that received the
     application - it is a stranger's personal data, not workspace content, and the public
@@ -743,7 +835,7 @@ def download_resume(
 def screen_candidate(
     body: ScoreRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     row = _svc().screen_candidate(candidate_id, score=body.score,
                                   passed=body.passed, notes=body.notes)
@@ -754,7 +846,7 @@ def screen_candidate(
 def interview_candidate(
     body: ScoreRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     row = _svc().interview_candidate(candidate_id, score=body.score,
                                      passed=body.passed, notes=body.notes)
@@ -765,7 +857,7 @@ def interview_candidate(
 def make_offer(
     body: OfferRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     row = _svc().make_offer(candidate_id, terms=body.terms, created_by="owner")
     return _stage_result(row, "Offer recorded - hire approval raised")
@@ -797,7 +889,7 @@ def _interviews():
 def set_interview_kit(
     body: InterviewKitRequest,
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     """What this role is assessed on - the bar belongs to the role, not to one panel."""
     result = _interviews().set_interview_kit(
@@ -811,7 +903,7 @@ def set_interview_kit(
 @router.get("/requisitions/{requisition_id}/interview-kit")
 def get_interview_kit(
     requisition_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.interview")),
 ):
     return success(data=_interviews().get_interview_kit(requisition_id))
 
@@ -820,7 +912,7 @@ def get_interview_kit(
 def submit_feedback(
     body: FeedbackRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.interview")),
 ):
     result = _interviews().submit_feedback(
         _company(auth), candidate_id,
@@ -838,7 +930,7 @@ def list_feedback(
     candidate_id: str = Path(...),
     as_interviewer: Optional[str] = Query(
         None, description="hides the panel's feedback until this interviewer has submitted theirs"),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.interview")),
 ):
     result = _interviews().list_feedback(_company(auth), candidate_id,
                                          as_interviewer=as_interviewer)
@@ -867,7 +959,7 @@ def _offers():
 def draft_offer_letter(
     body: DraftOfferRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     """Draft the letter. Terms left out are reported as missing, never filled in."""
     result = _offers().draft_offer(_company(auth), candidate_id, body.terms,
@@ -880,7 +972,7 @@ def draft_offer_letter(
 @router.get("/candidates/{candidate_id}/offer-letters")
 def list_offer_letters(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     return success(data=_offers().list_offers(_company(auth), candidate_id))
 
@@ -888,7 +980,7 @@ def list_offer_letters(
 @router.get("/offer-letters/{offer_id}/preview", response_class=HTMLResponse)
 def preview_offer_letter(
     offer_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.view")),
 ):
     """The letter as the candidate would read it."""
     offer = _offers().get_offer(_company(auth), offer_id)
@@ -900,7 +992,7 @@ def preview_offer_letter(
 @router.post("/offer-letters/{offer_id}/send")
 def mark_offer_sent(
     offer_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     result = _offers().mark_sent(_company(auth), offer_id)
     if result.get("error"):
@@ -912,7 +1004,7 @@ def mark_offer_sent(
 def record_offer_response(
     body: OfferResponseRequest,
     offer_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     result = _offers().record_response(_company(auth), offer_id, body.accepted, body.note)
     if result.get("error"):
@@ -924,7 +1016,7 @@ def record_offer_response(
 def withdraw_offer(
     offer_id: str = Path(...),
     reason: str = Query(""),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.manage")),
 ):
     result = _offers().withdraw(_company(auth), offer_id, reason)
     if result.get("error"):
@@ -935,7 +1027,7 @@ def withdraw_offer(
 @router.post("/candidates/{candidate_id}/deploy")
 def deploy_hire(
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.deploy")),
 ):
     svc = _svc()
     # deploy_hire commits the hire (mark_hired) itself, but ONLY after the approval gate
@@ -952,7 +1044,7 @@ def deploy_hire(
 def onboard_hire(
     body: OnboardRequest,
     candidate_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.deploy")),
 ):
     result = _svc().onboard_hire(candidate_id, ramp_plan=body.ramp_plan,
                                  first_task=body.first_task)
@@ -968,7 +1060,7 @@ class EntitlementStatusRequest(BaseModel):
 
 
 @router.get("/entitlements")
-def list_entitlements(auth: dict = Depends(get_current_user_with_session)):
+def list_entitlements(auth: dict = Depends(authed_with("hiring.view"))):
     return success(data=EntitlementRepository().list_for_company(_company(auth)))
 
 
@@ -976,7 +1068,7 @@ def list_entitlements(auth: dict = Depends(get_current_user_with_session)):
 def set_external_status(
     body: EntitlementStatusRequest,
     employee_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.deploy")),
 ):
     if body.status not in ("active", "paused"):
         return error("status must be 'active' or 'paused'", status_code=400)
@@ -989,7 +1081,7 @@ def set_external_status(
 @router.delete("/external-agents/{employee_id}")
 def remove_external_agent(
     employee_id: str = Path(...),
-    auth: dict = Depends(get_current_user_with_session),
+    auth: dict = Depends(authed_with("hiring.deploy")),
 ):
     """Owner-only action by design: cancel the subscription, deactivate the agent,
     and purge every memory row it wrote - nothing learned is retained."""

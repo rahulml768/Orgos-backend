@@ -179,6 +179,16 @@ class HiringTick:
                 if not fresh or fresh.get("stage") != "sourced":
                     counts["skipped"] += 1
                     continue
+                # The must-have checklist is a hard gate, and it ends an application on
+                # its own - for a person as well as an agent. That is a deliberate
+                # product decision: a role's required skills are the bar, and a candidate
+                # who does not clear it is not passed to a model for a second opinion.
+                #
+                # It is also the ONE automatic path that can reject a human, which is why
+                # the careers-page notice discloses it by name. The AI screen below never
+                # does; it holds a person for a recruiter. If that difference is ever
+                # collapsed, `ai_notice_service` has to be rewritten in the same commit -
+                # it is a statement to applicants about how they are treated.
                 self._hiring.screen_candidate(
                     cand["id"], score=0, passed=False,
                     notes=ats_reject_notes(ats), by="ats",

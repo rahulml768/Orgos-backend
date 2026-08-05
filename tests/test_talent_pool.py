@@ -87,13 +87,27 @@ def _svc(*, reqs=None, listings=None, candidates=None):
         list_all=list_all,
         search=search,
     )
+    def get_candidate(cid):
+        return next((c for c in candidates if c.get("id") == cid), None)
+
+    def patch_candidate(cid, data):
+        row = get_candidate(cid)
+        if row is None:
+            return None
+        row.update(data)
+        return row
+
     svc._cands = types.SimpleNamespace(
         create_candidate=create_candidate,
         list_for_requisition=lambda rid, stage=None: [c for c in candidates
                                                       if c.get("requisition_id") == rid],
         list_for_listing=lambda lid: [c for c in candidates if c.get("listing_id") == lid],
         list_for_listings=lambda ids: [c for c in candidates if c.get("listing_id") in set(ids)],
-        patch=lambda cid, data: None,
+        # Applying now runs the intake steps, which re-read the row they just wrote so
+        # the parse sees the extracted text. A fake that cannot be read back would make
+        # every application look like a torn one.
+        get_by_id=get_candidate,
+        patch=patch_candidate,
     )
     return svc, types.SimpleNamespace(listings=listings, candidates=candidates,
                                       created_listings=created_listings,

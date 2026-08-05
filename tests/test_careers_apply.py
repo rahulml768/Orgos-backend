@@ -45,9 +45,21 @@ def _svc(*, reqs=None, candidates=None):
             r for r in rows if r["id"] == rid), **data},
         set_status=lambda rid, status: None,
     )
+    # Applying runs the intake steps after the row exists, and those re-read and update
+    # the candidate they just created - so the fake has to be readable, not write-only.
+    def get_candidate(cid):
+        return next(({"id": f"cand{i + 1}", **row} for i, row in enumerate(created)
+                     if f"cand{i + 1}" == cid), None)
+
+    def patch_candidate(cid, data):
+        row = get_candidate(cid)
+        return {**row, **data} if row else None
+
     svc._cands = types.SimpleNamespace(
         list_for_requisition=lambda rid, stage=None: list(candidates or []),
         create_candidate=create_candidate,
+        get_by_id=get_candidate,
+        patch=patch_candidate,
     )
     # The pool is exercised in test_talent_pool; here it just has to exist so an
     # application can pass through it.

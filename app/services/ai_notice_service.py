@@ -22,7 +22,14 @@ from app.services.ats_skills_screen import normalize_skills
 
 #: Bumped when the wording changes, so a company can show which notice was live on the
 #: day a given person applied.
-NOTICE_VERSION = "2026-08-05"
+#:
+#: 2026-08-05b corrects a material misstatement. The first version said no software could
+#: end an application by itself. That was written from the AI screen, which holds a person
+#: for a recruiter - but the must-have skills checklist that runs BEFORE it rejects
+#: outright, for people as well as agents. A notice that understates what the automation
+#: does is worse than no notice: it is the document an applicant would be shown if they
+#: ever asked how they were treated.
+NOTICE_VERSION = "2026-08-05b"
 
 
 def notice_for_role(requisition: dict | None, *, company_name: str | None = None) -> dict:
@@ -56,17 +63,23 @@ def notice_for_role(requisition: dict | None, *, company_name: str | None = None
         "role_title": req.get("title"),
         "headline": "Automated screening is used on this application",
         "summary": (
-            f"{company} uses software to read applications for this role. It helps decide "
-            f"who is looked at first. It does not reject anyone by itself."),
+            f"{company} uses software to read applications for this role. A skills "
+            f"checklist can filter an application out automatically; everything after "
+            f"that is decided by a person. You can ask for a human to review your "
+            f"application instead."),
         "what_it_assesses": assesses,
         "assessed_skills": must,
         "helpful_skills": nice,
         "how_it_works": [
             {
-                "title": "A skills checklist - arithmetic, not opinion",
+                "title": "A skills checklist - and it can end an application",
                 "detail": ("Your résumé text is searched for each required skill. The result "
                            "is a straightforward count: how many were found out of how many "
-                           "are required. Run it twice and it gives the same answer."),
+                           "are required. Run it twice and it gives the same answer. If you "
+                           "do not meet the bar for this role, the application is closed at "
+                           "this step without a person reading it - so if a required skill "
+                           "is one you have under another name, say so in your application, "
+                           "or ask for a human review."),
             },
             {
                 "title": "A language model reads the rest",
@@ -77,11 +90,12 @@ def notice_for_role(requisition: dict | None, *, company_name: str | None = None
                            "a score out of ten with its reasons."),
             },
             {
-                "title": "A person makes the decision",
-                "detail": ("A low automatic score does not reject you. Applications that "
-                           "fail the automatic screen are held for a human to read - the "
-                           "software is not permitted to end a person's application on its "
-                           "own."),
+                "title": "Past the checklist, a person decides",
+                "detail": ("A low score from the model does not reject you. Applications "
+                           "that clear the skills checklist but score poorly on the AI "
+                           "screen are held for a human to read - the model is not "
+                           "permitted to end a person's application on its own. The "
+                           "checklist above is the only automatic step that can."),
             },
         ],
         "data_used": [
@@ -98,8 +112,11 @@ def notice_for_role(requisition: dict | None, *, company_name: str | None = None
             {
                 "title": "Ask for a human to read it instead",
                 "detail": ("You can ask for your application to be reviewed without the "
-                           "automated screen. Reply to the confirmation email you receive "
-                           "and say so - it does not count against you."),
+                           "automated screen, including the skills checklist. Reply to the "
+                           "confirmation email you receive and say so - it does not count "
+                           "against you. This matters most if a required skill is one you "
+                           "have under a different name, or if your résumé is a scan the "
+                           "software cannot read."),
             },
             {
                 "title": "Ask why",

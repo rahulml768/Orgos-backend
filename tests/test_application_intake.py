@@ -105,6 +105,7 @@ def test_a_failed_step_leaves_the_application_standing():
     cand = _cand()
     svc, rows, _ = _intake(
         cand,
+        attach=lambda *a, **k: _ok(),
         parse=lambda cid, c: {"ok": False, "skipped": False, "attempts": 1,
                               "at": "now", "error": "429 from the model"},
     )

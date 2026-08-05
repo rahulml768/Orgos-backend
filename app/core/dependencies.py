@@ -169,6 +169,28 @@ def require_full_access_ctx(rbac: dict = Depends(get_rbac_context)) -> dict:
     return rbac
 
 
+def authed_with(slug: str):
+    """A route dependency that checks one permission and returns the usual auth dict.
+
+    Returning `auth` rather than the RBAC context is the point. Every hiring route reads
+    `auth["session"]["active_company_id"]`, so a gate that handed back a different shape
+    would mean editing the body of each route as well as its signature - and a hundred
+    small edits is where a permission gets attached to the wrong endpoint. This way the
+    only change per route is the dependency itself.
+
+    Owner and admin pass everything via `is_full_access`; see RbacService.
+    """
+
+    def _dependency(
+        auth: dict = Depends(get_current_user_with_session),
+        rbac: dict = Depends(get_rbac_context),
+    ) -> dict:
+        require_permission(rbac, slug)
+        return auth
+
+    return _dependency
+
+
 def require_alex_chat(rbac: dict = Depends(get_rbac_context)) -> dict:
     require_permission(rbac, "chat.alex")
     return rbac
