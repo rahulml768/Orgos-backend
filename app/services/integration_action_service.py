@@ -122,6 +122,18 @@ class IntegrationActionService:
         # default would re-point live connections at a vendor that has never seen them.
         if integration:
             from app.integrations import registry
+            # Connected through OUR own OAuth, not through a backend. Neither vendor has an
+            # account id for it, so sending this to one returns "account not found" for a
+            # connection the founder can see working - refuse here with something true.
+            if registry.is_native(integration):
+                label = provider.replace("_", " ").title()
+                log.info(f"{provider} is natively connected - not routing to a backend")
+                return {
+                    "success": False,
+                    "error": f"{label} is connected directly, so it can't run this action "
+                             f"through the tools layer.",
+                    "detail": "native direct_oauth connection",
+                }
             backend = registry.backend_for(integration)
             if backend != "pipedream":
                 from app.utils.action_permissions import is_action_blocked

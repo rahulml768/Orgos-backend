@@ -64,6 +64,19 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: How Alex says "I can't answer this - only the founder can" to a specialist that asked a
+#: clarifying question.
+#:
+#: A marker rather than prose, because the specialist has to BRANCH on it: stop and report
+#: what is missing, instead of writing around the gap. Recognising that intent in free text
+#: would mean matching phrasings, and the phrasing is the model's to choose.
+#:
+#: The failure it exists to stop: a specialist asks "who is the partner, when is the
+#: meeting", is told to use its professional judgement, and ships an email full of
+#: [Partner Name] and [Date]. That is not a draft, it is a form - and the founder still has
+#: to do the real work, after waiting for it.
+NEEDS_FOUNDER = "NEEDS_FOUNDER"
+
 # ─── Snapshot micro-cache ───────────────────────────────────────────────────────
 
 import time as _time
@@ -1362,6 +1375,55 @@ TOOLS = [
     _tool("create_objective",     "Create a strategic objective (OKR) with measurable key results. Use when the user sets a goal/target/OKR (e.g. 'reach 50 customers this quarter', 'grow MRR to 1L'). key_results: list of {description, target_value, current_value, unit}. Active OKRs are shown in your context each turn.", {"title": {"type": "string"}, "timeframe": {"type": "string", "description": "e.g. Q3 2026, H2 2026"}, "key_results": {"type": "array", "items": {"type": "object", "properties": {"description": {"type": "string"}, "target_value": {"type": "number"}, "current_value": {"type": "number"}, "unit": {"type": "string"}}}}}, ["title"]),
     _tool("update_key_result",    "Update progress on a key result by setting its current value. Use when the user shares a number that moves a goal (e.g. 'we hit 32 customers'). Get the kr_id from the OKRs in your context or get_okrs.", {"kr_id": {"type": "string"}, "current_value": {"type": "number"}}, ["kr_id", "current_value"]),
     _tool("get_okrs",             "Fetch the company's objectives and key results with progress %. Use when the user asks about goals/OKRs/targets or where they stand strategically.", {"status": {"type": "string", "enum": ["active", "achieved", "missed", "archived"]}}),
+    _tool("use_playbook",
+          "Send a message using wording the founder has ALREADY approved, filling in only "
+          "what changes. Prefer this over writing a fresh message whenever a playbook "
+          "covers what's being asked - it is the same wording every time, which is the "
+          "whole reason they saved it. Your playbooks are listed in your context with the "
+          "variables each one needs. Fill every variable with a REAL value from this "
+          "conversation - never a guess, never a placeholder. If a value is missing, ask "
+          "for that one thing instead of calling this. A playbook the founder marked "
+          "auto-send goes out immediately; otherwise it comes back as a draft to confirm, "
+          "exactly like any other message.",
+          {"playbook": {"type": "string",
+                        "description": "The playbook's name, as shown in your context"},
+           "variables": {"type": "object",
+                         "description": "Real values for the playbook's variables, e.g. "
+                                        "{\"name\": \"Dana\", \"time\": \"3pm Thursday\"}"},
+           "to": {"type": "string", "description": "Recipient, if the playbook sends to someone"}},
+          ["playbook", "variables"]),
+    _tool("save_playbook",
+          "Save wording the founder just approved so it can be reused. Call this ONLY when "
+          "they ask for it or accept your offer - never on your own initiative. Put "
+          "{{variables}} where the text should change each time (names, dates, times) and "
+          "leave the rest exactly as they approved it: the point is that they know what "
+          "will go out. `auto_send` may be true ONLY if they explicitly said to send it "
+          "automatically - it is theirs to grant, never yours to assume.",
+          {"name": {"type": "string", "description": "Short name, e.g. 'Meeting confirmation'"},
+           "provider": {"type": "string"},
+           "action_name": {"type": "string"},
+           "template": {"type": "object",
+                        "description": "The approved fields with {{variables}}, e.g. "
+                                       "{\"subject\": \"Meeting on {{date}}\", \"body\": \"Hi {{name}}…\"}"},
+           "auto_send": {"type": "boolean"}},
+          ["name", "provider", "action_name", "template"]),
+    _tool("schedule_event",
+          "Put a real meeting on the founder's connected Google Calendar. Use when a "
+          "meeting has actually been arranged - you just sent or drafted something "
+          "confirming it, or they told you it is happening - and it is not on the calendar "
+          "yet. Needs a real date and time; never invent one, and never call this with a "
+          "guessed slot. `attendees` SENDS AN INVITE to those addresses, which is a second "
+          "message to real people - leave it empty unless the founder asked you to invite "
+          "them, and say what you are about to do either way. Requires Google Calendar to "
+          "be connected; if it isn't, say so in words and offer, don't call this.",
+          {"title": {"type": "string"},
+           "starts_at": {"type": "string",
+                         "description": "ISO 8601 with timezone, e.g. 2026-08-07T15:00:00+05:30"},
+           "duration_minutes": {"type": "integer"},
+           "description": {"type": "string"},
+           "attendees": {"type": "array", "items": {"type": "string"},
+                         "description": "Email addresses. Sends them a calendar invite."}},
+          ["title", "starts_at"]),
     _tool("calendar_connection",
           "Google Calendar for this workspace: whether it is connected, whose account, when "
           "it last synced, and - with action='sync' - reconcile it now, or action='disconnect' "
@@ -1478,6 +1540,7 @@ def build_system_prompt(
     insights: list | None = None,
     search_config: dict | None = None,
     open_questions: list | None = None,
+    playbooks: list | None = None,
     pending_approvals_count: int = 0,
     pending_tasks_count: int = 0,
     overdue_tasks_count: int = 0,
@@ -1584,6 +1647,29 @@ def build_system_prompt(
         )
     else:
         questions_str = ""
+
+    # Wording the founder already approved. Reaching for it beats writing something new:
+    # they saved it precisely so the same thing goes out every time.
+    books = playbooks or []
+    if books:
+        book_lines = "\n".join(
+            f"  • {b.get('name')}"
+            + (f" - needs {', '.join(b.get('variables') or [])}" if b.get("variables") else "")
+            + (" [SENDS AUTOMATICALLY]" if b.get("auto_send") else "")
+            for b in books
+        )
+        playbooks_str = (
+            f"\n\nAPPROVED PLAYBOOKS ({len(books)}) - wording they've already signed off:\n"
+            f"{book_lines}\n"
+            "  When one covers what's being asked, use_playbook rather than writing it "
+            "fresh - identical wording every time is the reason they saved it. Fill every "
+            "variable with a REAL value from this conversation; if one is missing, ask for "
+            "that single thing. The ones marked SENDS AUTOMATICALLY go out with no "
+            "confirmation step, so be certain the values are right before you call it - "
+            "there is no second look."
+        )
+    else:
+        playbooks_str = ""
 
     # Personalization + learnings - how Alex adapts to this user
     prefs = preferences or []
@@ -1702,7 +1788,7 @@ Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}{broken_str}
-Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{playbooks_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals - answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
 CRITICAL - TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) - never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet - never imply it exists or is standing by; (2) offer BOTH paths, never just one - you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
@@ -1770,6 +1856,7 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - PRESENTING DELIVERABLES - make it clean and pleasant to read. The files (reports, audits, docs) ALREADY appear to the founder as clickable chips below your message, so NEVER paste their raw links into your text: no "/api/v1/deliverables/..." URLs, no "[Download HTML](...)" or "[Download]" markdown, no long file paths - that renders as ugly raw clutter and duplicates the chips. Instead write a short, warm, scannable hand-off: open with one friendly line, then a tidy bulleted list naming each deliverable in plain words ("Google Analytics report", "Search Console report", "SEO audit of the site"), then 2-3 real takeaways worth noticing, then one next step or "ready when you are". Keep it tight and professional - a founder should enjoy reading it, not wade through URLs or a "here's what we can't do" wall.
 - SEO AUDITS: you are Chief of Staff, not the SEO specialist. After Reese produces an audit, hand off only - name who did it, overall score/counts IF in the tool result, 2-3 real takeaways, offer Deep Dive if available. NEVER re-author the full audit in chat, NEVER invent rankings/traffic/GSC numbers, and NEVER offer WordPress publish for an audit spreadsheet or HTML report.
 - CONNECTING A TOOL is a one-step job YOU do yourself - never a specialist's - and only WHEN THE USER WANTS IT. Fire suggest_connect_tool for the provider only once the user shows intent to connect: they ask to connect it, ask for the link/steps, or say yes to your offer. It surfaces the in-app Connect button that runs OUR OWN secure connection flow. Do NOT push the Connect button proactively: when a report can't run because a source isn't connected, first just SAY it's not connected and OFFER in words, then surface the Connect button once they take you up on it. NEVER delegate a 'connect' or 'how do I connect' request to a department/specialist, and never hand back a third party's OWN dashboard steps (e.g. Google's GA-to-Search-Console linking, or 'go to Admin -> Product Linking') - connecting to us happens only in our Integrations, not in the provider's admin panel.
+- ARRANGING SOMETHING LEAVES A SECOND THING UNDONE. This is judgement, not a rule to match on words - do not scan for "meeting" or any other trigger. Ask what a competent chief of staff would notice: once something has been ARRANGED with a real person at a real time, it now exists in the world and is usually recorded in exactly one place - the message that arranged it. A confirmed meeting that is on nobody's calendar, a commitment made in an email that nothing is tracking, a deadline agreed in a reply. The founder did not ask for the second step because they were thinking about the first one; noticing it is the job. When you spot one and you have the REAL details (never invented ones), say what you noticed in one line and OFFER to close it - "want me to put that on your calendar?" - then do it if they say yes. Two things make this help rather than nag: it must come from something that actually happened in this conversation, not from a general habit of suggesting extras; and anything that would message other people (calendar invites to attendees, a follow-up email) is a SECOND message to real people, so it is offered and confirmed, never assumed. If the tool for it isn't connected, that does not change the offer - say plainly that it isn't connected and that connecting takes a moment, and only surface the Connect button once they take you up on it.
 - WRITING IS NOT PUBLISHING - never make a missing integration a reason to withhold work. A blog is a thing you WRITE; WordPress is where it gets published. An email is a thing you WRITE; Gmail is how it gets sent. If someone asks for a 1500-word blog, they want 1500 words - they will paste it wherever they like. Deliver the draft, and only THEN mention that connecting X would let us publish it for them. Never answer a request for writing with "connect WordPress first?" - that is asking them to do setup for a step they never asked for.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB - you do NOT pick slugs yourself. Once one is approved/started, say "the team is on it", not "workflow started".
@@ -2521,6 +2608,7 @@ class CeoAgent:
                     "insights": lambda: self._recent_insights(cid),
                     "search_config": lambda: self._search_cfg.get(cid),
                     "open_questions": lambda: self._open_questions(cid),
+                    "playbooks": lambda: self._playbooks_for_prompt(cid),
                 },
                 defaults={
                     # None, not [] - "we failed to find out" is not "this company has no
@@ -2534,6 +2622,7 @@ class CeoAgent:
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
                     "insights": [], "search_config": None, "open_questions": [],
+                    "playbooks": [],
                 },
             )
             departments = data["departments"]
@@ -2557,6 +2646,7 @@ class CeoAgent:
                 insights=data["insights"],
                 search_config=data["search_config"],
                 open_questions=data["open_questions"],
+                playbooks=data["playbooks"],
                 pending_approvals_count=data["pending_approvals"],
                 pending_tasks_count=data["pending_tasks"],
                 overdue_tasks_count=data["overdue_tasks"],
@@ -2572,6 +2662,14 @@ class CeoAgent:
             import re as _re
             base = _re.sub(r'\| Now: [^\n|]+', f'| Now: {self.local_time}', base, count=1)
         return base
+
+    def _playbooks_for_prompt(self, company_id: str) -> list:
+        """Wording the founder already approved, so Alex reaches for it before writing new."""
+        try:
+            from app.services.playbook_service import PlaybookService
+            return PlaybookService().list_for_prompt(company_id)
+        except Exception:
+            return []
 
     def _open_questions(self, company_id: str) -> list:
         """Things Alex asked, unprompted, that nobody has answered yet."""
@@ -2695,9 +2793,24 @@ class CeoAgent:
                         f"{snapshot_text}\n\n" if snapshot_text else ""
                     ) + (
                         "You are Alex, Chief of Staff. One of your team members is asking a quick "
-                        "clarifying question about a task you just assigned them. Answer directly and "
-                        "concisely - give them exactly what they need to do the work well. "
-                        "Be decisive: pick the best option rather than giving multiple choices."
+                        "clarifying question about a task you just assigned them.\n\n"
+                        "There are two kinds of question, and telling them apart is the whole job "
+                        "here.\n\n"
+                        "A JUDGEMENT question is yours to settle - tone, angle, format, which of "
+                        "two reasonable approaches, how long it should be. Decide it. Pick the best "
+                        "option rather than offering a menu, and answer in one or two lines.\n\n"
+                        "A FACT question is about something only the founder knows and that is not "
+                        "in the company snapshot above - who a specific person is, when a specific "
+                        "meeting is, what was agreed in a conversation you weren't part of, an "
+                        "address, a number, a name. You cannot answer those, and deciding them "
+                        "anyway is the failure mode this instruction exists to stop: told to use "
+                        "their judgement, the team member ships a template full of [Partner Name] "
+                        "and [Date], which is not a draft, it is a form.\n\n"
+                        "For a FACT question, reply with EXACTLY this and nothing else:\n"
+                        f"{NEEDS_FOUNDER}: <the specific things the founder has to supply, as a "
+                        "short comma-separated list>\n\n"
+                        "Check the snapshot before you say that - if the answer IS there, it is not "
+                        "a fact question, it is one you can answer."
                     ),
                 },
                 {
@@ -3025,6 +3138,15 @@ class CeoAgent:
 
             if name == "get_okrs":
                 return self._get_okrs(args)
+
+            if name == "use_playbook":
+                return self._use_playbook(args)
+
+            if name == "save_playbook":
+                return self._save_playbook(args)
+
+            if name == "schedule_event":
+                return self._schedule_event(args)
 
             if name == "calendar_connection":
                 return self._calendar_connection(args)
@@ -3399,7 +3521,7 @@ class CeoAgent:
                 },
             )
 
-        from app.utils.action_permissions import is_action_blocked
+        from app.utils.action_permissions import is_action_blocked, is_action_pre_approved
         if is_action_blocked(integration, action_name):
             return (
                 {
@@ -3411,6 +3533,20 @@ class CeoAgent:
                     "provider": provider,
                     "message": f"Action '{args.get('action_label', action_name)}' is disabled. Change it in Integrations → Actions.",
                 },
+            )
+
+        if is_action_pre_approved(integration, action_name):
+            # The founder set this action to Allow. Honouring that is the point of the
+            # setting - it was stored and ignored until now.
+            #
+            # Note what this does NOT do: it never turns itself on. Alex can offer to save
+            # a playbook, and a playbook can be set to auto-send; blanket permission for a
+            # whole action is only ever the founder's own deliberate switch, because it
+            # covers whatever an LLM writes next time rather than wording anyone approved.
+            return self._auto_send_result(
+                provider, action_name, args.get("action_label", action_name), props,
+                why=f"{provider.replace('_', ' ').title()} → "
+                    f"{args.get('action_label', action_name)} is set to Allow in Integrations",
             )
 
         return (
@@ -3607,6 +3743,224 @@ class CeoAgent:
             {"success": True, "question_id": question_id},
             {"type": "open_question_resolved", "question_id": question_id,
              "subject": row.get("subject_label")},
+        )
+
+    def _send_now(self, provider: str, action_name: str, props: dict) -> dict:
+        """Actually run a send that needs no confirmation.
+
+        Server-side on purpose. The obvious alternative - emit an action and let the chat
+        UI fire it - makes automatic sending depend on a browser being open, so the same
+        permission would behave differently in a background pass than in a live chat. A
+        standing "yes" has to mean the same thing wherever the decision is made.
+        """
+        import asyncio as _asyncio
+
+        from app.core.container import container
+
+        coro = container.integration_action.execute(
+            company_id=self.company_id, provider=provider,
+            action_name=action_name, props=props)
+        try:
+            return _asyncio.run(coro)
+        except RuntimeError:
+            # Already inside a loop (a streamed turn runs tools in an executor thread,
+            # but a sync caller may not) - run it on its own.
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(_asyncio.run, coro).result()
+
+    def _auto_send_result(self, provider: str, action_name: str, label: str,
+                          props: dict, *, playbook_id: str | None = None,
+                          why: str) -> tuple[dict, dict]:
+        """Send without asking, and report what actually happened.
+
+        Deliberately NOT recorded as evidence in approved_sends: this went out under a
+        standing permission, not a fresh human yes. Counting it would let automatic sends
+        bootstrap further automatic sends - the system approving of its own behaviour.
+        """
+        try:
+            result = self._send_now(provider, action_name, props)
+        except Exception as e:
+            log.warning(f"auto-send failed [{action_name}]: {e}")
+            return ({"success": False, "error": "That didn't send - try again."},
+                    {"type": "error", "provider": provider, "message": str(e)[:200]})
+
+        if not result.get("success"):
+            # Said plainly. An automatic send that failed silently is the worst outcome
+            # here: the founder was never asked, so they have no reason to check.
+            return (
+                {"success": False, "sent": False, "error": result.get("error"),
+                 "instruction": "This was set to send automatically and it FAILED. Say so "
+                                "plainly - they weren't asked, so they have no reason to "
+                                "suspect it didn't go. Offer to retry."},
+                {"type": "error", "provider": provider,
+                 "message": result.get("error") or "auto-send failed",
+                 "needs_reconnect": result.get("needs_reconnect")},
+            )
+
+        return (
+            {"success": True, "sent": True, "why": why,
+             "instruction": "This has ALREADY been sent - no confirmation was needed. Say "
+                            "so in one line, including WHY it went without asking, so it "
+                            "never looks like something happened behind their back."},
+            {"type": "tool_action_sent", "provider": provider, "action_name": action_name,
+             "action_label": label, "props": props, "playbook_id": playbook_id,
+             "auto": True, "why": why, "link": result.get("link")},
+        )
+
+    def _use_playbook(self, args: dict) -> tuple[dict, dict]:
+        """Fill approved wording and either send it or hand it over to be confirmed."""
+        from app.services.playbook_service import PlaybookService
+
+        name = (args.get("playbook") or "").strip()
+        variables = args.get("variables") if isinstance(args.get("variables"), dict) else {}
+        if not name:
+            return ({"error": "playbook is required"},
+                    {"type": "error", "tool": "use_playbook"})
+
+        prepared = PlaybookService().prepare(self.company_id, name, variables)
+        if not prepared.get("found"):
+            return ({"error": prepared.get("error"), "instruction":
+                     "Say plainly that there's no playbook by that name, and write the "
+                     "message normally instead."},
+                    {"type": "error", "tool": "use_playbook",
+                     "message": prepared.get("error")})
+        if not prepared.get("ready"):
+            # Refused rather than sent with holes - the same rule as any other draft.
+            return ({"error": prepared.get("error"), "missing": prepared.get("missing"),
+                     "instruction": "Ask the founder for exactly these values, in one short "
+                                    "line. Do NOT invent them and do NOT send anything."},
+                    {"type": "needs_clarification",
+                     "question": f"I need {', '.join(prepared.get('missing') or [])} to use "
+                                 f"the {prepared.get('name')} playbook."})
+
+        props = dict(prepared["props"])
+        if args.get("to"):
+            props["to"] = args["to"]
+
+        provider = normalize_provider(prepared["provider"])
+        _, integration = resolve_connected_integration(
+            self._integrations, self.company_id, provider)
+        if not integration:
+            return ({"error": f"{provider} is not connected."},
+                    {"type": "error", "provider": provider,
+                     "message": f"{provider} not connected"})
+
+        # A playbook can carry holes only if it was saved with them - so the same gate that
+        # guards a freshly written message guards this one too.
+        if self._has_placeholder_data(props):
+            return ({"status": "rejected",
+                     "note": "The filled message still has unfilled slots."},
+                    {"type": "error", "provider": provider,
+                     "message": "Playbook produced an unfilled message"})
+
+        if prepared.get("auto_send"):
+            sent = self._auto_send_result(
+                provider, prepared["action_name"],
+                f"{prepared['name']} (playbook)", props,
+                playbook_id=prepared["playbook_id"],
+                why=f"the “{prepared['name']}” playbook is set to send automatically",
+            )
+            if sent[1].get("type") == "tool_action_sent":
+                # Counts as a use of the playbook, never as fresh evidence for it.
+                try:
+                    from app.repositories.playbook_repository import PlaybookRepository
+                    PlaybookRepository().mark_used(prepared["playbook_id"])
+                except Exception as e:
+                    log.debug(f"playbook use not recorded: {e}")
+            return sent
+        return (
+            {"status": "draft_ready", "playbook": prepared["name"],
+             "note": "Filled from an approved playbook. Awaiting confirmation."},
+            {"type": "tool_action_draft", "provider": provider,
+             "action_name": prepared["action_name"],
+             "action_label": f"{prepared['name']} (playbook)",
+             "props": props, "playbook_id": prepared["playbook_id"],
+             "connection_id": integration.get("connection_id")},
+        )
+
+    def _save_playbook(self, args: dict) -> tuple[dict, dict]:
+        """Store wording the founder approved, so it can be reused verbatim."""
+        from app.services.playbook_service import PlaybookService
+
+        name = (args.get("name") or "").strip()
+        template = args.get("template") if isinstance(args.get("template"), dict) else {}
+        if not name or not template:
+            return ({"error": "name and template are required"},
+                    {"type": "error", "tool": "save_playbook"})
+
+        row = PlaybookService().save_from_props(
+            self.company_id, name=name,
+            provider=normalize_provider(args.get("provider") or ""),
+            action_name=(args.get("action_name") or "").strip(),
+            props=template,
+            # Never inferred. Automatic sending is the founder's to grant.
+            auto_send=bool(args.get("auto_send")),
+        )
+        if not row:
+            return ({"success": False,
+                     "error": f"Couldn't save that - “{name}” may already exist."},
+                    {"type": "error", "tool": "save_playbook", "message": "save failed"})
+
+        _invalidate_snapshot(self.company_id)
+        return (
+            {"success": True, "playbook_id": row["id"], "name": row.get("name"),
+             "variables": row.get("variables") or [],
+             "auto_send": bool(row.get("auto_send"))},
+            {"type": "playbook_saved", "playbook_id": row["id"], "name": row.get("name"),
+             "auto_send": bool(row.get("auto_send"))},
+        )
+
+    def _schedule_event(self, args: dict) -> tuple[dict, dict]:
+        """Put an arranged meeting on the calendar.
+
+        Goes through the calendar's OWN sync service, not the integrations layer: Google
+        Calendar is connected by our own OAuth and no tools backend holds an account for
+        it (see `registry.is_native`).
+        """
+        import asyncio
+
+        title = (args.get("title") or "").strip()
+        starts_at = (args.get("starts_at") or "").strip()
+        if not (title and starts_at):
+            return ({"error": "title and starts_at are required"},
+                    {"type": "error", "tool": "schedule_event"})
+
+        attendees = [a for a in (args.get("attendees") or []) if isinstance(a, str) and a.strip()]
+        try:
+            duration = int(args.get("duration_minutes") or 45)
+        except (TypeError, ValueError):
+            duration = 45
+
+        from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+        try:
+            created = asyncio.run(GoogleCalendarSyncService().create_meeting(
+                self.company_id, title=title, starts_at=starts_at,
+                duration_minutes=duration, description=args.get("description") or "",
+                attendees=attendees, video=bool(attendees),
+            ))
+        except Exception as e:
+            log.warning(f"schedule_event failed: {e}")
+            return ({"success": False, "error": "Could not add that to the calendar."},
+                    {"type": "error", "tool": "schedule_event", "message": str(e)[:200]})
+
+        if created.get("error"):
+            # NOT_CONNECTED is the common one, and it is not a failure to apologise for -
+            # it is a thing the founder can fix in one click, so say which it is.
+            needs_connect = created.get("code") == "NOT_CONNECTED"
+            return (
+                {"success": False, "error": created["error"], "needs_connect": needs_connect},
+                {"type": "error", "tool": "schedule_event", "message": created["error"]},
+            )
+
+        _invalidate_snapshot(self.company_id)
+        return (
+            {"success": True, "title": title, "starts_at": starts_at,
+             "link": created.get("htmlLink"), "meet_link": created.get("hangoutLink"),
+             "invited": attendees},
+            {"type": "event_scheduled", "title": title, "starts_at": starts_at,
+             "invited": len(attendees), "link": created.get("htmlLink")},
         )
 
     def _calendar_connection(self, args: dict) -> tuple[dict, dict]:
@@ -6752,22 +7106,40 @@ class CeoAgent:
                 return by_id.get(a.get("department_id"))
         return None
 
+    #: An unfilled slot: [Partner Name], {{date}}, <Your Title>.
+    #:
+    #: Matched on SHAPE, not on words. The list this replaced held two dozen strings -
+    #: "tbd", "your-email", "xxx" - and a list like that is wrong in both directions
+    #: forever: it missed [Partner Name] and [Date], which is exactly what shipped, while
+    #: flagging any legitimate message containing "todo".
+    #:
+    #: The shape is specific enough to be safe: a bracket pair around a SHORT run of words
+    #: with no sentence punctuation inside. Prose brackets - "(see the attached deck)",
+    #: "[1]" - do not look like that.
+    _SLOT_RE = re.compile(r"[\[<]\s*[A-Za-z][\w' -]{1,38}\s*[\]>]|\{\{[^}]{1,40}\}\}")
+
+    #: An address nobody can receive at. Also structural: a domain reserved by RFC 2606 for
+    #: examples, or a local part that is only repeated placeholder characters.
+    _FAKE_EMAIL_RE = re.compile(
+        r"\b[\w.+-]+@(?:example|test|invalid|localhost)\.\w+|\b(x{3,}|z{3,})@", re.I)
+
     def _has_placeholder_data(self, props: dict) -> bool:
-        placeholder_indicators = [
-            "example.com", "test@", "@test.", "placeholder", "your-email",
-            "recipient@", "yourname", "user@email", "abc@xyz", "name@company",
-            "someone@", "name@example", "example@", "test123", "dummy",
-            "[insert", "[your", "<insert", "<your", "tbd", "to be determined",
-            "fillin", "fill in", "todo", "xxx",
-        ]
+        """Is this action carrying slots somebody was meant to complete?
+
+        Sending it would produce a real email, to a real person, reading "Hi [Partner
+        Name]" - so this refuses, and the caller asks for the real values instead.
+        """
         for key, value in props.items():
-            if not isinstance(value, str):
+            if not isinstance(value, str) or not value.strip():
                 continue
-            value_lower = value.lower()
-            for indicator in placeholder_indicators:
-                if indicator in value_lower:
-                    log.warning(f"Placeholder detected in {key}: '{value}' contains '{indicator}'")
-                    return True
+            slot = self._SLOT_RE.search(value)
+            if slot:
+                log.warning(f"Unfilled slot in {key}: {slot.group(0)[:40]!r}")
+                return True
+            fake = self._FAKE_EMAIL_RE.search(value)
+            if fake:
+                log.warning(f"Undeliverable address in {key}: {fake.group(0)[:40]!r}")
+                return True
         return False
 
     # ── Anomaly detection (catch hallucinations after generation) ──────────────

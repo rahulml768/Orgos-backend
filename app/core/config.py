@@ -119,7 +119,18 @@ COMPOSIO_API_KEY = (os.getenv("COMPOSIO_API_KEY") or "").strip()
 COMPOSIO_BASE_URL = (os.getenv("COMPOSIO_BASE_URL") or "https://backend.composio.dev").strip()
 # Where Composio returns the user after the hosted OAuth page. Optional - Composio uses its
 # own completion page when this is unset, which is fine until we want them back in the app.
-COMPOSIO_CALLBACK_URL = (os.getenv("COMPOSIO_CALLBACK_URL") or "").strip()
+#: Where Composio returns the browser after the hosted OAuth page.
+#:
+#: Derived from FRONTEND_URL rather than written down, because it MUST be the origin the
+#: user started on. The session lives in that origin's localStorage, so a callback pointing
+#: at the deployed app after someone connected from localhost lands them on a page with no
+#: token - which looks exactly like being logged out, one click after a successful connect.
+#:
+#: Set explicitly only when the two genuinely differ (a separate callback host).
+COMPOSIO_CALLBACK_URL = (
+    (os.getenv("COMPOSIO_CALLBACK_URL") or "").strip()
+    or f"{os.getenv('FRONTEND_URL', 'http://localhost:3000').rstrip('/')}/integrations"
+)
 
 
 def _composio_auth_configs() -> dict:

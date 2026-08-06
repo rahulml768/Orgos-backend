@@ -26,6 +26,7 @@ from app.api.v1.hiring_controller import router as hiring_router
 from app.api.v1.marketplace_controller import router as marketplace_router
 from app.api.v1.proactive_controller import router as proactive_router
 from app.api.v1.alex_controller import router as alex_router
+from app.api.v1.playbook_controller import router as playbook_router
 from app.api.v1.lead_controller import router as lead_router
 from app.api.v1.sales_webhook_controller import router as sales_webhook_router
 from app.api.v1.blog_controller import router as blog_router, lp_router as landing_page_router
@@ -54,6 +55,7 @@ api_router.include_router(invitation_router)
 api_router.include_router(messaging_router)
 api_router.include_router(proactive_router)
 api_router.include_router(alex_router)
+api_router.include_router(playbook_router)
 api_router.include_router(forecast_router)
 api_router.include_router(metrics_router)
 api_router.include_router(workspace_router)

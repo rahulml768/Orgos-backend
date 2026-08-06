@@ -39,18 +39,44 @@ def _service(label: str, module: str, cls: str):
         return None
 
 
-async def _step(label: str, service, method: str, *args):
-    """Run one heartbeat job. Its failure must not cost the jobs after it.
+# How long any one job may hold the tick. Generous - these are batch passes over every
+# company, not request handlers - but finite, which is the entire point.
+STEP_TIMEOUT_SECONDS = 300
+# Jobs that run LLM agents get longer: a proactive review is nine tool rounds per company,
+# and killing a real one mid-think would be worse than the wait.
+AGENT_STEP_TIMEOUT_SECONDS = 900
+
+
+async def _step(label: str, service, method: str, *args, timeout: float = STEP_TIMEOUT_SECONDS):
+    """Run one heartbeat job. Neither its failure NOR its hanging may cost the jobs after it.
 
     The tick body was a single try, so the first job to raise silently skipped every
     job below it - and would keep skipping them on every tick that failed the same way.
+
+    Catching the exception fixed crashes and did nothing for the worse failure. A job that
+    HANGS - an HTTP call with no timeout, an LLM that never returns - leaves this await
+    pending forever: the tick never finishes, every job below it never runs again, and the
+    loop never reaches its sleep, so the heartbeat is dead. Silently, permanently, with
+    nothing in the logs after the last line it managed to print. The jobs most likely to
+    hang are the ones that run agents, which is to say the most important ones.
+
+    A caveat worth knowing: this frees the LOOP, not the thread. Python cannot kill a
+    running thread, so a hung job keeps its executor slot until it returns on its own. That
+    is a leak, and it is still enormously better than a dead heartbeat - the next tick runs.
     """
     if service is None:
         return None
     try:
-        return await asyncio.to_thread(getattr(service, method), *args)
+        return await asyncio.wait_for(
+            asyncio.to_thread(getattr(service, method), *args), timeout=timeout)
     except asyncio.CancelledError:                 # shutdown, not a job failure
         raise
+    except (asyncio.TimeoutError, TimeoutError):
+        # Loud, because a job that hangs every tick is a real fault that would otherwise
+        # look exactly like a job that has nothing to do.
+        log.error(f"Heartbeat: {label} TIMED OUT after {timeout:.0f}s - skipping it this "
+                  f"tick (its thread may still be running)")
+        return None
     except Exception as e:
         log.warning(f"Heartbeat: {label} failed - {e}")
         return None
@@ -100,7 +126,8 @@ async def _heartbeat_loop():
                 # the hour idempotent, so this runs once/day even though the clock matches
                 # for two ticks.
                 pro = await _step("proactive review", proactive,
-                                  "run_for_all_companies") or {}
+                                  "run_for_all_companies",
+                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
                 if pro.get("posted"):
                     log.info(f"Proactive tick: {pro}")
                 # Autonomous weekly review - Friday onward (weekday 4-6), for the same
@@ -109,7 +136,8 @@ async def _heartbeat_loop():
                 # exactly one.
                 if now.weekday() >= 4:
                     wk = await _step("weekly review", proactive,
-                                     "run_weekly_for_all_companies") or {}
+                                     "run_weekly_for_all_companies",
+                                     timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
                     if wk.get("posted"):
                         log.info(f"Weekly review tick: {wk}")
 
@@ -145,7 +173,8 @@ async def _heartbeat_loop():
             # that does not know they exist. Thirty minutes is a reasonable wait; a day
             # is not, and until this ran the wait was however long it took a person to
             # remember. It stops at the stages that need a human - see the service.
-            hire = await _step("hiring", hiring, "run_for_all_companies") or {}
+            hire = await _step("hiring", hiring, "run_for_all_companies",
+                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if hire.get("screened") or hire.get("tested"):
                 log.info(f"Hiring tick: {hire}")
             if hire.get("waiting_on_a_person"):
@@ -159,7 +188,8 @@ async def _heartbeat_loop():
             # call is worth reading at 2pm and worth nothing at 9am, and by tomorrow's
             # briefing hour the meeting has already happened. Each meeting carries its own
             # marker, so the overlapping 30-min ticks send exactly one of each.
-            meet = await _step("meeting prep", meetings, "run_for_all_companies") or {}
+            meet = await _step("meeting prep", meetings, "run_for_all_companies",
+                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if meet.get("briefed") or meet.get("followed_up"):
                 log.info(f"Meeting tick: {meet}")
 

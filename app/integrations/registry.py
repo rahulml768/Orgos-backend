@@ -62,6 +62,26 @@ def get(name: str) -> ToolProvider:
     return _PROVIDERS.get(name) or _PROVIDERS[PipedreamProvider.name]
 
 
+#: A connection this product made itself, with its own OAuth - Google Calendar is one.
+#: Its row lives in the same table, but no integrations backend has ever seen it.
+NATIVE_AUTH_MODE = "direct_oauth"
+
+
+def is_native(integration: dict | None) -> bool:
+    """Does this workspace own this connection directly, rather than through a backend?
+
+    Google Calendar connects through our own OAuth service and writes an `integrations`
+    row that looks connected to everything reading the table - but it carries no Pipedream
+    or Composio account id, because neither vendor was involved. Handing that row to a
+    backend produces "account not found" for a connection the founder can see working on
+    their calendar page, which is about the most confusing failure available.
+
+    The row says so itself (`config.auth_mode`), so this is read, not guessed.
+    """
+    config = (integration or {}).get("config") or {}
+    return config.get("auth_mode") == NATIVE_AUTH_MODE
+
+
 def backend_for(integration: dict | None) -> str:
     """The backend an EXISTING connection belongs to.
 

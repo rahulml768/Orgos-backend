@@ -28,6 +28,10 @@ class ExecuteActionRequest(BaseModel):
     action_name: str          # Pipedream action key e.g. "gmail-send-email"
     props: dict               # action-specific properties
     session_id: Optional[str] = None
+    # Set when this send came FROM a playbook. A playbook's own use is not fresh evidence
+    # for automating that playbook - without this it would count its own successes and
+    # offer to automate something the founder is already happy to confirm each time.
+    playbook_id: Optional[str] = None
 
 
 class ResumeAfterConnectRequest(BaseModel):
