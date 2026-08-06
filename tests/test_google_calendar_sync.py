@@ -117,6 +117,35 @@ def test_a_cancellation_for_something_we_never_had_is_not_an_error():
     assert items.rows == []
 
 
+def test_an_imported_event_keeps_the_time_it_ends():
+    """Google says when the meeting finishes and we used to drop it, keeping only the
+    start. Everything downstream then had to invent a length, which made a 15-minute
+    standup and a 3-hour workshop identical - and the meeting follow-up would arrive
+    while the founder was still in the room."""
+    svc, items = _svc()
+    svc._absorb("co1", "primary",
+                _event(end={"dateTime": "2026-08-06T12:00:00Z"}))
+    assert items.rows[0]["metadata"]["ends_at"] == "2026-08-06T12:00:00Z"
+
+
+def test_an_all_day_event_keeps_its_end_date():
+    """All-day entries carry `date`, not `dateTime`, in both start and end."""
+    svc, items = _svc()
+    svc._absorb("co1", "primary",
+                _event(start={"date": "2026-08-06"}, end={"date": "2026-08-07"}))
+    row = items.rows[0]
+    assert row["metadata"]["all_day"] is True
+    assert row["metadata"]["ends_at"] == "2026-08-07"
+
+
+def test_an_event_with_no_end_is_still_absorbed():
+    """A malformed or truncated event must not cost us the row - the reader falls back
+    to an assumed length."""
+    svc, items = _svc()
+    assert svc._absorb("co1", "primary", _event()) == "created"
+    assert items.rows[0]["metadata"]["ends_at"] is None
+
+
 def test_an_imported_event_keeps_its_link_and_meet_address():
     svc, items = _svc()
     svc._absorb("co1", "primary", _event(hangoutLink="https://meet.google.com/abc-defg-hij"))

@@ -2036,9 +2036,8 @@ class EmployeeAgent:
 
         # Availability - only providers Zavorik AI can actually connect/run.
         try:
-            from app.data.integration_catalog import CONNECTOR_CATALOG
-            from app.services.integration_action_service import PROVIDER_APP_PROP
-            available = {c.get("id") for c in CONNECTOR_CATALOG if c.get("id")} | set(PROVIDER_APP_PROP)
+            from app.integrations.actions import known_providers
+            available = known_providers()
         except Exception:
             available = set()
         label = provider.replace("_", " ")

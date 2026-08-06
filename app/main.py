@@ -76,6 +76,8 @@ async def _heartbeat_loop():
     recall = _service("conversation recall", "app.services.conversation_recall_service",
                       "ConversationRecallService")
     hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    meetings = _service("meeting prep", "app.services.meeting_prep_service",
+                        "MeetingPrepService")
     replies = _service("candidate replies", "app.services.candidate_reply_service",
                        "CandidateReplyService")
     last_news_slot = -1
@@ -151,6 +153,15 @@ async def _heartbeat_loop():
                 # who were assessed within half an hour and have been waiting on a human
                 # ever since - the queue this whole thing exists to stop being silent.
                 log.info(f"Hiring: {hire['waiting_on_a_person']} candidate(s) waiting on a person")
+
+            # ── Meetings: brief before, follow up after - every tick, never once a day ──
+            # This is the one pass whose value is entirely in its timing. A brief on a 4pm
+            # call is worth reading at 2pm and worth nothing at 9am, and by tomorrow's
+            # briefing hour the meeting has already happened. Each meeting carries its own
+            # marker, so the overlapping 30-min ticks send exactly one of each.
+            meet = await _step("meeting prep", meetings, "run_for_all_companies") or {}
+            if meet.get("briefed") or meet.get("followed_up"):
+                log.info(f"Meeting tick: {meet}")
 
             # ── Candidate replies: read the mailbox they actually write back to ──
             # Everything a candidate is sent leaves from the platform's mailbox, so their

@@ -195,10 +195,8 @@ class ProactiveService:
     def __init__(self) -> None:
         from app.repositories.company_repository import CompanyRepository
         from app.repositories.memory_repository import MemoryRepository
-        from app.repositories.briefing_repository import BriefingRepository
         self._companies = CompanyRepository()
         self._memory = MemoryRepository()
-        self._briefings = BriefingRepository()
 
     # ── Entry points ───────────────────────────────────────────────────────────
 
@@ -483,36 +481,11 @@ class ProactiveService:
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",
                  *, subject: str = "Zavorik AI - your proactive check-in") -> None:
-        # Slack (bot token → the team channel), if linked.
-        try:
-            from app.services.slack_service import notify
-            from app.core.config import SLACK_BRIEFING_CHANNEL
-            notify(company_id, header + digest, channel=SLACK_BRIEFING_CHANNEL)
-        except Exception as e:
-            log.debug(f"proactive slack deliver skipped: {e}")
-        # In-app briefing for the owner.
-        owner = company.get("owner_id")
-        try:
-            if owner:
-                self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
-        except Exception as e:
-            log.debug(f"proactive briefing save skipped: {e}")
-        # Email the founder too - the reliable channel when they aren't in Slack.
-        if owner:
-            self._email_owner(owner, subject, digest)
-
-    def _email_owner(self, owner_id: str, subject: str, digest: str) -> None:
-        try:
-            rows = (self._companies._db.table("users_profile")
-                    .select("email").eq("id", owner_id).limit(1).execute().data or [])
-            email = (rows[0].get("email") if rows else "") or ""
-            if not email:
-                return
-            import asyncio
-            from app.core.email import send_digest_email
-            asyncio.run(send_digest_email(email, subject, digest))
-        except Exception as e:
-            log.debug(f"proactive owner email skipped: {e}")
+        # Slack, the in-app briefing and the founder's inbox - all three, each independent
+        # of the others. Shared with the meeting passes so a second kind of unprompted
+        # digest cannot quietly ship reaching fewer places than this one.
+        from app.services.digest_delivery import deliver
+        deliver(company_id, company, digest, header=header, subject=subject)
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 

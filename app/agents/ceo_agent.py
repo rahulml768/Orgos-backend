@@ -1355,6 +1355,7 @@ TOOLS = [
     _tool("track_commitment",     "Record a follow-up/promise you make so it survives across sessions (your working memory). Call whenever you commit to do something later, leave something pending, or the user asks you to remember to follow up. owner: 'alex' if you'll do it, else the person/employee responsible. A commitment is an ACTION someone still owes - not a fact. Statements about how things are (who reports to whom, what a tool is used for, what was decided) are memory, not commitments: they are captured for you automatically, so do not log them here and do not reply as if a promise was made.", {"description": {"type": "string"}, "owner": {"type": "string"}, "due_date": {"type": "string", "description": "Optional YYYY-MM-DD"}}, ["description"]),
     _tool("get_commitments",      "List your open follow-ups/commitments (working memory). Use when the user asks what's pending/outstanding, or to check before promising. Open commitments are also auto-loaded into your context each turn.", {"status": {"type": "string", "enum": ["open", "done", "cancelled"]}}),
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
+    _tool("resolve_open_question", "Close a question YOU asked them once they've answered it. Get the id from the STILL WAITING ON THEM list in your context. Put what they actually told you in `answer` - in their words, not your summary of what it means. Call this the moment they answer, even partly and even in passing, so you never ask again for something they've already told you.", {"question_id": {"type": "string"}, "answer": {"type": "string"}}, ["question_id", "answer"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
     _tool("team_standup",         "Run a team standup - each specialist reports status from real workflow/task/audit data, then you synthesize priorities for the founder. Use when user asks for team status, department standup, 'what is everyone working on', or check-ins with Marketing/Sales team.", {"department": {"type": "string", "description": "Optional department name e.g. Marketing - omit for all departments"}}, []),
     _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are - role, company focus), 'preference' (how they like things - tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something - AND when you notice implicit friction: they had to rephrase the same ask, sounded frustrated, an answer clearly missed, or they abandoned a thread. Record the specific cause, not just 'user was unhappy'.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
@@ -1476,6 +1477,7 @@ def build_system_prompt(
     decisions: list | None = None,
     insights: list | None = None,
     search_config: dict | None = None,
+    open_questions: list | None = None,
     pending_approvals_count: int = 0,
     pending_tasks_count: int = 0,
     overdue_tasks_count: int = 0,
@@ -1555,6 +1557,33 @@ def build_system_prompt(
         )
     else:
         commitments_str = ""
+
+    # The mirror of commitments: what Alex asked and is still waiting to hear back on.
+    # Without this an unprompted question is fire-and-forget - a founder who read the
+    # nudge and meant to reply later is never asked again, and the next conversation
+    # opens as though Alex had never wondered.
+    questions = open_questions or []
+    if questions:
+        q_lines = "\n".join(
+            f"  • [{q.get('id')}] asked {str(q.get('asked_at') or '')[:10]}"
+            + (f" about {q.get('subject_label')}" if q.get("subject_label") else "")
+            + f": {(q.get('question') or '').strip()[:280]}"
+            for q in questions
+        )
+        questions_str = (
+            f"\n\nSTILL WAITING ON THEM ({len(questions)}) - questions YOU asked, "
+            "unprompted, that have no answer yet:\n"
+            f"{q_lines}\n"
+            "  Raise one only when it FITS - the founder opened this conversation for "
+            "their own reason, and leading with your unanswered question hijacks it. Slip "
+            "it in when the subject comes up, or at the end once their actual ask is "
+            "handled, and ask ONCE per conversation at most. If their message answers one "
+            "(even partly, even in passing), act on the answer and call "
+            "resolve_open_question - asking again for something they just told you is the "
+            "fastest way to make them stop reading you."
+        )
+    else:
+        questions_str = ""
 
     # Personalization + learnings - how Alex adapts to this user
     prefs = preferences or []
@@ -1673,7 +1702,7 @@ Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}{broken_str}
-Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals - answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
 CRITICAL - TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) - never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet - never imply it exists or is standing by; (2) offer BOTH paths, never just one - you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
@@ -2491,6 +2520,7 @@ class CeoAgent:
                     "decisions": lambda: self._decisions.recent(cid, limit=6),
                     "insights": lambda: self._recent_insights(cid),
                     "search_config": lambda: self._search_cfg.get(cid),
+                    "open_questions": lambda: self._open_questions(cid),
                 },
                 defaults={
                     # None, not [] - "we failed to find out" is not "this company has no
@@ -2503,7 +2533,7 @@ class CeoAgent:
                     "pending_approvals": 0,
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
-                    "insights": [], "search_config": None,
+                    "insights": [], "search_config": None, "open_questions": [],
                 },
             )
             departments = data["departments"]
@@ -2526,6 +2556,7 @@ class CeoAgent:
                 decisions=data["decisions"],
                 insights=data["insights"],
                 search_config=data["search_config"],
+                open_questions=data["open_questions"],
                 pending_approvals_count=data["pending_approvals"],
                 pending_tasks_count=data["pending_tasks"],
                 overdue_tasks_count=data["overdue_tasks"],
@@ -2541,6 +2572,14 @@ class CeoAgent:
             import re as _re
             base = _re.sub(r'\| Now: [^\n|]+', f'| Now: {self.local_time}', base, count=1)
         return base
+
+    def _open_questions(self, company_id: str) -> list:
+        """Things Alex asked, unprompted, that nobody has answered yet."""
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+            return OpenQuestionRepository().unanswered(company_id)
+        except Exception:
+            return []
 
     def _recent_insights(self, company_id: str) -> list:
         try:
@@ -2965,6 +3004,9 @@ class CeoAgent:
 
             if name == "resolve_commitment":
                 return self._resolve_commitment(args)
+
+            if name == "resolve_open_question":
+                return self._resolve_open_question(args)
 
             if name == "task_overview":
                 return self._task_overview(args)
@@ -3536,6 +3578,35 @@ class CeoAgent:
         return (
             {"success": True, "commitment_id": commitment_id, "status": status},
             {"type": "commitment_resolved", "commitment_id": commitment_id, "status": status},
+        )
+
+    def _resolve_open_question(self, args: dict) -> tuple[dict, dict]:
+        """Close a question Alex asked, now that they've answered it."""
+        question_id = args.get("question_id")
+        if not question_id:
+            return (
+                {"error": "question_id is required"},
+                {"type": "error", "tool": "resolve_open_question",
+                 "message": "missing question_id"},
+            )
+        from app.repositories.open_question_repository import OpenQuestionRepository
+        row = OpenQuestionRepository().answer(
+            question_id, self.company_id, args.get("answer") or "")
+        if not row:
+            # Already closed is the common case here, not an error worth alarming about:
+            # a thread reply closes the question deterministically in the gateway, so the
+            # model calling this afterwards is doing the right thing a moment too late.
+            return (
+                {"success": False, "error": "no open question with that id"},
+                {"type": "error", "tool": "resolve_open_question", "message": "not open"},
+            )
+        # The snapshot carries the open-questions list and is cached for two minutes.
+        # Without this, a question answered now keeps being raised for the rest of it.
+        _invalidate_snapshot(self.company_id)
+        return (
+            {"success": True, "question_id": question_id},
+            {"type": "open_question_resolved", "question_id": question_id,
+             "subject": row.get("subject_label")},
         )
 
     def _calendar_connection(self, args: dict) -> tuple[dict, dict]:

@@ -114,6 +114,27 @@ class IntegrationActionService:
 
         provider = normalize_provider(provider)
         _, integration = resolve_connected_integration(self._integrations, company_id, provider)
+
+        # A workspace connected through a different backend is executed through that
+        # backend. Checked here, before any Pipedream-specific work below, because this is
+        # the one place every caller in the codebase already funnels through - and because
+        # the row's own record of its backend must beat today's default, or flipping the
+        # default would re-point live connections at a vendor that has never seen them.
+        if integration:
+            from app.integrations import registry
+            backend = registry.backend_for(integration)
+            if backend != "pipedream":
+                from app.utils.action_permissions import is_action_blocked
+                if is_action_blocked(integration, action_name):
+                    return {
+                        "success": False,
+                        "error": f"This action is disabled for {provider.replace('_', ' ')}. "
+                                 f"Enable it in Integrations.",
+                        "permission": "remove",
+                    }
+                return await registry.get(backend).execute(
+                    company_id, provider, action_name, props, integration=integration)
+
         if not integration:
             provider_label = provider.replace("_", " ").title()
             return {
@@ -652,6 +673,16 @@ class IntegrationActionService:
                 False,
             )
         return f"Action failed ({status}). {detail[:120]}", False
+
+    async def access_token(self) -> str:
+        """A Pipedream access token, for the one caller that needs to make its own calls.
+
+        Public because google_ads_api_service reaches Google's API directly using
+        Pipedream's grant, and it was doing that by calling `_get_pd_token` - another
+        service's private method. A cross-service dependency on a private name is invisible
+        to whoever refactors it; naming it makes the coupling something you can see.
+        """
+        return await self._get_pd_token()
 
     async def _get_pd_token(self) -> str:
         async with httpx.AsyncClient(timeout=15) as client:

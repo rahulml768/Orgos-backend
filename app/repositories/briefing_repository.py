@@ -80,21 +80,61 @@ class BriefingRepository(BaseRepository):
             return True   # can't tell → keep showing it rather than hide a real alert
 
     def exists_today(self, company_id: str) -> bool:
-        """Has a briefing already been generated today (UTC)? Prevents duplicates."""
+        """Has the MORNING briefing already gone out today (UTC)? Prevents duplicates.
+
+        Only the daily kind counts. This table now also holds the things Alex writes off
+        his own bat during the day - a campaign alert, a meeting brief - and any of those
+        landing before the briefing hour used to look exactly like "already briefed",
+        silently costing the founder their morning check-in for the rest of the day.
+
+        The filter is asked of the database first and redone here only if that fails,
+        because `kind` arrives with migration 058 and an `.eq("kind", ...)` raises wherever
+        that has not run yet - on which DBs nothing writes a kind either, so every row is
+        the daily one and the old answer was already right.
+        """
         start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+        def _today():
+            # Rebuilt per attempt, never shared. The query builder mutates in place and
+            # only reports an unknown column when it is executed, so a `base` that had
+            # `.eq("kind", ...)` applied to it still carries that filter afterwards - the
+            # fallback would quietly re-run the exact query that just failed.
+            return (self._db.table(self._table).select("*")
+                    .eq("company_id", company_id)
+                    .gte("sent_at", start.isoformat()))
+
         try:
-            result = (
-                self._db.table(self._table)
-                .select("id")
-                .eq("company_id", company_id)
-                .gte("sent_at", start.isoformat())
-                .limit(1)
-                .execute()
-            )
-            return bool(result.data)
+            return bool(_today().eq("kind", "daily").limit(1).execute().data)
+        except Exception as e:
+            log.debug(f"Briefing exists_today kind filter unavailable ({e}); filtering here")
+        try:
+            rows = _today().limit(100).execute().data or []
         except Exception as e:
             log.warning(f"Briefing exists_today failed: {e}")
             return False
+        # Written before the column existed, or via save()'s plain fallback → daily.
+        return any((r.get("kind") or "daily") == "daily" for r in rows)
+
+    def list_recent(self, company_id: str, limit: int = 30) -> list:
+        """Everything Alex has written unprompted lately, newest first.
+
+        The dashboard only ever showed `get_latest`, which was fine when there was one
+        kind of thing. Now there are four - the morning briefing, a campaign alert, a
+        meeting brief and the nudge after a meeting - and showing only the newest means
+        the founder sees whichever happened last and never learns the others exist.
+        """
+        try:
+            return (
+                self._db.table(self._table)
+                .select("*")
+                .eq("company_id", company_id)
+                .order("sent_at", desc=True)
+                .limit(limit)
+                .execute()
+            ).data or []
+        except Exception as e:
+            log.warning(f"Briefing list_recent failed: {e}")
+            return []
 
     def mark_opened(self, briefing_id: str) -> None:
         try:

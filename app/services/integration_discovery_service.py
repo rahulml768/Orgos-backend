@@ -401,13 +401,15 @@ class IntegrationDiscoveryService:
     # ── Helpers ─────────────────────────────────────────────────────────────────
 
     def _app_slug(self, provider: str) -> str:
-        """The Pipedream app slug for listing components. Defaults to the provider
-        id; falls back to the component app-prop name when they differ."""
-        try:
-            from app.services.integration_action_service import PROVIDER_APP_PROP
-            return PROVIDER_APP_PROP.get(provider, provider)
-        except Exception:
-            return provider
+        """The Pipedream app slug for listing components. Defaults to the provider id;
+        falls back to the component app-prop name when they differ.
+
+        Asked of the integrations package rather than of Pipedream's executor directly -
+        same answer, one import site, and the day discovery runs on another backend the
+        only change here is the backend name.
+        """
+        from app.integrations.actions import toolkit
+        return toolkit(provider, "pipedream")
 
     def _extract_link(self, data) -> str | None:
         """Best-effort: find a URL the result returned (e.g. the created doc link)."""
