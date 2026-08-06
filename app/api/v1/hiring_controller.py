@@ -221,15 +221,35 @@ class HiringProcessRequest(BaseModel):
 
 @router.get("/processes")
 def list_hiring_processes(auth: dict = Depends(authed_with("hiring.view"))):
-    """Saved processes, plus the vocabulary a UI needs to offer choices."""
+    """Saved processes, plus everything a UI needs to offer real choices.
+
+    `starter` and `agents` are here so the editor never has to invent either. A company
+    with no saved process gets the same skeleton the chat card falls back to rather than an
+    empty screen that explains nothing, and the owner picker lists agents that exist in
+    this workspace instead of a free-text box where any name can be typed.
+    """
     from app.services.hiring.process import (
         CONFIGURABLE_STAGES, INTERVIEW_MODES, STEP_OWNER_TYPES,
     )
     from app.agents.hr.hiring_process_form import STAGE_LABELS
     from app.services.hiring.automation import action_catalog
+    from app.services.hiring.process_suggest import spine_starter_steps
+
+    company_id = _company(auth)
+    try:
+        from app.repositories.agent_repository import AgentRepository
+
+        agents = [{"role": a.get("role"), "name": a.get("name")}
+                  for a in (AgentRepository().get_all_by_company(company_id) or [])
+                  if a.get("role")]
+    except Exception as e:
+        log.info(f"agent list for the process editor is unavailable: {e}")
+        agents = []
 
     return success(data={
-        "processes": _svc().list_hiring_processes(_company(auth)),
+        "processes": _svc().list_hiring_processes(company_id),
+        "starter": spine_starter_steps({"hire_type": "human"}),
+        "agents": agents[:60],
         "stages": list(STAGE_LABELS),
         "stage_options": list(CONFIGURABLE_STAGES),
         "interview_modes": list(INTERVIEW_MODES),
@@ -391,6 +411,66 @@ def preview_scheduling(
     if result.get("error"):
         return error(result["error"], code=result.get("code"), status_code=400)
     return success(data=result)
+
+
+# ── Telling the people who already applied ───────────────────────────────────
+# Never fires on publish. Somebody chooses it, having first been shown how many people it
+# would reach - "we emailed 400 people" is not a thing to find out afterwards.
+
+
+@router.get("/requisitions/{requisition_id}/talent-pool-alert")
+def preview_talent_pool_alert(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.view")),
+):
+    """Who this role would be sent to, and who it would skip, before anything is sent."""
+    from app.services.talent_pool_alerts import TalentPoolAlerts
+
+    result = TalentPoolAlerts().send(_company(auth), requisition_id, dry_run=True)
+    if result.get("error"):
+        return error(result["error"], code=result.get("code"), status_code=400)
+    # The addresses themselves are not the point of a preview, and a list of every past
+    # applicant's email is not something a count endpoint should hand out.
+    result.pop("recipients", None)
+    return success(data=result)
+
+
+@router.post("/requisitions/{requisition_id}/talent-pool-alert")
+def send_talent_pool_alert(
+    requisition_id: str = Path(...),
+    auth: dict = Depends(authed_with("hiring.publish")),
+):
+    """Tell past applicants - not anyone mid-process, not anyone erased - about this role."""
+    from app.services.talent_pool_alerts import TalentPoolAlerts
+
+    company_id = _company(auth)
+    company = _companies.find_one(id=company_id) or {}
+    slug = _companies.ensure_public_slug(company) if company else None
+    req = _svc().get_requisition(requisition_id) or {}
+    from app.core.config import FRONTEND_URL
+
+    careers_url = (f"{FRONTEND_URL}/careers/{slug}/{req.get('public_slug')}"
+                   if slug and req.get("public_slug") else "")
+    result = TalentPoolAlerts().send(
+        company_id, requisition_id,
+        company_name=company.get("name") or "", careers_url=careers_url)
+    if result.get("error"):
+        return error(result["error"], code=result.get("code"), status_code=400)
+    return success(data=result, message=f"Told {result.get('sent', 0)} past applicants")
+
+
+# ── The weekly team roster ───────────────────────────────────────────────────
+
+@router.post("/team-report/send")
+async def send_team_report(auth: dict = Depends(authed_with("hiring.view"))):
+    """Send this week's roster now, rather than waiting for the weekly run."""
+    from app.services.team_report_service import TeamReportService
+
+    result = await TeamReportService().send_weekly(_company(auth))
+    if not result.get("sent"):
+        return error(result.get("reason") or "could not send the roster",
+                     code="REPORT_NOT_SENT", status_code=400)
+    return success(data=result, message=f"Roster sent to {result.get('to')}")
 
 
 # ── Careers page: publishing (owner) ──────────────────────────────────────────

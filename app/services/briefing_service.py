@@ -64,8 +64,13 @@ class BriefingService:
                 pass
         return saved
 
-    def generate_for_all_companies(self) -> int:
-        """Scheduler entry point - one briefing per company that hasn't had one today."""
+    def generate_for_all_companies(self, briefing_hour: int | None = None) -> int:
+        """Scheduler entry point - one briefing per company that hasn't had one today.
+
+        The hour is checked per company, not once for everybody: the server runs on UTC,
+        and a "morning" briefing sent on the server's morning reaches Asia/Kolkata in the
+        afternoon and California in the middle of the night.
+        """
         count = 0
         try:
             companies = self._companies.get_all()
@@ -78,6 +83,11 @@ class BriefingService:
             owner = c.get("owner_id")
             if not cid or not owner:
                 continue
+            if briefing_hour is not None:
+                from app.services.company_clock import is_past_local_hour
+
+                if not is_past_local_hour(cid, briefing_hour, company=c):
+                    continue
             if self._briefings.exists_today(cid):
                 continue
             try:

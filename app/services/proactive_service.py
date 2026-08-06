@@ -202,8 +202,14 @@ class ProactiveService:
 
     # ── Entry points ───────────────────────────────────────────────────────────
 
-    def run_for_all_companies(self) -> dict:
-        totals = {"ran": 0, "posted": 0, "skipped": 0}
+    def run_for_all_companies(self, briefing_hour: int | None = None) -> dict:
+        """One pass over every workspace, each on its own clock.
+
+        `briefing_hour` is checked per company rather than once by the caller: the whole
+        point of a morning check-in is that it arrives in the morning, and one server hour
+        is morning for exactly one part of the world.
+        """
+        totals = {"ran": 0, "posted": 0, "skipped": 0, "not_yet": 0}
         try:
             companies = self._companies.get_all()
         except Exception as e:
@@ -212,6 +218,9 @@ class ProactiveService:
         for c in companies:
             cid = c.get("id")
             if not cid or not self._enabled(cid):
+                continue
+            if briefing_hour is not None and not self.due_now(cid, briefing_hour, company=c):
+                totals["not_yet"] += 1
                 continue
             try:
                 r = self.run_for_company(cid, company=c)
@@ -480,14 +489,52 @@ class ProactiveService:
                          f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
 
+    def _open_thread(self, company_id: str, digest: str, *, title: str) -> str | None:
+        """Put the run in a chat the founder can open and answer.
+
+        Everything this pass produced used to land somewhere you cannot reply to - a Slack
+        post, a row in the briefings table, an email. So a digest ending "next I would do
+        X" was a dead end: acting on it meant starting a fresh chat and re-explaining the
+        context Alex already had. The thread IS the fix - "do the second one" now lands in
+        a conversation that already holds the whole review.
+        """
+        try:
+            from app.repositories.chat_repository import (
+                ChatMessageRepository, ChatSessionRepository,
+            )
+
+            session = ChatSessionRepository().create_session(company_id, title=title)
+            ChatMessageRepository().add(
+                session["id"], "assistant", digest,
+                metadata={"proactive": True, "unprompted": True})
+            return session.get("id")
+        except Exception as e:
+            # A digest that reached Slack and email is still delivered. The thread is the
+            # better version of it, not a precondition for it.
+            log.warning(f"proactive thread not created for {company_id}: {e}")
+            return None
+
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",
                  *, subject: str = "Zavorik AI - your proactive check-in") -> None:
+        from app.services.company_clock import local_now
+
+        stamp = local_now(company_id, company=company).strftime("%d %b")
+        session_id = self._open_thread(company_id, digest,
+                                       title=f"Alex · check-in {stamp}")
+        # The link is what turns a notification into somewhere to continue. Without it the
+        # founder reads the plan in Slack and has nowhere to say "do the second one".
+        follow = ""
+        if session_id:
+            from app.core.config import FRONTEND_URL
+
+            follow = f"\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
+
         # Slack (bot token → the team channel), if linked.
         try:
             from app.services.slack_service import notify
             from app.core.config import SLACK_BRIEFING_CHANNEL
-            notify(company_id, header + digest, channel=SLACK_BRIEFING_CHANNEL)
+            notify(company_id, header + digest + follow, channel=SLACK_BRIEFING_CHANNEL)
         except Exception as e:
             log.debug(f"proactive slack deliver skipped: {e}")
         # In-app briefing for the owner.
@@ -497,9 +544,11 @@ class ProactiveService:
                 self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
         except Exception as e:
             log.debug(f"proactive briefing save skipped: {e}")
-        # Email the founder too - the reliable channel when they aren't in Slack.
+        # Email the founder too - the reliable channel when they aren't in Slack. It
+        # carries the thread link for the same reason Slack does: a plan you cannot reply
+        # to is a plan that dies in an inbox.
         if owner:
-            self._email_owner(owner, subject, digest)
+            self._email_owner(owner, subject, digest + follow)
 
     def _email_owner(self, owner_id: str, subject: str, digest: str) -> None:
         try:
@@ -575,20 +624,40 @@ class ProactiveService:
         except Exception:
             return True
 
-    def _today(self) -> str:
-        return datetime.now(timezone.utc).date().isoformat()
+    def _today(self, company_id: str | None = None) -> str:
+        """Today where the COMPANY is, not where the server is.
+
+        The dedupe key and the delivery hour have to agree on which day it is. Keyed on
+        UTC, a run at 23:00 in Asia/Kolkata marks itself against tomorrow and then runs
+        again a few hours later - the founder gets two check-ins, one of them at 4am.
+        """
+        if not company_id:
+            return datetime.now(timezone.utc).date().isoformat()
+        from app.services.company_clock import local_date
+
+        return local_date(company_id)
+
+    def due_now(self, company_id: str, hour: int, *, company: dict | None = None) -> bool:
+        """Has this company's own morning reached the briefing hour?
+
+        The heartbeat used to ask this once, of the server clock, for everybody. A founder
+        in Asia/Kolkata got their morning check-in at half past one in the afternoon.
+        """
+        from app.services.company_clock import is_past_local_hour
+
+        return is_past_local_hour(company_id, hour, company=company)
 
     def _already_ran_today(self, company_id: str) -> bool:
         try:
             rows = self._memory.get_by_type(company_id, "proactive_run", limit=1)
-            return bool(rows) and (rows[0].get("content") or "").strip() == self._today()
+            return bool(rows) and (rows[0].get("content") or "").strip() == self._today(company_id)
         except Exception:
             return False
 
     def _mark_ran(self, company_id: str) -> None:
         try:
             self._memory.save(company_id, "proactive_run", title=None,
-                              content=self._today(), source="proactive")
+                              content=self._today(company_id), source="proactive")
         except Exception as e:
             log.debug(f"proactive mark_ran skipped: {e}")
 

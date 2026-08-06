@@ -90,15 +90,21 @@ async def _heartbeat_loop():
             # check-in, with nothing in the logs to say so. Both the briefing and the
             # proactive pass carry their own per-day dedupe, so a later tick catches up
             # exactly once instead of re-sending.
-            if now.hour >= BRIEFING_HOUR:
+            # The gate is no longer the server's hour - it is each company's own, checked
+            # inside the sweep. On Render the server clock is UTC, so a founder in
+            # Asia/Kolkata was getting their MORNING check-in at half past one in the
+            # afternoon. The job was never broken; it just arrived at the wrong end of
+            # their day, which for a morning briefing is the same thing.
+            # Ticked every half hour and left to the per-company hour + per-day marker.
+            if True:
                 await _step("daily briefing", container.briefing,
-                            "generate_for_all_companies")
+                            "generate_for_all_companies", BRIEFING_HOUR)
                 # Proactive Alex - a self-initiated daily review that acts on safe signals
                 # and posts a digest. Its own per-day dedupe makes the 30-min ticks within
                 # the hour idempotent, so this runs once/day even though the clock matches
                 # for two ticks.
                 pro = await _step("proactive review", proactive,
-                                  "run_for_all_companies") or {}
+                                  "run_for_all_companies", BRIEFING_HOUR) or {}
                 if pro.get("posted"):
                     log.info(f"Proactive tick: {pro}")
                 # Autonomous weekly review - Friday onward (weekday 4-6), for the same
@@ -110,6 +116,17 @@ async def _heartbeat_loop():
                                      "run_weekly_for_all_companies") or {}
                     if wk.get("posted"):
                         log.info(f"Weekly review tick: {wk}")
+
+                # The team roster, once a week, with the week's new arrivals highlighted.
+                # No weekday gate: the per-week marker inside makes it weekly, so a server
+                # that was down on Monday still sends it - and the week it would have been
+                # skipped is exactly the week somebody joined.
+                from app.services.team_report_service import TeamReportService
+
+                roster = await _step("weekly team roster", TeamReportService(),
+                                     "run_weekly_all") or {}
+                if roster.get("sent"):
+                    log.info(f"Team roster tick: {roster}")
 
             slot = now.hour // NEWS_EVERY_HOURS
             if slot != last_news_slot:

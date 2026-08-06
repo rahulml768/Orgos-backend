@@ -511,3 +511,43 @@ def test_a_round_that_asks_for_no_write_ups_is_not_gated():
     svc, store = _service_with(_at_step("tech_round_1"), req)
     out = svc.complete_step("c1", step_key="tech_round_1", outcome="passed")
     assert out["next"]["name"] == "Offer"
+
+
+# ── An owner has to be somebody who exists ───────────────────────────────────
+
+def test_a_step_cannot_be_assigned_to_an_agent_this_workspace_does_not_have(monkeypatch):
+    """Otherwise the step has an owner on paper and nobody in practice - the same failure
+    as no owner, except it looks answered."""
+    monkeypatch.setattr(
+        "app.repositories.agent_repository.AgentRepository.get_all_by_company",
+        lambda self, company_id: [{"role": "hr_director", "name": "Harper"}])
+
+    steps = normalize_steps([
+        {"name": "Screen", "stage": "screened",
+         "owner": {"type": "agent", "agent_role": "hr_director"}},
+        {"name": "Panel", "stage": "interviewed",
+         "owner": {"type": "agent", "agent_role": "ghost_recruiter"}},
+    ])["steps"]
+    errors = []
+    HiringProcessService().verify_owner_agents("co1", steps, errors)
+
+    assert steps[0]["owner"]["agent_role"] == "hr_director"     # real one survives
+    assert "agent_role" not in steps[1]["owner"]                # the ghost is cleared
+    assert steps[1]["name"] == "Panel"                          # the step itself is kept
+    assert any("ghost_recruiter" in e for e in errors)
+
+
+def test_a_lookup_that_fails_does_not_strip_real_assignments(monkeypatch):
+    def boom(self, company_id):
+        raise RuntimeError("agents unavailable")
+
+    monkeypatch.setattr(
+        "app.repositories.agent_repository.AgentRepository.get_all_by_company", boom)
+
+    steps = normalize_steps([{"name": "Screen", "stage": "screened",
+                              "owner": {"type": "agent", "agent_role": "hr_director"}}])["steps"]
+    errors = []
+    HiringProcessService().verify_owner_agents("co1", steps, errors)
+
+    assert steps[0]["owner"]["agent_role"] == "hr_director"
+    assert errors == []

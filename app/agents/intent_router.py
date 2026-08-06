@@ -1340,7 +1340,21 @@ class IntentRouter:
         return data if isinstance(data, dict) else {}
 
     def _read_hire_track(self, message: str, history: list[dict]) -> dict:
-        """One small question, on its own, so nothing else is competing for the answer."""
+        """Is this a hire, and did they say which kind - asked as two separate questions.
+
+        They used to be one call, and the second answer was contaminated by the first.
+        Asked "is this a hire, and which kind", the model that had just decided YES came
+        back with `track: human, quote: "content writer"` - a job title read as a choice of
+        track, from a message that chose nothing. It then travelled as the owner's own
+        words all the way into the requisition, because "content writer" really is in what
+        they said: every downstream check for a real quote passed on it.
+
+        The instruction not to infer from the role was already in that prompt, and it held
+        with no history and broke with two lines of greeting above it. A rule competing for
+        attention with another question is a rule that holds only when nothing else is
+        happening. So the track question is now asked alone, with the trap it actually
+        falls into named in it, and only when the first answer says there is a hire at all.
+        """
         recent = "\n".join(
             f"{h.get('role')}: {str(h.get('content') or '')[:400]}" for h in history[-4:])
         try:
@@ -1348,23 +1362,54 @@ class IntentRouter:
                 "A founder is talking to their AI chief of staff about their team.\n\n"
                 f"RECENT CONVERSATION:\n{recent or '(none)'}\n\n"
                 f"THEIR LATEST MESSAGE:\n{message}\n\n"
-                "Two questions, about the latest message read in that context:\n"
-                "1. Is it about ADDING SOMEONE to the company - a role to fill, a seat on a "
-                "team, capacity added? (Not work to be done, and not a policy or admin "
-                "question about people who already work there.)\n"
-                "2. If so, did they say WHICH KIND: a human, a native AI agent the company "
-                "builds itself, or a paid external agent it subscribes to? This counts "
-                "however they phrase it, in any language, including as the answer to a "
-                "question asked in the conversation above - a one-word reply like 'human' "
-                "IS an answer. Asking to 'hire' says nothing about which: all three are hired "
-                "here. If they did not say, return null - do not infer it from the role.\n\n"
-                'Return JSON: {"is_hire": true|false, '
-                '"track": "human"|"agent"|"paid_external_agent"|null, '
-                '"quote": "their own words that chose it, verbatim, or empty"}')
+                "Is the latest message about ADDING SOMEONE to the company - a role to "
+                "fill, a seat on a team, capacity added? (Not work to be done, and not a "
+                "policy or admin question about people who already work there.)\n\n"
+                "Read it as part of the conversation, not on its own. If the assistant "
+                "just asked something about a hire, a short or one-word reply is still "
+                "that hire - 'human', 'native AI agent', 'the second one', 'yes' - and "
+                "answers true. Judging those messages alone is how the answer to the "
+                "question gets thrown away and the question asked again.\n\n"
+                'Return JSON: {"is_hire": true|false}')
+        except Exception as e:
+            log.warning(f"hire-read failed: {e}")
+            return {"is_hire": False}
+        if not isinstance(data, dict) or not data.get("is_hire"):
+            return {"is_hire": False}
+        return {"is_hire": True, **self._read_track_choice(message, recent)}
+
+    def _read_track_choice(self, message: str, recent: str) -> dict:
+        """Which of the three kinds they chose - or nothing, which is the common answer.
+
+        Every role here can be filled three ways, so a job title answers this question no
+        more than a surname answers "which of your friends". That is the one mistake worth
+        naming in the prompt, because it is the one that gets made: the wrong answer is
+        never "designer instead of engineer", it is the role being read as the kind.
+        """
+        try:
+            data = self._llm_json(
+                "A founder is adding someone to their company. This company hires three "
+                "different kinds of worker, and each one is a completely different process:\n"
+                "  - a HUMAN (a person, employed or contracted)\n"
+                "  - a NATIVE AI AGENT (one the company builds and runs itself)\n"
+                "  - a PAID EXTERNAL AGENT (one it subscribes to from a vendor)\n\n"
+                f"RECENT CONVERSATION:\n{recent or '(none)'}\n\n"
+                f"THEIR LATEST MESSAGE:\n{message}\n\n"
+                "Did they say WHICH OF THE THREE they want? Any wording, any language, "
+                "including a one-word reply to that question asked above.\n\n"
+                "The job title is NOT an answer. 'Content writer', 'SEO analyst', "
+                "'designer', 'support rep' - every one of those can be a human, a native "
+                "agent or a paid external agent, so naming the role says nothing about the "
+                "kind. Neither does the word 'hire': all three are hired here. If the only "
+                "thing they named is the role, the answer is null.\n\n"
+                'Return JSON: {"track": "human"|"agent"|"paid_external_agent"|null, '
+                '"quote": "the words that chose it, verbatim from their message, or empty"}')
         except Exception as e:
             log.warning(f"hire-track read failed: {e}")
-            return {"is_hire": False}
-        return data if isinstance(data, dict) else {"is_hire": False}
+            return {"track": None, "quote": ""}
+        if not isinstance(data, dict):
+            return {"track": None, "quote": ""}
+        return {"track": data.get("track"), "quote": data.get("quote") or ""}
 
     def _decision_from(
         self, data: dict, dept_names: list[str],

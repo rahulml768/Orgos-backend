@@ -120,6 +120,56 @@ async def send_task_stuck_owner_email(
         return False
 
 
+async def send_report_email(to: str, subject: str, body: str, *,
+                            filename: str, content: bytes,
+                            mime: str = "application/vnd.openxmlformats-officedocument"
+                                        ".spreadsheetml.sheet") -> bool:
+    """A digest with a file on it - the weekly team sheet, and anything like it later.
+
+    The attachment is written to a temporary file because fastapi-mail reads attachments
+    from disk; it is removed immediately afterwards, in a `finally`, so a send that raises
+    does not leave a spreadsheet of everybody's pay sitting in the system temp directory.
+    """
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured - skipped report email to {to}")
+        return False
+    import os
+    import tempfile
+
+    from fastapi_mail import MessageSchema, MessageType
+
+    path = None
+    try:
+        directory = tempfile.mkdtemp(prefix="orgos-report-")
+        path = os.path.join(directory, filename)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        message = MessageSchema(
+            subject=subject,
+            recipients=[to],
+            body=(body or "").strip(),
+            subtype=MessageType.plain,
+            attachments=[{"file": path,
+                          "headers": {"Content-Type": mime,
+                                      "Content-Disposition":
+                                          f'attachment; filename="{filename}"'}}],
+        )
+        await mail.send_message(message)
+        log.info(f"Report email sent to {to} with {filename}")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send report email to {to}: {e}")
+        return False
+    finally:
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+                os.rmdir(os.path.dirname(path))
+        except OSError as e:
+            log.info(f"temporary report file not cleaned up: {e}")
+
+
 async def send_digest_email(to: str, subject: str, body: str) -> bool:
     """Send a plain-text digest (proactive check-in / weekly review) to the founder's
     inbox, so it reaches them even when they aren't watching Slack. No template - the body

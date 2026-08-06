@@ -308,6 +308,7 @@ class HiringProcessService(HiringModule):
             "steps": result["steps"],
             "is_default": bool(make_default),
         }
+        self.verify_owner_agents(company_id, payload["steps"], result["errors"])
         if make_default:
             self._processes.clear_defaults(company_id, hire_type=payload["hire_type"],
                                            department_id=payload["department_id"],
@@ -320,6 +321,41 @@ class HiringProcessService(HiringModule):
         if not row:
             return {"error": "could not save the hiring process"}
         return {"process": row, "reordered": result["reordered"], "errors": result["errors"]}
+
+    def verify_owner_agents(self, company_id: str, steps: list, errors: list) -> None:
+        """Drop any step owner naming an agent this workspace does not have.
+
+        `normalize_steps` cannot do this - it has no company - and without it a step could
+        be assigned to a name that never existed here, or to one that was removed months
+        ago. Either way the step has an owner on paper and nobody at all in practice, which
+        is the same failure as having no owner except that it looks answered.
+
+        The step survives; only the false identity is removed, and the error says so. A
+        process is not worth refusing over one stale assignment.
+        """
+        if not steps:
+            return
+        named = {(s.get("owner") or {}).get("agent_role") for s in steps}
+        named = {r for r in named if r}
+        if not named:
+            return
+        try:
+            from app.repositories.agent_repository import AgentRepository
+
+            live = {a.get("role") for a in
+                    (AgentRepository().get_all_by_company(company_id) or []) if a.get("role")}
+        except Exception as e:
+            # A lookup that fails must not strip real assignments off a saved process.
+            log.warning(f"owner agent check unavailable: {e}")
+            return
+        for step in steps:
+            owner = step.get("owner") or {}
+            role = owner.get("agent_role")
+            if role and role not in live:
+                errors.append(f"'{step.get('name')}' was assigned to '{role}', which is not "
+                              f"an agent in this workspace - the assignment was cleared")
+                step["owner"] = {"type": owner.get("type") or "human"}
+                step["owner"].pop("agent_id", None)
 
     # ── The process one requisition is running ────────────────────────────────
 
@@ -372,6 +408,7 @@ class HiringProcessService(HiringModule):
         if not result["steps"]:
             return {"error": "a hiring process needs at least one step",
                     "errors": result["errors"]}
+        self.verify_owner_agents(req.get("company_id"), result["steps"], result["errors"])
         spec = dict(req.get("role_spec") or {})
         spec["hiring_process"] = {
             "name": (name or "").strip()[:120] or "Hiring process",

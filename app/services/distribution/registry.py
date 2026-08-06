@@ -14,15 +14,18 @@ from __future__ import annotations
 from app.core.logger import get_logger
 from app.services.distribution.base import JobBoardAdapter
 from app.services.distribution.feed import JobFeedAdapter
+from app.services.distribution.linkedin import LinkedInPageAdapter
 
 log = get_logger(__name__)
 
 _ADAPTERS: list[JobBoardAdapter] = [
     JobFeedAdapter(),
-    # Direct API channels land here. Each one needs credentials on the workspace and an
+    # The company's own page, as a post linking to the careers site. NOT LinkedIn Jobs -
+    # that is Talent Solutions, a partner agreement no integration platform can hand over.
+    LinkedInPageAdapter(),
+    # Direct job-board APIs land here. Each needs credentials on the workspace and an
     # `is_configured` that answers honestly before publish time:
-    #   LinkedInAdapter(),   - partner account + OAuth
-    #   IndeedApiAdapter(),  - sponsored posting API
+    #   IndeedApiAdapter(),  - sponsored posting API, publisher account
 ]
 
 

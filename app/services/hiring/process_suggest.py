@@ -36,10 +36,10 @@ def suggest_steps(req: dict, *, terms: dict | None = None) -> tuple[list, str]:
     steps = _model_steps(req, terms or {})
     if steps:
         return steps, "model"
-    return _spine_steps(req), "spine"
+    return spine_starter_steps(req), "spine"
 
 
-def _spine_steps(req: dict) -> list:
+def spine_starter_steps(req: dict) -> list:
     """The canonical stages, written out as steps. A skeleton, not a company's process."""
     plain = {
         "screened": "Application review",

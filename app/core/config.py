@@ -118,8 +118,14 @@ GOOGLE_ADS_CLIENT_SECRET = (
 #: without setting each one sent real users' consent back to their own machine, where
 #: nothing is listening. A per-provider override still wins when a provider needs a
 #: different host.
+#: `BACKEND_PUBLIC_URL` is read too because it already existed for the public job feed.
+#: Two names for one address is how the feed handed Indeed a localhost URL while OAuth
+#: worked fine - the deploy set one of them. One definition, every spelling accepted.
 PUBLIC_BACKEND_URL = (
-    os.getenv("PUBLIC_BACKEND_URL") or os.getenv("BACKEND_URL") or "http://localhost:8000"
+    os.getenv("PUBLIC_BACKEND_URL")
+    or os.getenv("BACKEND_PUBLIC_URL")
+    or os.getenv("BACKEND_URL")
+    or "http://localhost:8000"
 ).strip().rstrip("/")
 
 
@@ -168,7 +174,10 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 #: internal one the frontend proxies to. Defaults to localhost, which is correct in
 #: development and obviously wrong in production, where the feed URL is copied into a
 #: board's settings once and then never looked at again.
-BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "http://localhost:8000").rstrip("/")
+#: The same address under its older name. Kept as an alias rather than a second
+#: `os.getenv`, so the job feed and the OAuth callbacks can never disagree about where
+#: this backend lives.
+BACKEND_PUBLIC_URL = PUBLIC_BACKEND_URL
 
 CLERK_JWKS_URL = os.getenv(
     "CLERK_JWKS_URL",
