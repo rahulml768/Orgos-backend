@@ -14,7 +14,7 @@ import time
 from typing import Callable
 from app.agents.ceo_agent import (
     _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
-    _fallback_primary_provider,
+    _fallback_primary_provider, NEEDS_FOUNDER,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
 from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
@@ -1532,6 +1532,37 @@ class EmployeeAgent:
             answer = "Use your professional judgement."
 
         director_name = getattr(self, "_director_name", None) or "Director"
+
+        # The director doesn't know either - only the founder does. Everything below turns
+        # that into an instruction to STOP, because the alternative is what this whole
+        # marker exists to prevent: a confident-looking draft with [Partner Name] in it.
+        if answer.strip().upper().startswith(NEEDS_FOUNDER):
+            missing = answer.split(":", 1)[1].strip() if ":" in answer else question
+            self._needs_founder = missing
+            self._emit_orch(
+                event="activity",
+                message=f"{director_name} → {agent_name}: only the founder knows this - "
+                        f"{missing[:60]}",
+            )
+            log.info(f"[clarify] {agent_role} needs the founder: {missing[:100]}")
+            return (
+                {
+                    "question": question,
+                    "director_answer": (
+                        f"I don't have that either - only the founder does: {missing}.\n\n"
+                        "STOP and do NOT write the deliverable. Do not invent these details, "
+                        "and do not leave blanks like [Name] or [Date] for someone to fill in "
+                        "- a template with holes is not a draft, it is a form, and it leaves "
+                        "the real work undone.\n\n"
+                        "Instead, reply with one short paragraph naming exactly what you need "
+                        "and why, so the founder can answer in a sentence. Say what you WILL "
+                        "produce once you have it."
+                    ),
+                },
+                {"type": "clarification_needs_founder", "question": question,
+                 "missing": missing, "agent": agent_role},
+            )
+
         self._emit_orch(
             event="activity",
             message=f'{director_name} → {agent_name}: "{answer[:80]}"',
@@ -2036,9 +2067,8 @@ class EmployeeAgent:
 
         # Availability - only providers Zavorik AI can actually connect/run.
         try:
-            from app.data.integration_catalog import CONNECTOR_CATALOG
-            from app.services.integration_action_service import PROVIDER_APP_PROP
-            available = {c.get("id") for c in CONNECTOR_CATALOG if c.get("id")} | set(PROVIDER_APP_PROP)
+            from app.integrations.actions import known_providers
+            available = known_providers()
         except Exception:
             available = set()
         label = provider.replace("_", " ")

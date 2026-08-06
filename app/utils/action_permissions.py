@@ -47,3 +47,17 @@ def get_action_permission(
 
 def is_action_blocked(integration_row: dict | None, action_name: str) -> bool:
     return get_action_permission(integration_row, action_name) == "remove"
+
+
+def is_action_pre_approved(integration_row: dict | None, action_name: str) -> bool:
+    """Did the founder set this action to run without asking?
+
+    "allow" was a valid value from the start, stored, and shown in the Integrations UI -
+    and nothing ever read it. Only "remove" was checked, so an action set to Allow behaved
+    exactly like Ask: the founder switched something on and the product quietly ignored it.
+
+    Harmless in the sense that it failed SAFE (it asked when told not to), and corrosive in
+    the sense that matters: a setting that does nothing teaches people the settings do
+    nothing. The default stays "ask" - this only honours an explicit choice.
+    """
+    return get_action_permission(integration_row, action_name) == "allow"

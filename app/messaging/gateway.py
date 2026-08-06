@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 
 from app.messaging import threads
-from app.messaging.events import InboundMessage, MessageKind, OutboundReply
+from app.messaging.events import InboundMessage, MessageKind, OutboundReply, Platform
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -102,18 +102,30 @@ class MessagingGateway:
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _process(self, msg: InboundMessage, text: str) -> None:
+        # Before anything visible happens. A thread reply reaches us only because it MIGHT
+        # answer something we asked there - if it doesn't, we were never part of that
+        # conversation, and even the "seen" emoji would be the bot announcing it reads
+        # every thread in the channel.
+        question = None
+        if msg.thread_reply:
+            question = self._question_for_thread(msg)
+            if not question:
+                return
+
         try:
             msg.ack()
         except Exception as e:
             log.debug(f"messaging ack failed (non-fatal): {e}")
         try:
-            company = self._resolve_company(msg)
+            company, problem = self._resolve_company(msg, question)
             if not company:
-                msg.reply("This workspace isn't linked to a Zavorik AI company yet - connect "
-                          "Slack from Zavorik AI → Integrations first.")
+                if problem:
+                    msg.reply(problem)
                 return
-            reply_text = self._ask_alex(company, text, msg)
+            reply_text = self._ask_alex(company, text, msg, question)
             threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
+            if question:
+                self._close_question(question, company, text)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
             reply_text = "Something went wrong handling that - try again in a moment."
@@ -122,7 +134,39 @@ class MessagingGateway:
         except Exception as e:
             log.warning(f"messaging reply delivery failed: {e}")
 
-    def _ask_alex(self, company: dict, text: str, msg: InboundMessage) -> str:
+    # ── Answers to things Alex asked ──────────────────────────────────────────
+
+    @staticmethod
+    def _question_for_thread(msg: InboundMessage) -> dict | None:
+        """The unanswered question asked right here, if this is somewhere we asked one.
+
+        "Here" is a Slack thread or the WhatsApp message being replied to. Same call for
+        both - the gateway does not know or care which platform it is holding.
+        """
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+            return OpenQuestionRepository().find_open_for_ref(
+                msg.platform.value, msg.channel_id, msg.thread_id)
+        except Exception as e:
+            # Fail closed. A lookup that errored is not permission to answer in a thread
+            # we may have nothing to do with.
+            log.warning(f"messaging: open-question lookup failed, ignoring thread: {e}")
+            return None
+
+    @staticmethod
+    def _close_question(question: dict, company: dict, answer: str) -> None:
+        """A reply in the thread we asked in IS the answer - no judgement call needed, so
+        this is closed deterministically rather than left to the model to remember."""
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+            OpenQuestionRepository().answer(question["id"], company["id"], answer)
+            from app.agents.ceo_agent import _invalidate_snapshot
+            _invalidate_snapshot(company["id"])
+        except Exception as e:
+            log.warning(f"messaging: could not close open question: {e}")
+
+    def _ask_alex(self, company: dict, text: str, msg: InboundMessage,
+                  question: dict | None = None) -> str:
         """Run the text through Alex - the same agent the web chat uses. Returns the
         final text reply (deliverables/actions are already persisted by the agent)."""
         from app.agents.ceo_agent import CeoAgent
@@ -131,7 +175,7 @@ class MessagingGateway:
         agent._on_progress = self._progress_bridge(msg)
         history = threads.history(msg.platform.value, msg.thread_id)
         reply, _actions = agent.run(
-            company, history=history, user_message=self._frame(text, msg),
+            company, history=history, user_message=self._frame(text, msg, question),
         )
         return reply or "Done."
 
@@ -165,7 +209,7 @@ class MessagingGateway:
         return bridge
 
     @staticmethod
-    def _frame(text: str, msg: InboundMessage) -> str:
+    def _frame(text: str, msg: InboundMessage, question: dict | None = None) -> str:
         """Tell Alex where he is. Slack is a public room with a scroll-back, not the
         dashboard - the same answer that reads as thorough on a web page reads as a wall
         of text in a channel, so the medium has to reach the prompt."""
@@ -173,6 +217,38 @@ class MessagingGateway:
         where = msg.platform.value.title()
         if msg.kind is MessageKind.COMMAND:
             return f"[Message from {who} via {where}]\n{text}"
+        if question:
+            # Without this the answer arrives as a sentence about nothing - "went well,
+            # they want pricing by Friday" with no idea what "they" refers to.
+            label = question.get("subject_label") or "something you asked about"
+            return (
+                f"[{where} thread reply from {who}. THIS IS THE ANSWER TO A QUESTION YOU "
+                f"ASKED THEM, unprompted, about: {label}.\n"
+                f"What you asked was:\n{(question.get('question') or '')[:1200]}\n\n"
+                f"So read their message as the answer to exactly that, and do what a chief "
+                f"of staff does with it: capture the outcome. Turn what they tell you into "
+                f"real records - track_commitment for anything either side now owes, "
+                f"create_task only where they clearly want work assigned and you know the "
+                f"owner, record_decision if a call was made, remember_preference or "
+                f"search-worthy memory for what you learned about these people. Then "
+                f"confirm in one or two lines what you logged. Do NOT re-ask what they just "
+                f"answered, and do NOT invent detail they did not give you - if something "
+                f"important is still missing, ask for that ONE thing.]\n{text}"
+            )
+        if msg.platform is Platform.WHATSAPP:
+            # A phone, usually one-handed, often mid-something-else. The same answer that
+            # reads as thorough on a dashboard is an unreadable scroll here, and there is
+            # no formatting to fall back on.
+            return (
+                f"[WhatsApp message from {who}, on their PHONE. Answer in a few short lines "
+                f"- this is a text message, not a document. No headers, no tables, no "
+                f"markdown; WhatsApp has *bold* and _italics_ and nothing else. If the full "
+                f"answer is genuinely long, give the part that matters now and offer the "
+                f"rest.\n"
+                f"If they're asking to move to another workspace, tell them to reply with "
+                f"just that workspace's name on its own - one word, no app, and it "
+                f"switches. Don't offer to switch it yourself; you can't.]\n{text}"
+            )
         return (
             f"[{where} message from {who}. You are replying inside a chat conversation, "
             f"so write like a colleague in chat: lead with the answer, keep it tight, and "
@@ -181,21 +257,257 @@ class MessagingGateway:
             f"reach for them.]\n{text}"
         )
 
-    def _resolve_company(self, msg: InboundMessage) -> dict | None:
-        """Map a platform workspace to a Zavorik AI company.
+    def _resolve_company(self, msg: InboundMessage,
+                         question: dict | None = None) -> tuple[dict | None, str]:
+        """Map an inbound message to a Zavorik AI company.
 
-        First an explicit stored link (platform + workspace_id → company). If none, and
-        exactly one company has this platform connected, use that - the common single-
-        workspace case - so it works before any linking UI exists. Ambiguity (several
-        companies, no link) returns None rather than guessing wrong.
+        Returns (company, what to say if there isn't one). An empty string means say
+        nothing at all - some failures should not be explained to whoever is on the other
+        end, because we don't know who that is.
+
+        For Slack: an explicit stored link (platform + workspace_id → company), else the
+        single-connected-workspace case, else nothing rather than a guess.
         """
+        if msg.platform is Platform.WHATSAPP:
+            return self._company_for_whatsapp(msg, question)
+
         from app.messaging.links import resolve_company_id
         company_id = resolve_company_id(msg.platform.value, msg.workspace_id)
+        problem = ("This workspace isn't linked to a Zavorik AI company yet - connect "
+                   "Slack from Zavorik AI → Integrations first.")
         if not company_id:
-            return None
+            return None, problem
         try:
             from app.repositories.company_repository import CompanyRepository
-            return CompanyRepository().get_by_id(company_id)
+            return CompanyRepository().get_by_id(company_id), problem
         except Exception as e:
             log.warning(f"messaging: company lookup failed: {e}")
+            return None, problem
+
+    # ── WhatsApp identity ─────────────────────────────────────────────────────
+
+    def _company_for_whatsapp(self, msg: InboundMessage,
+                              question: dict | None = None) -> tuple[dict | None, str]:
+        """Whose company is this number? Nobody's, unless a profile claims it.
+
+        This is an authentication decision wearing a lookup's clothes: whatever comes back
+        gets to read that company's tasks, goals and pipeline through Alex. Our business
+        number is shared by every company on the deployment, so it cannot identify anyone -
+        the PERSON is the identity here.
+
+        A founder owning SEVERAL companies is the case that needs care, and it is common:
+        it must not silently drop them (they'd be unreachable on WhatsApp with no idea
+        why), and it must not guess (a guess shows one company's numbers under another
+        company's name). Five answers, in order of how certain each is:
+
+          1. If they're answering something Alex asked, the question itself names the
+             company. Nothing to infer - this is exact, and it is the path the meeting
+             follow-up loop actually runs on.
+          2. If they just said a workspace's name and nothing else, that IS the answer -
+             they are switching, right here, without opening anything.
+          3. Whichever workspace is ACTIVE in the app, if they have it open.
+          4. Otherwise the last one they demonstrably worked in, from any surface. This is
+             the one that keeps WhatsApp usable for someone who hasn't opened the app in
+             days - which is most people, and the reason WhatsApp is worth having.
+          5. Only if all of that is empty: ask, and name the choices.
+        """
+        from app.repositories.company_repository import CompanyRepository
+        from app.messaging.adapters.whatsapp import normalise_phone
+
+        number = normalise_phone(msg.user_id)
+        owner = self._owner_for_number(number) if number else None
+
+        # (1) An answer to a question we asked carries its own company. Safe before the
+        # sender is even resolved, because the question was found by matching THIS phone
+        # and the exact message being replied to - the reference is the proof.
+        if question and question.get("company_id"):
+            try:
+                found = CompanyRepository().get_by_id(question["company_id"])
+                if found:
+                    self._remember_workspace(owner, found.get("id"))
+                    return found, ""
+            except Exception as e:
+                log.debug(f"whatsapp: company from question failed: {e}")
+
+        unknown = ("I don't recognise this number. Add it to your profile in Zavorik AI "
+                   "and message me again and I'll pick up from there.")
+        if not number:
+            return None, ""
+        if not owner:
+            return None, unknown
+
+        try:
+            companies = CompanyRepository().get_by_owner(owner) or []
+        except Exception as e:
+            log.warning(f"whatsapp: company lookup failed: {e}")
+            return None, ""
+        if not companies:
+            return None, unknown
+
+        # (2) A bare workspace name is a switch. Handled before anything else so it works
+        # whether or not we asked, and whether or not the current one resolves.
+        target = self._switch_target(msg.text, companies)
+        if target:
+            return None, self._switch_to(owner, target, companies)
+
+        if len(companies) == 1:
+            self._remember_workspace(owner, companies[0].get("id"))
+            return companies[0], ""
+
+        # (3) open in the app, then (4) wherever they last worked.
+        chosen = (self._session_company(owner, companies)
+                  or self._last_active_company(owner, companies))
+        if chosen:
+            self._remember_workspace(owner, chosen.get("id"))
+            return chosen, ""
+
+        # (5) Nothing to go on at all - a brand-new multi-workspace account. Ask, and make
+        # answering one word.
+        names = ", ".join(c.get("name") or "(unnamed)" for c in companies[:5])
+        log.info(f"whatsapp: owner has {len(companies)} companies and nothing to pick from")
+        return None, (
+            f"You're on {len(companies)} workspaces: {names}.\n"
+            f"Reply with the name of the one you want and I'll stay there."
+        )
+
+    # ── Which workspace, and switching between them ───────────────────────────
+
+    @staticmethod
+    def _switch_target(text: str, companies: list) -> dict | None:
+        """A message that is ONLY a workspace name means "switch to that one".
+
+        Deliberately just that - an exact match on the whole message, against names this
+        person already owns. No command words, no vocabulary to maintain, and no way to
+        misfire: "Canvas" is a switch, "Canvas ka revenue kya hai" is a question, and
+        nothing in between has to be judged. Anything looser would have to guess whether
+        a sentence mentioning a company was about switching to it, and guessing wrong
+        answers the wrong workspace's data.
+        """
+        said = (text or "").strip().strip(".!,").casefold()
+        if not said or len(said) > 60:
             return None
+        for c in companies:
+            if said == (c.get("name") or "").strip().casefold():
+                return c
+        return None
+
+    def _switch_to(self, owner_id: str, target: dict, companies: list) -> str:
+        """Move them, everywhere, and say so in a way that's one word to undo."""
+        was = self._session_company(owner_id, companies) or \
+            self._last_active_company(owner_id, companies)
+        # The session too, not just the durable record: the priority chain puts the app
+        # session ABOVE the last-active one, so a switch that only wrote the durable field
+        # would be silently overruled by a stale session on the very next message.
+        self._remember_workspace(owner_id, target.get("id"), set_session=True)
+        name = target.get("name") or "that workspace"
+        if was and str(was.get("id")) != str(target.get("id")):
+            return (f"Switched to {name} - you were in {was.get('name')}. "
+                    f"Say {was.get('name')} to go back.")
+        return f"You're in {name}. What do you need?"
+
+    @staticmethod
+    def _remember_workspace(owner_id: str | None, company_id: str | None,
+                            *, set_session: bool = False) -> None:
+        """Record where this person is working. Best-effort in every direction: failing to
+        remember must never cost them the answer they actually asked for."""
+        if not (owner_id and company_id):
+            return
+        try:
+            from app.repositories.user_repository import UserRepository
+            UserRepository().set_last_active_company(owner_id, company_id)
+        except Exception as e:
+            log.debug(f"whatsapp: last-active not recorded: {e}")
+        if set_session:
+            try:
+                from app.repositories.user_repository import UserSessionRepository
+                UserSessionRepository().set_active_workspace(owner_id, company_id)
+            except Exception as e:
+                log.debug(f"whatsapp: session not moved: {e}")
+
+    @staticmethod
+    def _owner_for_number(number: str) -> str | None:
+        """The one profile claiming this number, or None. Two candidates is not a tie to
+        break - whoever comes back gets to read a company's books through Alex."""
+        try:
+            owners = MessagingGateway._profiles_with_phone(number)
+        except Exception as e:
+            log.warning(f"whatsapp: profile lookup failed: {e}")
+            return None
+        if len(owners) == 1:
+            return owners[0]
+        if owners:
+            log.warning(f"whatsapp: {len(owners)} profiles share a phone number - "
+                        f"refusing to guess who is messaging")
+        else:
+            log.info("whatsapp: message from a number no profile claims")
+        return None
+
+    @staticmethod
+    def _still_theirs(company_id, companies: list) -> dict | None:
+        """Membership is re-checked rather than trusted: a stored pointer at a company
+        they have since left would otherwise be a way back into it."""
+        if not company_id:
+            return None
+        for c in companies:
+            if str(c.get("id")) == str(company_id):
+                return c
+        log.warning("whatsapp: stored workspace is not one this owner still has - ignoring")
+        return None
+
+    @classmethod
+    def _session_company(cls, owner_id: str, companies: list) -> dict | None:
+        """The workspace they have open in the app right now, if any."""
+        try:
+            from app.repositories.user_repository import UserSessionRepository
+            session = UserSessionRepository().get_active_session(owner_id) or {}
+        except Exception as e:
+            log.debug(f"whatsapp: active session lookup skipped: {e}")
+            return None
+        return cls._still_theirs(session.get("active_company_id"), companies)
+
+    @classmethod
+    def _last_active_company(cls, owner_id: str, companies: list) -> dict | None:
+        """Where they last actually worked, whenever that was.
+
+        The whole point of this level: a founder who last opened the app on Monday and has
+        been messaging Alex from a phone all week has no session, and telling them to go
+        open the app is exactly the friction WhatsApp was added to remove.
+        """
+        try:
+            from app.repositories.user_repository import UserRepository
+            last = UserRepository().get_last_active_company(owner_id)
+        except Exception as e:
+            log.debug(f"whatsapp: last-active lookup skipped: {e}")
+            return None
+        return cls._still_theirs(last, companies)
+
+    @staticmethod
+    def _profiles_with_phone(number: str) -> list[str]:
+        """Profile ids whose stored phone is this number, however it was typed in.
+
+        Meta sends `919876543210`; a founder typed `+91 98765 43210`. Same person, two
+        strings, and a plain equality match silently stops finding them - so the obvious
+        spellings are tried as indexed lookups first, and only if none hit does this fall
+        back to normalising every stored number in Python.
+
+        That fallback is a full scan and is meant to be the rare path. It stays because
+        being unreachable on WhatsApp because of a space in a phone number is a worse
+        failure than a slow query; the real fix is normalising on write, which belongs
+        wherever profiles are saved rather than here.
+        """
+        from app.db.client import supabase
+        from app.messaging.adapters.whatsapp import normalise_phone
+
+        variants = [number, f"+{number}"]
+        try:
+            rows = (supabase.table("users_profile").select("id, phone_number")
+                    .in_("phone_number", variants).execute().data or [])
+            if rows:
+                return [r["id"] for r in rows if r.get("id")]
+        except Exception as e:
+            log.debug(f"whatsapp: exact phone lookup skipped: {e}")
+
+        rows = (supabase.table("users_profile").select("id, phone_number")
+                .not_.is_("phone_number", "null").execute().data or [])
+        return [r["id"] for r in rows
+                if r.get("id") and normalise_phone(r.get("phone_number") or "") == number]

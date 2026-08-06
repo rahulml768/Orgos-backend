@@ -1,6 +1,9 @@
 import uuid
 import bcrypt
 from app.db.base_repository import BaseRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
 
 
 class UserRepository(BaseRepository):
@@ -93,6 +96,36 @@ class UserRepository(BaseRepository):
     def upsert_profile(self, data: dict):
         result = self._db.table(self._table).upsert(data, on_conflict="id").execute()
         return result.data[0] if result.data else None
+
+    # ── Which workspace this person actually works in ────────────────────────
+
+    def set_last_active_company(self, user_id: str, company_id: str) -> bool:
+        """Remember where they were last working, from any surface.
+
+        The durable counterpart to `UserSessionRepository.set_active_workspace`: that says
+        what is open in the app right now, this survives closing it. Best-effort - failing
+        to record where someone was must never cost them the answer they asked for.
+        """
+        if not (user_id and company_id):
+            return False
+        try:
+            self._db.table(self._table).update(
+                {"last_active_company_id": company_id}).eq("id", user_id).execute()
+            return True
+        except Exception as e:
+            # Migration 084 may not have run yet; the caller has other ways to resolve.
+            log.debug(f"last active company not recorded: {e}")
+            return False
+
+    def get_last_active_company(self, user_id: str) -> str | None:
+        if not user_id:
+            return None
+        try:
+            row = self.find_one(id=user_id) or {}
+            return row.get("last_active_company_id") or None
+        except Exception as e:
+            log.debug(f"last active company unreadable: {e}")
+            return None
 
 
 class UserSessionRepository(BaseRepository):

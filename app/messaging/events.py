@@ -47,6 +47,12 @@ class InboundMessage:
     # Conversation key. Messages sharing a thread_id are one conversation and share
     # memory. Empty means a one-off with no history (a slash command).
     thread_id: str = ""
+    # A reply inside a channel thread that did NOT mention us. It only reaches the gateway
+    # because it might be someone answering a question we posted in that thread; the
+    # gateway checks and drops it if the thread isn't ours. Anything acting on this must
+    # fail closed - treating an unknown thread as ours is the bot barging into a
+    # conversation it was never part of.
+    thread_reply: bool = False
     # The platform's unique id for this delivery, used to drop duplicates - chat platforms
     # retry webhooks, and a retried message must not run the work twice.
     event_id: str = ""

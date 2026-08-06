@@ -1,5 +1,5 @@
 """
-Inbound messaging endpoints - a chat platform (Slack today) driving Zavorik AI.
+Inbound messaging endpoints - a chat platform (Slack, WhatsApp) driving Zavorik AI.
 
 Thin by design: verify the request via the platform adapter, hand the canonical message
 to the platform-neutral gateway, return the immediate ack. All logic lives in
@@ -11,12 +11,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.core.logger import get_logger
 from app.messaging.adapters.slack import SlackAdapter
+from app.messaging.adapters.whatsapp import WhatsAppAdapter
 from app.messaging.gateway import MessagingGateway
 
 router = APIRouter(prefix="/messaging", tags=["messaging"])
 log = get_logger(__name__)
 
 _slack = SlackAdapter()
+_whatsapp = WhatsAppAdapter()
 _gateway = MessagingGateway()
 
 
@@ -108,6 +110,54 @@ async def slack_events(request: Request):
     if msg is not None:
         _gateway.handle(msg)
     return PlainTextResponse("", status_code=200)
+
+
+@router.get("/whatsapp/webhook")
+async def whatsapp_verify(request: Request):
+    """Meta's one-time subscription handshake: a GET carrying a token we chose, which we
+    echo the challenge back for. Answered as PLAIN TEXT - Meta compares the body byte for
+    byte, and a JSON-quoted challenge fails verification with no useful error."""
+    challenge = _whatsapp.challenge(dict(request.query_params))
+    if challenge is None:
+        return PlainTextResponse("verification failed", status_code=403)
+    return PlainTextResponse(challenge, status_code=200)
+
+
+@router.post("/whatsapp/webhook")
+async def whatsapp_events(request: Request):
+    """Inbound WhatsApp messages. Meta retries on anything that isn't a fast 200, so this
+    route does no work: verify the signature, hand off, ack.
+
+    A 200 is returned even for payloads we ignore (delivery receipts, message types we
+    can't read). Anything else makes Meta redeliver, and redelivering a read receipt
+    forever is how a webhook gets disabled."""
+    raw = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    if not _whatsapp.verify(headers, raw):
+        return PlainTextResponse("invalid signature", status_code=401)
+
+    msg = _whatsapp.parse(headers, raw)
+    if msg is not None:
+        _gateway.handle(msg)
+    return PlainTextResponse("", status_code=200)
+
+
+@router.get("/whatsapp/health")
+async def whatsapp_health():
+    """Config sanity check - presence only, never a secret. The whole path is silent when
+    misconfigured (no token → nothing can post its own error), so this is the one place
+    that says out loud what production actually has."""
+    from app.core.config import (
+        WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET,
+        WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN, WHATSAPP_API_VERSION,
+    )
+    return JSONResponse({
+        "app_secret_set": bool(WHATSAPP_APP_SECRET),
+        "access_token_set": bool(WHATSAPP_ACCESS_TOKEN),
+        "phone_number_id_set": bool(WHATSAPP_PHONE_NUMBER_ID),
+        "verify_token_set": bool(WHATSAPP_VERIFY_TOKEN),
+        "api_version": WHATSAPP_API_VERSION,
+    })
 
 
 @router.post("/slack/interactivity")

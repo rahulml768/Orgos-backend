@@ -178,6 +178,12 @@ class GoogleCalendarSyncService:
 
         start = ((event.get("start") or {}).get("dateTime")
                  or (event.get("start") or {}).get("date"))
+        # Google tells us when the meeting ENDS and we used to throw it away, keeping only
+        # the start. Anything downstream that needed a finish time had to invent one, so a
+        # fifteen-minute standup and a three-hour workshop were indistinguishable - and the
+        # meeting follow-up would arrive while the founder was still in the room.
+        end = ((event.get("end") or {}).get("dateTime")
+               or (event.get("end") or {}).get("date"))
         record = {
             "company_id": company_id,
             "title": (event.get("summary") or "(no title)")[:300],
@@ -198,6 +204,7 @@ class GoogleCalendarSyncService:
                 "organizer": (event.get("organizer") or {}).get("email"),
                 "location": event.get("location"),
                 "all_day": bool((event.get("start") or {}).get("date")),
+                "ends_at": end,
             },
         }
 

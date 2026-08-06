@@ -74,7 +74,7 @@ class GoogleAdsApiService:
 
     async def _pd_token(self) -> str:
         from app.services.integration_action_service import IntegrationActionService
-        return await IntegrationActionService()._get_pd_token()
+        return await IntegrationActionService().access_token()
 
     async def _call(self, company_id: str, method: str, path: str,
                     json_body: dict | None = None,

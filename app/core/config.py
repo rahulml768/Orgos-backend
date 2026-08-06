@@ -58,6 +58,22 @@ SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 # DMs and @mentions - carry no reply address, so posting back requires the token.
 # Scopes: app_mentions:read, im:history, chat:write, reactions:write, users:read.
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
+# ── WhatsApp (Meta Cloud API) ────────────────────────────────────────────────
+# App Secret, from developers.facebook.com → your app → Settings → Basic. Verifies that an
+# inbound webhook really came from Meta; the endpoint is public, so this is the security
+# boundary and the adapter refuses everything without it.
+WHATSAPP_APP_SECRET = (os.getenv("WHATSAPP_APP_SECRET") or "").strip()
+# Permanent access token for a System User with whatsapp_business_messaging. A short-lived
+# token from the dashboard works for a day and then looks exactly like a broken integration.
+WHATSAPP_ACCESS_TOKEN = (os.getenv("WHATSAPP_ACCESS_TOKEN") or "").strip()
+# The business number's id (NOT the phone number itself) - WhatsApp → API Setup.
+WHATSAPP_PHONE_NUMBER_ID = (os.getenv("WHATSAPP_PHONE_NUMBER_ID") or "").strip()
+# A string you invent, typed into Meta's webhook config. Meta echoes it back on the GET
+# handshake that activates the subscription; it proves the URL is ours, nothing more.
+WHATSAPP_VERIFY_TOKEN = (os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip()
+# Graph API version. Pinned rather than floating: Meta ships breaking changes per version,
+# and "latest" means an integration that breaks on a date nobody chose.
+WHATSAPP_API_VERSION = (os.getenv("WHATSAPP_API_VERSION") or "v21.0").strip()
 # "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
 # grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls
@@ -91,6 +107,51 @@ PIPEDREAM_CLIENT_ID = os.getenv("PIPEDREAM_CLIENT_ID")
 PIPEDREAM_CLIENT_SECRET = os.getenv("PIPEDREAM_CLIENT_SECRET")
 PIPEDREAM_PROJECT_ID = os.getenv("PIPEDREAM_PROJECT_ID")
 PIPEDREAM_ENVIRONMENT = os.getenv("PIPEDREAM_ENVIRONMENT", "development")
+
+# ── Composio (second integrations backend) ───────────────────────────────────
+# Which backend NEW connections are made through: "pipedream" | "composio". Existing
+# connections ignore this and keep the backend they were connected with - see
+# app/integrations/registry.py, which explains why that is not optional.
+INTEGRATIONS_BACKEND = (os.getenv("INTEGRATIONS_BACKEND") or "pipedream").strip().lower()
+# Project API key, from the Composio dashboard. Sent as `x-api-key`; unlike Pipedream there
+# is no client-credentials exchange, so an empty key simply means "this backend is off".
+COMPOSIO_API_KEY = (os.getenv("COMPOSIO_API_KEY") or "").strip()
+COMPOSIO_BASE_URL = (os.getenv("COMPOSIO_BASE_URL") or "https://backend.composio.dev").strip()
+# Where Composio returns the user after the hosted OAuth page. Optional - Composio uses its
+# own completion page when this is unset, which is fine until we want them back in the app.
+#: Where Composio returns the browser after the hosted OAuth page.
+#:
+#: Derived from FRONTEND_URL rather than written down, because it MUST be the origin the
+#: user started on. The session lives in that origin's localStorage, so a callback pointing
+#: at the deployed app after someone connected from localhost lands them on a page with no
+#: token - which looks exactly like being logged out, one click after a successful connect.
+#:
+#: Set explicitly only when the two genuinely differ (a separate callback host).
+COMPOSIO_CALLBACK_URL = (
+    (os.getenv("COMPOSIO_CALLBACK_URL") or "").strip()
+    or f"{os.getenv('FRONTEND_URL', 'http://localhost:3000').rstrip('/')}/integrations"
+)
+
+
+def _composio_auth_configs() -> dict:
+    """toolkit slug -> Composio auth_config_id, from `gmail:ac_123,slack:ac_456`.
+
+    These are created once in Composio's dashboard (they hold each OAuth app's own
+    credentials), so they are configuration rather than something to mint at runtime. A
+    toolkit missing from here is not connectable, and says so up front instead of failing
+    inside a redirect the founder has already been sent to.
+    """
+    raw = (os.getenv("COMPOSIO_AUTH_CONFIGS") or "").strip()
+    out: dict[str, str] = {}
+    for pair in raw.split(","):
+        toolkit, _, config_id = pair.partition(":")
+        toolkit, config_id = toolkit.strip(), config_id.strip()
+        if toolkit and config_id:
+            out[toolkit] = config_id
+    return out
+
+
+COMPOSIO_AUTH_CONFIGS = _composio_auth_configs()
 
 # Google Ads API needs a developer token identifying THIS software, on top of each
 # customer's OAuth. One token serves every customer - it belongs to Zavorik AI, not to them.

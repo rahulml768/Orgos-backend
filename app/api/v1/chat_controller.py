@@ -195,7 +195,7 @@ async def execute_action(
     body: ExecuteActionRequest,
     auth: dict = Depends(get_current_user_with_session),
 ):
-    """Execute a confirmed tool action via Pipedream (works for any provider)."""
+    """Execute a tool action the founder has confirmed (works for any provider)."""
     company_id = auth["session"]["active_company_id"]
     result = await container.integration_action.execute(
         company_id=company_id,
@@ -203,6 +203,32 @@ async def execute_action(
         action_name=body.action_name,
         props=body.props,
     )
+
+    # A human just said yes to these exact words. That is the only evidence that can
+    # earn "don't ask me again" - so it is recorded HERE, at the confirmation, and only
+    # when the send actually succeeded. Recording an attempt that failed would count a
+    # message nobody received as approval of it.
+    if result.get("success"):
+        try:
+            from app.services.playbook_service import PlaybookService
+            offer = PlaybookService().record_approval(
+                company_id, provider=body.provider, action_name=body.action_name,
+                props=body.props, playbook_id=body.playbook_id,
+            )
+            if offer.get("suggest"):
+                # Offered, never applied. Nothing here switches automation on.
+                result["playbook_offer"] = {
+                    "times": offer["times"],
+                    "provider": body.provider,
+                    "action_name": body.action_name,
+                    "message": (
+                        f"You've approved this same wording {offer['times']} times. Want me "
+                        f"to save it as a playbook - and send it automatically next time?"
+                    ),
+                }
+        except Exception as e:
+            log.warning(f"approval not recorded for playbook learning: {e}")
+
     return success(data=result)
 
 

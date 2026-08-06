@@ -46,6 +46,13 @@ def sync_user(
         update["first_name"] = body.first_name
     if body.last_name:
         update["last_name"] = body.last_name
+    if body.phone_number is not None:
+        # Stored in the one shape WhatsApp will match. Normalising HERE rather than at
+        # every read is what makes the lookup an indexed equality instead of a scan over
+        # every profile - "+91 98765 43210" and "919876543210" are the same person, and
+        # only one of them can be the stored form.
+        from app.messaging.adapters.whatsapp import normalise_phone
+        update["phone_number"] = normalise_phone(body.phone_number) or None
     profile = repo.update_profile(auth["user_id"], update) or repo.get_by_user_id(auth["user_id"])
     return success(data=container.auth._public_profile(profile or {}), message="Profile updated")
 

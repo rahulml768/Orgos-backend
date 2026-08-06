@@ -1,0 +1,301 @@
+"""
+WhatsApp adapter - Meta Cloud API.
+
+The point of this one is reach. Slack is where a founder works; WhatsApp is where they
+already are, on a phone, in a taxi, an hour after the meeting Alex is asking about. It is
+the same Alex either way - the gateway is platform-neutral, so nothing about delegation,
+approvals or the no-fabrication guards is reimplemented here. This file does two things
+only: prove a request really came from Meta, and translate between their shapes and ours.
+
+Two differences from Slack shape everything below:
+
+  There is no channel and no thread. A WhatsApp conversation is one flat line per person,
+  so the "workspace" is our business number and the identity that matters is the SENDER's
+  phone. That is also what maps them to a company - see the gateway.
+
+  A reply carries `context.id`, the id of the message being replied to. That is the exact
+  equivalent of Slack's thread_ts and the reason answering a question works here at all:
+  when the founder long-presses Alex's "what came out of that call?" and replies, we know
+  precisely which question they answered.
+
+Setup (one-time), at developers.facebook.com:
+  1. Create an app → Business type → add the WhatsApp product.
+  2. WhatsApp → API Setup → copy the Phone number ID → WHATSAPP_PHONE_NUMBER_ID.
+  3. App Settings → Basic → App Secret → WHATSAPP_APP_SECRET.
+  4. Create a System User with `whatsapp_business_messaging` and generate a PERMANENT
+     token → WHATSAPP_ACCESS_TOKEN. (The 24-hour token on the API Setup page is for
+     curl-ing once; in production it fails the next day and looks like a broken build.)
+  5. Invent any string → WHATSAPP_VERIFY_TOKEN.
+  6. WhatsApp → Configuration → Webhook:
+       Callback URL = https://<backend>/api/v1/messaging/whatsapp/webhook
+       Verify token = the string from step 5
+     → Subscribe to the `messages` field.
+
+The 24-hour rule is Meta's, not ours: a business may only send free-form text within 24
+hours of the user's last message. Outside that window Meta requires a pre-approved template,
+so a proactive nudge to someone who hasn't written in days is rejected. `send_text` reports
+that honestly rather than pretending it delivered - see its docstring.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+
+import httpx
+
+from app.core.config import (
+    WHATSAPP_ACCESS_TOKEN,
+    WHATSAPP_API_VERSION,
+    WHATSAPP_APP_SECRET,
+    WHATSAPP_PHONE_NUMBER_ID,
+    WHATSAPP_VERIFY_TOKEN,
+)
+from app.core.logger import get_logger
+from app.messaging.adapters.base import PlatformAdapter
+from app.messaging.adapters.whatsapp_format import split_for_whatsapp, to_whatsapp
+from app.messaging.events import InboundMessage, MessageKind, Platform
+
+log = get_logger(__name__)
+
+_GRAPH = "https://graph.facebook.com"
+
+#: Message types we can actually read. An image or a voice note is a real message from a
+#: real person, but we have nothing to do with the bytes yet, so it gets an honest "I can
+#: only read text" rather than silence - see `unsupported_note`.
+_TEXT_TYPES = {"text"}
+
+
+def _api(path: str) -> str:
+    return f"{_GRAPH}/{WHATSAPP_API_VERSION}/{path}"
+
+
+def normalise_phone(number: str) -> str:
+    """Digits only, no +, no spaces, no dashes.
+
+    Meta sends `919876543210`; a founder types `+91 98765 43210` into their profile. The
+    same person in two formats is two people to a database, and the one that matters here
+    silently stops matching - so every phone crossing this boundary is normalised once.
+    """
+    return re.sub(r"\D", "", number or "")
+
+
+class WhatsAppAdapter(PlatformAdapter):
+
+    # ── Security ──────────────────────────────────────────────────────────────
+
+    def verify(self, headers: dict, raw_body: bytes) -> bool:
+        """HMAC-SHA256 of the raw body with the app secret, as `sha256=<hex>`.
+
+        Meta signs the bytes exactly as sent, so this must run on the raw body - re-encoding
+        parsed JSON reorders keys and changes whitespace, and the signature stops matching
+        for reasons that look like an attack.
+        """
+        secret = WHATSAPP_APP_SECRET
+        if not secret:
+            log.warning("WhatsApp verify: WHATSAPP_APP_SECRET not set - rejecting")
+            return False
+        sent = (headers.get("x-hub-signature-256") or "").strip()
+        if not sent.startswith("sha256="):
+            return False
+        digest = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sent[7:], digest)
+
+    @staticmethod
+    def challenge(params: dict) -> str | None:
+        """Meta activates a webhook by GETting it with a token we chose. Echo the challenge
+        back only if the token matches - this endpoint is public, and answering any
+        challenge would let anyone point their app at our URL.
+
+        Returns the challenge to echo, or None if this isn't a valid handshake.
+        """
+        if params.get("hub.mode") != "subscribe":
+            return None
+        if not WHATSAPP_VERIFY_TOKEN:
+            log.warning("WhatsApp challenge: WHATSAPP_VERIFY_TOKEN not set - rejecting")
+            return None
+        if not hmac.compare_digest(str(params.get("hub.verify_token") or ""),
+                                   WHATSAPP_VERIFY_TOKEN):
+            log.warning("WhatsApp challenge: verify token mismatch - rejecting")
+            return None
+        return str(params.get("hub.challenge") or "")
+
+    # ── Translation ───────────────────────────────────────────────────────────
+
+    def parse(self, headers: dict, raw_body: bytes) -> InboundMessage | None:
+        try:
+            payload = json.loads(raw_body.decode("utf-8", "replace"))
+        except ValueError:
+            return None
+        if payload.get("object") != "whatsapp_business_account":
+            return None
+
+        value, message = self._first_message(payload)
+        if not message:
+            return None
+
+        # Delivery receipts arrive on the same webhook as messages. Treating "your message
+        # was read" as a person saying something is an instant infinite loop.
+        if message.get("type") not in _TEXT_TYPES:
+            return self._unsupported(value, message)
+
+        text = ((message.get("text") or {}).get("body") or "").strip()
+        if not text:
+            return None
+
+        sender = normalise_phone(message.get("from") or "")
+        if not sender:
+            return None
+        # What they replied TO, if anything. This is our thread id: it is how an answer
+        # finds the question it answers.
+        context_id = (message.get("context") or {}).get("id") or ""
+        business_number_id = (value.get("metadata") or {}).get("phone_number_id") or ""
+
+        convo = _WhatsAppConversation(sender, message.get("id") or "")
+        return InboundMessage(
+            platform=Platform.WHATSAPP,
+            # There is no workspace here; the business number is the closest thing, and
+            # the gateway resolves the company from the SENDER instead.
+            workspace_id=business_number_id,
+            user_id=sender,
+            user_name=self._contact_name(value, sender),
+            channel_id=sender,
+            text=text,
+            # Every WhatsApp message is a direct message. There is no room to be
+            # mentioned in.
+            kind=MessageKind.DIRECT,
+            # A reply threads to what it answered; an ordinary message is just the
+            # ongoing conversation with this person.
+            thread_id=context_id or sender,
+            thread_reply=bool(context_id),
+            event_id=message.get("id") or "",
+            reply=convo.reply,
+            ack=convo.ack,
+            raw=payload,
+        )
+
+    @staticmethod
+    def _first_message(payload: dict) -> tuple[dict, dict | None]:
+        """Meta nests one message four levels deep and can batch several. We take the
+        first: each webhook delivery is acked separately and batching is rare, so handling
+        one keeps the path identical to every other adapter."""
+        for entry in payload.get("entry") or []:
+            for change in entry.get("changes") or []:
+                value = change.get("value") or {}
+                messages = value.get("messages") or []
+                if messages:
+                    return value, messages[0]
+        return {}, None
+
+    def _unsupported(self, value: dict, message: dict) -> InboundMessage | None:
+        """A voice note or photo is a real person really talking to us. Saying nothing
+        looks broken; saying what we can actually do costs one message."""
+        sender = normalise_phone(message.get("from") or "")
+        if not sender:
+            return None
+        kind = message.get("type") or "that"
+        convo = _WhatsAppConversation(sender, message.get("id") or "")
+        convo.reply(f"I can only read text right now - {kind} messages aren't something I "
+                    f"can open yet. Type it and I'm on it.")
+        log.info(f"whatsapp: replied to unsupported message type {kind!r}")
+        return None
+
+    @staticmethod
+    def _contact_name(value: dict, sender: str) -> str:
+        for contact in value.get("contacts") or []:
+            if normalise_phone(contact.get("wa_id") or "") == sender:
+                return ((contact.get("profile") or {}).get("name") or "").strip()
+        return ""
+
+
+class _WhatsAppConversation:
+    """One inbound message's reply address: who wrote, and which message to reply under."""
+
+    def __init__(self, to: str, source_id: str):
+        self._to = to
+        self._source_id = source_id
+
+    def ack(self) -> None:
+        """The native 'seen': two blue ticks on their message. Cheaper and less noisy than
+        a bot posting 'on it', which on a phone is just another notification."""
+        mark_read(self._source_id)
+
+    def reply(self, message: str) -> None:
+        send_text(self._to, message, reply_to=self._source_id)
+
+
+# ── Outbound ────────────────────────────────────────────────────────────────────
+
+def configured() -> bool:
+    return bool(WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID)
+
+
+def _call(path: str, body: dict, timeout: float = 15) -> dict:
+    """One POST to the Graph API. Never raises - a failed read receipt must not take down
+    the answer it was decorating."""
+    if not configured():
+        log.warning("WhatsApp send skipped: access token / phone number id not set")
+        return {}
+    try:
+        res = httpx.post(
+            _api(path),
+            headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}",
+                     "Content-Type": "application/json"},
+            json=body, timeout=timeout,
+        )
+        data = res.json() if res.content else {}
+        if res.status_code >= 400:
+            err = (data.get("error") or {})
+            log.warning(f"WhatsApp {path} failed ({res.status_code}): "
+                        f"{err.get('code')} {err.get('message')}")
+            return {"error": err}
+        return data
+    except Exception as e:
+        log.warning(f"WhatsApp {path} error: {e}")
+        return {}
+
+
+def send_text(to: str, message: str, *, reply_to: str = "") -> dict:
+    """Send a message, splitting it if WhatsApp won't take it in one.
+
+    Returns Meta's response for the FIRST chunk, because that is the message a later reply
+    will quote - the continuation pieces are not something anyone answers.
+
+    Outside Meta's 24-hour customer-service window this is rejected (error 131047) and the
+    caller gets `{"error": ...}` rather than a false success. That is deliberate: a nudge
+    that silently evaporated is worse than one that never claimed to have been sent.
+    """
+    number = normalise_phone(to)
+    chunks = split_for_whatsapp(to_whatsapp(message))
+    if not (number and chunks):
+        return {}
+
+    first: dict = {}
+    for i, chunk in enumerate(chunks):
+        body: dict = {"messaging_product": "whatsapp", "to": number,
+                      "type": "text", "text": {"body": chunk, "preview_url": False}}
+        # Only the opening chunk quotes their message; quoting it from every piece of a
+        # long answer turns one reply into a wall of repeated quotes.
+        if reply_to and i == 0:
+            body["context"] = {"message_id": reply_to}
+        res = _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages", body)
+        if i == 0:
+            first = res
+        if res.get("error"):
+            break
+    return first
+
+
+def sent_message_id(response: dict) -> str:
+    """The wamid of a message we just sent - what an answer to it will quote back."""
+    messages = (response or {}).get("messages") or []
+    return (messages[0].get("id") or "") if messages else ""
+
+
+def mark_read(message_id: str) -> None:
+    if not message_id:
+        return
+    _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages",
+          {"messaging_product": "whatsapp", "status": "read", "message_id": message_id})

@@ -50,3 +50,34 @@ def run_weekly(auth: dict = Depends(get_current_user_with_session)):
                          "message": "Weekly review running - it pulls a full standup + goals + "
                                     "opportunities, so give it a minute; it'll land in Slack, "
                                     "your inbox, and the in-app briefing."})
+
+
+@router.post("/meetings/prep")
+def run_meeting_prep(auth: dict = Depends(get_current_user_with_session)):
+    """Brief the meetings coming up in the next couple of hours, now.
+
+    `force` is deliberately NOT passed: pressing this twice should not send the same brief
+    twice, and the per-meeting marker is what stops it. Nothing on the calendar in the
+    window is a normal, silent outcome.
+    """
+    company_id = auth["session"]["active_company_id"]
+    from app.services.meeting_prep_service import MeetingPrepService
+    svc = MeetingPrepService()
+    _run_bg(lambda cid, **_: svc.brief_upcoming(cid), company_id)
+    return success(data={"status": "started",
+                         "message": "Checking what's coming up - anything worth a brief will "
+                                    "land in Slack, your inbox, and the in-app briefing. If "
+                                    "the next couple of hours are clear, or the invites say "
+                                    "everything already, you'll hear nothing."})
+
+
+@router.post("/meetings/followup")
+def run_meeting_followup(auth: dict = Depends(get_current_user_with_session)):
+    """Nudge on meetings that have just finished."""
+    company_id = auth["session"]["active_company_id"]
+    from app.services.meeting_prep_service import MeetingPrepService
+    svc = MeetingPrepService()
+    _run_bg(lambda cid, **_: svc.follow_up_finished(cid), company_id)
+    return success(data={"status": "started",
+                         "message": "Looking at what just wrapped up - if something needs "
+                                    "capturing, it'll reach you shortly."})

@@ -195,10 +195,8 @@ class ProactiveService:
     def __init__(self) -> None:
         from app.repositories.company_repository import CompanyRepository
         from app.repositories.memory_repository import MemoryRepository
-        from app.repositories.briefing_repository import BriefingRepository
         self._companies = CompanyRepository()
         self._memory = MemoryRepository()
-        self._briefings = BriefingRepository()
 
     # ── Entry points ───────────────────────────────────────────────────────────
 
@@ -489,79 +487,14 @@ class ProactiveService:
                          f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
 
-    def _open_thread(self, company_id: str, digest: str, *, title: str) -> str | None:
-        """Put the run in a chat the founder can open and answer.
-
-        Everything this pass produced used to land somewhere you cannot reply to - a Slack
-        post, a row in the briefings table, an email. So a digest ending "next I would do
-        X" was a dead end: acting on it meant starting a fresh chat and re-explaining the
-        context Alex already had. The thread IS the fix - "do the second one" now lands in
-        a conversation that already holds the whole review.
-        """
-        try:
-            from app.repositories.chat_repository import (
-                ChatMessageRepository, ChatSessionRepository,
-            )
-
-            session = ChatSessionRepository().create_session(company_id, title=title)
-            ChatMessageRepository().add(
-                session["id"], "assistant", digest,
-                metadata={"proactive": True, "unprompted": True})
-            return session.get("id")
-        except Exception as e:
-            # A digest that reached Slack and email is still delivered. The thread is the
-            # better version of it, not a precondition for it.
-            log.warning(f"proactive thread not created for {company_id}: {e}")
-            return None
-
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",
                  *, subject: str = "Zavorik AI - your proactive check-in") -> None:
-        from app.services.company_clock import local_now
-
-        stamp = local_now(company_id, company=company).strftime("%d %b")
-        session_id = self._open_thread(company_id, digest,
-                                       title=f"Alex · check-in {stamp}")
-        # The link is what turns a notification into somewhere to continue. Without it the
-        # founder reads the plan in Slack and has nowhere to say "do the second one".
-        follow = ""
-        if session_id:
-            from app.core.config import FRONTEND_URL
-
-            follow = f"\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
-
-        # Slack (bot token → the team channel), if linked.
-        try:
-            from app.services.slack_service import notify
-            from app.core.config import SLACK_BRIEFING_CHANNEL
-            notify(company_id, header + digest + follow, channel=SLACK_BRIEFING_CHANNEL)
-        except Exception as e:
-            log.debug(f"proactive slack deliver skipped: {e}")
-        # In-app briefing for the owner.
-        owner = company.get("owner_id")
-        try:
-            if owner:
-                self._briefings.save(company_id, owner, digest, approvals_count=0, tasks_count=0)
-        except Exception as e:
-            log.debug(f"proactive briefing save skipped: {e}")
-        # Email the founder too - the reliable channel when they aren't in Slack. It
-        # carries the thread link for the same reason Slack does: a plan you cannot reply
-        # to is a plan that dies in an inbox.
-        if owner:
-            self._email_owner(owner, subject, digest + follow)
-
-    def _email_owner(self, owner_id: str, subject: str, digest: str) -> None:
-        try:
-            rows = (self._companies._db.table("users_profile")
-                    .select("email").eq("id", owner_id).limit(1).execute().data or [])
-            email = (rows[0].get("email") if rows else "") or ""
-            if not email:
-                return
-            import asyncio
-            from app.core.email import send_digest_email
-            asyncio.run(send_digest_email(email, subject, digest))
-        except Exception as e:
-            log.debug(f"proactive owner email skipped: {e}")
+        # Slack, the in-app briefing and the founder's inbox - all three, each independent
+        # of the others. Shared with the meeting passes so a second kind of unprompted
+        # digest cannot quietly ship reaching fewer places than this one.
+        from app.services.digest_delivery import deliver
+        deliver(company_id, company, digest, header=header, subject=subject)
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 

@@ -56,6 +56,21 @@ class IntegrationService:
                 )
             return res.json()["access_token"]
 
+    async def begin_connect(self, company_id: str, provider: str) -> dict:
+        """Start an OAuth flow through whichever backend NEW connections use.
+
+        The two vendors hand back different things - Pipedream a token for its frontend
+        SDK, Composio a URL to redirect to - so the caller gets a labelled dict and decides
+        from `backend` which path to take, rather than this pretending they are the same.
+        """
+        from app.integrations import registry
+        backend = registry.default_backend()
+        if backend != "pipedream":
+            result = await registry.get(backend).begin_connect(company_id, provider)
+            return {**result, "backend": backend}
+        return {**await self.create_connect_token(company_id, provider),
+                "backend": "pipedream"}
+
     async def create_connect_token(self, company_id: str, provider: str) -> dict:
         """Create a short-lived Pipedream Connect token for the frontend SDK."""
         token = await self._get_pipedream_token()
@@ -144,11 +159,19 @@ class IntegrationService:
         department_id: str | None,
         provider: str,
         account_id: str,
+        backend: str | None = None,
     ) -> dict:
         from app.utils.provider_utils import normalize_provider
+        from app.integrations import registry
         canonical = normalize_provider(provider)
         existing = self._repo.get_by_company_and_provider(company_id, canonical)
-        config = {"pipedream_external_user_id": company_id}
+        # Stamp which backend this connection was made through. Everything that later runs
+        # an action reads this rather than the current default, so a workspace keeps
+        # working where it was connected even after the default moves.
+        config = {
+            "pipedream_external_user_id": company_id,
+            registry.BACKEND_KEY: backend or registry.default_backend(),
+        }
         if existing and existing.get("config"):
             config = {**existing["config"], **config}
         return self._repo.upsert({

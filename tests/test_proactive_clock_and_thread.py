@@ -1,5 +1,10 @@
 """A morning check-in has to arrive in the morning, and lead somewhere.
 
+The thread lives in `digest_delivery` rather than in the proactive pass, because Alex now
+writes several things nobody asked for - the daily check-in, the weekly review, the meeting
+brief - and every one of them needs somewhere to be answered. Putting it in the shared
+delivery is what stops the second kind of digest shipping without it.
+
 Two failures reported from the running product, both of which look like the feature
 working:
 
@@ -17,6 +22,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.services import company_clock
+from app.services.digest_delivery import open_chat_thread
 from app.services.proactive_service import ProactiveService
 
 
@@ -103,9 +109,9 @@ def chat(monkeypatch):
 
 def test_a_run_leaves_a_thread_you_can_reply_to(chat):
     sessions, messages = chat
-    svc = ProactiveService.__new__(ProactiveService)
 
-    session_id = svc._open_thread("co1", "Did: read the pipeline.", title="Alex · check-in 6 Aug")
+    session_id = open_chat_thread("co1", "Did: read the pipeline.",
+                                  title="Alex · check-in 6 Aug")
 
     assert session_id == "sess-1"
     assert sessions.created == [("co1", "Alex · check-in 6 Aug")]
@@ -122,5 +128,4 @@ def test_a_thread_that_cannot_be_created_does_not_lose_the_digest(monkeypatch):
         raise RuntimeError("db down")
 
     monkeypatch.setattr("app.repositories.chat_repository.ChatSessionRepository", boom)
-    svc = ProactiveService.__new__(ProactiveService)
-    assert svc._open_thread("co1", "digest", title="x") is None
+    assert open_chat_thread("co1", "digest", title="x") is None

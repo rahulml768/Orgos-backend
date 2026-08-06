@@ -126,8 +126,11 @@ async def connect_integration(
     if not company_id:
         raise AppException(400, "NO_WORKSPACE", "No active workspace")
     provider = body["provider"]
-    log.info(f"Initiating {provider} connect token for company {company_id}")
-    result = await container.integration.create_connect_token(company_id, provider)
+    log.info(f"Initiating {provider} connect for company {company_id}")
+    # Whichever backend new connections use. The response carries `backend` so the
+    # frontend knows whether it got a Pipedream SDK token or a URL to redirect to -
+    # both are valid answers and they are not interchangeable.
+    result = await container.integration.begin_connect(company_id, provider)
     return success(data=result)
 
 
@@ -142,6 +145,10 @@ async def save_integration(
         department_id=body.get("department_id"),
         provider=body["provider"],
         account_id=body["account_id"],
+        # Echoed back by the connect step. Passed through rather than re-derived so the
+        # row records the backend the user ACTUALLY connected through, even if the
+        # server's default changed while they were on the OAuth page.
+        backend=body.get("backend"),
     )
     log.info(f"Integration saved: {body['provider']} for company {company_id}")
     return success(data=saved, message="Integration connected")

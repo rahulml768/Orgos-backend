@@ -146,14 +146,22 @@ class SlackAdapter(PlatformAdapter):
         user_id = event.get("user") or ""
         if not user_id or user_id == self._bot_user_id(payload):
             return None
-        # A plain `message` event is only ours when it's a DM; in a channel we answer on
-        # @mention only, otherwise the bot butts into every conversation it can see.
-        if etype == "message" and event.get("channel_type") != "im":
-            return None
+        is_dm = etype == "message" and event.get("channel_type") == "im"
+        thread_reply = False
+        if etype == "message" and not is_dm:
+            # In a channel we answer on @mention only - otherwise the bot butts into every
+            # conversation it can see. The one exception is a reply inside a THREAD, which
+            # may be someone answering a question we posted there. Whether it actually is
+            # cannot be decided here: that needs the store of what we asked, and an adapter
+            # that reads business tables is no longer just translating. So it goes up
+            # tagged, and the gateway - which is where knowing things belongs - drops it if
+            # the thread is not one of ours.
+            if not event.get("thread_ts"):
+                return None
+            thread_reply = True
 
         channel = event.get("channel") or ""
         ts = event.get("ts") or ""
-        is_dm = etype == "message"
         # A DM is one continuous conversation, so the channel is the thread and replies go
         # flat - threading every DM reply would look broken. A channel mention threads
         # under the message that summoned us, keeping the channel readable.
@@ -174,6 +182,7 @@ class SlackAdapter(PlatformAdapter):
             text=text,
             kind=MessageKind.DIRECT if is_dm else MessageKind.MENTION,
             thread_id=thread_id,
+            thread_reply=thread_reply,
             event_id=payload.get("event_id") or "",
             reply=convo.reply,
             ack=convo.ack,
