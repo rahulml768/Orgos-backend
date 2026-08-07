@@ -40,6 +40,32 @@ class TaskRepository(BaseRepository):
     def __init__(self):
         super().__init__("tasks")
 
+    def get_open_assigned_tasks(self, company_id: str, limit: int = 500) -> list:
+        """Every open task that has an owner, whether or not a workflow created it.
+
+        The reminder pass used to read `get_open_workflow_tasks`, which filters on
+        `workflow_run_id is not null` - so a task Alex created on his own could be a month
+        overdue and its owner would never hear about it. That filter was inherited from
+        where reminders were first built (inside the workflow feature), not from any reason
+        a standalone task deserves less chasing. The proactive review creates exactly those
+        tasks, which made it a machine for producing work nobody was ever reminded of.
+        """
+        try:
+            rows = (
+                self._db.table(self._table)
+                .select("*")
+                .eq("company_id", company_id)
+                .in_("status", list(_OPEN_STATUSES))
+                .not_.is_("assigned_to", "null")
+                .order("created_at", desc=False)   # oldest first: most overdue first
+                .limit(limit)
+                .execute()
+            ).data or []
+        except Exception as e:
+            log.warning(f"open assigned tasks unreadable: {e}")
+            return []
+        return [_with_display_status(r) for r in rows]
+
     def get_open_workflow_tasks(self, company_id: str, limit: int = 500) -> list:
         """Every open task a workflow is blocked on, filtered in the database.
 

@@ -1,0 +1,70 @@
+{% extends "_layout.html" %}
+{% block title %}{{ subject }}{% endblock %}
+
+{% block hero_extra %}
+  {# Whether this needs the founder at all, decided in the preview pane. Reading a digest
+     to discover that none of it needed you is how an unprompted email stops being opened. #}
+  {% if action_count > 0 %}
+  <div style="margin-top:16px;display:inline-block;background:#7C3AED;border-radius:999px;padding:6px 14px;">
+    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
+      {{ action_count }} thing{{ 's' if action_count != 1 else '' }} need{{ '' if action_count != 1 else 's' }} you
+    </span>
+  </div>
+  {% else %}
+  <div style="margin-top:16px;display:inline-block;background:rgba(255,255,255,0.09);border-radius:999px;padding:6px 14px;">
+    <span style="color:#D1D5DB;font-size:12.5px;font-weight:600;">Nothing needs you right now</span>
+  </div>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div style="padding:8px 34px 4px;">
+  {% for section in sections %}
+  {% set tone = section.tone %}
+  {% if tone == 'action' %}{% set accent = '#7C3AED' %}{% set tint = '#F5F3FF' %}
+  {% elif tone == 'risk' %}{% set accent = '#DC2626' %}{% set tint = '#FEF2F2' %}
+  {% elif tone == 'done' %}{% set accent = '#059669' %}{% set tint = '#ECFDF5' %}
+  {% elif tone == 'plan' %}{% set accent = '#2563EB' %}{% set tint = '#EFF6FF' %}
+  {% elif tone == 'caveat' %}{% set accent = '#B45309' %}{% set tint = '#FFFBEB' %}
+  {% else %}{% set accent = '#6B7280' %}{% set tint = '#F9FAFB' %}{% endif %}
+
+  <div style="margin:24px 0 0;">
+    {% if section.title %}
+    <p style="margin:0 0 10px;font-size:11.5px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:{{ accent }};">
+      {{ section.title }}
+    </p>
+    {% endif %}
+
+    {# Tinted only where the section carries consequence. Tinting every block would make
+       the page loud AND make the one that matters indistinguishable - the same failure
+       this is fixing, only brighter. #}
+    <div style="{% if tone in ('action','risk') %}background:{{ tint }};border-left:3px solid {{ accent }};border-radius:0 10px 10px 0;padding:14px 16px;{% endif %}">
+      {% for item in section['items'] %}
+      {% if item.bullet %}
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 9px;">
+        <tr>
+          <td style="width:16px;vertical-align:top;padding-top:7px;">
+            <div style="width:5px;height:5px;border-radius:50%;background:{{ accent }};"></div>
+          </td>
+          <td style="font-size:14.5px;line-height:1.62;color:#26272B;">
+            {{ item.html | safe }}
+            {% for d in item.detail or [] %}
+            <div style="margin-top:3px;font-size:13px;color:#6B7280;line-height:1.55;">{{ d | safe }}</div>
+            {% endfor %}
+          </td>
+        </tr>
+      </table>
+      {% else %}
+      <p style="margin:0 0 9px;font-size:14.5px;line-height:1.62;color:{% if item.lead %}#6B7280{% else %}#26272B{% endif %};">
+        {{ item.html | safe }}
+        {% for d in item.detail or [] %}
+        <span style="display:block;margin-top:3px;font-size:13px;color:#6B7280;">{{ d | safe }}</span>
+        {% endfor %}
+      </p>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

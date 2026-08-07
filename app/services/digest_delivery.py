@@ -17,6 +17,17 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: What each kind of unprompted mail says it IS, above its own headline. Four different
+#: things land in the same inbox from the same sender, and without this they open
+#: identically - a founder who sees "Zavorik AI" four times a week learns to skip all four.
+_EYEBROWS = {
+    "daily": "Proactive check-in",
+    "weekly": "Weekly review",
+    "meeting_prep": "Before your meeting",
+    "meeting_followup": "After your meeting",
+    "campaign_alert": "Campaign alert",
+}
+
 
 def owner_email(owner_id: str) -> str:
     """The founder's address, or "" if there isn't one we can reach."""
@@ -141,7 +152,8 @@ def deliver(
                 # Callers run on a plain worker thread (the heartbeat's to_thread, or a
                 # background thread from the manual endpoint), so there is no loop here to
                 # collide with.
-                asyncio.run(send_digest_email(email, subject, body))
+                asyncio.run(send_digest_email(
+                    email, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
                 sent["email"] = True
             except Exception as e:
                 log.debug(f"digest owner email skipped: {e}")

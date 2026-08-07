@@ -48,11 +48,53 @@ SAFE_TOOLS = {
     "create_task", "update_task_status", "track_commitment", "resolve_commitment",
     "update_key_result", "remember_preference", "log_metric",
     "growth_insight", "forecast",
+    # Move a step of something already underway. Present but `start_initiative` is not:
+    # recording that known work progressed is bookkeeping, while declaring the company is
+    # now embarked on something is the founder's call, and an unattended pass inventing
+    # one would put a commitment nobody made at the top of every future review.
+    "update_initiative",
+    # The record that makes this pass capable of learning. Without it a proposal turned
+    # down on Monday is made again on Tuesday in the same words, because nothing anywhere
+    # links what Alex put forward to how it landed. It writes one row and reaches nobody.
+    "record_suggestion",
     # produce - writes a file into the company's own Documents and nowhere else.
     # It is the one thing here that leaves something behind, and it is still fully
     # reversible: a document nobody wanted is deleted, unlike a sent email.
     "write_deliverable",
+    # hand it to whoever actually does it. The pass used to create a task and stop, which
+    # left a row on someone's plate and nothing moved until a human noticed - so the
+    # review noticed things for a living and finished none of them.
+    #
+    # Safe only because the restriction TRAVELS: a specialist reached from here runs with
+    # its outward tools stripped (EmployeeAgent._apply_restriction), so it can research,
+    # write and record, and still cannot publish, send or spend. Without that propagation
+    # this line would be the hole in the whole boundary - "the pass cannot send email" is
+    # not satisfied by it asking someone who can.
+    "delegate_to_specialist", "delegate_to_department",
 }
+
+#: How much work one unattended review may start. Nobody is watching, and a pass that
+#: fanned out five specialists would spend real money and produce a pile of deliverables
+#: for a founder who asked for none of it. One thing, done, beats five things begun.
+MAX_DELEGATIONS_PER_RUN = 2
+
+#: A step untouched this long is treated as stalled. A week clears an ordinary quiet
+#: stretch - a weekend plus a busy Monday - so what is left is something that stopped.
+STALE_STEP_DAYS = 7
+
+
+def _days_since(timestamp, today) -> int | None:
+    """How many days since a row was last touched, or None if that can't be known.
+
+    None rather than 0 on a bad value, so a timestamp that fails to parse reads as
+    "unknown" instead of as "moved today" - the second is a false reassurance about
+    exactly the step most worth looking at.
+    """
+    try:
+        return (today - datetime.fromisoformat(
+            str(timestamp).replace("Z", "+00:00")).date()).days
+    except Exception:
+        return None
 
 _REVIEW_PROMPT = (
     "[PROACTIVE REVIEW - no one asked you anything. You are Alex doing your own check-in on "
@@ -118,11 +160,15 @@ _REVIEW_PROMPT = (
     "record a decision or an observation, update a goal's progress from a measured value, log a "
     "follow-up you owe - just DO it now with your tools.\n"
     "- CREATING TASKS is not free automation: a task is assigned work with a due date that "
-    "shows up on someone's plate. Only create one when the founder clearly wants that work AND "
-    "you know the right owner. Never fan a report's findings into several tasks, never guess an "
-    "owner for specialised work (SEO/ads/code do not go to whoever is free - they go to that "
-    "specialist or nobody), and never set a due date the founder did not ask for. When in "
-    "doubt, propose it under 'Needs you' instead of creating it.\n"
+    "shows up on someone's plate, and its owner now gets chased about it until it is done or "
+    "dropped. Only create one when the founder clearly wants that work AND you know the right "
+    "owner. Never fan a report's findings into several tasks, never guess an owner for "
+    "specialised work (SEO/ads/code do not go to whoever is free - they go to that specialist "
+    "or nobody), and never set a due date the founder did not ask for.\n"
+    "  A task nobody asked for is worse than no task: it sits on a real person's list, it "
+    "makes the overdue count wrong, and it teaches them that the list is noise. So when you "
+    "are not certain, propose it under 'Needs you' instead - one line the founder can say yes "
+    "to. Proposing costs them a glance; creating costs them a chore.\n"
     "- If what's actually needed is a DOCUMENT - the founder would have to sit down and "
     "write it themselves before the date lands, and you have enough real context to draft "
     "it - write it now with write_deliverable, finished, not an outline. That is the whole "
@@ -130,9 +176,20 @@ _REVIEW_PROMPT = (
     "reminder to go do it. One document at most per run, only when it's genuinely needed, "
     "and say what you assumed while writing it. A memo nobody asked for and nobody needs is "
     "noise with a filename.\n"
+    "- If the right move is WORK a specialist does - a draft, a piece of research, an "
+    "analysis - you may hand it over now instead of writing a task about it. That is the "
+    "difference between a review that notices things and one that finishes them. Two "
+    "conditions, both hard: the founder's intent must already be clear from something real "
+    "(a date landing, a goal off pace, a thing they asked for earlier), and whoever you hand "
+    "it to inherits your limits - they can research, write and record, and they cannot "
+    "publish, send or spend. So delegate the DRAFT, never the delivery. You may start at "
+    "most a couple of things in one unattended pass; anything beyond that goes under 'Needs "
+    "you', because a founder who wakes up to five surprise deliverables did not get a chief "
+    "of staff, they got a mess.\n"
     "- If it would go OUTSIDE the company, cost money, publish, send, or approve something - "
-    "you must NOT do it here (you don't have those tools right now, on purpose). Note it as "
-    "something that needs the founder, so they can green-light it.\n\n"
+    "you must NOT do it here (you don't have those tools right now, on purpose), and neither "
+    "can anyone you hand it to. Note it as something that needs the founder, so they can "
+    "green-light it.\n\n"
     "GROUND EVERYTHING in the real signals. Never invent a REASON to act, never manufacture "
     "a pattern from thin evidence, and do not act on something you already handled. Most "
     "days the honest answer is that little or nothing needs attention - if so, say exactly "
@@ -152,8 +209,20 @@ _REVIEW_PROMPT = (
     "but what you'd do about it next. Build it ONLY from real items in the signals and your "
     "tool results - never sketch a roadmap by inventing milestones, metrics or products the "
     "data doesn't show. If nothing real is queued, omit this rather than manufacture a plan.\n"
+    "  Where THE RUN-UP is present, follow its rungs - today, then tomorrow, then the rest "
+    "of the week, then what that sets up. A founder needs to see the order things have to "
+    "happen in, and the order is the whole content of a plan: naming only today produces a "
+    "to-do list, naming only the milestone produces a wish. Do not re-sort the rungs or "
+    "move an item between them - the dates were computed, and a bucket that looks right is "
+    "worth nothing if the item is in the wrong one.\n"
     "• *Needs you* - the few things that need the founder, each with the one decision you're "
     "asking for (omit if none).\n"
+    "  Call record_suggestion once for EVERY item you put here, as you write it, one line "
+    "each. This is not paperwork - it is the only reason you will ever get better at this. "
+    "Nothing else in the system records what YOU proposed or what they answered, so an "
+    "unrecorded suggestion the founder rejects will be made again next week in the same "
+    "words, and the week after. If record_suggestion comes back saying they already turned "
+    "it down, take it out of the digest: that is the mechanism working, not an error.\n"
     "• *Assumed* - anything you filled in that the data didn't give you (omit if none - and "
     "if you assumed nothing, that's the best outcome, not a missing section).\n"
     "If there is genuinely nothing worth any of them, reply with exactly: NOTHING_TO_REPORT"
@@ -237,6 +306,22 @@ class ProactiveService:
         if not company:
             return {"skipped": True, "reason": "no company"}
 
+        # Retire proposals nobody ever answered, BEFORE the signals are gathered - so this
+        # run sees the same list the founder does, and does not treat something they have
+        # quietly moved past as still live.
+        #
+        # Deterministic on purpose. Asking the model whether a founder's silence meant no
+        # would produce a confident answer to a question that has no evidence behind it;
+        # elapsed time is the only honest signal here, and `ignored` says exactly what is
+        # known - this did not land - without pretending to know why.
+        try:
+            from app.repositories.suggestion_repository import SuggestionRepository
+            aged = SuggestionRepository().age_out_unanswered(company_id)
+            if aged:
+                log.info(f"proactive[{company_id[:8]}]: {aged} suggestion(s) went unanswered")
+        except Exception as e:
+            log.debug(f"suggestion ageing skipped: {e}")
+
         # The pass now reads the shelf of produced work and follows threads into it
         # (find_deliverable, recall_conversations) before it decides anything, so it
         # needs the same room the weekly review gets. With the default budget it spent
@@ -294,6 +379,10 @@ class ProactiveService:
         # so it needs more tool rounds than a normal turn.
         if max_iterations:
             agent._max_iterations_override = max_iterations
+        # How much work one unattended pass may START. Enforced in code rather than asked
+        # for in the prompt, because "don't start too much" is exactly the kind of
+        # instruction a model follows on most runs and not on the expensive one.
+        agent._max_delegations = MAX_DELEGATIONS_PER_RUN
         try:
             reply, actions = agent.run(company, history=[],
                                        user_message=prompt + self._signals(company["id"]))
@@ -323,15 +412,232 @@ class ProactiveService:
         judgement, so spending a tool round on it just buys fewer rounds for the thinking
         that actually needs them.
         """
-        blocks = [b for b in (self._horizon(company_id),
+        blocks = [b for b in (self._initiatives(company_id),
+                              self._at_risk(company_id),
+                              self._plan_ladder(company_id),
+                              self._horizon(company_id),
                               self._measured_goals(company_id),
                               self._outside(company_id),
-                              self._recent_work(company_id)) if b]
+                              self._recent_work(company_id),
+                              self._already_refused(company_id)) if b]
         if not blocks:
             return ("\n\n=== SIGNALS ===\nNothing dated is coming up, no goal could be "
                     "measured, and nothing has moved outside. That is a real result, not a "
                     "gap to fill - work from your own read tools, and a quiet answer is fine.")
         return "\n\n=== SIGNALS (real, gathered just now) ===\n" + "\n\n".join(blocks)
+
+    def _initiatives(self, company_id: str) -> str:
+        """What the company is in the middle of - the thing every other signal is ABOUT.
+
+        Deliberately first in the section. The other blocks describe the company as it is
+        today, and a review built only from those can compare the company against itself
+        and nothing else - which is why it could only ever react. An initiative supplies
+        the one thing needed to get ahead of a problem: a state the company is supposed to
+        be reaching, so a step that has quietly stopped is visible as a gap BEFORE the date
+        that exposes it, rather than after.
+
+        Days-since-moved is computed here rather than described to the model, because "has
+        this been sitting untouched for eleven days" is arithmetic, and arithmetic asked of
+        a model comes back plausible instead of correct.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            rows = InitiativeRepository().with_steps(company_id)
+        except Exception as e:
+            log.debug(f"initiative signal skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        out: list[str] = []
+        for it in rows:
+            head = f"▸ {it.get('name')}"
+            days = it.get("days_left")
+            if days is not None:
+                head += (f" - target {it.get('target_date')} ({days} days away)"
+                         if days >= 0
+                         else f" - TARGET PASSED {abs(days)} days ago and it is still open")
+            head += f" - {it.get('done_count', 0)}/{it.get('step_count', 0)} steps done"
+            if it.get("outcome"):
+                head += f"\n    done means: {str(it['outcome'])[:220]}"
+            out.append(head)
+
+            for s in it.get("steps") or []:
+                if s.get("status") == "done":
+                    continue
+                stale = _days_since(s.get("updated_at"), today)
+                bits = [f"    [{s.get('id')}] {str(s.get('title') or '')[:140]}",
+                        f"({s.get('status')}"]
+                if stale is not None and stale >= STALE_STEP_DAYS:
+                    bits.append(f", untouched {stale}d")
+                bits.append(")")
+                line = bits[0] + " " + "".join(bits[1:])
+                if s.get("blocked_reason"):
+                    line += f" - stuck on: {str(s['blocked_reason'])[:160]}"
+                out.append(line)
+
+        return (
+            "WHAT WE'RE IN THE MIDDLE OF - live initiatives with their real step state:\n"
+            + "\n".join(out)
+            + "\n  Read every other signal below AGAINST these. This is what makes the "
+            "difference between reporting the company back to the founder and actually "
+            "running something: a date landing soon matters because of which step it "
+            "threatens, and an unfinished step matters because of the date coming for it. "
+            "A step untouched for a week or more, or one that is blocked, is worth more "
+            "than anything else here - that is the thing that will be a crisis later and "
+            "is only a sentence today. Where you learn from a tool result that a step "
+            "actually moved, that is a real finding: say so in *Did*."
+        )
+
+    def _at_risk(self, company_id: str) -> str:
+        """Dated work standing behind something that has stopped.
+
+        This is the block the whole dependency graph exists for. A blocked step and an
+        upcoming date were both already visible, each on its own, and separately neither is
+        a finding - a stuck step with nothing behind it is just stuck, and a scheduled
+        thing with a clear run-up is just scheduled. The finding lives at the intersection,
+        and the intersection is invisible in any per-item view of the same rows. That is
+        why a founder can be looking at a full status board and still be surprised.
+
+        Computed, not judged. Asked whether a meeting is at risk, a model answers
+        confidently either way and nothing distinguishes the two answers; a graph walk
+        returns the chain it walked, which a founder can check in a glance. So the model is
+        handed the risk and asked only what to DO about it - never whether it is real.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            from app.services import initiative_graph
+            steps = InitiativeRepository().all_active_steps(company_id)
+        except Exception as e:
+            log.debug(f"risk signal skipped: {e}")
+            return ""
+        if not steps:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        findings = initiative_graph.at_risk(steps, today, _days_since)
+        if not findings:
+            return ""
+
+        lines: list[str] = []
+        for f in findings[:6]:
+            cause, target = f["cause"], f["at_risk"]
+            why = (f"blocked - {str(cause.get('blocked_reason'))[:120]}"
+                   if cause.get("status") == "blocked" and cause.get("blocked_reason")
+                   else ("blocked" if cause.get("status") == "blocked"
+                         else f"untouched {f['cause_idle_days']}d"))
+            when = ("OVERDUE by " + str(abs(f["days_to_due"])) + "d"
+                    if f["days_to_due"] < 0 else f"in {f['days_to_due']}d")
+            # Only worth printing when something sits BETWEEN the two - otherwise the
+            # "chain" is just the at-risk item repeated back.
+            via = f.get("via") or []
+            route = (" → ".join(str(s.get("title") or "")[:60] for s in via)
+                     if len(via) > 1 else "")
+
+            line = (f"⚠ {str(target.get('title') or '')[:120]}"
+                    f" ({target.get('initiative_name')}, due {f['due']}, {when})"
+                    f"\n    is waiting on: {str(cause.get('title') or '')[:120]} - {why}")
+            if route:
+                line += f"\n    chain: {route}"
+
+            end = f.get("furthest")
+            if end:
+                line += (f"\n    and behind it: {str(end['at_risk'].get('title') or '')[:120]}"
+                         f" ({end['at_risk'].get('initiative_name')}, due {end['due']},"
+                         f" in {end['days_to_due']}d)")
+            lines.append(line)
+
+        return (
+            "AT RISK - dated work sitting behind something that has stopped:\n"
+            + "\n".join(lines)
+            + "\n  These were computed from the dependency graph, not inferred - the chain "
+            "shown is the real one, so state it as fact and do not re-argue whether the "
+            "risk exists. What IS yours to judge is what to do: the useful move is almost "
+            "always on the CAUSE rather than on the thing at risk, because the date at the "
+            "end cannot move until the step in front of it does. Say the consequence in "
+            "one line - what slips, and by when - and propose the single unblocking action, "
+            "naming who it needs. Where the cause is blocked on a person outside the "
+            "company, the move is to chase them, and it needs the founder."
+        )
+
+    def _plan_ladder(self, company_id: str) -> str:
+        """Everything dated, grouped into today / tomorrow / this week / beyond.
+
+        The horizon was a flat list sorted by date. Sorted is not planned: it reads as one
+        undifferentiated run of deadlines and leaves "so what do I do today" for the reader
+        to work out, which is the exact work they wanted done for them.
+
+        Bucketing is arithmetic, so Python does it. A model asked to group its own output
+        by time produces buckets that look right and puts things in the wrong ones, and
+        because the labels are confident the error is invisible.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            from app.services import initiative_graph
+            steps = InitiativeRepository().all_active_steps(company_id)
+        except Exception as e:
+            log.debug(f"plan ladder skipped: {e}")
+            return ""
+
+        items = [{
+            "due": s.get("due_date"),
+            "label": f"{str(s.get('title') or '')[:120]} [{s.get('initiative_name')}]"
+                     + (f" - {s.get('status')}" if s.get("status") != "pending" else ""),
+        } for s in steps if s.get("due_date") and s.get("status") != "done"]
+        if not items:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        rungs = initiative_graph.ladder(items, today)
+        if not rungs:
+            return ""
+
+        body = "\n".join(
+            f"  {name}:\n" + "\n".join(f"    - {r['label']}" for r in rows)
+            for name, rows in rungs
+        )
+        return (
+            "THE RUN-UP - initiative steps by when they are actually due:\n" + body
+            + "\n  Build *Next* on this ladder rather than as a flat list, and keep the "
+            "same order: what today makes possible, what it unblocks tomorrow, what that "
+            "sets up for the week. A plan that names only today is a to-do list; a plan "
+            "that names only the milestone is a wish. Anything OVERDUE here is the first "
+            "thing to speak to - it is already costing something."
+        )
+
+    def _already_refused(self, company_id: str) -> str:
+        """Ideas the founder has already turned down.
+
+        Without this the pass has no way to know, and a suggestion declined on Monday is
+        raised again on Tuesday in the same words - which is the fastest way to teach a
+        founder that the digest is not worth reading. Their stated reason is carried too,
+        because it names the thing that would have to change for the answer to differ.
+        """
+        try:
+            from app.repositories.suggestion_repository import SuggestionRepository
+            rows = SuggestionRepository().rejected(company_id, limit=12)
+        except Exception as e:
+            log.debug(f"refused-suggestion signal skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+
+        lines = "\n".join(
+            f"✗ {str(r.get('suggestion'))[:200]}"
+            + (f"\n    they said: {str(r['outcome_note'])[:200]}"
+               if r.get("outcome_note") else "")
+            for r in rows
+        )
+        return (
+            "ALREADY TURNED DOWN - you have put these to them and they said no:\n"
+            + lines
+            + "\n  Do not raise any of these again, and do not raise a reworded version of "
+            "one. Where they gave a reason, that reason names what would have to have "
+            "CHANGED - if a signal above shows it genuinely has, then say which part "
+            "changed in the same breath, because that is a new proposal and not a repeat. "
+            "Otherwise, silence on these is the right answer."
+        )
 
     def _horizon(self, company_id: str) -> str:
         """Everything with a date attached that lands within HORIZON_DAYS.
