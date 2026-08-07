@@ -90,6 +90,28 @@ class ReflectionService:
         except Exception:
             pass
         try:
+            # How Alex's OWN suggestions landed - the one thing here that is about him
+            # rather than about the company. Everything else in this gather is material
+            # he could reflect on forever without learning anything about his own
+            # judgement: what he proposed, and what the founder did with it, was recorded
+            # nowhere until now. This is where "they keep saying no to X, and here is what
+            # they say instead" can finally come from.
+            from app.repositories.suggestion_repository import SuggestionRepository
+            repo = SuggestionRepository()
+            rej, acc = repo.rejected(company_id, limit=12), repo.accepted(company_id, limit=12)
+            if rej or acc:
+                lines = [f"- TURNED DOWN: {(r.get('suggestion') or '')[:180]}"
+                         + (f" (they said: {(r.get('outcome_note') or '')[:140]})"
+                            if r.get("outcome_note") else "")
+                         for r in rej]
+                lines += [f"- TAKEN UP: {(a.get('suggestion') or '')[:180]}" for a in acc]
+                parts.append(
+                    "HOW MY OWN SUGGESTIONS LANDED (what did they say yes and no to, and "
+                    "what does that say about what they actually want from me):\n"
+                    + "\n".join(lines))
+        except Exception:
+            pass
+        try:
             # The most-connected / most-mentioned entities - where attention has gone.
             hot = (self._graph._db.table("graph_entities")
                    .select("name, type, mention_count")

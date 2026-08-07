@@ -120,11 +120,26 @@ async def send_task_stuck_owner_email(
         return False
 
 
-async def send_report_email(to: str, subject: str, body: str, *,
+async def send_report_email(to: str, subject: str, *,
                             filename: str, content: bytes,
+                            eyebrow: str = "Weekly report",
+                            headline: str | None = None,
+                            intro: str = "",
+                            stat_value: str = "", stat_label: str = "",
+                            highlights: list[str] | None = None,
+                            highlights_title: str = "",
+                            more_count: int = 0,
+                            note: str = "",
                             mime: str = "application/vnd.openxmlformats-officedocument"
                                         ".spreadsheetml.sheet") -> bool:
-    """A digest with a file on it - the weekly team sheet, and anything like it later.
+    """A report with a file on it - the weekly team sheet, and anything like it later.
+
+    This was the last email the platform still sent as plain text, and it is one of the
+    ones Alex sends UNPROMPTED - so it arrived in the same inbox as the templated check-in
+    and looked like it came from somewhere else entirely. It takes its parts separately
+    rather than one pre-flattened string, because the caller HAS the structure (a count, a
+    list of new arrivals, a caveat about blank cells) and was throwing it away to build a
+    paragraph the template would then have had to take apart again.
 
     The attachment is written to a temporary file because fastapi-mail reads attachments
     from disk; it is removed immediately afterwards, in a `finally`, so a send that raises
@@ -148,14 +163,27 @@ async def send_report_email(to: str, subject: str, body: str, *,
         message = MessageSchema(
             subject=subject,
             recipients=[to],
-            body=(body or "").strip(),
-            subtype=MessageType.plain,
+            template_body={
+                "subject": subject,
+                "eyebrow": eyebrow,
+                "headline": headline or subject,
+                "intro": intro,
+                "stat_value": stat_value,
+                "stat_label": stat_label,
+                "highlights": highlights or [],
+                "highlights_title": highlights_title,
+                "more_count": more_count,
+                "note": note,
+                "filename": filename,
+                "chat_url": None,
+            },
+            subtype=MessageType.html,
             attachments=[{"file": path,
                           "headers": {"Content-Type": mime,
                                       "Content-Disposition":
                                           f'attachment; filename="{filename}"'}}],
         )
-        await mail.send_message(message)
+        await mail.send_message(message, template_name="report.html")
         log.info(f"Report email sent to {to} with {filename}")
         return True
     except Exception as e:
@@ -170,31 +198,72 @@ async def send_report_email(to: str, subject: str, body: str, *,
             log.info(f"temporary report file not cleaned up: {e}")
 
 
-async def send_digest_email(to: str, subject: str, body: str) -> bool:
-    """Send a plain-text digest (proactive check-in / weekly review) to the founder's
-    inbox, so it reaches them even when they aren't watching Slack. No template - the body
-    is the digest text itself, lightly de-marked from Slack mrkdwn (*bold* → plain)."""
+async def send_digest_email(
+    to: str, subject: str, body: str, *,
+    eyebrow: str = "Proactive check-in", chat_url: str | None = None,
+) -> bool:
+    """The digest Alex wrote unprompted, in the founder's inbox.
+
+    This used to strip every asterisk and send the result as plain text - which threw away
+    the one thing that makes a digest usable. Alex is ASKED for labelled parts (what he
+    did, what comes next, what needs the founder) and writes them; flattening them meant a
+    founder had to read all of it to discover that none of it needed them. Since this
+    arrives unrequested, most mornings, that is how an unprompted email becomes one nobody
+    opens.
+
+    The subject now carries the count, so the inbox answers "do I have to open this?"
+    before it is opened. A quiet day saying so from the outside is the whole point - if
+    every morning looks equally urgent, none of them do.
+    """
     mail = _get_mail()
     if not mail:
         log.warning(f"SMTP not configured - skipped digest email to {to}")
         return False
     from fastapi_mail import MessageSchema, MessageType
 
-    text = (body or "").replace("*", "").replace(":sunrise:", "").replace(
-        ":calendar_spiral:", "").strip()
+    from app.services import digest_format
+
+    clean = (body or "").replace(":sunrise:", "").replace(":calendar_spiral:", "").strip()
+    # The reply link is appended to the body for the plain channels; in HTML it belongs on
+    # a button, so lift it out rather than leaving a bare URL mid-paragraph.
+    clean, found_url = _split_chat_link(clean)
+    sections = digest_format.parse(clean)
+
     message = MessageSchema(
-        subject=subject,
+        subject=digest_format.subject_for(subject, sections),
         recipients=[to],
-        body=text,
-        subtype=MessageType.plain,
+        template_body={
+            "subject": subject,
+            "eyebrow": eyebrow,
+            "headline": subject,
+            "sections": digest_format.to_blocks(sections),
+            "action_count": digest_format.action_count(sections),
+            "chat_url": chat_url or found_url,
+        },
+        subtype=MessageType.html,
     )
     try:
-        await mail.send_message(message)
+        await mail.send_message(message, template_name="digest.html")
         log.info(f"Digest email sent to {to}")
         return True
     except Exception as e:
         log.error(f"Failed to send digest email to {to}: {e}")
         return False
+
+
+def _split_chat_link(body: str) -> tuple[str, str | None]:
+    """Pull the "Continue this: <url>" trailer off the body.
+
+    Added by the delivery fan-out so Slack and WhatsApp carry a way back into the app. In
+    an email it should be a button, and left in place it would also render as the digest's
+    final, oddly-worded bullet.
+    """
+    import re
+
+    m = re.search(r"\n+Continue this:\s*(\S+)\s*$", body or "")
+    if not m:
+        return body, None
+    return body[: m.start()].rstrip(), m.group(1)
 
 
 def candidate_reply_to(candidate_id: str | None) -> str | None:

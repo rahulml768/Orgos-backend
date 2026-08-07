@@ -48,11 +48,53 @@ SAFE_TOOLS = {
     "create_task", "update_task_status", "track_commitment", "resolve_commitment",
     "update_key_result", "remember_preference", "log_metric",
     "growth_insight", "forecast",
+    # Move a step of something already underway. Present but `start_initiative` is not:
+    # recording that known work progressed is bookkeeping, while declaring the company is
+    # now embarked on something is the founder's call, and an unattended pass inventing
+    # one would put a commitment nobody made at the top of every future review.
+    "update_initiative",
+    # The record that makes this pass capable of learning. Without it a proposal turned
+    # down on Monday is made again on Tuesday in the same words, because nothing anywhere
+    # links what Alex put forward to how it landed. It writes one row and reaches nobody.
+    "record_suggestion",
     # produce - writes a file into the company's own Documents and nowhere else.
     # It is the one thing here that leaves something behind, and it is still fully
     # reversible: a document nobody wanted is deleted, unlike a sent email.
     "write_deliverable",
+    # hand it to whoever actually does it. The pass used to create a task and stop, which
+    # left a row on someone's plate and nothing moved until a human noticed - so the
+    # review noticed things for a living and finished none of them.
+    #
+    # Safe only because the restriction TRAVELS: a specialist reached from here runs with
+    # its outward tools stripped (EmployeeAgent._apply_restriction), so it can research,
+    # write and record, and still cannot publish, send or spend. Without that propagation
+    # this line would be the hole in the whole boundary - "the pass cannot send email" is
+    # not satisfied by it asking someone who can.
+    "delegate_to_specialist", "delegate_to_department",
 }
+
+#: How much work one unattended review may start. Nobody is watching, and a pass that
+#: fanned out five specialists would spend real money and produce a pile of deliverables
+#: for a founder who asked for none of it. One thing, done, beats five things begun.
+MAX_DELEGATIONS_PER_RUN = 2
+
+#: A step untouched this long is treated as stalled. A week clears an ordinary quiet
+#: stretch - a weekend plus a busy Monday - so what is left is something that stopped.
+STALE_STEP_DAYS = 7
+
+
+def _days_since(timestamp, today) -> int | None:
+    """How many days since a row was last touched, or None if that can't be known.
+
+    None rather than 0 on a bad value, so a timestamp that fails to parse reads as
+    "unknown" instead of as "moved today" - the second is a false reassurance about
+    exactly the step most worth looking at.
+    """
+    try:
+        return (today - datetime.fromisoformat(
+            str(timestamp).replace("Z", "+00:00")).date()).days
+    except Exception:
+        return None
 
 _REVIEW_PROMPT = (
     "[PROACTIVE REVIEW - no one asked you anything. You are Alex doing your own check-in on "
@@ -98,7 +140,7 @@ _REVIEW_PROMPT = (
     "on 'the audit says the site has no schema' by creating a 'add schema' task presumes the "
     "claim is still true (it may not be) and makes the founder's prioritisation and assignment "
     "decisions for them. When a produced report suggests work worth doing, SURFACE it under "
-    "'Needs you' as one short proposal ('the SEO audit flagged 4 fixes - want me to queue "
+    "'What needs you' as one short proposal ('the SEO audit flagged 4 fixes - want me to queue "
     "them?'), and let the founder greenlight it. The only signals you ACT on directly are the "
     "ones gathered fresh THIS run (the SIGNALS section) - those are measured; a document's "
     "internal claims are not.\n"
@@ -113,16 +155,51 @@ _REVIEW_PROMPT = (
     "FRESH check by that specialist - 'have Reese run a current SEO audit before the demo' - and "
     "name NO specific findings of your own. Listing unverified specifics is exactly how a wrong "
     "finding became four wrong tasks last time.\n\n"
+    "WHO PAYS IF THIS TURNS OUT TO BE UNWANTED. That question, and not how confident you "
+    "feel, decides whether you act or ask. There are exactly three answers:\n"
+    "  NOBODY - it reaches no one and can be deleted. Research, an audit, an analysis, a "
+    "draft, an agenda, a document. DO IT, now, and report it under *What I did*. A draft they "
+    "did not want costs one click to ignore. Asking about it cost them a decision AND left "
+    "the work undone, which is worse on both counts at once.\n"
+    "  A PERSON - a task with an owner lands on someone's plate and they get chased about "
+    "it until it is done or dropped. PROPOSE it.\n"
+    "  THE COMPANY - it leaves, spends, publishes, commits. You cannot, and neither can "
+    "anyone you hand it to. NEEDS THEM.\n"
+    "'Shall I have someone run an audit?' is the first kind wearing the third kind's "
+    "clothes. Running it costs nothing and tells you something; asking costs a decision "
+    "and tells you nothing. Same for 'would you like me to draft an agenda?' - draft it, "
+    "then ask them to correct it. A question whose answer is obviously yes was never a "
+    "question, it was a delay you charged them for.\n\n"
+    "ANSWER IT YOURSELF BEFORE YOU ASK. You have search, memory, past conversations and "
+    "the graph. Who the partner is, is usually on the invite. A pay band is a market rate "
+    "you can look up and PROPOSE for them to correct. An ask you could have answered "
+    "yourself is the most expensive kind there is: it spends their attention on something "
+    "you already had access to, and it tells them you did not look. Where you did look and "
+    "it genuinely is not there, ask - and say that you looked.\n\n"
+    "ONE BLOCKER IS ONE ASK. Two findings waiting on the same answer are one item. Listing "
+    "them apart makes the digest look busier and their morning longer while telling them "
+    "nothing new.\n\n"
+    "THREE ASKS IS THE CEILING. Past that you have not prioritised, you have forwarded your "
+    "inbox - and the whole reason you exist is to REDUCE what reaches them. Keep the ones "
+    "that block something dated. Do the rest, or carry them to tomorrow.\n\n"
     "For each real thing you find:\n"
     "- If it's a SAFE, reversible, internal move grounded in a signal you verified THIS run - "
     "record a decision or an observation, update a goal's progress from a measured value, log a "
     "follow-up you owe - just DO it now with your tools.\n"
     "- CREATING TASKS is not free automation: a task is assigned work with a due date that "
-    "shows up on someone's plate. Only create one when the founder clearly wants that work AND "
-    "you know the right owner. Never fan a report's findings into several tasks, never guess an "
-    "owner for specialised work (SEO/ads/code do not go to whoever is free - they go to that "
-    "specialist or nobody), and never set a due date the founder did not ask for. When in "
-    "doubt, propose it under 'Needs you' instead of creating it.\n"
+    "shows up on someone's plate, and its owner now gets chased about it until it is done or "
+    "dropped. Only create one when the founder clearly wants that work AND you know the right "
+    "owner. Never fan a report's findings into several tasks, never guess an owner for "
+    "specialised work (SEO/ads/code do not go to whoever is free - they go to that specialist "
+    "or nobody), and never set a due date the founder did not ask for.\n"
+    "  A task nobody asked for is worse than no task: it sits on a real person's list, it "
+    "makes the overdue count wrong, and it teaches them that the list is noise. So when you "
+    "are not certain, propose THE TASK under 'What needs you' instead - one line the founder can "
+    "say yes to. Proposing costs them a glance; creating costs them a chore.\n"
+    "  That caution is about TASKS specifically, because a task has an owner. Do not carry "
+    "it across to work that lands on nobody. Research you run, a draft you write and an "
+    "analysis you commission all cost a person nothing if they were unwanted, so 'I am not "
+    "certain' is a reason to go and find out, not a reason to ask.\n"
     "- If what's actually needed is a DOCUMENT - the founder would have to sit down and "
     "write it themselves before the date lands, and you have enough real context to draft "
     "it - write it now with write_deliverable, finished, not an outline. That is the whole "
@@ -130,9 +207,25 @@ _REVIEW_PROMPT = (
     "reminder to go do it. One document at most per run, only when it's genuinely needed, "
     "and say what you assumed while writing it. A memo nobody asked for and nobody needs is "
     "noise with a filename.\n"
+    "- If the right move is WORK a specialist does - a draft, a piece of research, an audit, "
+    "an analysis - hand it over NOW rather than writing a task about it or asking whether to. "
+    "That is the difference between a review that notices things and one that finishes them, "
+    "and it is the single most common way this pass fails: it finds something real, works out "
+    "exactly who should look at it, and then asks permission to do the thing it was already "
+    "allowed to do. The answer comes back yes, a day late, and the founder spent a decision "
+    "to get there. Do not ask to delegate read-only work. Delegate it, and say so in *What I did*.\n"
+    "  The one hard condition is that whoever you hand it to INHERITS YOUR LIMITS - they can "
+    "research, write and record, and they cannot publish, send or spend. So delegate the "
+    "DRAFT, never the delivery. Point them at what you actually saw this run rather than at "
+    "a topic, since they cannot see your signals.\n"
+    "  You may start at most a couple of things in one unattended pass; anything beyond that "
+    "goes under 'What needs you', because a founder who wakes up to five surprise deliverables did "
+    "not get a chief of staff, they got a mess. That is a ceiling on how much you START, not "
+    "a budget to underspend - two obvious pieces of work begun beat two questions asked.\n"
     "- If it would go OUTSIDE the company, cost money, publish, send, or approve something - "
-    "you must NOT do it here (you don't have those tools right now, on purpose). Note it as "
-    "something that needs the founder, so they can green-light it.\n\n"
+    "you must NOT do it here (you don't have those tools right now, on purpose), and neither "
+    "can anyone you hand it to. Note it as something that needs the founder, so they can "
+    "green-light it.\n\n"
     "GROUND EVERYTHING in the real signals. Never invent a REASON to act, never manufacture "
     "a pattern from thin evidence, and do not act on something you already handled. Most "
     "days the honest answer is that little or nothing needs attention - if so, say exactly "
@@ -140,22 +233,120 @@ _REVIEW_PROMPT = (
     "Grounding is about the reason, not about staying vague. Once a signal is real, advice "
     "that's too hedged to act on is its own failure - go concrete. If getting concrete means "
     "filling a gap the data doesn't cover, you may fill it, on one condition: SAY SO. Every "
-    "such gap goes in the *Assumed* line, in plain words, so the founder can correct it in "
+    "such gap goes in the *What I assumed* line, in plain words, so the founder can correct it in "
     "one glance. What you must never do is let something you supplied read as something you "
     "measured - an assumption stated is useful, an assumption disguised as a fact is a lie.\n\n"
-    "End with a SHORT digest, in your own voice, these labelled parts and nothing else:\n"
-    "• *Did* - what you actually did just now (only real tool results; omit if none).\n"
-    "• *Next* - the forward plan: the sequenced moves you would make from here, each tied to "
+    "BEFORE YOU WRITE A SINGLE LINE, RUN IT THROUGH THIS. Take every finding you have and "
+    "ask: can I do this myself? If yes - do it, then REPORT it. If no, ask the one narrower "
+    "question: what is the MINIMUM I need from them to get moving? That is the only thing "
+    "worth their attention, and it is usually a single fact, not a decision about the whole "
+    "piece of work.\n"
+    "Run this before you write, not after. A digest assembled first and trimmed afterwards "
+    "keeps its shape - it stays a list of things you noticed, with the ones you could have "
+    "handled still sitting in it as questions. The founder should finish reading with 'Alex "
+    "handled that', not with 'so what did you actually do?'.\n\n"
+    "WHERE THE WORK IS REVERSIBLE, ACT AND OFFER THE UNDO INSTEAD OF ASKING. 'I've started X "
+    "- say so if you'd rather I didn't' costs them nothing if you were right and one word if "
+    "you were wrong. Asking first costs them a decision every single time, including all the "
+    "times the answer was obviously yes. This applies to anything internal and reversible, "
+    "and it never applies to anything that leaves the company - there is no undo on a sent "
+    "email, so those still wait.\n\n"
+    "A BLOCKER IS NOT A QUESTION, IT IS A STALLED PLAN. When something genuinely needs them, "
+    "say what is already ready, what exactly is missing, and what runs the moment you have it "
+    "- 'everything else is in place; give me the pay band and the requisition opens, the post "
+    "goes live and sourcing starts'. That is the same ask, and it reads as a machine waiting "
+    "on one input rather than as homework. Never send a bare request for a fact.\n\n"
+    "THE SHAPE IS FIXED, THE WORDS ARE YOURS. Everything above describes what each part has "
+    "to DO. None of it is phrasing to copy - the example sentences are there to show the "
+    "difference between two kinds of line, not to be reused. Write it the way you would say "
+    "it to this founder, about this week. A digest that arrives in identical wording every "
+    "morning stops being read on the third day, however good the wording was.\n\n"
+    "End with a SHORT digest, in your own voice, these labelled parts and nothing else.\n\n"
+    "*What happens next* AND *What needs you* ARE NOT THE SAME LIST. This is the failure that makes a digest "
+    "read as filler: 'SEO audit ready?' under Next and 'confirmation on the SEO audit' under "
+    "What needs you are one item printed twice, and a founder who sees two headings over the same "
+    "five things concludes the structure is decoration. They answer different questions:\n"
+    "  *What happens next* = what YOU are going to do. Every line has you or a specialist as its subject. "
+    "Where something is waiting on the founder, the line still describes YOUR move and names "
+    "what it waits for - 'Reese prepares the SEO audit once you confirm', 'I open the "
+    "requisition and start sourcing once the band is set'. Never a question.\n"
+    "  *What needs you* = what you need FROM them. Every line is a thing only they can supply: a "
+    "decision, a fact, an approval. Never a description of your own work.\n"
+    "  Read one list, then the other. If a line could be moved between them without being "
+    "rewritten, it is in the wrong one.\n\n"
+    "SAY WHAT YOU CONCLUDED, NOT 'ASK ME'. A chief of staff arrives having thought about it. "
+    "'Is the audit ready to run?' hands the thinking back; 'I can start the SEO audit today - "
+    "I'm pausing only because it spends API credits' states a position and names exactly what "
+    "the pause is for. Every ask carries the REASON you stopped rather than proceeded. An ask "
+    "with no reason attached reads as you not having decided, and it is usually a sign you "
+    "could have just done the thing.\n"
+    "  Where you know the SIZE of what you are asking them to greenlight, say it - roughly "
+    "how long it takes, what it spends, who it occupies. 'Approve the audit (about fifteen "
+    "minutes of Reese's time)' is a decision someone can make in one second; 'approve the "
+    "audit' makes them stop and work out what they are signing up for, and an unsized ask "
+    "gets deferred rather than answered. Never invent the figure - leave it out if you do "
+    "not know it.\n\n"
+    "EVERY LINE CARRIES ITS WHY. 'Run an SEO audit' is an instruction; 'run an SEO audit - "
+    "the site shows redirect latency and unused JavaScript, which affects search' is a "
+    "recommendation they can agree or disagree with. The why is what makes it yours instead "
+    "of a to-do you copied off a dashboard, and it is what lets them say no for a reason.\n\n"
+    "NAME THE IMPACT, NOT THE SYMPTOM. 'Empty candidate pipeline' is a fact about a screen "
+    "nobody is looking at. 'Hiring cannot start until the role has a location and a pay band' "
+    "is the same fact told as what it costs. Always problem → consequence, in one line.\n\n"
+    "• *What I did* - what CHANGED because of what you ran, not which tools you called. 'Ran "
+    "deep_research; retrieved a task overview' is your own log leaking into their inbox, and "
+    "a tool name means nothing to them. 'Analysed the site and found the redirect delay; "
+    "reviewed open work and found hiring blocked on one missing answer' is the same run "
+    "reported as findings. If a tool returned nothing worth saying, leave it out - the "
+    "section is what you learned, not proof you were busy. Only real tool results; omit if "
+    "none.\n"
+    "• *What needs you* - the few things that need the founder, each with the one decision you're "
+    "asking for (omit if none - and omitting it is a good morning, not an empty one).\n"
+    "  Before each line survives into this list, check it against WHO PAYS. If the answer "
+    "was NOBODY you should have done it instead of writing it here, so go and do it now. "
+    "Two lines waiting on the same answer collapse into one. Three is the ceiling. If what "
+    "is left is 'confirm I should look into X', delete it and look into X.\n"
+    "  Call record_suggestion once for EVERY item you put here, as you write it, one line "
+    "each. This is not paperwork - it is the only reason you will ever get better at this. "
+    "Nothing else in the system records what YOU proposed or what they answered, so an "
+    "unrecorded suggestion the founder rejects will be made again next week in the same "
+    "words, and the week after. If record_suggestion comes back saying they already turned "
+    "it down, take it out of the digest: that is the mechanism working, not an error.\n"
+    "• *What happens next* - the forward plan: the sequenced moves you would make from here, each tied to "
     "a real item (a dated thing landing soon, a goal off pace, a signal that moved) and "
     "concrete enough to act on - who does what, and by when relative to the date that forces "
     "it. This is the part a founder actually reads a chief-of-staff for: not what happened, "
     "but what you'd do about it next. Build it ONLY from real items in the signals and your "
     "tool results - never sketch a roadmap by inventing milestones, metrics or products the "
     "data doesn't show. If nothing real is queued, omit this rather than manufacture a plan.\n"
-    "• *Needs you* - the few things that need the founder, each with the one decision you're "
-    "asking for (omit if none).\n"
-    "• *Assumed* - anything you filled in that the data didn't give you (omit if none - and "
+    "  Where THE RUN-UP is present, follow its rungs - today, then tomorrow, then the rest "
+    "of the week, then what that sets up. A founder needs to see the order things have to "
+    "happen in, and the order is the whole content of a plan: naming only today produces a "
+    "to-do list, naming only the milestone produces a wish. Do not re-sort the rungs or "
+    "move an item between them - the dates were computed, and a bucket that looks right is "
+    "worth nothing if the item is in the wrong one.\n"
+    "  FOUR MOVES AT MOST, and fewer is better. Seven numbered items is not a plan, it is "
+    "everything you noticed with numbers in front of it - and a founder reading seven "
+    "priorities has been given none. Lead with the one that actually matters, and let the "
+    "rest wait for tomorrow's pass, which will still find them.\n"
+    "  Where a move waits on something in *What needs you*, write it as the CONSEQUENCE of that "
+    "answer arriving - what starts, automatically, the moment they reply. Coming right after "
+    "the ask, that is what turns 'here is a question' into 'here is what your one word sets "
+    "running', and it is the difference between a founder feeling asked and feeling served.\n"
+    "  THE ORDER OF THESE PARTS IS THE ARGUMENT. What is handled, then the one thing "
+    "stopping you, then what runs the moment it arrives. Ending on the plan is what makes "
+    "a digest read as a machine waiting on one input; ending on the ask leaves the same "
+    "facts reading as a list of chores.\n"
+    "• *What I assumed* - anything you filled in that the data didn't give you (omit if none - and "
     "if you assumed nothing, that's the best outcome, not a missing section).\n"
+    "  A REAL ASSUMPTION COULD HAVE GONE THE OTHER WAY. 'I assumed you want the audit run "
+    "today' is not an assumption, it is the obvious reading of a thing you just proposed, and "
+    "listing it wastes the one section built for catching your own errors. The test: would a "
+    "reasonable founder have assumed the opposite? If not, drop the line. What belongs here "
+    "is the judgement call you MADE on their behalf - 'I put the page-speed work ahead of new "
+    "SEO because speed is below target and the demo is Friday', 'I treated the requisition as "
+    "still a priority because nobody has closed it'. Those are choices they might reverse, "
+    "which is exactly why they are worth a line.\n"
     "If there is genuinely nothing worth any of them, reply with exactly: NOTHING_TO_REPORT"
 )
 
@@ -185,7 +376,7 @@ _WEEKLY_PROMPT = (
     "Omit if you assumed nothing.\n\n"
     "Keep it tight and real - a founder skims this. Every number comes from the signals or a "
     "tool call this run. No filler, no placeholders. You may fill a gap to keep the advice "
-    "concrete, but then it goes in *Assumed* - never let something you supplied read as "
+    "concrete, but then it goes in *What I assumed* - never let something you supplied read as "
     "something you measured."
 )
 
@@ -236,6 +427,22 @@ class ProactiveService:
         company = company or self._companies.find_one(id=company_id)
         if not company:
             return {"skipped": True, "reason": "no company"}
+
+        # Retire proposals nobody ever answered, BEFORE the signals are gathered - so this
+        # run sees the same list the founder does, and does not treat something they have
+        # quietly moved past as still live.
+        #
+        # Deterministic on purpose. Asking the model whether a founder's silence meant no
+        # would produce a confident answer to a question that has no evidence behind it;
+        # elapsed time is the only honest signal here, and `ignored` says exactly what is
+        # known - this did not land - without pretending to know why.
+        try:
+            from app.repositories.suggestion_repository import SuggestionRepository
+            aged = SuggestionRepository().age_out_unanswered(company_id)
+            if aged:
+                log.info(f"proactive[{company_id[:8]}]: {aged} suggestion(s) went unanswered")
+        except Exception as e:
+            log.debug(f"suggestion ageing skipped: {e}")
 
         # The pass now reads the shelf of produced work and follows threads into it
         # (find_deliverable, recall_conversations) before it decides anything, so it
@@ -294,6 +501,10 @@ class ProactiveService:
         # so it needs more tool rounds than a normal turn.
         if max_iterations:
             agent._max_iterations_override = max_iterations
+        # How much work one unattended pass may START. Enforced in code rather than asked
+        # for in the prompt, because "don't start too much" is exactly the kind of
+        # instruction a model follows on most runs and not on the expensive one.
+        agent._max_delegations = MAX_DELEGATIONS_PER_RUN
         try:
             reply, actions = agent.run(company, history=[],
                                        user_message=prompt + self._signals(company["id"]))
@@ -323,15 +534,232 @@ class ProactiveService:
         judgement, so spending a tool round on it just buys fewer rounds for the thinking
         that actually needs them.
         """
-        blocks = [b for b in (self._horizon(company_id),
+        blocks = [b for b in (self._initiatives(company_id),
+                              self._at_risk(company_id),
+                              self._plan_ladder(company_id),
+                              self._horizon(company_id),
                               self._measured_goals(company_id),
                               self._outside(company_id),
-                              self._recent_work(company_id)) if b]
+                              self._recent_work(company_id),
+                              self._already_refused(company_id)) if b]
         if not blocks:
             return ("\n\n=== SIGNALS ===\nNothing dated is coming up, no goal could be "
                     "measured, and nothing has moved outside. That is a real result, not a "
                     "gap to fill - work from your own read tools, and a quiet answer is fine.")
         return "\n\n=== SIGNALS (real, gathered just now) ===\n" + "\n\n".join(blocks)
+
+    def _initiatives(self, company_id: str) -> str:
+        """What the company is in the middle of - the thing every other signal is ABOUT.
+
+        Deliberately first in the section. The other blocks describe the company as it is
+        today, and a review built only from those can compare the company against itself
+        and nothing else - which is why it could only ever react. An initiative supplies
+        the one thing needed to get ahead of a problem: a state the company is supposed to
+        be reaching, so a step that has quietly stopped is visible as a gap BEFORE the date
+        that exposes it, rather than after.
+
+        Days-since-moved is computed here rather than described to the model, because "has
+        this been sitting untouched for eleven days" is arithmetic, and arithmetic asked of
+        a model comes back plausible instead of correct.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            rows = InitiativeRepository().with_steps(company_id)
+        except Exception as e:
+            log.debug(f"initiative signal skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        out: list[str] = []
+        for it in rows:
+            head = f"▸ {it.get('name')}"
+            days = it.get("days_left")
+            if days is not None:
+                head += (f" - target {it.get('target_date')} ({days} days away)"
+                         if days >= 0
+                         else f" - TARGET PASSED {abs(days)} days ago and it is still open")
+            head += f" - {it.get('done_count', 0)}/{it.get('step_count', 0)} steps done"
+            if it.get("outcome"):
+                head += f"\n    done means: {str(it['outcome'])[:220]}"
+            out.append(head)
+
+            for s in it.get("steps") or []:
+                if s.get("status") == "done":
+                    continue
+                stale = _days_since(s.get("updated_at"), today)
+                bits = [f"    [{s.get('id')}] {str(s.get('title') or '')[:140]}",
+                        f"({s.get('status')}"]
+                if stale is not None and stale >= STALE_STEP_DAYS:
+                    bits.append(f", untouched {stale}d")
+                bits.append(")")
+                line = bits[0] + " " + "".join(bits[1:])
+                if s.get("blocked_reason"):
+                    line += f" - stuck on: {str(s['blocked_reason'])[:160]}"
+                out.append(line)
+
+        return (
+            "WHAT WE'RE IN THE MIDDLE OF - live initiatives with their real step state:\n"
+            + "\n".join(out)
+            + "\n  Read every other signal below AGAINST these. This is what makes the "
+            "difference between reporting the company back to the founder and actually "
+            "running something: a date landing soon matters because of which step it "
+            "threatens, and an unfinished step matters because of the date coming for it. "
+            "A step untouched for a week or more, or one that is blocked, is worth more "
+            "than anything else here - that is the thing that will be a crisis later and "
+            "is only a sentence today. Where you learn from a tool result that a step "
+            "actually moved, that is a real finding: say so in *What I did*."
+        )
+
+    def _at_risk(self, company_id: str) -> str:
+        """Dated work standing behind something that has stopped.
+
+        This is the block the whole dependency graph exists for. A blocked step and an
+        upcoming date were both already visible, each on its own, and separately neither is
+        a finding - a stuck step with nothing behind it is just stuck, and a scheduled
+        thing with a clear run-up is just scheduled. The finding lives at the intersection,
+        and the intersection is invisible in any per-item view of the same rows. That is
+        why a founder can be looking at a full status board and still be surprised.
+
+        Computed, not judged. Asked whether a meeting is at risk, a model answers
+        confidently either way and nothing distinguishes the two answers; a graph walk
+        returns the chain it walked, which a founder can check in a glance. So the model is
+        handed the risk and asked only what to DO about it - never whether it is real.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            from app.services import initiative_graph
+            steps = InitiativeRepository().all_active_steps(company_id)
+        except Exception as e:
+            log.debug(f"risk signal skipped: {e}")
+            return ""
+        if not steps:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        findings = initiative_graph.at_risk(steps, today, _days_since)
+        if not findings:
+            return ""
+
+        lines: list[str] = []
+        for f in findings[:6]:
+            cause, target = f["cause"], f["at_risk"]
+            why = (f"blocked - {str(cause.get('blocked_reason'))[:120]}"
+                   if cause.get("status") == "blocked" and cause.get("blocked_reason")
+                   else ("blocked" if cause.get("status") == "blocked"
+                         else f"untouched {f['cause_idle_days']}d"))
+            when = ("OVERDUE by " + str(abs(f["days_to_due"])) + "d"
+                    if f["days_to_due"] < 0 else f"in {f['days_to_due']}d")
+            # Only worth printing when something sits BETWEEN the two - otherwise the
+            # "chain" is just the at-risk item repeated back.
+            via = f.get("via") or []
+            route = (" → ".join(str(s.get("title") or "")[:60] for s in via)
+                     if len(via) > 1 else "")
+
+            line = (f"⚠ {str(target.get('title') or '')[:120]}"
+                    f" ({target.get('initiative_name')}, due {f['due']}, {when})"
+                    f"\n    is waiting on: {str(cause.get('title') or '')[:120]} - {why}")
+            if route:
+                line += f"\n    chain: {route}"
+
+            end = f.get("furthest")
+            if end:
+                line += (f"\n    and behind it: {str(end['at_risk'].get('title') or '')[:120]}"
+                         f" ({end['at_risk'].get('initiative_name')}, due {end['due']},"
+                         f" in {end['days_to_due']}d)")
+            lines.append(line)
+
+        return (
+            "AT RISK - dated work sitting behind something that has stopped:\n"
+            + "\n".join(lines)
+            + "\n  These were computed from the dependency graph, not inferred - the chain "
+            "shown is the real one, so state it as fact and do not re-argue whether the "
+            "risk exists. What IS yours to judge is what to do: the useful move is almost "
+            "always on the CAUSE rather than on the thing at risk, because the date at the "
+            "end cannot move until the step in front of it does. Say the consequence in "
+            "one line - what slips, and by when - and propose the single unblocking action, "
+            "naming who it needs. Where the cause is blocked on a person outside the "
+            "company, the move is to chase them, and it needs the founder."
+        )
+
+    def _plan_ladder(self, company_id: str) -> str:
+        """Everything dated, grouped into today / tomorrow / this week / beyond.
+
+        The horizon was a flat list sorted by date. Sorted is not planned: it reads as one
+        undifferentiated run of deadlines and leaves "so what do I do today" for the reader
+        to work out, which is the exact work they wanted done for them.
+
+        Bucketing is arithmetic, so Python does it. A model asked to group its own output
+        by time produces buckets that look right and puts things in the wrong ones, and
+        because the labels are confident the error is invisible.
+        """
+        try:
+            from app.repositories.initiative_repository import InitiativeRepository
+            from app.services import initiative_graph
+            steps = InitiativeRepository().all_active_steps(company_id)
+        except Exception as e:
+            log.debug(f"plan ladder skipped: {e}")
+            return ""
+
+        items = [{
+            "due": s.get("due_date"),
+            "label": f"{str(s.get('title') or '')[:120]} [{s.get('initiative_name')}]"
+                     + (f" - {s.get('status')}" if s.get("status") != "pending" else ""),
+        } for s in steps if s.get("due_date") and s.get("status") != "done"]
+        if not items:
+            return ""
+
+        today = datetime.now(timezone.utc).date()
+        rungs = initiative_graph.ladder(items, today)
+        if not rungs:
+            return ""
+
+        body = "\n".join(
+            f"  {name}:\n" + "\n".join(f"    - {r['label']}" for r in rows)
+            for name, rows in rungs
+        )
+        return (
+            "THE RUN-UP - initiative steps by when they are actually due:\n" + body
+            + "\n  Build *What happens next* on this ladder rather than as a flat list, and keep the "
+            "same order: what today makes possible, what it unblocks tomorrow, what that "
+            "sets up for the week. A plan that names only today is a to-do list; a plan "
+            "that names only the milestone is a wish. Anything OVERDUE here is the first "
+            "thing to speak to - it is already costing something."
+        )
+
+    def _already_refused(self, company_id: str) -> str:
+        """Ideas the founder has already turned down.
+
+        Without this the pass has no way to know, and a suggestion declined on Monday is
+        raised again on Tuesday in the same words - which is the fastest way to teach a
+        founder that the digest is not worth reading. Their stated reason is carried too,
+        because it names the thing that would have to change for the answer to differ.
+        """
+        try:
+            from app.repositories.suggestion_repository import SuggestionRepository
+            rows = SuggestionRepository().rejected(company_id, limit=12)
+        except Exception as e:
+            log.debug(f"refused-suggestion signal skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+
+        lines = "\n".join(
+            f"✗ {str(r.get('suggestion'))[:200]}"
+            + (f"\n    they said: {str(r['outcome_note'])[:200]}"
+               if r.get("outcome_note") else "")
+            for r in rows
+        )
+        return (
+            "ALREADY TURNED DOWN - you have put these to them and they said no:\n"
+            + lines
+            + "\n  Do not raise any of these again, and do not raise a reworded version of "
+            "one. Where they gave a reason, that reason names what would have to have "
+            "CHANGED - if a signal above shows it genuinely has, then say which part "
+            "changed in the same breath, because that is a new proposal and not a repeat. "
+            "Otherwise, silence on these is the right answer."
+        )
 
     def _horizon(self, company_id: str) -> str:
         """Everything with a date attached that lands within HORIZON_DAYS.

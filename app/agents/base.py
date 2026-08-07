@@ -1273,10 +1273,15 @@ class EmployeeAgent:
             if self.depth == 0:
                 tools.append(self._consult_department_tool())
             tools.extend(self._extra_tools())
-            return tools
+            return self._apply_restriction(tools)
 
         # Leaf agents (specialists): full toolset for execution
         tools = []
+        # …unless the run that reached them is restricted. A specialist called from the
+        # unsupervised proactive pass must not carry publish/send tools its caller was
+        # forbidden: without this, "the proactive pass cannot send email" is satisfied by
+        # the pass delegating to someone who can, which is the same thing with an extra
+        # step. Applied at the end of this method - see the filter below.
         # When delegated by a director, offer one clarification round before starting.
         if self.depth >= 1:
             tools.append(tool(
@@ -1403,7 +1408,38 @@ class EmployeeAgent:
                  "goal": {"type": "string", "description": "What you want to accomplish in that tool"}},
                 ["provider", "goal"]))
         tools.extend(self._extra_tools())
-        return tools
+        return self._apply_restriction(tools)
+
+    #: Tool-name fragments that reach the outside world or spend money. A restricted run
+    #: keeps everything else - research, writing, internal records - so a specialist called
+    #: from an unsupervised pass still does real work; it just cannot post, send or buy.
+    #:
+    #: Matched on the NAME rather than an allowlist because a specialist's toolset is
+    #: assembled per role and grows: an allowlist would silently drop new research tools,
+    #: while a new PUBLISHING tool has to be caught. Wrong in the safe direction either way.
+    _OUTBOUND_FRAGMENTS = (
+        "publish", "post", "send", "email", "schedule", "external_tool", "outreach",
+        "campaign", "ads", "approval", "invite", "message",
+    )
+
+    def _apply_restriction(self, tools: list) -> list:
+        """Strip anything outward-facing when this run was reached from a restricted one.
+
+        The capability boundary has to survive delegation or it is theatre. The proactive
+        pass is forbidden to send email; if it may hand the same task to a specialist who
+        can, nothing was prevented - the send just has one more hop in front of it.
+        """
+        if not getattr(self, "_restricted", False):
+            return tools
+        kept = []
+        for t in tools:
+            name = (t.get("function", {}).get("name") or "").lower()
+            if any(frag in name for frag in self._OUTBOUND_FRAGMENTS):
+                continue
+            kept.append(t)
+        log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
+                 f"{len(tools) - len(kept)} outward tool(s) withheld")
+        return kept
 
     def _emit_tool_activity(self, name: str, args: dict) -> None:
         if not self._orch_emit:
@@ -1431,6 +1467,19 @@ class EmployeeAgent:
         not a new question, so it returns the first answer. This also makes a double
         publish or a double outbound message impossible, which is worth having on its own.
         """
+        # The other half of the boundary. `_tools` controls what is OFFERED; this controls
+        # what can RUN. Both are needed, for the same reason the CEO agent needs both: a
+        # model can emit a call for a tool it was never shown - carried over from earlier
+        # context, or simply invented - and without this it would land in the handler and
+        # take effect.
+        if getattr(self, "_restricted", False) and any(
+            frag in name.lower() for frag in self._OUTBOUND_FRAGMENTS
+        ):
+            log.warning(f"[restricted] blocked outward tool '{name}' "
+                        f"({self.node.get('role')})")
+            return ({"error": f"'{name}' is not available in this run."},
+                    {"type": "error", "message": f"tool '{name}' not permitted"})
+
         import json as _json
         cache = getattr(self, "_call_cache", None)
         if cache is None:
@@ -2231,6 +2280,9 @@ class EmployeeAgent:
         t0 = time.time()
         log.info(f"[{self.node.get('role')}] delegating to {child.get('role')}: {subtask[:60]}")
         sub = agent_for(self.company_id, child, depth=self.depth + 1)
+        # Carried down, always. A boundary that stops at the first hop is not a boundary:
+        # the restricted caller would simply delegate the forbidden thing one level deeper.
+        sub._restricted = getattr(self, "_restricted", False)
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_director_reply_fn(subtask)

@@ -15,6 +15,17 @@ class _FakeTaskRepo:
     def get_by_company(self, company_id):
         return list(self._tasks.values())
 
+    def get_open_assigned_tasks(self, company_id, limit=500):
+        """Open tasks with an owner - workflow-created or not.
+
+        The reminder pass used to read `get_open_workflow_tasks`, so a task Alex raised
+        during his own review could be a month overdue with nobody ever told. This fake
+        lagged that change: `_remind_overdue_human_tasks` swallows a missing repo method
+        as "no tasks", so the test read as a passing zero rather than a broken call.
+        """
+        return [t for t in self._tasks.values()
+                if t.get("status") in ("pending", "in_progress") and t.get("assigned_to")]
+
     def update(self, task_id, company_id, data):
         self._tasks[task_id].update(data)
         return dict(self._tasks[task_id])
@@ -95,7 +106,10 @@ def test_first_reminder_also_escalates_to_owner(monkeypatch):
     monkeypatch.setattr("app.core.email.send_task_stuck_owner_email", fake_owner_email)
 
     class _FakeTaskService:
-        def request_assistance(self, task_id, company_id):
+        # `unattended` matters here: nobody is replying, so the draft has to be finished
+        # work rather than a list of questions. Omitting it from the fake made the real
+        # call raise TypeError, which the caller logs and swallows as "no draft".
+        def request_assistance(self, task_id, company_id, unattended=False):
             calls["assist"].append(task_id)
             return "Here's a draft."
 

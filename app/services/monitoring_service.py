@@ -278,18 +278,29 @@ class MonitoringService:
         return (now - when).total_seconds() / 3600.0
 
     def _remind_overdue_human_tasks(self, company_id: str) -> int:
-        """Email the assignee of any workflow-linked human_task that's overdue
-        (past due_date) or stale (no due_date, sitting untouched for days) -
-        throttled so the same person isn't emailed more than once a day."""
+        """Email the assignee of any overdue or stale task - throttled so the same person
+        isn't emailed more than once a day.
+
+        Deliberately NOT limited to workflow tasks any more. That filter came from where
+        reminders were first built, not from a reason a standalone task deserves less
+        chasing - and it meant a task Alex created during his own morning review could sit
+        a month past due while nobody was ever told. The proactive pass creates precisely
+        those tasks, so the product was manufacturing work that no one would ever be
+        nudged about.
+
+        Auto-COVER (below) stays workflow-only on purpose: reminding someone is
+        reversible, an AI silently finishing their task is a bigger step and belongs to a
+        blocked run, not to every loose to-do.
+        """
         try:
-            tasks = self._tasks.get_open_workflow_tasks(company_id)
+            tasks = self._tasks.get_open_assigned_tasks(company_id)
         except Exception:
             return 0
 
         now = datetime.now(timezone.utc)
         candidates = []
         for t in tasks:
-            if not t.get("workflow_run_id") or t.get("status") not in ("pending", "in_progress"):
+            if t.get("status") not in ("pending", "in_progress"):
                 continue
             if not t.get("assigned_to"):
                 continue

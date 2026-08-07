@@ -291,21 +291,29 @@ class TeamReportService:
         new = [r for r in rows if r.get("is_new")]
         name = (company or {}).get("name") or "your company"
         stamp = _now().strftime("%d %b %Y")
-        body = (
-            f"Your team at {name}, as of {stamp}.\n\n"
-            f"{len(rows)} on the team — {len(new)} joined in the last {days} days"
-            + (":\n" + "\n".join(f"  • {r.get('Name')} — {r.get('Role') or r.get('Kind')}"
-                                 for r in new[:12]) if new else ".")
-            + "\n\nThe attached sheet has the full roster; new arrivals are highlighted. "
-              "Blank cells are fields nobody recorded — not zeros.\n"
-        )
 
         from app.core.email import send_report_email
 
+        # Handed over in parts rather than as one paragraph. The structure is already here
+        # - a headcount, who is new, the caveat about blank cells - and flattening it into
+        # prose meant the template had to either take it apart again or render a wall.
         ok = await send_report_email(
             recipient,
             f"{name}: team roster, week of {stamp}",
-            body,
+            eyebrow="Weekly team report",
+            headline=f"Your team at {name}",
+            stat_value=f"{len(rows)} on the team",
+            stat_label=(f"{len(new)} joined this week" if new
+                        else f"no new arrivals in {days} days"),
+            intro=f"As of {stamp}. The attached sheet has the full roster, with new "
+                  f"arrivals highlighted.",
+            highlights=[f"{r.get('Name')} — {r.get('Role') or r.get('Kind')}"
+                        for r in new[:8]],
+            highlights_title="Joined this week",
+            more_count=max(0, len(new) - 8),
+            # The one thing a reader can get wrong on their own, so it is said every time
+            # rather than left for someone to work out from an empty cell.
+            note="Blank cells are fields nobody recorded — not zeros.",
             filename=f"team-{_now().strftime('%Y-%m-%d')}.xlsx",
             content=self.workbook(rows, company_name=name),
         )

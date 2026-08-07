@@ -1,0 +1,71 @@
+{% extends "_layout.html" %}
+{% block title %}{{ subject }}{% endblock %}
+
+{% block hero_extra %}
+  {#
+    The headline number, in the hero, because a report email's whole job is one figure and
+    what changed about it. Buried in a paragraph it has to be hunted for; here the founder
+    knows the answer before deciding whether to download a spreadsheet.
+  #}
+  {% if stat_value %}
+  <div style="margin-top:16px;display:inline-block;background:rgba(255,255,255,0.09);border-radius:999px;padding:6px 14px;">
+    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">{{ stat_value }}</span>
+    {% if stat_label %}<span style="color:#9CA3AF;font-size:12.5px;font-weight:500;"> · {{ stat_label }}</span>{% endif %}
+  </div>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<div style="padding:26px 34px 4px;">
+  {% if intro %}
+  <p style="margin:0 0 18px;font-size:14.5px;line-height:1.62;color:#26272B;">{{ intro }}</p>
+  {% endif %}
+
+  {% if highlights %}
+  <p style="margin:0 0 10px;font-size:11.5px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:#059669;">
+    {{ highlights_title or 'What changed' }}
+  </p>
+  <div style="background:#ECFDF5;border-left:3px solid #10B981;border-radius:0 10px 10px 0;padding:14px 16px;">
+    {% for line in highlights %}
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 8px;">
+      <tr>
+        <td style="width:16px;vertical-align:top;padding-top:7px;">
+          <div style="width:5px;height:5px;border-radius:50%;background:#10B981;"></div>
+        </td>
+        <td style="font-size:14.5px;line-height:1.6;color:#26272B;">{{ line }}</td>
+      </tr>
+    </table>
+    {% endfor %}
+    {% if more_count and more_count > 0 %}
+    <p style="margin:6px 0 0 16px;font-size:13px;color:#6B7280;">
+      …and {{ more_count }} more in the attached sheet.
+    </p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if filename %}
+  <div style="margin-top:22px;background:#F9FAFB;border:1px solid #EFEFF2;border-radius:12px;padding:14px 16px;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+      <tr>
+        <td style="vertical-align:middle;padding-right:11px;">
+          <div style="width:34px;height:34px;border-radius:9px;background:#0F0F12;text-align:center;line-height:34px;">
+            <span style="color:#A78BFA;font-size:11px;font-weight:800;letter-spacing:0.04em;">XLS</span>
+          </div>
+        </td>
+        <td style="vertical-align:middle;">
+          <p style="margin:0;font-size:13.5px;font-weight:700;color:#26272B;">{{ filename }}</p>
+          <p style="margin:2px 0 0;font-size:12.5px;color:#6B7280;">Attached to this email</p>
+        </td>
+      </tr>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if note %}
+  {# The caveat about how to READ the sheet. Kept out of the highlights block because it is
+     not a finding - and a blank cell mistaken for a zero is the whole reason it is here. #}
+  <p style="margin:18px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">{{ note }}</p>
+  {% endif %}
+</div>
+{% endblock %}
