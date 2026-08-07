@@ -163,26 +163,31 @@ class TeamReportService:
 
     @staticmethod
     def _name_members(rows: list[dict]) -> list[dict]:
-        """Put a name and an address on each seat, in one lookup rather than one each."""
+        """Put a name and an address on each seat, in one lookup rather than one each.
+
+        Through `UserRepository` rather than a query of its own. Written by hand this
+        reached for a `users` table that does not exist here, then for `maybe_single`,
+        which raises rather than returning nothing - two failures that both surfaced as a
+        roster full of "(member)" instead of as an error anybody would chase.
+        """
         ids = [r.get("_user_id") for r in rows if r.get("_user_id")]
         if not ids:
             return rows
         try:
-            # `users_profile`, not `users` - the latter does not exist here, and asking
-            # for it failed on every heartbeat with a schema-cache error rather than
-            # anything that looked like a missing name.
-            users = (supabase.table("users_profile")
-                     .select("id,email,first_name,last_name")
-                     .in_("id", ids).execute().data) or []
+            from app.repositories.user_repository import UserRepository
+
+            repo = UserRepository()
+            names = repo.get_display_names(ids)
+            emails = {u["id"]: u.get("email") for u in
+                      (repo._db.table("users_profile").select("id,email")
+                       .in_("id", ids).execute().data or [])}
         except Exception as e:
             log.info(f"team report: user lookup unavailable: {e}")
             return rows
-        by_id = {u["id"]: u for u in users}
         for row in rows:
-            user = by_id.get(row.get("_user_id")) or {}
-            name = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p)
-            row["Name"] = name or user.get("email") or "(member)"
-            row["Email"] = user.get("email") or ""
+            uid = row.get("_user_id")
+            row["Name"] = names.get(uid) or emails.get(uid) or "(member)"
+            row["Email"] = emails.get(uid) or ""
         return rows
 
     def _agents(self, company_id: str) -> list[dict]:
@@ -194,7 +199,7 @@ class TeamReportService:
             if not dept_ids:
                 return []
             agents = (supabase.table("department_employees")
-                      .select("name,role,department_id,is_active,created_at")
+                      .select("id,name,role,department_id,is_active,created_at")
                       .in_("department_id", dept_ids).limit(500).execute().data) or []
         except Exception as e:
             log.warning(f"team report: agent lookup failed: {e}")
@@ -207,7 +212,7 @@ class TeamReportService:
             "Role": (a.get("role") or "").replace("_", " "),
             "Team": team_by_id.get(a.get("department_id")) or "",
             "Location": "", "Experience": "",
-            "Compensation": prices.get(a.get("role"), ""),
+            "Compensation": prices.get(a.get("id"), ""),
             "Start date": str(a.get("created_at") or "")[:10],
             "Email": "",
             "Status": "active" if a.get("is_active", True) else "paused",
@@ -216,10 +221,14 @@ class TeamReportService:
 
     @staticmethod
     def _agent_prices(company_id: str) -> dict:
-        """What a paid external agent costs, from the entitlement the owner approved."""
+        """What a paid external agent costs, keyed by the employee it was hired as.
+
+        An entitlement points at `employee_id`, not at a role - two agents can share a
+        role and cost different amounts, and the role is not what anybody is billed for.
+        """
         try:
             rows = (supabase.table("agent_entitlements")
-                    .select("role,price_amount,price_currency,price_period,status")
+                    .select("employee_id,price_amount,price_currency,price_period,status")
                     .eq("company_id", company_id).execute().data) or []
         except Exception as e:
             log.info(f"team report: entitlement prices unavailable: {e}")
@@ -228,9 +237,9 @@ class TeamReportService:
         for row in rows:
             if row.get("status") == "cancelled" or row.get("price_amount") is None:
                 continue
-            out[row.get("role")] = (f"{row.get('price_currency') or ''} "
-                                    f"{row.get('price_amount')}/"
-                                    f"{row.get('price_period') or 'month'}").strip()
+            out[row.get("employee_id")] = (f"{row.get('price_currency') or ''} "
+                                           f"{row.get('price_amount')}/"
+                                           f"{row.get('price_period') or 'month'}").strip()
         return out
 
     # ── The file ─────────────────────────────────────────────────────────────
@@ -331,16 +340,10 @@ class TeamReportService:
 
     @staticmethod
     def _owner_email(company: dict) -> str:
-        owner_id = (company or {}).get("owner_id")
-        if not owner_id:
-            return ""
-        try:
-            row = (supabase.table("users_profile").select("email")
-                   .eq("id", owner_id).maybe_single().execute())
-            return ((row.data if row else None) or {}).get("email") or ""
-        except Exception as e:
-            log.warning(f"team report: owner email lookup failed: {e}")
-            return ""
+        """The founder's address, through the same helper every other digest uses."""
+        from app.services.digest_delivery import owner_email
+
+        return owner_email((company or {}).get("owner_id") or "")
 
     async def run_for_all_companies(self) -> dict:
         """The weekly pass. One company failing must not stop the rest."""

@@ -74,6 +74,10 @@ WHATSAPP_VERIFY_TOKEN = (os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip()
 # Graph API version. Pinned rather than floating: Meta ships breaking changes per version,
 # and "latest" means an integration that breaks on a date nobody chose.
 WHATSAPP_API_VERSION = (os.getenv("WHATSAPP_API_VERSION") or "v21.0").strip()
+# The WhatsApp Business Account behind the number. Not needed to SEND - only to check
+# (and fix) whether this app is subscribed to it, which is the setup step that fails
+# with no error anywhere: everything reads as configured and nothing is ever delivered.
+WHATSAPP_WABA_ID = (os.getenv("WHATSAPP_WABA_ID") or "").strip()
 # "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
 # grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls

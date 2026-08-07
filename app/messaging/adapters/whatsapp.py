@@ -52,6 +52,7 @@ from app.core.config import (
     WHATSAPP_APP_SECRET,
     WHATSAPP_PHONE_NUMBER_ID,
     WHATSAPP_VERIFY_TOKEN,
+    WHATSAPP_WABA_ID,
 )
 from app.core.logger import get_logger
 from app.messaging.adapters.base import PlatformAdapter
@@ -255,6 +256,93 @@ def _call(path: str, body: dict, timeout: float = 15) -> dict:
     except Exception as e:
         log.warning(f"WhatsApp {path} error: {e}")
         return {}
+
+
+def _get(path: str, params: dict | None = None, timeout: float = 15) -> dict:
+    """One GET to the Graph API. Same contract as `_call`: never raises, errors come
+    back as data so a caller can report them instead of dying on them."""
+    if not WHATSAPP_ACCESS_TOKEN:
+        return {"error": {"message": "WHATSAPP_ACCESS_TOKEN is not set"}}
+    try:
+        res = httpx.get(
+            _api(path),
+            headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"},
+            params=params or {}, timeout=timeout,
+        )
+        data = res.json() if res.content else {}
+        if res.status_code >= 400:
+            return {"error": data.get("error") or {"message": f"HTTP {res.status_code}"}}
+        return data
+    except Exception as e:
+        return {"error": {"message": str(e)[:200]}}
+
+
+def diagnose() -> dict:
+    """Is this workspace's WhatsApp actually wired up, end to end?
+
+    Presence of the four settings was never the hard part - the setup steps that go wrong
+    are the ones with no feedback anywhere. Two in particular:
+
+      * The token may be valid and still have no access to this phone number, if the
+        system user was assigned the app but not the WhatsApp account. Meta answers that
+        with a permission error at send time, which reads exactly like a bad token.
+      * Configuring a webhook and SUBSCRIBING THE APP TO THE WABA are different actions.
+        Miss the second and everything looks configured, the webhook shows green, and not
+        one message is ever delivered - which is precisely the silence this was written to
+        explain.
+
+    Every check is a real call, so this says what Meta says rather than what we hope.
+    """
+    out: dict = {
+        "configured": configured(),
+        "phone_number": {"ok": False},
+        "waba_subscription": {"ok": False, "checked": False},
+    }
+    if not configured():
+        out["verdict"] = "Set WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID first."
+        return out
+
+    number = _get(WHATSAPP_PHONE_NUMBER_ID,
+                  {"fields": "display_phone_number,verified_name,quality_rating"})
+    if number.get("error"):
+        out["phone_number"] = {"ok": False, "error": number["error"].get("message")}
+        out["verdict"] = ("The token cannot reach this phone number. Check the system user "
+                          "has the WhatsApp account assigned, not only the app.")
+        return out
+    # Reachable, and nothing about who they are. This has to be openable from a browser
+    # to be any use during setup, so it says whether things work and not what they are -
+    # the number and the business name are not diagnostics, they are just identity.
+    out["phone_number"] = {"ok": True, "quality": number.get("quality_rating")}
+
+    waba = WHATSAPP_WABA_ID
+    if not waba:
+        out["waba_subscription"] = {
+            "ok": False, "checked": False,
+            "hint": "Set WHATSAPP_WABA_ID to let this check whether the app is subscribed "
+                    "to the WhatsApp account - the step that silently stops delivery."}
+        out["verdict"] = "Sending should work. Delivery of incoming messages is unverified."
+        return out
+
+    subs = _get(f"{waba}/subscribed_apps")
+    if subs.get("error"):
+        out["waba_subscription"] = {"ok": False, "checked": True,
+                                    "error": subs["error"].get("message")}
+        out["verdict"] = "Could not read the subscription - see the error."
+        return out
+    apps = subs.get("data") or []
+    out["waba_subscription"] = {"ok": bool(apps), "checked": True, "apps": len(apps)}
+    out["verdict"] = ("Wired up: this app is subscribed, so incoming messages will arrive."
+                      if apps else
+                      "THIS IS THE PROBLEM: the app is not subscribed to the WhatsApp "
+                      "account, so Meta delivers nothing. Subscribe it and retry.")
+    return out
+
+
+def subscribe_to_waba() -> dict:
+    """Subscribe this app to the WhatsApp account, so Meta starts delivering messages."""
+    if not WHATSAPP_WABA_ID:
+        return {"error": {"message": "WHATSAPP_WABA_ID is not set"}}
+    return _call(f"{WHATSAPP_WABA_ID}/subscribed_apps", {})
 
 
 def send_text(to: str, message: str, *, reply_to: str = "") -> dict:

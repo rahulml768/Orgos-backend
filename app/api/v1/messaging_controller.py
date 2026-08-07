@@ -6,9 +6,10 @@ to the platform-neutral gateway, return the immediate ack. All logic lives in
 app/messaging/*, so a new platform is a new adapter + one route here, nothing more.
 """
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.core.dependencies import get_current_user_with_session
 from app.core.logger import get_logger
 from app.messaging.adapters.slack import SlackAdapter
 from app.messaging.adapters.whatsapp import WhatsAppAdapter
@@ -158,6 +159,44 @@ async def whatsapp_health():
         "verify_token_set": bool(WHATSAPP_VERIFY_TOKEN),
         "api_version": WHATSAPP_API_VERSION,
     })
+
+
+@router.get("/whatsapp/diagnose")
+async def whatsapp_diagnose():
+    """Ask Meta what is actually wired up, rather than what we think is.
+
+    `/health` reports which settings EXIST; this reports whether they WORK. The two are
+    different questions, and the gap between them is where a WhatsApp setup dies quietly:
+    four green settings, a verified webhook, and not one message ever delivered.
+
+    Unauthenticated for the same reason `/health` is: the moment you need it, nothing is
+    working yet, and a check you can only reach with a bearer token is a check nobody runs
+    during setup. It returns booleans and Meta's own error text - no number, no business
+    name, no credentials.
+    """
+    from app.messaging.adapters.whatsapp import diagnose
+    return JSONResponse(diagnose())
+
+
+@router.post("/whatsapp/subscribe")
+async def whatsapp_subscribe(token: str = ""):
+    """Subscribe this app to the WhatsApp account - the step the dashboard does not do.
+
+    Gated on the webhook verify token rather than a session: this has to be runnable
+    during setup, from a browser, before anything else works. That token is already a
+    shared secret between this server and Meta, and nobody else has it.
+    """
+    from app.core.config import WHATSAPP_VERIFY_TOKEN
+    from app.messaging.adapters.whatsapp import diagnose, subscribe_to_waba
+
+    if not WHATSAPP_VERIFY_TOKEN or token != WHATSAPP_VERIFY_TOKEN:
+        return JSONResponse({"error": "pass ?token=<your WHATSAPP_VERIFY_TOKEN>"},
+                            status_code=403)
+    result = subscribe_to_waba()
+    if result.get("error"):
+        return JSONResponse({"subscribed": False, "error": result["error"].get("message")},
+                            status_code=400)
+    return JSONResponse({"subscribed": True, "now": diagnose()})
 
 
 @router.post("/slack/interactivity")
