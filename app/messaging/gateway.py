@@ -19,6 +19,33 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 
+#: Shortest thing treated as a whole national number. Below this, a "match" on the end of
+#: a number is a coincidence rather than a person.
+_MIN_NATIONAL_DIGITS = 8
+
+
+def _same_number(stored: str, incoming: str) -> bool:
+    """Are these the same phone, allowing for a missing country code?
+
+    Meta always sends the full international number (`917307835248`). A founder typing
+    their own number into a profile writes it the way they say it out loud - in India,
+    ten digits with no `91` - and an exact match then fails silently: the message arrives,
+    no profile claims it, and Alex says nothing. Nothing in the product looks broken,
+    which is what makes it expensive.
+
+    So the shorter one is allowed to be the tail of the longer one. That is deliberately
+    loose, and it is safe because of what happens next: two profiles matching one number
+    makes `_owner_for_number` refuse to guess rather than pick. A near-collision costs a
+    message; guessing would cost somebody else's company.
+    """
+    if not stored or not incoming:
+        return False
+    if stored == incoming:
+        return True
+    short, long = sorted((stored, incoming), key=len)
+    return len(short) >= _MIN_NATIONAL_DIGITS and long.endswith(short)
+
+
 class MessagingGateway:
 
     def handle(self, msg: InboundMessage) -> OutboundReply:
@@ -510,4 +537,5 @@ class MessagingGateway:
         rows = (supabase.table("users_profile").select("id, phone_number")
                 .not_.is_("phone_number", "null").execute().data or [])
         return [r["id"] for r in rows
-                if r.get("id") and normalise_phone(r.get("phone_number") or "") == number]
+                if r.get("id") and _same_number(normalise_phone(r.get("phone_number") or ""),
+                                                number)]

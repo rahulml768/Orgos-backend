@@ -168,7 +168,11 @@ class TeamReportService:
         if not ids:
             return rows
         try:
-            users = (supabase.table("users").select("id,email,full_name")
+            # `users_profile`, not `users` - the latter does not exist here, and asking
+            # for it failed on every heartbeat with a schema-cache error rather than
+            # anything that looked like a missing name.
+            users = (supabase.table("users_profile")
+                     .select("id,email,first_name,last_name")
                      .in_("id", ids).execute().data) or []
         except Exception as e:
             log.info(f"team report: user lookup unavailable: {e}")
@@ -176,7 +180,8 @@ class TeamReportService:
         by_id = {u["id"]: u for u in users}
         for row in rows:
             user = by_id.get(row.get("_user_id")) or {}
-            row["Name"] = user.get("full_name") or user.get("email") or "(member)"
+            name = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p)
+            row["Name"] = name or user.get("email") or "(member)"
             row["Email"] = user.get("email") or ""
         return rows
 
@@ -322,7 +327,7 @@ class TeamReportService:
         if not owner_id:
             return ""
         try:
-            row = (supabase.table("users").select("email")
+            row = (supabase.table("users_profile").select("email")
                    .eq("id", owner_id).maybe_single().execute())
             return ((row.data if row else None) or {}).get("email") or ""
         except Exception as e:
