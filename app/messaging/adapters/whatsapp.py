@@ -258,15 +258,23 @@ def _call(path: str, body: dict, timeout: float = 15) -> dict:
         return {}
 
 
-def _get(path: str, params: dict | None = None, timeout: float = 15) -> dict:
+def _get(path: str, params: dict | None = None, timeout: float = 15,
+         *, token: str = "") -> dict:
     """One GET to the Graph API. Same contract as `_call`: never raises, errors come
-    back as data so a caller can report them instead of dying on them."""
-    if not WHATSAPP_ACCESS_TOKEN:
+    back as data so a caller can report them instead of dying on them.
+
+    `token` overrides the business token for the one read that cannot use it: an app's own
+    webhook subscriptions are only legible to an app access token. Passing it as a query
+    parameter would not work - the Authorization header wins whenever both are present, so
+    the override has to replace the header, not sit beside it.
+    """
+    bearer = token or WHATSAPP_ACCESS_TOKEN
+    if not bearer:
         return {"error": {"message": "WHATSAPP_ACCESS_TOKEN is not set"}}
     try:
         res = httpx.get(
             _api(path),
-            headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"},
+            headers={"Authorization": f"Bearer {bearer}"},
             params=params or {}, timeout=timeout,
         )
         data = res.json() if res.content else {}
@@ -331,10 +339,66 @@ def diagnose() -> dict:
         return out
     apps = subs.get("data") or []
     out["waba_subscription"] = {"ok": bool(apps), "checked": True, "apps": len(apps)}
-    out["verdict"] = ("Wired up: this app is subscribed, so incoming messages will arrive."
-                      if apps else
-                      "THIS IS THE PROBLEM: the app is not subscribed to the WhatsApp "
-                      "account, so Meta delivers nothing. Subscribe it and retry.")
+    if not apps:
+        out["verdict"] = ("THIS IS THE PROBLEM: the app is not subscribed to the WhatsApp "
+                          "account, so Meta delivers nothing. Subscribe it and retry.")
+        return out
+
+    app_id = ((apps[0].get("whatsapp_business_api_data") or {}).get("id") or "")
+    out["waba_subscription"]["app_id"] = app_id
+    out["webhook"] = _webhook_fields(app_id)
+    out["verdict"] = out["webhook"].get("verdict") or "Wired up."
+    return out
+
+
+def _webhook_fields(app_id: str) -> dict:
+    """Is the app actually listening for `messages`, and at OUR address?
+
+    Subscribing the app to the WhatsApp account and subscribing to the `messages` FIELD
+    are, maddeningly, two more separate actions - and the second one is per-app, not
+    per-account, so nothing on the WhatsApp side of the dashboard reflects it. An account
+    with a green webhook and no `messages` field delivers exactly nothing, forever.
+
+    This also returns the callback URL Meta believes it is delivering to. A stale one -
+    left over from a tunnel used while testing, or a backend that has since moved - is the
+    other way this fails while every screen looks correct.
+
+    Reads through an app access token (`id|secret`), which is the only credential allowed
+    to read an app's own subscriptions; the user token cannot.
+    """
+    if not (app_id and WHATSAPP_APP_SECRET):
+        return {"checked": False,
+                "hint": "Set WHATSAPP_APP_SECRET to check the webhook field subscription."}
+
+    subs = _get(f"{app_id}/subscriptions", token=f"{app_id}|{WHATSAPP_APP_SECRET}")
+    if subs.get("error"):
+        return {"checked": True, "error": subs["error"].get("message")}
+
+    wa = next((d for d in (subs.get("data") or [])
+               if d.get("object") == "whatsapp_business_account"), None)
+    if not wa:
+        return {"checked": True, "ok": False, "callback_url": "",
+                "verdict": "THIS IS THE PROBLEM: no WhatsApp webhook is configured on this "
+                           "app at all. Add the callback URL and verify token, then "
+                           "subscribe the `messages` field."}
+
+    fields = sorted((f.get("name") or "") for f in (wa.get("fields") or []))
+    has_messages = "messages" in fields
+    out = {"checked": True, "ok": has_messages and bool(wa.get("active", True)),
+           "fields": fields, "active": wa.get("active"),
+           "callback_url": wa.get("callback_url") or ""}
+    if not has_messages:
+        out["verdict"] = ("THIS IS THE PROBLEM: the webhook exists but the `messages` "
+                          "field is not subscribed, so Meta sends nothing when someone "
+                          "writes. Subscribe `messages` and retry.")
+    elif not wa.get("active", True):
+        out["verdict"] = ("THIS IS THE PROBLEM: Meta has deactivated this webhook, which "
+                          "it does after repeated failed deliveries. Reactivate it - and "
+                          "note a server that sleeps will get it deactivated again.")
+    else:
+        out["verdict"] = ("Wired up end to end. If a message still gets no reply, check "
+                          "the callback URL above is this server, then look for a POST to "
+                          "/whatsapp/webhook in the logs.")
     return out
 
 
