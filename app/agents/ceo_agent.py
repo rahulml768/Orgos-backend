@@ -3233,7 +3233,7 @@ class CeoAgent:
                 return (
                     {"error": f"You've already started {used} piece(s) of work this run - "
                               f"that is the limit for an unattended review. Put anything "
-                              f"else under 'Needs you' instead.",
+                              f"else under 'What needs you' instead.",
                      "delegation_cap_reached": True},
                     {"type": "error", "message": "delegation cap reached"},
                 )

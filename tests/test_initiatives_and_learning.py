@@ -203,7 +203,9 @@ def test_every_thing_asked_of_the_founder_gets_recorded():
     """The digest's "Needs you" items ARE the suggestions. If they are not recorded there,
     the loop has no evidence and nothing is ever learned from a rejection."""
     assert "record_suggestion" in _REVIEW_PROMPT
-    assert "Needs you" in _REVIEW_PROMPT
+    # Case-insensitive: the heading was renamed "Needs you" → "What needs you" so that it
+    # names its own subject, and the rule it governs did not change at all.
+    assert "needs you" in _REVIEW_PROMPT.lower()
 
 
 def test_recording_a_suggestion_refuses_a_repeat_at_the_point_of_writing():

@@ -139,7 +139,10 @@ def test_hitting_the_cap_tells_it_what_to_do_instead():
         "delegate_to_specialist", {"department": "M", "role": "r", "task": "t"})
 
     assert result.get("delegation_cap_reached") is True
-    assert "Needs you" in result["error"]
+    # The refusal names the section the model should use instead, so it has to track what
+    # that section is actually called - a stale name here sends it to a heading the prompt
+    # no longer defines, which is how a capped delegation quietly becomes a dropped one.
+    assert "What needs you" in result["error"]
 
 
 def test_an_ordinary_chat_has_no_cap():
@@ -188,4 +191,7 @@ def test_the_prompt_says_a_task_nobody_asked_for_is_worse_than_none():
 def test_the_prompt_says_delegate_the_draft_never_the_delivery():
     from app.services.proactive_service import _REVIEW_PROMPT
     assert "delegate the DRAFT, never the delivery" in _REVIEW_PROMPT
-    assert "they inherit your limits" in _REVIEW_PROMPT or "inherits your limits" in _REVIEW_PROMPT
+    # Case-insensitive: the sentence gets reworded and re-emphasised as the prompt is
+    # tuned, and pinning its capitalisation makes a passing test fail on a rewrite that
+    # kept the rule exactly intact.
+    assert "inherits your limits" in _REVIEW_PROMPT.lower()

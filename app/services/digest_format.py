@@ -51,10 +51,21 @@ ACTION_TONES = {"action", "risk"}
 
 
 def _tone(title: str) -> str:
+    """The tone for a heading, tolerant of how it happens to be worded.
+
+    Matched by CONTAINMENT, not by equality, because the prompt keeps being tuned and the
+    headings move with it - "Did" becomes "What I did", "Needs you" becomes "What needs
+    you". Every one of those rewrites is an improvement to the digest, and an exact-match
+    lookup would silently answer each of them by dropping the section to the neutral tone.
+    A styling rule that quietly stops applying is worse than one that never did, because
+    nothing fails; the founder just gets a greyer email and nobody knows why.
+
+    Longest key first so "risks" cannot be claimed by a shorter key that also appears in it.
+    """
     key = re.sub(r"^\d+[.)]\s*", "", title.strip().lower())
-    for known, tone in TONES.items():
-        if key == known or key.startswith(known):
-            return tone
+    for known in sorted(TONES, key=len, reverse=True):
+        if known in key:
+            return TONES[known]
     return "note"
 
 
