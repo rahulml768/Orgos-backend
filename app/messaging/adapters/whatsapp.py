@@ -49,6 +49,7 @@ import httpx
 from app.core.config import (
     WHATSAPP_ACCESS_TOKEN,
     WHATSAPP_API_VERSION,
+    WHATSAPP_APP_ID,
     WHATSAPP_APP_SECRET,
     WHATSAPP_PHONE_NUMBER_ID,
     WHATSAPP_VERIFY_TOKEN,
@@ -344,10 +345,31 @@ def diagnose() -> dict:
                           "account, so Meta delivers nothing. Subscribe it and retry.")
         return out
 
-    app_id = ((apps[0].get("whatsapp_business_api_data") or {}).get("id") or "")
-    out["waba_subscription"]["app_id"] = app_id
-    out["webhook"] = _webhook_fields(app_id)
-    out["verdict"] = out["webhook"].get("verdict") or "Wired up."
+    subscribed_id = ((apps[0].get("whatsapp_business_api_data") or {}).get("id") or "")
+    out["waba_subscription"]["app_id"] = subscribed_id
+
+    # The one comparison that took a day to make by hand. Two Meta apps can each look
+    # perfectly configured - one holds the webhook and the secret, the other holds the
+    # WhatsApp subscription - and Meta then delivers to the app we are not running. There
+    # is no screen anywhere that shows both ids side by side, so this does.
+    if WHATSAPP_APP_ID and subscribed_id and WHATSAPP_APP_ID != subscribed_id:
+        out["app"] = {"ok": False, "ours": WHATSAPP_APP_ID, "subscribed": subscribed_id}
+        out["verdict"] = (
+            f"THIS IS THE PROBLEM: the WhatsApp account is subscribed to app "
+            f"{subscribed_id}, but this server is app {WHATSAPP_APP_ID}. Meta delivers "
+            f"every incoming message to the other app's callback URL, so nothing reaches "
+            f"us. Subscribe app {WHATSAPP_APP_ID} to the account - POST /whatsapp/subscribe "
+            f"does it, provided WHATSAPP_ACCESS_TOKEN belongs to that app.")
+        return out
+    if WHATSAPP_APP_ID:
+        out["app"] = {"ok": True, "ours": WHATSAPP_APP_ID}
+
+    out["webhook"] = _webhook_fields(WHATSAPP_APP_ID or subscribed_id)
+    # An unfinished check is not a passed one. Reporting "wired up" off the back of a
+    # check that errored is the exact failure mode this endpoint exists to catch.
+    out["verdict"] = out["webhook"].get("verdict") or (
+        "Sending works and the app is subscribed, but the webhook could not be read - "
+        "see webhook.error. Incoming delivery is UNVERIFIED.")
     return out
 
 
@@ -372,7 +394,20 @@ def _webhook_fields(app_id: str) -> dict:
 
     subs = _get(f"{app_id}/subscriptions", token=f"{app_id}|{WHATSAPP_APP_SECRET}")
     if subs.get("error"):
-        return {"checked": True, "error": subs["error"].get("message")}
+        msg = subs["error"].get("message") or ""
+        out = {"checked": True, "ok": False, "error": msg, "app_id": app_id}
+        if "signature" in msg.lower() or "OAuth" in msg:
+            # The pair is rejected, so the secret does not belong to the app the WhatsApp
+            # account is subscribed to. That is not merely a failed check: the webhook
+            # verifies every incoming request against this same secret, so nothing Meta
+            # sends can ever pass. It is the likeliest reason for total silence.
+            out["verdict"] = (
+                f"THIS IS PROBABLY THE PROBLEM: WHATSAPP_APP_SECRET does not belong to "
+                f"app {app_id}, which is the app your WhatsApp account is subscribed to. "
+                f"Incoming messages are signed with THAT app's secret, so every delivery "
+                f"fails our signature check. Copy the secret from app {app_id} "
+                f"(App Settings -> Basic) into WHATSAPP_APP_SECRET.")
+        return out
 
     wa = next((d for d in (subs.get("data") or [])
                if d.get("object") == "whatsapp_business_account"), None)

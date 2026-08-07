@@ -78,6 +78,11 @@ WHATSAPP_API_VERSION = (os.getenv("WHATSAPP_API_VERSION") or "v21.0").strip()
 # (and fix) whether this app is subscribed to it, which is the setup step that fails
 # with no error anywhere: everything reads as configured and nothing is ever delivered.
 WHATSAPP_WABA_ID = (os.getenv("WHATSAPP_WABA_ID") or "").strip()
+# Our app's id - Settings → Basic, beside the secret. Not needed to send or receive; it
+# exists so a check can prove the app whose webhook and secret we hold is the SAME app the
+# WhatsApp account is subscribed to. When two apps are involved, Meta delivers to the other
+# one's callback URL and every screen on both sides still reads as correctly configured.
+WHATSAPP_APP_ID = (os.getenv("WHATSAPP_APP_ID") or "").strip()
 # "grok" (xAI, default), "gemini", "deepseek", "cerebras", or "groq".
 # grok/gemini/deepseek/cerebras are the primary (non-Groq) providers;
 # Groq is the rate-limit fallback in each case. Grok 4.3 emits native tool calls
