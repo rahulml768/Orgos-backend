@@ -139,6 +139,10 @@ class AdsChannelAgent(EmployeeAgent):
         profile = self._company_profile_line()
         if profile:
             ctx_parts.append(profile)
+        # Who it goes out AS, beside who the company IS.
+        sender = self._sender_identity()
+        if sender:
+            ctx_parts.append(sender)
 
         if recall_query:
             try:

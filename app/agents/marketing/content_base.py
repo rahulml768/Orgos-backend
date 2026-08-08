@@ -502,6 +502,13 @@ class ContentBaseAgent(EmployeeAgent):
             if profile:
                 ctx_parts.append(profile)
 
+            # Who it goes out AS, beside who the company IS. Without this the model has
+            # the company name and nothing about the person, which is how a sendable
+            # email ends up signed "[Your Name] - [Your Title]".
+            sender = self._sender_identity()
+            if sender:
+                ctx_parts.append(sender)
+
             try:
                 company = self._memory.search(self.company_id, query, limit=2)
                 for r in (company or []):

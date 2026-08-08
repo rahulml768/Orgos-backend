@@ -444,11 +444,36 @@ class EmailMarketingManager(ContentBaseAgent):
         )
 
     def _schedule_email_send(self, args: dict):
+        """Schedule a CAMPAIGN send. Not a way to email one person.
+
+        Reported from the running product: asked to email one business partner about a
+        meeting, this ran with segment="partner_meeting" - a list that does not exist and
+        that nobody named. The user was then told their message had been "dispatched to
+        the partner_meeting segment". `segment` was a required argument, so inventing one
+        was the only way to make the call succeed, and a required argument the model can
+        satisfy by making something up is not a guard - it is a prompt to fabricate.
+
+        A one-to-one email is correspondence, and Alex sends it directly through Gmail
+        with the founder confirming the recipient. Refusing here is what sends it back
+        there instead of quietly turning a personal email into a marketing blast.
+        """
         name = (args.get("campaign_name") or "").strip()
         segment = (args.get("segment") or "").strip()
         subject = (args.get("subject_line") or "").strip()
-        if not name or not segment or not subject:
-            return self._err("schedule_email_send", "campaign_name, segment and subject_line required")
+        if not name or not subject:
+            return self._err("schedule_email_send", "campaign_name and subject_line required")
+        if not segment:
+            return self._err(
+                "schedule_email_send",
+                "No segment was given, and a segment is a real list of people - it "
+                "cannot be invented to make this call work. If this is one email to one "
+                "named person, it is not a campaign at all: hand it back and let it go "
+                "out as ordinary correspondence.")
+        if "@" in segment:
+            return self._err(
+                "schedule_email_send",
+                f"'{segment}' is an email address, not an audience segment. One recipient "
+                "is correspondence, not a campaign - hand it back to be sent directly.")
         send_at = args.get("send_at") or "TBD"
         esp = (args.get("esp") or "mailchimp").strip().lower()
 

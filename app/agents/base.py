@@ -301,6 +301,63 @@ class EmployeeAgent:
         except Exception:
             return ""
 
+    def _sender_identity(self) -> str:
+        """Who the work is signed by - the person it goes out as.
+
+        Reported from the running product: asked to email a business partner about an
+        urgent meeting, the draft came back signed "[Your Name] - [Your Title] -
+        [Your Company]" with the date as "[Insert Date]". The user was signed in the whole
+        time. Their name, their company and today's date were all knowable.
+
+        That is the mirror image of the fabrication rule, and just as damaging. We are
+        strict about never inventing a fact we do not hold; the same standard has to cover
+        refusing to USE a fact we do hold, because the visible result is identical - a
+        deliverable the founder has to finish by hand. A brochure with a placeholder is
+        untidy. An email addressed to a named person, ready to send, signed "[Your Name]",
+        is not a draft of anything; it is homework.
+
+        Only what is actually recorded goes in, which today is name, email, phone and
+        company. Nothing stores a job title, so signatures carry no title at all - and the
+        rule below makes that a clean omission rather than a "[Your Title]" the reader can
+        see. Adding a plausible one would be inventing a fact about a real person and
+        sending it out over their name, which is worse than the placeholder it replaces.
+        """
+        parts: list[str] = []
+        try:
+            company = self._agents.get_company(self.company_id) or {}
+            owner_id = company.get("owner_id")
+            if owner_id:
+                from app.repositories.user_repository import UserRepository
+                profile = UserRepository().get_by_user_id(owner_id) or {}
+                name = " ".join(x for x in [(profile.get("first_name") or "").strip(),
+                                            (profile.get("last_name") or "").strip()] if x)
+                if name:
+                    parts.append(f"name: {name}")
+                # Name, email and phone are all `users_profile` records. There is no
+                # title column anywhere - not on the profile, not on the company - so a
+                # signature never gets one, and that is the correct outcome: the rule
+                # below says omit what is not recorded rather than bracket it, and an
+                # invented "Founder & CEO" would be a fabricated fact about a real
+                # person, sent to a named recipient, over their own name.
+                for key, label in (("email", "email"), ("phone_number", "phone")):
+                    value = (profile.get(key) or "").strip()
+                    if value:
+                        parts.append(f"{label}: {value}")
+            name = (company.get("name") or "").strip()
+            if name:
+                parts.append(f"company: {name}")
+        except Exception as e:
+            log.debug(f"sender identity unavailable: {e}")
+        if not parts:
+            return ""
+        return ("WHO YOU ARE WRITING AS - " + " · ".join(parts)
+                + ". Sign and address work with these real details. Never write "
+                  "[Your Name], [Your Company], [Insert Date] or any other bracketed "
+                  "stand-in for something listed here or for today's date. If a detail "
+                  "is genuinely not listed above, leave that line out entirely - an "
+                  "omitted phone number reads as a choice, a bracketed one reads as "
+                  "unfinished work the reader can see.")
+
     def _company_website(self) -> str:
         try:
             c = self._agents.get_company(self.company_id) or {}
