@@ -56,6 +56,29 @@ class ChatSessionRepository(BaseRepository):
         except Exception:
             return None
 
+    def find_by_external_ref(self, company_id: str, external_ref: str) -> dict | None:
+        """The session mirroring a chat-platform conversation, if we have one.
+
+        Unbounded in time, unlike `find_employee_session`: a WhatsApp conversation with
+        Alex is one continuous thread that a founder returns to next week, not a day's
+        working session. Expiring it would fork the history exactly when someone picks up
+        where they left off.
+        """
+        if not (company_id and external_ref):
+            return None
+        try:
+            result = (
+                self._db.table(self._table)
+                .select("id, title, created_at, updated_at, session_kind, external_ref")
+                .eq("company_id", company_id)
+                .eq("external_ref", external_ref)
+                .limit(1)
+                .execute()
+            )
+            return result.data[0] if result.data else None
+        except Exception:
+            return None
+
     def create_session(
         self,
         company_id: str,
@@ -64,6 +87,7 @@ class ChatSessionRepository(BaseRepository):
         employee_id: str | None = None,
         department_id: str | None = None,
         session_kind: str = "alex",
+        external_ref: str | None = None,
     ) -> dict:
         record = {
             "company_id": company_id,
@@ -74,6 +98,8 @@ class ChatSessionRepository(BaseRepository):
             record["employee_id"] = employee_id
         if department_id:
             record["department_id"] = department_id
+        if external_ref:
+            record["external_ref"] = external_ref
         result = self._db.table(self._table).insert(record).execute()
         return result.data[0]
 

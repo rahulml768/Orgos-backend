@@ -175,6 +175,8 @@ class WhatsAppAdapter(PlatformAdapter):
             event_id=message.get("id") or "",
             reply=convo.reply,
             ack=convo.ack,
+            progress=convo.progress,
+            send_file=convo.send_file,
             raw=payload,
         )
 
@@ -215,17 +217,54 @@ class WhatsAppAdapter(PlatformAdapter):
 class _WhatsAppConversation:
     """One inbound message's reply address: who wrote, and which message to reply under."""
 
+    #: Meta clears the typing bubble at ~25s. Refreshing a little under that keeps it
+    #: continuous without turning progress events into a stream of API calls.
+    _TYPING_REFRESH_SECONDS = 20
+
     def __init__(self, to: str, source_id: str):
         self._to = to
         self._source_id = source_id
+        self._typing_at = 0.0
 
     def ack(self) -> None:
-        """The native 'seen': two blue ticks on their message. Cheaper and less noisy than
-        a bot posting 'on it', which on a phone is just another notification."""
-        mark_read(self._source_id)
+        """The native 'seen' plus the typing bubble: read, and working on it.
+
+        A bot posting "on it" is, on a phone, just another notification to clear. The
+        typing bubble says the same thing in the idiom WhatsApp already has, and costs no
+        extra request - it rides along with the read receipt.
+        """
+        self._show_typing()
+
+    def progress(self, _line: str) -> None:
+        """Alex's progress events, translated into the only thing WhatsApp can show.
+
+        Slack gets a status line it can edit in place; WhatsApp has no such thing, and
+        sending each step as a message would buzz a phone five times for one answer. So
+        the CONTENT of each step is dropped and only its timing is used, to keep the
+        bubble alive: a real SEO audit runs well past Meta's 25-second window, and a
+        conversation that goes silent for two minutes reads as broken.
+        """
+        self._show_typing()
+
+    def _show_typing(self) -> None:
+        import time
+        now = time.monotonic()
+        if now - self._typing_at < self._TYPING_REFRESH_SECONDS:
+            return
+        self._typing_at = now
+        mark_read(self._source_id, typing=True)
 
     def reply(self, message: str) -> None:
         send_text(self._to, message, reply_to=self._source_id)
+
+    def send_file(self, path: str, filename: str = "") -> None:
+        """The deliverable itself, in the conversation that asked for it.
+
+        Not threaded under the original message, unlike the reply: the file follows an
+        answer that is already quoting it, and a second quote of the same message reads
+        as a repeat rather than a continuation.
+        """
+        send_document(self._to, path, filename=filename)
 
 
 # ── Outbound ────────────────────────────────────────────────────────────────────
@@ -345,8 +384,19 @@ def diagnose() -> dict:
                           "account, so Meta delivers nothing. Subscribe it and retry.")
         return out
 
-    subscribed_id = ((apps[0].get("whatsapp_business_api_data") or {}).get("id") or "")
+    # A WhatsApp account can carry more than one subscribed app, and Meta does not promise
+    # an order. Reading only the first would raise a false alarm the moment ours is not
+    # listed first - a check that cries wolf is worse than no check, because the next real
+    # mismatch gets waved away.
+    ids = [((a.get("whatsapp_business_api_data") or {}).get("id") or "") for a in apps]
+    ids = [i for i in ids if i]
+    subscribed_id = (WHATSAPP_APP_ID if WHATSAPP_APP_ID in ids
+                     else (ids[0] if ids else ""))
     out["waba_subscription"]["app_id"] = subscribed_id
+    if len(ids) > 1:
+        # Every subscribed app receives a copy of every incoming message. Ours working is
+        # not the same as ours being the only one reading them.
+        out["waba_subscription"]["also_subscribed"] = [i for i in ids if i != subscribed_id]
 
     # The one comparison that took a day to make by hand. Two Meta apps can each look
     # perfectly configured - one holds the webhook and the secret, the other holds the
@@ -444,6 +494,104 @@ def subscribe_to_waba() -> dict:
     return _call(f"{WHATSAPP_WABA_ID}/subscribed_apps", {})
 
 
+#: What Meta will accept as a document. Anything outside this list is rejected at upload,
+#: so there is no point discovering it at send time.
+_DOC_MIME_OK = {
+    "application/pdf",
+    "application/msword",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "text/plain",
+}
+
+#: Extensions that ARE text, whatever their proper mime type says. A .csv is
+#: `text/csv` and a .md is `text/markdown`, neither of which Meta takes - but both are
+#: plain text, so they upload as text/plain and are saved under their real filename. The
+#: phone then opens them with whatever handles that extension. This is a transport
+#: detail, not a lie about the file: the bytes and the name both arrive unchanged.
+_TEXT_LIKE = {".csv", ".md", ".txt", ".json", ".html", ".htm", ".xml", ".log"}
+
+#: Meta's document ceiling. Checked here so an oversized file fails as a clear log line
+#: rather than a 100MB upload that is rejected at the end.
+_MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
+
+
+def upload_media(path, mime: str = "") -> str:
+    """Put a file on Meta's servers, return its media id. "" if it cannot be sent.
+
+    Uploading rather than linking is the whole point. A deliverable is a company's own
+    report, and the alternative - a public URL Meta can fetch - would mean any deliverable
+    sent to WhatsApp is readable by anyone who has, or guesses, that address.
+    """
+    from pathlib import Path as _Path
+
+    p = _Path(path)
+    if not p.is_file():
+        log.warning(f"whatsapp: nothing to upload at {p}")
+        return ""
+    size = p.stat().st_size
+    if size > _MAX_DOCUMENT_BYTES:
+        log.warning(f"whatsapp: {p.name} is {size} bytes, over Meta's document limit")
+        return ""
+
+    suffix = p.suffix.lower()
+    upload_mime = mime if mime in _DOC_MIME_OK else (
+        "text/plain" if suffix in _TEXT_LIKE else "")
+    if not upload_mime:
+        log.info(f"whatsapp: {p.name} ({mime or suffix}) is not a type WhatsApp accepts")
+        return ""
+
+    if not configured():
+        return ""
+    try:
+        with p.open("rb") as fh:
+            res = httpx.post(
+                _api(f"{WHATSAPP_PHONE_NUMBER_ID}/media"),
+                headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"},
+                data={"messaging_product": "whatsapp", "type": upload_mime},
+                files={"file": (p.name, fh, upload_mime)},
+                timeout=60,
+            )
+        data = res.json() if res.content else {}
+        if res.status_code >= 400:
+            log.warning(f"whatsapp media upload failed for {p.name}: {data}")
+            return ""
+        return data.get("id") or ""
+    except Exception as e:
+        log.warning(f"whatsapp media upload errored for {p.name}: {e}")
+        return ""
+
+
+def send_document(to: str, path, *, filename: str = "", caption: str = "",
+                  mime: str = "", reply_to: str = "") -> dict:
+    """Send a file as a WhatsApp document. Returns {} if it could not be sent.
+
+    `filename` is what lands on the phone, so it keeps the real extension even when the
+    upload had to be declared as plain text - that name is what decides which app opens it.
+    """
+    from pathlib import Path as _Path
+
+    number = normalise_phone(to)
+    p = _Path(path)
+    if not number:
+        return {}
+    media_id = upload_media(p, mime or "")
+    if not media_id:
+        return {}
+
+    document: dict = {"id": media_id, "filename": filename or p.name}
+    if caption:
+        document["caption"] = caption[:1024]
+    body: dict = {"messaging_product": "whatsapp", "recipient_type": "individual",
+                  "to": number, "type": "document", "document": document}
+    if reply_to:
+        body["context"] = {"message_id": reply_to}
+    return _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages", body)
+
+
 def send_text(to: str, message: str, *, reply_to: str = "") -> dict:
     """Send a message, splitting it if WhatsApp won't take it in one.
 
@@ -481,8 +629,17 @@ def sent_message_id(response: dict) -> str:
     return (messages[0].get("id") or "") if messages else ""
 
 
-def mark_read(message_id: str) -> None:
+def mark_read(message_id: str, *, typing: bool = False) -> None:
+    """Blue ticks, and optionally the typing bubble.
+
+    Meta carries both on one call, so showing that we are working costs nothing on top of
+    showing that we read it. The bubble clears itself after about 25 seconds or the moment
+    we send anything - we never have to take it down, which matters because a crash
+    mid-answer would otherwise leave Alex typing forever.
+    """
     if not message_id:
         return
-    _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages",
-          {"messaging_product": "whatsapp", "status": "read", "message_id": message_id})
+    body = {"messaging_product": "whatsapp", "status": "read", "message_id": message_id}
+    if typing:
+        body["typing_indicator"] = {"type": "text"}
+    _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages", body)

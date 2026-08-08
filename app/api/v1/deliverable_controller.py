@@ -9,25 +9,17 @@ authenticated session, never the URL, so users can only fetch their own files.
 
 from fastapi import APIRouter, Depends, HTTPException, Path as PathParam
 from fastapi.responses import FileResponse
-from pathlib import Path
 
 from app.core.dependencies import get_current_user_with_session
 from app.core.logger import get_logger
+from app.services import deliverable_files
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/deliverables", tags=["deliverables"])
 
-# storage/research lives two levels up from this file's package root.
-_STORAGE_ROOT = Path(__file__).resolve().parents[3] / "storage" / "research"
-
-_MEDIA_TYPES = {
-    ".md": "text/markdown; charset=utf-8",
-    ".csv": "text/csv; charset=utf-8",
-    ".json": "application/json",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".txt": "text/plain; charset=utf-8",
-    ".html": "text/html; charset=utf-8",
-}
+#: Refusal reason -> HTTP status. The reasons themselves live with the path rules, so
+#: this endpoint no longer keeps its own copy of what is and is not allowed.
+_STATUS = {"no company": 400, "invalid path": 400, "access denied": 403, "not found": 404}
 
 
 @router.get("/{report_id}/{filename}")
@@ -37,23 +29,15 @@ def download_deliverable(
     user=Depends(get_current_user_with_session),
 ):
     """Serve a single deliverable file, scoped to the caller's company."""
+    # The company comes from the session, never the URL - that is what stops one company
+    # fetching another's files by editing a path.
     company_id = user["session"].get("active_company_id")
-    if not company_id:
-        raise HTTPException(400, "No active company")
+    try:
+        file_path = deliverable_files.resolve(company_id, report_id, filename)
+    except deliverable_files.DeliverableAccessError as e:
+        raise HTTPException(_STATUS.get(e.reason, 400), e.reason.capitalize())
 
-    # Guard against path traversal - only allow plain file/dir names.
-    if "/" in filename or "\\" in filename or ".." in filename or ".." in report_id:
-        raise HTTPException(400, "Invalid path")
-
-    file_path = (_STORAGE_ROOT / company_id / report_id / filename).resolve()
-    company_root = (_STORAGE_ROOT / company_id).resolve()
-    # Final safety net: resolved path must stay inside the company's folder.
-    if not str(file_path).startswith(str(company_root)):
-        raise HTTPException(403, "Access denied")
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(404, "File not found")
-
-    media_type = _MEDIA_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
+    media_type = deliverable_files.media_type(filename)
     # Inline for text/markdown (viewable); attachment for spreadsheets (download).
     disposition = "attachment" if file_path.suffix.lower() in (".xlsx", ".csv") else "inline"
     return FileResponse(

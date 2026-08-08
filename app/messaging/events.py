@@ -68,6 +68,12 @@ class InboundMessage:
     # to the final answer, making multi-agent work visible. No-op where unsupported - a
     # platform that can't edit a message simply shows nothing until reply().
     progress: Callable[[str], None] = field(default=lambda _msg: None)
+    # Send a produced file back to the conversation. Takes the path on disk and the name
+    # it should arrive under. No-op where the platform has no notion of an attachment -
+    # the gateway calls it without knowing, exactly like ack and progress. A deliverable
+    # named in a reply but not attached is a file the person cannot open from where they
+    # are, which on a phone means a file they do not have.
+    send_file: Callable[[str, str], None] = field(default=lambda _path, _name: None)
     raw: dict = field(default_factory=dict)   # original payload, for debugging
 
 

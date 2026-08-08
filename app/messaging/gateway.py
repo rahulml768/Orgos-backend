@@ -149,17 +149,45 @@ class MessagingGateway:
                 if problem:
                     msg.reply(problem)
                 return
-            reply_text = self._ask_alex(company, text, msg, question)
+            reply_text, actions = self._ask_alex(company, text, msg, question)
             threads.remember(msg.platform.value, msg.thread_id, text, reply_text)
             if question:
                 self._close_question(question, company, text)
         except Exception as e:
             log.error(f"messaging gateway run failed: {e}")
             reply_text = "Something went wrong handling that - try again in a moment."
+            company, actions = None, []
         try:
             msg.reply(reply_text)
         except Exception as e:
             log.warning(f"messaging reply delivery failed: {e}")
+        if company:
+            self._send_files(company, msg, actions)
+        # After the reply, never before it. This is a copy for the app; nothing about it is
+        # worth delaying an answer already waiting on someone's phone.
+        if company:
+            self._mirror(company, msg, text, reply_text)
+
+    @staticmethod
+    def _mirror(company: dict, msg: InboundMessage, text: str, reply_text: str) -> None:
+        """Write the exchange into the app's chat, so a phone conversation is not a
+        conversation that only exists on the phone.
+
+        Keyed on `channel_id` - the person - rather than `thread_id`. On WhatsApp a reply
+        to a specific message sets `thread_id` to that message, and keying on it would
+        start a fresh session every time someone long-pressed an answer to respond to it.
+        """
+        try:
+            from app.messaging import mirror
+
+            ref = mirror.conversation_ref(msg.platform.value, msg.channel_id)
+            mirror.mirror_turn(company.get("id"), ref, text, reply_text,
+                               platform=msg.platform.value, user_name=msg.user_name)
+        except Exception as e:
+            # `mirror_turn` guards itself, so this catches what it cannot: an import that
+            # fails, a signature that drifts. Belt and braces on purpose - the answer has
+            # already been delivered, and the only thing left to lose here is the webhook.
+            log.warning(f"chat mirror failed: {e}")
 
     # ── Answers to things Alex asked ──────────────────────────────────────────
 
@@ -193,18 +221,55 @@ class MessagingGateway:
             log.warning(f"messaging: could not close open question: {e}")
 
     def _ask_alex(self, company: dict, text: str, msg: InboundMessage,
-                  question: dict | None = None) -> str:
-        """Run the text through Alex - the same agent the web chat uses. Returns the
-        final text reply (deliverables/actions are already persisted by the agent)."""
+                  question: dict | None = None) -> tuple[str, list[dict]]:
+        """Run the text through Alex - the same agent the web chat uses.
+
+        Returns the final text reply and the actions taken. The actions used to be
+        discarded here, which was fine while a chat reply was only ever words; it stopped
+        being fine once the answer could be "here is your report", because the report
+        itself is in there.
+        """
         from app.agents.ceo_agent import CeoAgent
 
         agent = CeoAgent(company["id"])
         agent._on_progress = self._progress_bridge(msg)
         history = threads.history(msg.platform.value, msg.thread_id)
-        reply, _actions = agent.run(
+        reply, actions = agent.run(
             company, history=history, user_message=self._frame(text, msg, question),
         )
-        return reply or "Done."
+        return reply or "Done.", (actions or [])
+
+    @staticmethod
+    def _send_files(company: dict, msg: InboundMessage, actions: list[dict]) -> None:
+        """Attach whatever this turn produced, where the platform can carry attachments.
+
+        A reply that says "the spreadsheet is ready" and attaches nothing is, to someone
+        on a phone, a report they do not have - the download link behind it needs the app,
+        a login, and a laptop, which is the exact journey WhatsApp exists to remove.
+
+        Only files belonging to THIS company are resolvable: the path comes from the
+        company we resolved for this sender, never from the artifact's url, so a malformed
+        or crafted url resolves to nothing rather than to somebody else's report.
+        """
+        from app.services import deliverable_files
+
+        company_id = company.get("id")
+        sent: set[str] = set()
+        for action in actions or []:
+            for f in (action.get("files") or []):
+                name = f.get("name") or ""
+                if not name or name in sent:
+                    continue
+                try:
+                    path = deliverable_files.from_url(company_id, f.get("url") or "")
+                    if not path:
+                        continue
+                    msg.send_file(str(path), name)
+                    sent.add(name)
+                except Exception as e:
+                    log.warning(f"messaging file send failed for {name}: {e}")
+        if sent:
+            log.info(f"messaging: sent {len(sent)} file(s) to {msg.platform.value}")
 
     @staticmethod
     def _progress_bridge(msg: InboundMessage):

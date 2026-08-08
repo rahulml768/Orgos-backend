@@ -118,7 +118,8 @@ def wired(monkeypatch):
                         lambda self, msg, question=None: ({"id": "c1", "name": "OurCo"}, ""))
     monkeypatch.setattr(MessagingGateway, "_ask_alex",
                         lambda self, company, text, msg, question=None:
-                        state["asked"].append({"text": text, "question": question}) or "Logged.")
+                        state["asked"].append({"text": text, "question": question})
+                        or ("Logged.", []))
     monkeypatch.setattr("app.agents.ceo_agent._invalidate_snapshot", lambda cid: None)
     return state
 
