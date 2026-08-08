@@ -302,6 +302,10 @@ _TOOL_NARRATION = re.compile(
     r"(?:call|invoke)\s+the\s+(?:tool|function)\b[^.\n]{0,30}\.?"
     r"|\s*(?:we|i)\s*(?:'ll|'m)?\s*(?:will\s+|need\s+to\s+|should\s+|am\s+going\s+to\s+)?"
     r"(?:call|invoke)\s+(?:the\s+)?[a-z]+_[a-z_]{2,40}\b[^.\n]{0,30}\.?"
+    # "We need to suggest connecting Gmail tool." Same self-instruction, none of the verbs
+    # above. It reads as the product thinking out loud at the person it is serving.
+    r"|\s*(?:we|i)\s*(?:'ll|'m)?\s*(?:will\s+|need\s+to\s+|should\s+|have\s+to\s+)?"
+    r"(?:suggest|use|trigger|run)\s+[^.\n]{0,40}?\btool\b[^.\n]{0,20}\.?"
     r")",
     re.IGNORECASE,
 )
@@ -326,6 +330,104 @@ def _parse_paren_json_calls(text: str) -> list[tuple[str, dict]]:
     return out
 
 
+# ── The name-in-prose leak ───────────────────────────────────────────────────────
+#
+# Reported from the running product, on Cerebras (gpt-oss-120b). The model wrote the tool
+# NAME into the sentence and the ARGUMENTS as a bare object beside it:
+#
+#     We need to suggest connecting Gmail tool.{"provider": "gmail",
+#     "reason": "to send the urgent meeting email", "_why": "..."}I'm ready to fire off…
+#
+# Every shape above is found by locating the function name in the markup. Here there is no
+# markup - just prose and an object - so nothing matched, nothing executed, and the raw
+# JSON went out on screen. The founder asked for an email and got the machine's internals.
+#
+# Matching on the ARGUMENT SIGNATURE is what makes this recoverable. A tool's required
+# parameters are a fingerprint: an object whose keys are exactly {provider, reason} is
+# suggest_connect_tool's arguments and nothing else a person would type. Only tools with a
+# distinctive signature are listed - the point is to salvage a call we can be sure of, not
+# to guess at every object that happens to appear in a message.
+#
+# `_why` and friends are the model's own commentary and are dropped: they are not in any
+# schema, and passing them through would fail the handler that receives them.
+_LEAKED_SIGNATURES: tuple[tuple[str, frozenset[str]], ...] = (
+    ("suggest_connect_tool", frozenset({"provider", "reason"})),
+    ("prepare_tool_action", frozenset({"provider", "action_name", "action_label", "props"})),
+    ("check_integration", frozenset({"provider"})),
+)
+_COMMENTARY_KEYS = frozenset({"_why", "_reason", "_thought", "why", "reasoning"})
+
+
+def _fenced_spans(text: str) -> list[tuple[int, int]]:
+    """Where fenced code blocks are, so nothing inside one is touched.
+
+    JSON the founder ASKED for comes back fenced. Removing it would mean answering "give
+    me that as JSON" with an empty code block - the same class of bug as leaking the
+    machine's own arguments, pointing the other way.
+    """
+    return [(m.start(), m.end()) for m in re.finditer(r"```.*?```", text, re.S)]
+
+
+def _parse_bare_arg_objects(text: str) -> list[tuple[str, dict]]:
+    """Calls recovered from a bare argument object sitting in prose."""
+    fenced = _fenced_spans(text)
+    out: list[tuple[str, dict]] = []
+    for match in re.finditer(r"\{", text):
+        if any(a <= match.start() < b for a, b in fenced):
+            continue
+        end = _match_object(text, match.start())
+        if end is None:
+            continue
+        try:
+            obj = json.loads(text[match.start():end])
+        except Exception:
+            continue
+        if not isinstance(obj, dict) or not obj:
+            continue
+        args = {k: v for k, v in obj.items() if k not in _COMMENTARY_KEYS}
+        keys = frozenset(args)
+        for name, signature in _LEAKED_SIGNATURES:
+            if keys == signature:
+                out.append((name, args))
+                break
+    return out
+
+
+def _strip_bare_arg_objects(text: str) -> str:
+    """Remove those objects from what the reader sees.
+
+    Stripping is deliberately wider than recovery: an object we could not attribute to a
+    tool is still machine output that no reader wants, so anything that parses as JSON and
+    carries no prose is removed whether or not we managed to execute it. What survives is
+    the sentence around it, which is usually the only part meant for a human.
+    """
+    fenced = _fenced_spans(text)
+    out, cursor = [], 0
+    for match in re.finditer(r"\{", text):
+        if match.start() < cursor:
+            continue
+        if any(a <= match.start() < b for a, b in fenced):
+            continue
+        end = _match_object(text, match.start())
+        if end is None:
+            continue
+        chunk = text[match.start():end]
+        try:
+            obj = json.loads(chunk)
+        except Exception:
+            continue
+        if not isinstance(obj, dict) or not obj:
+            continue
+        # Every value is a scalar or a small object - i.e. arguments, not content a
+        # person wrote. A JSON block the founder pasted themselves stays.
+        if not all(isinstance(k, str) and len(k) <= 40 for k in obj):
+            continue
+        out.append(text[cursor:match.start()])
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     """
     When the model prints tool markup in content instead of using tool_calls
@@ -340,7 +442,10 @@ def parse_embedded_tool_calls(text: str) -> list[tuple[str, dict]]:
     gemini = _parse_gemini_tool_code(text)
     if gemini:
         return gemini
-    return _parse_paren_json_calls(text)
+    paren = _parse_paren_json_calls(text)
+    if paren:
+        return paren
+    return _parse_bare_arg_objects(text)
 
 
 def strip_embedded_tool_markup(text: str) -> str:
@@ -354,6 +459,7 @@ def strip_embedded_tool_markup(text: str) -> str:
     cleaned = _TOOL_NARRATION.sub("", cleaned)
     cleaned = _strip_action_envelopes(cleaned)
     cleaned = _strip_concatenated_json_chains(cleaned)
+    cleaned = _strip_bare_arg_objects(cleaned)
     # Kill raw HTML/report-source dumps an agent sometimes pastes into the chat text - a
     # full ```html fenced block, a <!DOCTYPE ...></html>, or a bare <html>...</html>. The
     # real report is a separate styled FILE (shown as a chip); dumping its source into the
