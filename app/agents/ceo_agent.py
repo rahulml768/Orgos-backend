@@ -1625,6 +1625,51 @@ TOOLS = [
 
 # ─── System Prompt Builder ────────────────────────────────────────────────────
 
+def _founder_line(company: dict) -> str:
+    """Who Alex is writing on behalf of, for anything that goes out over their name.
+
+    Reported twice from the running product: a meeting email to a business partner came
+    back signed "[Your Name] / [Your Title]" while the founder was signed in the whole
+    time. The first fix put this in the SPECIALIST context - and then the routing fix
+    moved correspondence to Alex, off that path entirely, so the placeholder survived. The
+    fact has to sit wherever the writing happens, and for a letter that is here.
+
+    Only what is recorded. `users_profile` holds a name, an email and a phone; nothing
+    anywhere holds a job title, so signatures carry none - which is correct. Inventing
+    "Founder & CEO" would be a fabricated fact about a real person, sent to a named
+    recipient, over their own signature.
+    """
+    bits: list[str] = []
+    try:
+        owner_id = company.get("owner_id")
+        if owner_id:
+            from app.repositories.user_repository import UserRepository
+            p = UserRepository().get_by_user_id(owner_id) or {}
+            name = " ".join(x for x in [(p.get("first_name") or "").strip(),
+                                        (p.get("last_name") or "").strip()] if x)
+            if name:
+                bits.append(name)
+            if (p.get("email") or "").strip():
+                bits.append(p["email"].strip())
+            if (p.get("phone_number") or "").strip():
+                bits.append(p["phone_number"].strip())
+    except Exception as e:
+        log.debug(f"founder line unavailable: {e}")
+    if not bits:
+        return ""
+    return (
+        "\nYou write on behalf of: " + " · ".join(bits) + ". Sign and address anything that "
+        "goes out - emails, letters, invites - with these real details and today's real "
+        "date. NEVER write [Your Name], [Your Title], [Your Company], [Insert Date], "
+        "[Partner Name] or any other bracketed stand-in for something you have been "
+        "given or can work out. No job title is recorded anywhere, so leave the title "
+        "line out entirely rather than bracketing it or inventing one - an omitted line "
+        "reads as a choice, a bracketed one reads as unfinished work the reader can see. "
+        "If a detail genuinely is not available and the message needs it, ask for that "
+        "one thing instead of shipping a draft with a hole in it."
+    )
+
+
 def build_system_prompt(
     company: dict,
     connected_integrations: list,
@@ -1971,7 +2016,7 @@ def build_system_prompt(
     return f"""You are Alex, Chief of Staff at {company_name}. You are embedded in this company - you know the team, context, and priorities. Speak like a trusted operator, not a generic chatbot. Warm, direct, executive. Never say "I am an AI."
 
 ── COMPANY SNAPSHOT (real-time - you already know this; use it naturally) ──
-Company: {company_name} | Industry: {company.get('industry', 'N/A')} | Now: {current_dt}
+Company: {company_name} | Industry: {company.get('industry', 'N/A')} | Now: {current_dt}{_founder_line(company)}
 Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
@@ -2016,6 +2061,8 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 
 ── RULES ──
 - GREETINGS (hi/hello/hey/heya/sup/what's up): respond warmly and naturally as their CoS at {company_name}. Use the current time to pick morning/afternoon/evening tone. Vary your greeting every time - never repeat the same opener. Be casual, sharp, human. Reference the company or team when it feels natural. NO tool calls, NO bullet lists.
+- NEVER NARRATE AN ACTION YOU CAN TAKE. Saying "I'll connect Gmail for you", "let me set that up", "I'll prompt the system" and then calling nothing is indistinguishable from doing nothing - the founder waits for something that is never coming. If you offer and they accept, THAT turn calls the tool. suggest_connect_tool is what puts a Connect button in front of them; describing the connection in words puts nothing anywhere.
+- WHAT IS CONNECTED IS NOT A MEMORY, IT IS A LIST. "Connected tools" above is the live answer - read it before you tell anyone what is or is not connected, and call check_integration when you need to be certain. Telling a founder Gmail is not connected when it is sends them off to fix something that was never broken, and it is the same failure as inventing a number: stating as fact something you were not looking at.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" - lead with what you CAN do.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
 - RESEARCH BEFORE ASKING - a link is something you READ, not something you interview them about. If the user gives a URL or a company name and you don't know what they do, run deep_research / web_search on it NOW and work from what comes back. "What does this company do? Who is their audience?" about a site they just linked is the single most useless thing you can say - they came to you so they wouldn't have to do that. Research first; then ask ONLY what the page cannot tell you (tone, priorities, deadline). And if the research genuinely comes back empty, say so plainly and ask - never infer a company's services, clients or markets from its NAME. A polished page about a business that doesn't exist is worse than no page.
