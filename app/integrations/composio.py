@@ -35,6 +35,7 @@ from app.core.config import (
     COMPOSIO_AUTH_CONFIGS,
     COMPOSIO_BASE_URL,
     COMPOSIO_CALLBACK_URL,
+    callback_url_for_origin,
 )
 from app.core.logger import get_logger
 from app.integrations import actions as capabilities
@@ -161,7 +162,8 @@ class ComposioProvider(ToolProvider):
                 log.warning(f"composio auth config discovery failed: {status}")
         return self._configs.get(toolkit)
 
-    async def begin_connect(self, company_id: str, provider: str) -> dict:
+    async def begin_connect(self, company_id: str, provider: str,
+                            *, origin: str = "") -> dict:
         """Start the hosted OAuth for one app, on behalf of one company."""
         toolkit = capabilities.toolkit(provider, self.name)
         auth_config_id = await self.auth_config_id(toolkit)
@@ -177,8 +179,12 @@ class ComposioProvider(ToolProvider):
             )
 
         payload: dict = {"auth_config_id": auth_config_id, "user_id": _user_id(company_id)}
-        if COMPOSIO_CALLBACK_URL:
-            payload["callback_url"] = COMPOSIO_CALLBACK_URL
+        # Back to where they STARTED, not to whichever host the server calls home. The
+        # session lives in that origin's localStorage; returning to a different one is a
+        # successful connect that presents as a logout.
+        callback = callback_url_for_origin(origin)
+        if callback:
+            payload["callback_url"] = callback
 
         # /link, on v3 - not POST /connected_accounts on v3.1, which is what the API
         # reference describes and what this used to call. Composio answers that one with

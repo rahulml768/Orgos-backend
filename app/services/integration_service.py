@@ -56,7 +56,8 @@ class IntegrationService:
                 )
             return res.json()["access_token"]
 
-    async def begin_connect(self, company_id: str, provider: str) -> dict:
+    async def begin_connect(self, company_id: str, provider: str,
+                            *, origin: str = "") -> dict:
         """Start an OAuth flow through whichever backend NEW connections use.
 
         The two vendors hand back different things - Pipedream a token for its frontend
@@ -66,7 +67,8 @@ class IntegrationService:
         from app.integrations import registry
         backend = registry.default_backend()
         if backend != "pipedream":
-            result = await registry.get(backend).begin_connect(company_id, provider)
+            result = await registry.get(backend).begin_connect(
+                company_id, provider, origin=origin)
             return {**result, "backend": backend}
         return {**await self.create_connect_token(company_id, provider),
                 "backend": "pipedream"}

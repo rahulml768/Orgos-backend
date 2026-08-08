@@ -142,6 +142,50 @@ COMPOSIO_CALLBACK_URL = (
 )
 
 
+def callback_url_for_origin(origin: str) -> str:
+    """The callback for someone who started on `origin`, or the configured default.
+
+    The comment above says the callback must be the origin the user started on, and then
+    the value above is a single fixed URL - so it is only ever right for whoever happens
+    to be on that one host. Reported from the running product: connecting from a Vercel
+    preview sent the browser back to the production domain, a different origin, whose
+    localStorage has no session. The connection succeeded and the user landed on what
+    looks exactly like being logged out.
+
+    `origin` must come from the request's Origin header, which the browser sets and page
+    script cannot forge - never from a request body. It is still checked against an
+    allowlist, because a callback URL is a redirect target and an unchecked one is an
+    open redirect wearing an OAuth flow as a disguise. Anything unrecognised falls back
+    to the configured default rather than being refused: a connect that lands on the
+    wrong tab is a nuisance, a connect that will not start is a dead product.
+    """
+    from urllib.parse import urlparse
+
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return COMPOSIO_CALLBACK_URL
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return COMPOSIO_CALLBACK_URL
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return COMPOSIO_CALLBACK_URL
+
+    host = parsed.hostname.lower()
+    allowed_host = urlparse(FRONTEND_URL).hostname or ""
+    ok = (
+        host == allowed_host.lower()
+        or host in ("localhost", "127.0.0.1")
+        # Preview deployments, which is where this was found. They are ours, they are
+        # short-lived, and connecting from one is a normal part of testing.
+        or host.endswith(".vercel.app")
+        # Subdomains of the configured site (app.zavorik.com and friends), never a host
+        # that merely ENDS with the name - "notzavorik.com" must not match.
+        or (allowed_host and host.endswith(f".{allowed_host.lower()}"))
+    )
+    return f"{origin}/integrations" if ok else COMPOSIO_CALLBACK_URL
+
+
 def _composio_auth_configs() -> dict:
     """toolkit slug -> Composio auth_config_id, from `gmail:ac_123,slack:ac_456`.
 

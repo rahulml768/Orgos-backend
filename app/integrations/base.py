@@ -39,7 +39,8 @@ class ToolProvider(ABC):
         an unconfigured provider is skipped by the registry, not raised through."""
 
     @abstractmethod
-    async def begin_connect(self, company_id: str, provider: str) -> dict:
+    async def begin_connect(self, company_id: str, provider: str,
+                            *, origin: str = "") -> dict:
         """Start an end-user OAuth flow for `provider` on behalf of `company_id`.
 
         Returns whatever the frontend needs to continue. Vendors differ here - Pipedream

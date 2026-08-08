@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Body
+from fastapi import APIRouter, Depends, Body, Request
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success
@@ -119,6 +119,7 @@ async def google_calendar_callback(code: str = "", state: str = "", error: str =
 
 @router.post("/connect")
 async def connect_integration(
+    request: Request,
     body: dict = Body(...),
     auth: dict = Depends(get_current_user_with_session),
 ):
@@ -130,7 +131,12 @@ async def connect_integration(
     # Whichever backend new connections use. The response carries `backend` so the
     # frontend knows whether it got a Pipedream SDK token or a URL to redirect to -
     # both are valid answers and they are not interchangeable.
-    result = await container.integration.begin_connect(company_id, provider)
+    # Taken from the Origin header, which the browser sets and page script cannot forge -
+    # never from the body, where it would be an attacker-controlled redirect target. The
+    # config helper checks it against an allowlist regardless.
+    origin = (request.headers.get("origin") or "").strip()
+    result = await container.integration.begin_connect(
+        company_id, provider, origin=origin)
     return success(data=result)
 
 
