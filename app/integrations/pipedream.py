@@ -34,7 +34,7 @@ class PipedreamProvider(ToolProvider):
         return all([PIPEDREAM_CLIENT_ID, PIPEDREAM_CLIENT_SECRET, PIPEDREAM_PROJECT_ID])
 
     async def begin_connect(self, company_id: str, provider: str,
-                            *, origin: str = "") -> dict:
+                            *, origin: str = "", return_to: str = "") -> dict:
         from app.services.integration_service import IntegrationService
         return await IntegrationService().create_connect_token(company_id, provider)
 

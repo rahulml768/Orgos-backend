@@ -163,7 +163,7 @@ class ComposioProvider(ToolProvider):
         return self._configs.get(toolkit)
 
     async def begin_connect(self, company_id: str, provider: str,
-                            *, origin: str = "") -> dict:
+                            *, origin: str = "", return_to: str = "") -> dict:
         """Start the hosted OAuth for one app, on behalf of one company."""
         toolkit = capabilities.toolkit(provider, self.name)
         auth_config_id = await self.auth_config_id(toolkit)
@@ -182,7 +182,7 @@ class ComposioProvider(ToolProvider):
         # Back to where they STARTED, not to whichever host the server calls home. The
         # session lives in that origin's localStorage; returning to a different one is a
         # successful connect that presents as a logout.
-        callback = callback_url_for_origin(origin)
+        callback = callback_url_for_origin(origin, return_to)
         if callback:
             payload["callback_url"] = callback
 

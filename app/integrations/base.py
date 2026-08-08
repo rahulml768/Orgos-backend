@@ -40,7 +40,7 @@ class ToolProvider(ABC):
 
     @abstractmethod
     async def begin_connect(self, company_id: str, provider: str,
-                            *, origin: str = "") -> dict:
+                            *, origin: str = "", return_to: str = "") -> dict:
         """Start an end-user OAuth flow for `provider` on behalf of `company_id`.
 
         Returns whatever the frontend needs to continue. Vendors differ here - Pipedream

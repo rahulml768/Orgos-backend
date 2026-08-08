@@ -142,7 +142,7 @@ COMPOSIO_CALLBACK_URL = (
 )
 
 
-def callback_url_for_origin(origin: str) -> str:
+def callback_url_for_origin(origin: str, return_to: str = "") -> str:
     """The callback for someone who started on `origin`, or the configured default.
 
     The comment above says the callback must be the origin the user started on, and then
@@ -159,7 +159,7 @@ def callback_url_for_origin(origin: str) -> str:
     to the configured default rather than being refused: a connect that lands on the
     wrong tab is a nuisance, a connect that will not start is a dead product.
     """
-    from urllib.parse import urlparse
+    from urllib.parse import quote, urlparse
 
     origin = (origin or "").strip().rstrip("/")
     if not origin:
@@ -183,7 +183,28 @@ def callback_url_for_origin(origin: str) -> str:
         # that merely ENDS with the name - "notzavorik.com" must not match.
         or (allowed_host and host.endswith(f".{allowed_host.lower()}"))
     )
-    return f"{origin}/integrations" if ok else COMPOSIO_CALLBACK_URL
+    base = f"{origin}/integrations" if ok else COMPOSIO_CALLBACK_URL
+    nxt = _safe_return_path(return_to)
+    return f"{base}?next={quote(nxt, safe='/?&=')}" if nxt else base
+
+
+def _safe_return_path(path: str) -> str:
+    """The in-app page to land on after connecting, or "" if it cannot be trusted.
+
+    Someone who connects Gmail from a chat is mid-sentence: they were drafting an email,
+    the connection was the obstacle, and the thing they want next is that draft. Dropping
+    them on the integrations page makes them find their way back through a sidebar to a
+    thread they have to recognise by its title - which is how a two-click detour becomes
+    the moment they give up.
+
+    Relative paths only, and never protocol-relative. "//evil.com" is a path to a browser
+    and an origin to a redirect, and it is the whole reason this is a function rather
+    than a pass-through.
+    """
+    path = (path or "").strip()
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return ""
+    return path[:512]
 
 
 def _composio_auth_configs() -> dict:

@@ -135,8 +135,11 @@ async def connect_integration(
     # never from the body, where it would be an attacker-controlled redirect target. The
     # config helper checks it against an allowlist regardless.
     origin = (request.headers.get("origin") or "").strip()
+    # Where they were when they hit Connect. Validated server-side as a relative path -
+    # it comes from the body, so it is the one part of this an attacker could choose.
     result = await container.integration.begin_connect(
-        company_id, provider, origin=origin)
+        company_id, provider, origin=origin,
+        return_to=str(body.get("return_to") or ""))
     return success(data=result)
 
 

@@ -20,6 +20,30 @@ log = get_logger(__name__)
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
+def _forget_prompt_snapshot(company_id: str) -> None:
+    """Drop Alex's cached prompt, because what is connected just changed.
+
+    Reported from the running product: the founder clicked Connect Gmail, completed the
+    OAuth, came back to the chat - and was told Gmail was not connected. Nothing had
+    failed. Alex's system prompt carries the connected-tools list and is cached for two
+    minutes, so for those two minutes she was answering from the state of the world
+    BEFORE the thing the founder had just done.
+
+    That is the worst possible moment to be stale. Connecting a tool is an act the user
+    performs specifically so the next sentence they type will work, and being told it did
+    not happen teaches them not to trust the connect flow at all. Everything else in the
+    snapshot can be two minutes old; this cannot.
+
+    Best-effort and import-local: a cache that could not be cleared must not fail the
+    connection that was actually saved.
+    """
+    try:
+        from app.agents.ceo_agent import _invalidate_snapshot
+        _invalidate_snapshot(company_id)
+    except Exception as e:
+        log.debug(f"prompt snapshot not cleared for {company_id}: {e}")
+
+
 class IntegrationService:
 
     def __init__(self):
@@ -57,7 +81,7 @@ class IntegrationService:
             return res.json()["access_token"]
 
     async def begin_connect(self, company_id: str, provider: str,
-                            *, origin: str = "") -> dict:
+                            *, origin: str = "", return_to: str = "") -> dict:
         """Start an OAuth flow through whichever backend NEW connections use.
 
         The two vendors hand back different things - Pipedream a token for its frontend
@@ -68,7 +92,7 @@ class IntegrationService:
         backend = registry.default_backend()
         if backend != "pipedream":
             result = await registry.get(backend).begin_connect(
-                company_id, provider, origin=origin)
+                company_id, provider, origin=origin, return_to=return_to)
             return {**result, "backend": backend}
         return {**await self.create_connect_token(company_id, provider),
                 "backend": "pipedream"}
@@ -176,7 +200,7 @@ class IntegrationService:
         }
         if existing and existing.get("config"):
             config = {**existing["config"], **config}
-        return self._repo.upsert({
+        saved = self._repo.upsert({
             "company_id": company_id,
             "department_id": department_id,
             "provider": canonical,
@@ -184,11 +208,15 @@ class IntegrationService:
             "connection_id": account_id,
             "config": config,
         })
+        _forget_prompt_snapshot(company_id)
+        return saved
 
     def disconnect_integration(self, company_id: str, provider: str) -> dict | None:
         from app.utils.provider_utils import normalize_provider
         canonical = normalize_provider(provider)
-        return self._repo.disconnect(company_id, canonical)
+        result = self._repo.disconnect(company_id, canonical)
+        _forget_prompt_snapshot(company_id)
+        return result
 
     def save_action_permissions(
         self,
