@@ -61,6 +61,22 @@ def _user_id(company_id: str) -> str:
 _CONFIG_CACHE_SECONDS = 300
 
 
+def _error_text(body: Any) -> str:
+    """Whatever Composio put the message in, as a string.
+
+    `error` is an object on some routes ({"message": ...}) and a bare string on others,
+    and `message` sits at the top level on a third. Reading one shape and assuming the
+    rest threw an AttributeError inside the branch whose whole job is explaining a
+    failure - which converts a helpful message into a 500.
+    """
+    if not isinstance(body, dict):
+        return str(body or "")
+    error = body.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or error.get("detail") or error)
+    return str(error or body.get("message") or "")
+
+
 class ComposioProvider(ToolProvider):
 
     name = "composio"
@@ -280,11 +296,21 @@ class ComposioProvider(ToolProvider):
                 needs_reconnect=True, provider=provider,
             )
 
-        status, body = await self._call("POST", "/tools/execute", json={
-            "toolSlug": tool_slug,
-            "connectedAccountId": connection_id,
-            "userId": _user_id(company_id),
-            "input": props or {},
+        # The slug goes in the PATH, and the body is snake_case.
+        #
+        # This used to POST /tools/execute with {toolSlug, connectedAccountId, userId,
+        # input}. Composio answers that route with 403 "This scoped API key cannot be used
+        # for POST /api/v3.1/tools/execute - this route is not covered by any scoped-key
+        # permission", which `_to_result` then read as an expired user grant. So a founder
+        # whose Gmail was perfectly healthy was told to reconnect, did, was told again, and
+        # could never have fixed it: the failing credential was OURS, not theirs.
+        #
+        # Verified against the live API on the same account, same connection: this shape
+        # returns 200 and the old one returns 403.
+        status, body = await self._call("POST", f"/tools/execute/{tool_slug}", json={
+            "user_id": _user_id(company_id),
+            "connected_account_id": connection_id,
+            "arguments": props or {},
         })
         return self._to_result(status, body, provider, tool_slug)
 
@@ -295,12 +321,33 @@ class ComposioProvider(ToolProvider):
                            detail="transport error")
 
         if status in (401, 403):
-            # 401 is OUR key; 403 is usually the end user's grant. Different fixes, and
+            # 401 is OUR key; 403 is USUALLY the end user's grant. Different fixes, and
             # telling a founder to reconnect when the server key is wrong sends them to do
             # something that cannot possibly help.
             if status == 401:
                 log.error("composio rejected our API key")
                 return failure("Composio isn’t authenticated on the server.", status=status)
+
+            # Except when the 403 says otherwise. Composio also uses 403 for OUR scoped key
+            # lacking a route permission, and that arrived here looking identical to an
+            # expired grant. A founder spent a day reconnecting a Gmail that was never
+            # broken because of this one branch. The body says which it is - so read it,
+            # rather than inferring the cause from a status code that carries two.
+            # `error` comes back as an object on some routes and a bare string on others,
+            # so this reads whichever shape arrived rather than assuming one. Getting that
+            # wrong here would throw inside the branch that exists to explain a failure -
+            # turning a clear message into a 500.
+            detail = _error_text(body)
+            ours = any(t in detail.lower() for t in
+                       ("api key", "api_key", "scoped-key", "scoped key", "permission"))
+            if ours:
+                log.error(f"composio refused OUR key for {tool_slug}: {detail[:200]}")
+                return failure(
+                    "This workspace's Composio key is not allowed to run that action. "
+                    "It is a server-side permission, not your connection - reconnecting "
+                    "will not change it.",
+                    status=status, detail=detail[:300],
+                )
             return failure(
                 f"{provider.replace('_', ' ').title()} needs reconnecting.",
                 needs_reconnect=True, provider=provider, status=status,
