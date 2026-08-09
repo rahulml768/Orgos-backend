@@ -26,6 +26,38 @@ _SNIPPET_CAP = 900      # max chars kept from a single search result
 _MEM_CTX_CAP = 8        # max memory lines injected into LLM
 _RESULT_SAMPLE = 3        # max items returned in tool JSON (full data is in files)
 
+# Where copy invents things, and what to do about it. Attached to every grounded prompt.
+#
+# Measured on a real LinkedIn post Quinn wrote with the company fact sheet in context. The
+# facts it HAD it used perfectly - which departments are live, that the unshipped ones are
+# not charged for, that every action needs approval. Then it added "end-to-end encryption,
+# role-based access, data never leaves your cloud environment", and "replace the cost of
+# multiple hires with a predictable subscription".
+#
+# None of that is on the site. Security and pricing were simply ABSENT from the context,
+# and absence is what a model fills. An "objection-busting" section is the worst case: the
+# format demands an answer to every doubt, so a doubt with no recorded answer gets an
+# invented one - stated as confidently as the true lines beside it.
+#
+# Four subjects are named because these are the ones that cost something real. A wrong
+# adjective is embarrassing; a security claim is a lie told to a buyer, a price is a
+# promise, a guarantee is a contract, and a customer result is a fabricated reference.
+_CLAIM_RULE = (
+    "GROUND EVERY CLAIM IN THE CONTEXT ABOVE. State only what the context supports. "
+    "Where it is silent, WRITE NOTHING on that subject - do not reason from what is "
+    "usually true of products like this, and never fill a gap because a section seems to "
+    "need filling.\n"
+    "These four are forbidden unless the context states them outright:\n"
+    "- SECURITY and compliance: encryption, certifications, where data is stored, access "
+    "controls. Say nothing rather than something plausible.\n"
+    "- PRICING and billing: amounts, per-seat, per-department, subscriptions, discounts, "
+    "what is charged for. \"Free while in early access\" is not a subscription model.\n"
+    "- GUARANTEES: uptime, delivery times, results, refunds, SLAs.\n"
+    "- CUSTOMER RESULTS: named customers, testimonials, percentages achieved.\n"
+    "If an objection or a section cannot be answered from the context, drop it. Copy that "
+    "says less and is true beats copy that answers everything and cannot be defended."
+)
+
 # Word-count enforcement. The brief's word_count was only ever a prompt hint - nothing
 # measured the result, so a "1000-word" article shipped at 629 words and was still
 # reported as ~1000. Count for real, expand what's short, and report the true number.
@@ -73,6 +105,56 @@ _NUM_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
 
 def _source_numbers(sources: str) -> set[str]:
     return set(_NUM_TOKEN_RE.findall((sources or "").replace(",", "")))
+
+
+#: Ways of describing how a company charges, without ever naming a figure.
+#:
+#: The number gate below cannot see these - there is no number in "predictable
+#: subscription" or "activate only the departments you need" - and the prompt rule does
+#: not stop them either, because to a model these read as positioning rather than as
+#: price. Measured: with the rule in place, security and guarantee claims disappeared from
+#: a real post and this one survived verbatim.
+#:
+#: It matters because a buyer reads it as the pricing model. Zavorik's own answer today is
+#: "free while in early access, plans not decided" - a page we deliberately rewrote rather
+#: than leave a $79 on. Copy that says "predictable subscription" undoes that in one line.
+#: An actual amount of money. Sources that name one are describing real pricing, whatever
+#: words they wrap it in.
+_AMOUNT_RE = re.compile(
+    r"[$€£₹]\s?\d|\d+(?:[.,]\d+)?\s?(?:usd|eur|gbp|inr|rs\.?)",
+    re.IGNORECASE,
+)
+
+_BILLING_SHAPE_RE = re.compile(
+    r"\b(?:predictable |flat |simple |transparent |monthly |annual |flexible )?"
+    r"(?:subscriptions?|pricing model|per[- ]seat|per[- ]user|per[- ]department|"
+    r"pay[- ]as[- ]you[- ]go|billed (?:monthly|annually)|price plans?|paid plans?|pricing page|price list|our plans)\b"
+    r"|\bactivate only the (?:departments|teams|features) you (?:need|want)\b"
+    r"|\bonly pay for what you (?:use|need)\b",
+    re.IGNORECASE,
+)
+
+
+def unsourced_billing(text: str, sources: str) -> list[str]:
+    """How-we-charge claims with nothing in the sources describing how we charge.
+
+    Narrow on purpose, like the number gate beside it: this fires only when the copy
+    describes a BILLING SHAPE and the sources contain no pricing language at all. A
+    company whose own material talks about plans keeps its copy untouched; a company whose
+    only recorded answer is "free while in early access" does not get a subscription
+    model invented for it.
+    """
+    if not text:
+        return []
+    # Do the sources themselves describe how this company charges? Judged with the SAME
+    # test applied to the copy, plus a real amount.
+    #
+    # A keyword list was the first attempt and it was wrong in the worst direction: it
+    # exempted any source containing the word "plan", so "plans are not decided yet" -
+    # the very sentence that proves there is no pricing - switched the gate off.
+    if _BILLING_SHAPE_RE.search(sources or "") or _AMOUNT_RE.search(sources or ""):
+        return []
+    return [f"billing shape: {m.group(0)}" for m in _BILLING_SHAPE_RE.finditer(text)][:5]
 
 
 def unsourced_claims(text: str, sources: str) -> list[str]:
@@ -475,7 +557,7 @@ class ContentBaseAgent(EmployeeAgent):
         except Exception:
             return False
 
-    def _llm_json_ctx(self, instruction: str, evidence: str = "",
+    def _llm_json_ctx(self, instruction: str, evidence: str = "",  # noqa: C901
                       *, max_tokens: int = 2400, recall_query: str = "",
                       include_company_context: bool = True) -> dict:
         """Call the writing model with grounded context.
@@ -538,7 +620,8 @@ class ContentBaseAgent(EmployeeAgent):
 
         context_block = ""
         if ctx_parts:
-            context_block = "CONTEXT:\n" + "\n".join(ctx_parts[:_MEM_CTX_CAP]) + "\n\n"
+            context_block = ("CONTEXT:\n" + "\n".join(ctx_parts[:_MEM_CTX_CAP])
+                             + "\n\n" + _CLAIM_RULE + "\n\n")
 
         trimmed_evidence = evidence[:_WEB_CAP] if evidence else ""
         enriched = context_block + trimmed_evidence if trimmed_evidence else context_block
@@ -823,7 +906,7 @@ class ContentBaseAgent(EmployeeAgent):
         replacements, because there is nothing true to replace them with.
         """
         numbers = unsourced_claims(text, sources)
-        proof = fabricated_proof(text, sources)
+        proof = fabricated_proof(text, sources) + unsourced_billing(text, sources)
         judged = self._llm_fabrication_check(text, sources)
         # De-dupe against what the deterministic pass already caught, so the editor is not
         # told the same claim twice.

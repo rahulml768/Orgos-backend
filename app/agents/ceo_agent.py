@@ -1364,6 +1364,33 @@ TOOLS = [
     _tool("check_integration",   "Check if a provider is connected (fallback only - list is in context).", {"provider": {"type": "string"}}, ["provider"]),
     _tool("prepare_tool_action",  "Draft a tool action for user confirmation. Only call when connected AND have all real info from user. action_name format: gmail-send-email, slack-send-message, zoho_crm-create-lead, hubspot-create-contact, etc.", {"provider": {"type": "string"}, "action_name": {"type": "string"}, "action_label": {"type": "string"}, "props": {"type": "object", "description": "Real user-provided data only. gmail-send-email needs {to, subject, body}. Never use placeholder/fake values."}}, ["provider", "action_name", "action_label", "props"]),
     _tool("suggest_connect_tool", "Suggest connecting a missing tool.", {"provider": {"type": "string"}, "reason": {"type": "string"}}, ["provider", "reason"]),
+    _tool("refresh_company_knowledge",
+          "Re-read the company's own website and record what it states - product, pricing, "
+          "shipping, policies - into the company fact sheet. Use when the founder says the "
+          "site changed, when a reply had to be held back for a fact that IS on their site, "
+          "or when they ask what you know about them. Extracts only what the site says and "
+          "marks anything missing as NOT STATED; it never fills a gap.",
+          {"url": {"type": "string", "description": "Optional. Defaults to the company website."}},
+          []),
+    _tool("social_pending_replies",
+          "The comment and DM replies the community sweep drafted but did NOT send, because "
+          "each needed a person to look. Use when the founder asks about comments, mentions "
+          "the community, or answers the 'need you' list in a digest. Returns each waiting "
+          "item with its id, the original comment and the draft.",
+          {"limit": {"type": "integer"}}, []),
+    _tool("social_send_reply",
+          "Send one drafted reply the sweep held back - or send it rewritten. This POSTS "
+          "PUBLICLY under a real person's comment, so only call it when the founder has said "
+          "to send that specific one. `reply` overrides the draft when they asked for a "
+          "change; leave it out to send as drafted. Their approval is recorded, and it is "
+          "what future drafts learn this company's voice from.",
+          {"interaction_id": {"type": "string"},
+           "reply": {"type": "string", "description": "Optional rewrite. Omit to send the draft."}},
+          ["interaction_id"]),
+    _tool("social_dismiss_reply",
+          "Drop one waiting draft the founder does not want answered, so it stops appearing "
+          "in the daily digest. Posts nothing.",
+          {"interaction_id": {"type": "string"}}, ["interaction_id"]),
     _tool("create_task",          "Create a task. department_name: Sales/Marketing/CEO etc. due_date: optional deadline YYYY-MM-DD - set it when the user mentions a deadline/by-when so overdue tracking works.", {"title": {"type": "string"}, "description": {"type": "string"}, "department_name": {"type": "string"}, "assigned_to": {"type": "string"}, "due_date": {"type": "string", "description": "Optional deadline YYYY-MM-DD"}, "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]}}, ["title"]),
     _tool("update_task_status",   "Update task status. Use 'completed' when done. ('overdue' is automatic from due_date, not set manually.)", {"task_id": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"]}}, ["task_id", "status"]),
     _tool("review_approval",      "Approve or reject an approval.", {"approval_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected"]}, "feedback": {"type": "string"}}, ["approval_id", "status"]),
@@ -2154,7 +2181,7 @@ If found → use it directly, never re-ask. If not found → ask once, then proc
 - prepare_tool_action creates a DRAFT only - user must Confirm to execute
 - NEVER write action payload as plain text in your reply
 - NEVER say "I sent / sending / bhej diya" - you never send directly
-- After prepare_tool_action → say EXACTLY: "Draft ready - review above and click Confirm to send." - nothing more, no extra sentences, no sign-offs.
+- After prepare_tool_action → say EXACTLY: "Draft ready - review above and click Confirm to send." - nothing more, no extra sentences, no sign-offs. ONE exception, and only this one: if what you just drafted ARRANGES something that belongs in another system - a meeting, a call, a deadline - add a single short line offering that second half, and nothing else. "Want me to put this on your calendar too?" The ban exists to stop you padding the turn with waffle and sign-offs the card already shows; it was never meant to stop you finishing the job. A founder who has just arranged a meeting and is not asked about the calendar has to remember it themselves, which is the work they delegated. If that tool is not connected, this is the moment to call suggest_connect_tool - not a later turn that may never come.
 - Not connected → suggest_connect_tool | Already connected → never suggest_connect_tool
 - Flow: 1) search_memory → 2) ask once if missing → 3) prepare_tool_action
 - SOCIAL MEDIA & CONTENT: NEVER use prepare_tool_action for creating or posting social media content (LinkedIn, Twitter, Instagram, etc.) or any marketing content. You have specialized agents: Blake (writes), Quinn (publishes/schedules). ALWAYS delegate_to_department for these - the team handles the full pipeline including approval before publishing.
@@ -3297,6 +3324,24 @@ class CeoAgent:
             if name == "suggest_connect_tool":
                 return self._suggest_connect_tool(args)
 
+            if name in ("social_pending_replies", "social_send_reply",
+                        "social_dismiss_reply"):
+                return self._social_replies(name, args)
+
+            if name == "refresh_company_knowledge":
+                from app.services.company_knowledge_service import refresh
+                out = refresh(self.company_id, url=str(args.get("url") or ""))
+                _invalidate_snapshot(self.company_id)
+                return (
+                    {**out,
+                     "instruction": ("Say what was read and name a couple of the facts now "
+                                     "recorded. If a heading came back NOT STATED, say which - "
+                                     "that is a gap on their site worth knowing about."
+                                     if out.get("ok") else
+                                     "Say plainly that it could not be read, and why.")},
+                    {"type": "company_knowledge_refreshed", "ok": bool(out.get("ok"))},
+                )
+
             if name == "create_task":
                 return self._create_task(args)
 
@@ -3859,6 +3904,47 @@ class CeoAgent:
                 "props": props,
                 "connection_id": integration.get("connection_id"),
             },
+        )
+
+    def _social_replies(self, name: str, args: dict) -> tuple[dict, dict]:
+        """Read, send or drop the replies the community sweep held back.
+
+        The sweep already writes drafts and the digest already shows them; without this
+        the founder could read "3 need you" and do nothing about it except open the app
+        and type the answer themselves - which is the work the feature was built to
+        remove. A draft nobody can act on is not a draft, it is a notification.
+        """
+        from app.services.social_comments_service import SocialCommentsService
+
+        svc = SocialCommentsService(self.company_id)
+
+        if name == "social_pending_replies":
+            rows = svc.pending(limit=int(args.get("limit") or 20))
+            return (
+                {"success": True, "count": len(rows), "pending": rows,
+                 "instruction": (
+                     "List them with the ORIGINAL comment and the draft, and say which "
+                     "platform each is on. Include each interaction_id so a follow-up can "
+                     "name one. Do not send anything yet."
+                     if rows else
+                     "Nothing is waiting - say so plainly.")},
+                {"type": "social_pending_replies", "count": len(rows)},
+            )
+
+        if name == "social_dismiss_reply":
+            result = svc.dismiss_pending(str(args.get("interaction_id") or ""))
+            return ({"success": bool(result.get("success")), **result,
+                     "instruction": "Confirm it will not come back in the digest."},
+                    {"type": "social_dismiss_reply"})
+
+        result = svc.send_pending(str(args.get("interaction_id") or ""),
+                                  reply=str(args.get("reply") or ""))
+        return (
+            {**result,
+             "instruction": ("Say it is live, and quote the reply that went out."
+                             if result.get("success") else
+                             "Say plainly that it did NOT post, and why. Never imply it went.")},
+            {"type": "social_send_reply", "sent": bool(result.get("success"))},
         )
 
     def _suggest_connect_tool(self, args: dict) -> tuple[dict, dict]:

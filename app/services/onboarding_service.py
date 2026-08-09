@@ -121,6 +121,24 @@ class OnboardingService:
                 except Exception as e:
                     log.warning(f"Website auto-analysis failed for {company_id}: {e}")
 
+                # And a fact sheet in `knowledge`, which the docstring above rules out for
+                # the OTHER profile fields - correctly, because "target markets" would be
+                # us asserting something the founder never said. This one is different in
+                # kind: it is labelled "From <site> (auto-extracted)" and it only ever
+                # contains statements the site itself makes.
+                #
+                # It matters because of what reads it. Alex's prompt does, and so does the
+                # comment classifier - which holds back every question needing a fact.
+                # With this empty, "what does it cost" goes to the founder even though the
+                # answer is on their own pricing page.
+                try:
+                    from app.services.company_knowledge_service import refresh
+                    out = refresh(company_id, url=website)
+                    log.info(f"Knowledge sheet for {company_id}: "
+                             f"{'ok' if out.get('ok') else out.get('error')}")
+                except Exception as e:
+                    log.warning(f"Knowledge sheet failed for {company_id}: {e}")
+
             for name in names:
                 try:
                     result, _ = agent._analyze_competitor({"name": name})

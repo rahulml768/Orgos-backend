@@ -106,11 +106,12 @@ class SocialMediaManager(ContentBaseAgent):
                  "schedule_social_post"),
             ),
             "ENGAGE": (
-                "listening to and replying in the community - draft a reply in brand "
-                "voice, scan a post's real comments for risk, post an approved reply, "
-                "guided by the engagement playbook",
-                ("community_reply", "crisis_monitor", "reply_on_linkedin",
-                 "engagement_playbook"),
+                "listening to and replying in the community - sweep every recent post for "
+                "new comments and answer the safe ones, check where we were tagged, draft "
+                "a reply in brand voice, scan one post's comments for risk, post an "
+                "approved reply, guided by the engagement playbook",
+                ("community_sweep", "check_mentions", "community_reply", "crisis_monitor",
+                 "reply_on_linkedin", "engagement_playbook"),
             ),
             "REPORT": (
                 "measuring social - the organic health snapshot and the founder-facing "
@@ -202,12 +203,18 @@ class SocialMediaManager(ContentBaseAgent):
             tool(
                 "schedule_social_post",
                 "Request approval to publish or schedule a social post on LinkedIn, Instagram, "
-                "Facebook, or Twitter/X. ALWAYS requires human approval before any live post.",
+                "Facebook, or Twitter/X. ALWAYS requires human approval before any live post. "
+                "INSTAGRAM REQUIRES AN IMAGE - pass the asset_id of a generated visual, or ask "
+                "Jordan (creative_designer) for one first; the API has no text-only post there.",
                 {
                     "platform": {"type": "string", "description": "linkedin, instagram, facebook, twitter"},
                     "post_copy": {"type": "string"},
                     "scheduled_at": {"type": "string", "description": "ISO datetime or human-readable"},
-                    "media_notes": {"type": "string", "description": "image/video/carousel notes"},
+                    "asset_id": {"type": "string",
+                                 "description": "Id of an image Jordan generated. The real "
+                                                "picture that gets posted - required for "
+                                                "Instagram, optional elsewhere."},
+                    "media_notes": {"type": "string", "description": "notes about media, NOT the media itself"},
                     "campaign": {"type": "string"},
                 },
                 ["platform", "post_copy"],
@@ -262,6 +269,28 @@ class SocialMediaManager(ContentBaseAgent):
                 ["post_url"],
             ),
             tool(
+                "community_sweep",
+                "Go through recent posts on every connected platform, answer the comments "
+                "that are safe to answer unattended, and bring back the ones that need a "
+                "person - each with a draft. This is the same pass that runs daily; call "
+                "it when the founder asks you to catch up on comments now. Never answers "
+                "a complaint, a price question or anything needing a fact we do not hold.",
+                {"platforms": {"type": "array", "items": {"type": "string"},
+                               "description": "Optional - defaults to all connected."},
+                 "auto_reply": {"type": "boolean",
+                                "description": "False to draft everything and send nothing."}},
+                [],
+            ),
+            tool(
+                "check_mentions",
+                "Find posts where someone tagged US - which the comment sweep never sees, "
+                "because that only reads our own posts. Brings back what was said with a "
+                "suggested reply; nothing is posted. Instagram and Facebook only: LinkedIn "
+                "has no mentions API.",
+                {"platforms": {"type": "array", "items": {"type": "string"}}},
+                [],
+            ),
+            tool(
                 "reply_on_linkedin",
                 "Post a reply to a LinkedIn comment - through human approval, never directly. Pair "
                 "with community_reply to draft the text first. Creates an approval the founder "
@@ -298,6 +327,8 @@ class SocialMediaManager(ContentBaseAgent):
             "influencer_discovery": self._influencer_discovery,
             "crisis_monitor": self._crisis_monitor,
             "reply_on_linkedin": self._reply_on_linkedin,
+            "community_sweep": self._community_sweep,
+            "check_mentions": self._check_mentions,
             "social_report": self._social_report,
         }
         fn = handlers.get(name)
@@ -384,6 +415,58 @@ class SocialMediaManager(ContentBaseAgent):
         if m:
             return f"urn:li:activity:{m.group(1)}"
         return text.strip()
+
+    def _community_sweep(self, args: dict):
+        """The daily community pass, on demand.
+
+        It already ran unattended and its results already reached the digest - but the
+        social media manager could not run it, which is an odd shape: ask Quinn to look at
+        the comments and he reached for the one-post crisis tool instead of the thing that
+        actually answers the community.
+        """
+        from app.services.social_comments_service import PLATFORMS, SocialCommentsService
+
+        wanted = tuple(p.strip().lower() for p in (args.get("platforms") or []) if str(p).strip())
+        out = SocialCommentsService(self.company_id).sweep(
+            platforms=wanted or PLATFORMS,
+            auto_reply=args.get("auto_reply") is not False,
+        )
+        replied, waiting = out.get("replied") or [], out.get("waiting") or []
+        return (
+            {"success": True,
+             "answered": len(replied), "waiting": len(waiting),
+             "campaign_dms": len(out.get("dms_sent") or []),
+             "spam_flagged": len(out.get("spam") or []),
+             "not_connected": out.get("not_connected") or [],
+             "needs_you": self._sample(waiting),
+             "instruction": (
+                 "Say how many were answered and list the ones waiting WITH their draft, so "
+                 "the founder can approve or edit without going to look. Name any platform "
+                 "that is not connected - a silent zero reads as a quiet week."
+             )},
+            {"type": "community_sweep", "answered": len(replied), "agent": self.ROLE},
+        )
+
+    def _check_mentions(self, args: dict):
+        """Where we were tagged in somebody else's post."""
+        from app.services.social_comments_service import SocialCommentsService
+
+        wanted = tuple(p.strip().lower() for p in (args.get("platforms") or []) if str(p).strip())
+        out = SocialCommentsService(self.company_id).sweep_mentions(
+            platforms=wanted or ("instagram", "facebook"))
+        found = out.get("mentions") or []
+        return (
+            {"success": True, "count": len(found), "mentions": self._sample(found),
+             "not_connected": out.get("not_connected") or [],
+             "instruction": (
+                 "Present each mention with what was said and the suggested reply. Nothing "
+                 "was posted - replying under someone else's post is their space, so it "
+                 "waits for the founder even when the mention is friendly."
+                 if found else
+                 "Say plainly that nothing new tagged us, and name any platform that is "
+                 "not connected.")},
+            {"type": "check_mentions", "count": len(found), "agent": self.ROLE},
+        )
 
     def _crisis_monitor(self, args: dict):
         post = (args.get("post_url") or "").strip()
@@ -810,17 +893,36 @@ class SocialMediaManager(ContentBaseAgent):
         period = (args.get("period") or "last 30 days").strip()
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]
         connected = self._connected_platforms()
+
+        # Ask the platforms what actually happened, before asking a model to describe it.
+        # Instagram and Facebook both expose account insights, and until this was wired a
+        # connected account still produced a template - because the only figures on offer
+        # were ones the model supplied, which is to say none.
+        measured: list[str] = []
+        try:
+            from app.services.social_comments_service import SocialCommentsService
+
+            svc = SocialCommentsService(self.company_id)
+            for plat in ("instagram", "facebook"):
+                got = svc.account_insights(plat)
+                if got.get("ok"):
+                    measured.append(f"{plat}: {str(got.get('data'))[:900]}")
+        except Exception as e:
+            log.debug(f"insights unavailable: {e}")
+
         note = (
-            f"Connected: {', '.join(connected)} - use real metrics only if in memory; "
-            "otherwise a benchmark template, never invented numbers."
-            if connected else
-            "No accounts connected - produce a benchmark tracking template with EMPTY "
+            "Use ONLY the real figures below as values. Any metric not in them keeps an "
+            "EMPTY value - never estimate one to fill the row."
+            if measured else
+            "Nothing measurable is connected - produce a tracking template with EMPTY "
             "values, never invented follower/engagement numbers."
         )
+        measured_block = ("\n\nREAL FIGURES, pulled from the platforms just now:\n"
+                          + "\n".join(measured)) if measured else ""
 
         data = self._llm_json_ctx(
             f"Organic social performance snapshot for {period}, platforms: {', '.join(platforms)}. "
-            f"{note}\n"
+            f"{note}{measured_block}\n"
             "Return JSON: {\"kpis\": [{\"platform\": str, \"metric\": str, \"value\": str, "
             "\"benchmark\": str}], \"top_posts\": [{\"platform\": str, \"summary\": str, "
             "\"engagement\": str}], \"actions\": [str]}",
@@ -831,15 +933,28 @@ class SocialMediaManager(ContentBaseAgent):
         if not kpis:
             return self._empty_llm("social_performance_snapshot")
 
-        rows = [[k.get("platform"), k.get("metric"), k.get("value"), k.get("benchmark")]
+        # The prompt above asks for empty values when no account is connected. Asking is
+        # not enough - whatever the model returned went straight into the table, which is
+        # the same defect the email snapshot had: a follower count nobody measured,
+        # printed beside a benchmark, reads as measured.
+        def value_of(k: dict) -> str:
+            return str(k.get("value") or "") if measured else ""
+
+        rows = [[k.get("platform"), k.get("metric"), value_of(k), k.get("benchmark")]
                 for k in kpis]
-        self._publish_table(f"Social performance - {period}",
-                            ["platform", "metric", "value", "benchmark"], rows)
+        # Named for what it is. "Social performance" over a column of blanks reads as
+        # broken; nothing is broken, there is simply nothing connected to measure it.
+        title = (f"Social performance - {period}" if measured
+                 else f"Social metrics to track - {period} (nothing connected to measure them)")
+        self._publish_table(title, ["platform", "metric", "value", "benchmark"], rows)
         self._auto_save(f"Social performance snapshot ({period}): {len(kpis)} KPIs")
         return (
             {"success": True, "period": period, "connected": connected,
              "actions": self._sample(data.get("actions") or []),
-             "instruction": self._file_instruction("performance snapshot")},
+             "instruction": (self._file_instruction("performance snapshot") if measured
+                             else "SAY PLAINLY that no social account is connected, so these "
+                                  "are the metrics to track and not results. Do not present "
+                                  "any of it as performance. Offer to connect an account.")},
             {"type": "social_performance_snapshot", "period": period, "agent": self.ROLE},
         )
 
@@ -856,6 +971,27 @@ class SocialMediaManager(ContentBaseAgent):
         media = args.get("media_notes") or ""
         campaign = args.get("campaign") or ""
         title = campaign or f"{platform.title()} post"
+
+        # A real picture, not a note about one. `media_notes` was always prose - "carousel,
+        # 3 slides" - so nothing an approval carried could ever be published with an image.
+        image_url = ""
+        asset_id = (args.get("asset_id") or "").strip()
+        if asset_id:
+            from app.services.social_media_upload import publishable_url
+            staged = publishable_url(self.company_id, asset_id)
+            if not staged.get("ok"):
+                return self._err("schedule_social_post",
+                                 f"that image can't be published: {staged.get('error')}")
+            image_url = staged["url"]
+
+        # Instagram has NO text-only post. Queueing one produces an approval a founder
+        # signs off and a publish that cannot succeed - the failure arrives last, after
+        # they have been told it is scheduled.
+        if platform == "instagram" and not image_url:
+            return self._err(
+                "schedule_social_post",
+                "Instagram posts must have an image - the API has no text-only post. Ask "
+                "Jordan for a visual, then schedule this with its asset_id.")
 
         calendar_row = None
         try:
@@ -877,7 +1013,8 @@ class SocialMediaManager(ContentBaseAgent):
                 "body": copy[:20000],
                 "author_name": self.node.get("name"),
                 "author_role": self.ROLE,
-                "metadata": {"media_notes": media, "campaign": campaign},
+                "metadata": {"media_notes": media, "campaign": campaign,
+                             "asset_id": asset_id or None, "image_url": image_url or None},
             })
         except Exception as e:
             log.warning(f"calendar item for schedule_social_post failed: {e}")
@@ -893,6 +1030,11 @@ class SocialMediaManager(ContentBaseAgent):
                 "scheduled_at": scheduled,
                 "media_notes": media,
                 "campaign": campaign,
+                # What the publisher actually posts. The link is signed and short-lived,
+                # so an approval left sitting for a day needs it re-staged rather than
+                # silently posting from a dead URL.
+                "asset_id": asset_id or None,
+                "image_url": image_url or None,
                 "requested_by": self.node.get("name"),
                 "calendar_item_id": (calendar_row or {}).get("id"),
             },

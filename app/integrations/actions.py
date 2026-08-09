@@ -53,6 +53,66 @@ CAPABILITIES: dict[str, dict[str, str]] = {
     "calendar.delete_event": {"pipedream": "google_calendar-delete-event", "composio": "GOOGLECALENDAR_DELETE_EVENT"},
     "calendar.list_events":  {"pipedream": "google_calendar-list-events",  "composio": "GOOGLECALENDAR_EVENTS_LIST"},
 
+    # ── Social comments ──────────────────────────────────────────────────────
+    # Reading a post's comments and replying under one, per platform. Verified against
+    # Composio's live /tools listing rather than guessed - INSTAGRAM_REPLY_TO_COMMENT and
+    # FACEBOOK_CREATE_COMMENT are not names anything could infer.
+    #
+    # LinkedIn is deliberately asymmetric: it can REPLY through Composio but has no
+    # comment-reading tool there, so reads still go through the Pipedream action the
+    # crisis monitor already uses. Pretending otherwise would give a founder a LinkedIn
+    # watcher that silently sees nothing.
+    "social.read_comments.instagram": {"pipedream": "", "composio": "INSTAGRAM_GET_POST_COMMENTS"},
+    "social.reply_comment.instagram": {"pipedream": "", "composio": "INSTAGRAM_REPLY_TO_COMMENT"},
+    "social.read_comments.facebook":  {"pipedream": "", "composio": "FACEBOOK_GET_COMMENTS"},
+    "social.reply_comment.facebook":  {"pipedream": "", "composio": "FACEBOOK_CREATE_COMMENT"},
+    "social.read_posts.instagram":    {"pipedream": "instagram-get-user-media",
+                                       "composio": "INSTAGRAM_GET_USER_MEDIA"},
+    "social.read_posts.facebook":     {"pipedream": "facebook_pages-get-page-posts",
+                                       "composio": "FACEBOOK_GET_PAGE_POSTS"},
+    "social.read_comments.linkedin":  {"pipedream": "linkedin-retrieve-comments-shares",
+                                       "composio": ""},
+    "social.reply_comment.linkedin":  {"pipedream": "linkedin-create-comment",
+                                       "composio": "LINKEDIN_CREATE_COMMENT_ON_POST"},
+
+    # Direct messages. Instagram and Facebook only - LinkedIn exposes no messaging tool,
+    # so a LinkedIn "DM reply" would be a button that silently does nothing.
+    "social.send_dm.instagram":       {"pipedream": "", "composio": "INSTAGRAM_SEND_TEXT_MESSAGE"},
+    "social.send_dm.facebook":        {"pipedream": "", "composio": "FACEBOOK_SEND_MESSAGE"},
+    "social.list_dms.instagram":      {"pipedream": "", "composio": "INSTAGRAM_LIST_ALL_CONVERSATIONS"},
+    "social.list_dms.facebook":       {"pipedream": "", "composio": "FACEBOOK_GET_PAGE_CONVERSATIONS"},
+    "social.read_dm.instagram":       {"pipedream": "", "composio": "INSTAGRAM_LIST_ALL_MESSAGES"},
+    "social.read_dm.facebook":        {"pipedream": "", "composio": "FACEBOOK_GET_CONVERSATION_MESSAGES"},
+
+    # Mentions - being tagged in someone ELSE's post, which the comment sweep cannot see
+    # because it only ever looks at our own posts. LinkedIn has no equivalent tool, so a
+    # LinkedIn mention watcher would be a switch that silently sees nothing.
+    "social.mentions.instagram":      {"pipedream": "", "composio": "INSTAGRAM_GET_IG_USER_TAGS"},
+    "social.mentions.facebook":       {"pipedream": "", "composio": "FACEBOOK_GET_PAGE_TAGGED_POSTS"},
+
+    # Real numbers. These exist, which changes what a performance snapshot is allowed to
+    # be: with an account connected there is no reason to print a benchmark template when
+    # the platform will hand over what actually happened.
+    "social.account_insights.instagram": {"pipedream": "", "composio": "INSTAGRAM_GET_USER_INSIGHTS"},
+    "social.post_insights.instagram":    {"pipedream": "", "composio": "INSTAGRAM_GET_POST_INSIGHTS"},
+    "social.account_insights.facebook":  {"pipedream": "", "composio": "FACEBOOK_GET_PAGE_INSIGHTS"},
+    "social.post_insights.facebook":     {"pipedream": "", "composio": "FACEBOOK_GET_POST_INSIGHTS"},
+
+    # Publishing WITH an image. Instagram is a two-step API - build a media container,
+    # then publish it - and text-only publishing does not exist there at all, which is why
+    # a text-only social manager could never really post to Instagram.
+    "social.create_media.instagram":  {"pipedream": "", "composio": "INSTAGRAM_CREATE_MEDIA_CONTAINER"},
+    "social.publish_media.instagram": {"pipedream": "", "composio": "INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH"},
+    "social.publish_photo.facebook":  {"pipedream": "", "composio": "FACEBOOK_CREATE_PHOTO_POST"},
+    "social.publish_post.facebook":   {"pipedream": "facebook_pages-create-post",
+                                       "composio": "FACEBOOK_CREATE_POST"},
+
+    # Moderation. DELETE is the only thing either platform exposes here - there is no
+    # hide - so this is wired but never fired automatically. See the service: deleting a
+    # real customer's complaint is unrecoverable, and worse than answering it badly.
+    "social.delete_comment.instagram": {"pipedream": "", "composio": "INSTAGRAM_DELETE_COMMENT"},
+    "social.delete_comment.facebook":  {"pipedream": "", "composio": "FACEBOOK_DELETE_COMMENT"},
+
     # ── Files ────────────────────────────────────────────────────────────────
     "files.upload":          {"pipedream": "google_drive-upload-file",  "composio": "GOOGLEDRIVE_UPLOAD_FILE"},
     "files.find":            {"pipedream": "google_drive-find-file",    "composio": "GOOGLEDRIVE_FIND_FILE"},
@@ -115,6 +175,8 @@ PIPEDREAM_TO_COMPOSIO: dict[str, str] = {
     "facebook_pages-create-photo-post": "FACEBOOK_CREATE_PHOTO_POST",
     "facebook_pages-create-post": "FACEBOOK_CREATE_POST",
     "facebook_pages-get-page-posts": "FACEBOOK_GET_PAGE_POSTS",
+    "facebook_pages-get-comments": "FACEBOOK_GET_COMMENTS",
+    "facebook_pages-create-comment": "FACEBOOK_CREATE_COMMENT",
     "facebook_pages-get-post-insights": "FACEBOOK_GET_POST_INSIGHTS",
     "gmail-add-label-to-email": "GMAIL_ADD_LABEL_TO_EMAIL",
     "gmail-list-labels": "GMAIL_LIST_LABELS",
@@ -138,6 +200,8 @@ PIPEDREAM_TO_COMPOSIO: dict[str, str] = {
     "hubspot-create-contact": "HUBSPOT_CREATE_CONTACT",
     "hubspot-update-deal": "HUBSPOT_UPDATE_DEAL",
     "instagram-get-user-media": "INSTAGRAM_GET_USER_MEDIA",
+    "instagram-get-post-comments": "INSTAGRAM_GET_POST_COMMENTS",
+    "instagram-reply-to-comment": "INSTAGRAM_REPLY_TO_COMMENT",
     "intercom-create-contact": "INTERCOM_CREATE_CONTACT",
     "intercom-create-conversation": "INTERCOM_CREATE_CONVERSATION",
     "intercom-reply-to-conversation": "INTERCOM_REPLY_TO_CONVERSATION",

@@ -392,6 +392,15 @@ class EmployeeAgent:
                 parts.append(f"industry: {industry}")
             if desc:
                 parts.append(desc[:400])
+            # The fact sheet from the company's own site - what it charges, what it
+            # includes, what it promises. Alex's prompt already read this; the marketing
+            # agents did not, so a post about pricing was written from a one-line
+            # description and whatever the model assumed, while the real numbers sat one
+            # column away. This is the difference between copy that sounds like the
+            # company and copy that is true about it.
+            knowledge = (c.get("knowledge") or "").strip()
+            if knowledge:
+                parts.append(f"what our site states: {knowledge[:900]}")
         except Exception:
             pass
         try:

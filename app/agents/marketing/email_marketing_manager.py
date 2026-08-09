@@ -412,9 +412,20 @@ class EmailMarketingManager(ContentBaseAgent):
     def _email_performance_snapshot(self, args: dict):
         period = (args.get("period") or "last 30 days").strip()
         programs = args.get("programs") or []
-        esp_connected = self.provider_connected("mailchimp") or self.provider_connected("gmail")
-        esp_note = "Connected ESP - use real metrics if available in memory." if esp_connected else (
-            "No ESP connected - produce a tracking template with benchmark targets.")
+        # Gmail SENDS email; it does not measure campaigns. Counting it here made a
+        # workspace with no metrics source at all read as "connected ESP", which switched
+        # this on to the branch that fills in numbers.
+        esp_connected = self.provider_connected("mailchimp")
+        esp_note = (
+            "Connected ESP - use ONLY figures present in the context above. "
+            "If a metric is not there, leave its value EMPTY."
+            if esp_connected else
+            "NO metrics source is connected, so you have no open rates, click rates or "
+            "sends to report. Return the KPI rows a founder should track with an EMPTY "
+            "value for every one, and the industry benchmark beside it. Do not estimate, "
+            "do not illustrate, do not put a plausible number in - an invented open rate "
+            "is indistinguishable from a measured one once it is in a table."
+        )
 
         data = self._llm_json_ctx(
             f"Email performance snapshot for {period}"
@@ -430,16 +441,30 @@ class EmailMarketingManager(ContentBaseAgent):
         if not kpis:
             return self._empty_llm("email_performance_snapshot")
 
-        rows = [[k.get("metric"), k.get("value"), k.get("benchmark"), k.get("trend")] for k in kpis]
+        # The prompt asks for empty values when nothing measured them; this makes it true
+        # whatever the model returned. A rule the output can quietly ignore is not a rule -
+        # and this is the exact table a founder would forward to an investor.
+        def value_of(k: dict) -> str:
+            return str(k.get("value") or "") if esp_connected else ""
+
+        rows = [[k.get("metric"), value_of(k), k.get("benchmark"), k.get("trend")]
+                for k in kpis]
         for p in self._sample(data.get("top_performers") or []):
             rows.append(["TOP", p.get("name"), p.get("metric"), p.get("value")])
-        self._publish_table(f"Email performance - {period}",
-                            ["metric", "value", "benchmark", "trend"], rows)
+        # Named for what it IS. "Email performance" over a column of blanks reads as a
+        # broken report; "what to track" reads as the honest thing it actually is.
+        title = (f"Email performance - {period}" if esp_connected
+                 else f"Email metrics to track - {period} (nothing connected to measure them)")
+        self._publish_table(title, ["metric", "value", "benchmark", "trend"], rows)
         self._auto_save(f"Email performance snapshot ({period}): {len(kpis)} KPIs tracked")
         return (
             {"success": True, "period": period, "esp_connected": esp_connected,
              "next_actions": self._sample(data.get("next_actions") or []),
-             "instruction": self._file_instruction("performance snapshot")},
+             "instruction": (self._file_instruction("performance snapshot") if esp_connected
+                             else "SAY PLAINLY that no email platform is connected, so "
+                                  "these are the metrics to track and not results. Do not "
+                                  "present any of it as performance. Offer to connect "
+                                  "Mailchimp.")},
             {"type": "email_performance_snapshot", "period": period, "agent": self.ROLE},
         )
 

@@ -420,6 +420,35 @@ class ProactiveService:
                 log.warning(f"proactive run failed for {cid}: {e}")
         return totals
 
+    @staticmethod
+    def _sweep_comments(company_id: str) -> dict:
+        """Read and answer comments on our own posts, once a day.
+
+        The safe ones go out unattended; anything a person should read first comes back
+        with a draft and lands in the digest. Which is which is decided per comment, not
+        per platform - see SocialCommentsService.
+        """
+        try:
+            from app.services.social_comments_service import SocialCommentsService
+            svc = SocialCommentsService(company_id)
+            out = svc.sweep()
+            dms = svc.sweep_dms()
+            out["dm_replied"] = dms.get("replied") or []
+            out["dm_waiting"] = dms.get("waiting") or []
+            if any(out.get(k) for k in ("replied", "waiting", "dms_sent", "spam",
+                                        "dm_replied", "dm_waiting")):
+                log.info(
+                    f"proactive[{company_id[:8]}]: social - "
+                    f"{len(out['replied'])} comments answered, "
+                    f"{len(out['waiting'])} waiting, "
+                    f"{len(out.get('dms_sent') or [])} campaign DMs, "
+                    f"{len(out.get('spam') or [])} spam flagged, "
+                    f"{len(out['dm_replied'])} DMs answered")
+            return out
+        except Exception as e:
+            log.warning(f"comment sweep skipped for {company_id}: {e}")
+            return {"replied": [], "waiting": [], "not_connected": []}
+
     def run_for_company(self, company_id: str, *, company: dict | None = None,
                         force: bool = False) -> dict:
         if not force and self._already_ran_today(company_id):
@@ -443,6 +472,12 @@ class ProactiveService:
                 log.info(f"proactive[{company_id[:8]}]: {aged} suggestion(s) went unanswered")
         except Exception as e:
             log.debug(f"suggestion ageing skipped: {e}")
+
+        # Answer the community before writing the digest, so what it says about comments
+        # is what actually happened rather than a plan to do it later. Best-effort: this
+        # touches the outside world, and a platform being down must not cost the founder
+        # their whole morning briefing.
+        comments = self._sweep_comments(company_id)
 
         # The pass now reads the shelf of produced work and follows threads into it
         # (find_deliverable, recall_conversations) before it decides anything, so it
@@ -472,9 +507,65 @@ class ProactiveService:
             log.warning(f"proactive[{company_id[:8]}]: no tool calls made, not delivering")
             return {"posted": False, "skipped": False, "empty_run": True}
 
+        # The drafts the sweep would not send on its own. Without this they existed only
+        # in a log line: the comment was read, judged, a reply was written - and nobody
+        # was ever told. A draft nobody sees is the same as no draft.
+        clean = clean + self._community_section(comments)
+
         self._deliver(company_id, company, clean)
         log.info(f"proactive[{company_id[:8]}]: posted digest ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
+
+    @staticmethod
+    def _community_section(sweep: dict) -> str:
+        """What happened in the comments, and what is waiting on the founder.
+
+        Appended to the digest rather than sent separately, because the digest already
+        reaches Slack, email, the app and the chat thread - and one more daily
+        notification is how a founder ends up muting all of them.
+
+        Waiting items carry the DRAFT, not just a count. "3 comments need you" makes
+        someone go and look; the reply written out means they can read it on a phone and
+        answer yes.
+        """
+        if not sweep:
+            return ""
+        replied = sweep.get("replied") or []
+        waiting = (sweep.get("waiting") or []) + (sweep.get("dm_waiting") or [])
+        dms = sweep.get("dms_sent") or []
+        spam = sweep.get("spam") or []
+        dm_replied = sweep.get("dm_replied") or []
+        if not any((replied, waiting, dms, spam, dm_replied)):
+            return ""
+
+        lines = ["", "", "**Your community**"]
+        done = []
+        if replied:
+            done.append(f"{len(replied)} comment{'s' if len(replied) != 1 else ''} answered")
+        if dm_replied:
+            done.append(f"{len(dm_replied)} DM{'s' if len(dm_replied) != 1 else ''} answered")
+        if dms:
+            done.append(f"{len(dms)} campaign DM{'s' if len(dms) != 1 else ''} sent")
+        if done:
+            lines.append("Handled: " + ", ".join(done) + ".")
+        if spam:
+            lines.append(f"{len(spam)} flagged as spam - left up, nothing was deleted.")
+
+        if waiting:
+            lines.append("")
+            lines.append(f"**{len(waiting)} need you** - I wrote a reply but did not send it:")
+            for w in waiting[:5]:
+                comment = (w.get("comment") or "")[:110]
+                draft = (w.get("reply") or "")[:180]
+                why = (w.get("reason") or "").strip()
+                lines.append(f"\n· *{w.get('platform', '')}* - “{comment}”")
+                if why:
+                    lines.append(f"  Held because: {why}")
+                lines.append(f"  Draft: {draft}")
+            if len(waiting) > 5:
+                lines.append(f"\n...and {len(waiting) - 5} more.")
+            lines.append("\nReply here with what to change, or tell me to send them.")
+        return "\n".join(lines)
 
     # ── Core ───────────────────────────────────────────────────────────────────
 

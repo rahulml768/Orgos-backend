@@ -104,7 +104,7 @@ class AgentRepository(BaseRepository):
         try:
             res = (
                 self._db.table("companies")
-                .select("id, name, industry, description, website")
+                .select("id, name, industry, description, website, knowledge")  # knowledge: the fact sheet from their own site, read by every agent's context
                 .eq("id", company_id)
                 .limit(1)
                 .execute()
