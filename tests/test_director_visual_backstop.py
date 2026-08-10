@@ -90,3 +90,56 @@ def test_it_is_wired_into_the_planner():
 
     from app.agents.marketing.director import MarketingDirector
     assert "add_missing_designer" in inspect.getsource(MarketingDirector._decompose_task)
+
+
+# ── A post is not a page ────────────────────────────────────────────────────────
+
+from app.agents.marketing.director import keep_posts_away_from_the_page_builder
+
+SAGE_ONLY = [{"role": "demand_gen_specialist", "task": "build it"}]
+
+
+@pytest.mark.parametrize("task", [
+    # The exact request that produced a landing page, and its English form.
+    "Instagram ke liye ek post banao - Zavorik kya karta hai uspe. Image bhi chahiye.",
+    "Create an Instagram post about what Zavorik does",
+    "Write a LinkedIn post about our launch",
+    "Make a reel for Instagram",
+])
+def test_a_social_post_never_goes_to_the_page_builder(task):
+    """Reported: asking for an Instagram post produced a LANDING PAGE, with a
+    landing-page spreadsheet attached. Nothing errored - the wrong specialist did their
+    own job perfectly, which is why a prompt clause alone did not catch it."""
+    assert roles(keep_posts_away_from_the_page_builder(task, SAGE_ONLY)) == ["content_writer"]
+
+
+@pytest.mark.parametrize("task", [
+    "build a landing page for the launch",
+    "create the homepage",
+    # Naming a platform does not make a page into a post.
+    "build a landing page and we'll share it in a linkedin post",
+])
+def test_a_real_page_request_stays_with_the_page_builder(task):
+    """The clause exists for a reason - narrowing it must not take Sage's actual work
+    away."""
+    assert roles(keep_posts_away_from_the_page_builder(task, SAGE_ONLY)) \
+        == ["demand_gen_specialist"]
+
+
+@pytest.mark.parametrize("task", [
+    "run instagram ads for us",
+    "what should our linkedin strategy be",
+    "improve the signup funnel",
+])
+def test_platform_work_that_is_not_a_post_is_left_alone(task):
+    """A bare platform name is not a post. Sweeping those in would move real demand-gen
+    work off the person who owns it."""
+    assert roles(keep_posts_away_from_the_page_builder(task, SAGE_ONLY)) \
+        == ["demand_gen_specialist"]
+
+
+def test_other_roles_in_the_plan_are_untouched():
+    plan = [{"role": "content_writer", "task": "copy"},
+            {"role": "creative_designer", "task": "image"}]
+    assert roles(keep_posts_away_from_the_page_builder("instagram post", plan)) \
+        == ["content_writer", "creative_designer"]

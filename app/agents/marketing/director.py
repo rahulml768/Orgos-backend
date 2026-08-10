@@ -18,7 +18,48 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+from app.agents.brief_checks import _LANDING_PAGE_MARKERS
+
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
+
+
+#: Names a platform AND a post-shaped artefact. Deliberately not a bare platform name:
+#: 'run instagram ads' or 'our linkedin strategy' are not posts, and sweeping those in
+#: would move real work off the specialists who own it.
+_SOCIAL_POST_RE = re.compile(
+    r"\b(instagram|linkedin|facebook|twitter|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
+    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|linkedin|facebook|twitter|tiktok)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def keep_posts_away_from_the_page_builder(task: str, sub_tasks: list[dict]) -> list[dict]:
+    """A social post is not a page, however much it is about us.
+
+    Reported from the running product: "Instagram ke liye ek post banao - Zavorik kya
+    karta hai uspe" produced a LANDING PAGE, written by the demand-gen specialist, with a
+    landing-page spreadsheet attached. The founder asked for a post and got a web page.
+    Nothing errored - the wrong specialist did their own job perfectly.
+    """
+    if not _SOCIAL_POST_RE.search(task or ""):
+        return sub_tasks
+    # Mentions a page AT ALL - checked directly rather than through
+    # `landing_page_request`, whose own guard reads "linkedin post" as proof that a page
+    # was NOT wanted. That is right for its job (spotting a page request) and wrong here:
+    # "build a landing page and we'll share it in a linkedin post" asks for both, and the
+    # page half must stay with the person who builds pages.
+    if any(m in (task or "").lower() for m in _LANDING_PAGE_MARKERS):
+        return sub_tasks
+
+    fixed = []
+    for st in sub_tasks:
+        if "demand_gen" in (st.get("role") or "").lower():
+            log.info("decompose_task: moved a social post off the page builder - "
+                     "a post is not a landing page")
+            fixed.append({**st, "role": "content_writer"})
+        else:
+            fixed.append(st)
+    return fixed
 
 
 def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
@@ -586,8 +627,13 @@ class MarketingDirector(EmployeeAgent):
             "    a report on a DIFFERENT site, that other site is that sub-task's subject. Just\n"
             "    keep each part with the subject the founder actually gave it.\n"
             "  - FOUNDATIONAL BRAND WORK COMES BEFORE COPY THAT SPEAKS FOR THE COMPANY ITSELF:\n"
-            "    a landing page, the homepage, or anything presenting OUR OWN identity/positioning\n"
-            "    to an outside audience is owned end-to-end by demand_gen_specialist (Sage) - offer,\n"
+            "    a landing page or the homepage - A PAGE, nothing else - is owned end-to-end by\n"
+            "    demand_gen_specialist (Sage). A social post, a blog, an email or an ad is NOT a\n"
+            "    page, even when it is entirely about us: those stay with the writer and the\n"
+            "    designer. (This clause used to read 'anything presenting our own identity to an\n"
+            "    outside audience', and it swallowed everything - 'an Instagram post about what\n"
+            "    we do' went to Sage, who correctly built the only thing Sage builds, and the\n"
+            "    founder got a landing page they never asked for.) - offer,\n"
             "    copy, layout, form, publish as ONE asset. Do NOT split it across content_writer +\n"
             "    creative_designer, and never invent a carousel mock or slide deck as the page.\n"
             "    Without a real strategic foundation underneath it, Sage has nothing to build on but\n"
@@ -653,6 +699,7 @@ class MarketingDirector(EmployeeAgent):
                          "no deck was requested; director synthesises instead")
 
         # The mirror of the rule above, and the one that actually bit.
+        sub_tasks = keep_posts_away_from_the_page_builder(task, sub_tasks)
         sub_tasks = add_missing_designer(task, sub_tasks, team)
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
