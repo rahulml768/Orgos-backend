@@ -759,15 +759,39 @@ class SocialMediaManager(ContentBaseAgent):
         # The adapted copy IS the deliverable - return it, not just a count. Handing back
         # only {posts: 6, platforms: [...]} left this agent unable to show the post it had
         # just written, so it described the exported spreadsheet's columns instead.
-        return (
-            {"success": True, "topic": topic, "posts_count": len(posts),
-             "posts": self._sample(posts),
-             "status": "DRAFT - needs user approval before publishing",
-             "instruction": "Present the adapted post copy itself, in full, per platform. "
-                            "The CSV/xlsx is a convenience export - never describe the file "
-                            "or its columns in place of the actual post."},
-            {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE},
-        )
+        # The post exists and has nowhere to go. This is the moment to say so - the
+        # founder has just read copy they like, and finding out at APPROVAL time that
+        # nothing can publish it is a wasted trip. Naming it here also makes the offer
+        # concrete: connect this, and this specific post goes out.
+        wanted = [str(p).strip().lower() for p in platforms if str(p).strip()]
+        missing = [p for p in wanted
+                   if p in _SOCIAL_PLATFORMS and not self.provider_connected(p)]
+
+        result = {"success": True, "topic": topic, "posts_count": len(posts),
+                  "posts": self._sample(posts),
+                  "status": "DRAFT - needs user approval before publishing",
+                  "instruction": "Present the adapted post copy itself, in full, per "
+                                 "platform. The CSV/xlsx is a convenience export - never "
+                                 "describe the file or its columns in place of the actual "
+                                 "post."}
+        actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE}
+
+        if missing:
+            names = ", ".join(m.replace("_", " ").title() for m in missing)
+            result["not_connected"] = missing
+            result["instruction"] += (
+                f" THEN say plainly that {names} is not connected yet, so this post cannot "
+                f"go out there - and that connecting takes a moment and this same post can "
+                f"then be scheduled. A Connect button is shown below; do not describe the "
+                f"steps, and never imply the post is already scheduled."
+            )
+            # One card, for the first missing platform. Several at once reads as a wall of
+            # setup in the middle of reading a post they just asked for.
+            actions = {"type": "connect_tool_suggestion", "provider": missing[0],
+                       "reason": f"Connect {missing[0].replace('_', ' ').title()} to publish "
+                                 f"this post - the copy is ready.",
+                       "agent": self.ROLE}
+        return (result, actions)
 
     def _posting_queue(self, args: dict):
         campaign = (args.get("campaign") or "").strip()
