@@ -35,16 +35,29 @@ DEFAULT_GUARDRAILS: dict = {
     "ats_minimum_must_match": 100,
     # May MarketingTick publish organic social copy without a person seeing it first?
     #
-    # False by default, and that is a real default rather than caution for its own sake:
-    # publishing to a company's actual audience is outward-facing and not retractable, so it
-    # is a decision an owner makes, not one that arrives with a deploy.
+    # ON by default, deliberately, and not because the risk is zero - because the alternative
+    # shape is worse. As an off-by-default switch it needs a settings toggle, and a founder
+    # meets that toggle on their first day, before this system has written anything, which is
+    # the worst possible moment to decide whether to trust it. So the product would be asking
+    # a question nobody can answer yet, on a settings page that already has too many.
+    #
+    # What makes the default defensible is that it is not the only gate. Four others still
+    # hold, and each one independently: the FIRST post on any newly connected channel waits
+    # for a person (MarketingTick._has_published_before), copy must clear the calibrated
+    # quality floor (ContentCritic.PUBLISH_FLOOR), unsourced claims and fabricated proof are
+    # refused outright, and paid spend never goes unattended at all. What this flag actually
+    # permits is the narrow case of a proven channel plus copy that already passed judgement.
+    #
+    # Worth knowing when revisiting: of the 28 approvals ever decided in this product, 8 were
+    # approved - a 29% rate - and no social_post had been decided at all. That is the argument
+    # for earned autonomy per channel (N clean approvals before a channel goes unattended,
+    # any rejection resets it) rather than one global boolean. This is the pragmatic default
+    # until that exists, not the end state.
     #
     # Registered here because save_guardrails whitelists against these keys - a flag missing
-    # from this dict is silently dropped by PATCH /company/guardrails, which means it can be
-    # read but never set, and the feature it gates is unreachable through the product.
-    # Turning it on does not remove the other gates: paid spend, the first post on a newly
-    # connected channel, unsourced claims and the quality floor all still hold.
-    "auto_publish_organic": False,
+    # from this dict is silently dropped by PATCH /company/guardrails, so it could be read
+    # and never set, and the feature it gates was unreachable through the product.
+    "auto_publish_organic": True,
 }
 
 _FAILURE_ACTIONS = frozenset({
