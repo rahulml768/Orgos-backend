@@ -21,6 +21,47 @@ log = get_logger(__name__)
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
 
+def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
+    """Give a requested visual someone to make it.
+
+    The director's prompt already says a sub-task MUST go to creative_designer when the
+    task mentions images. Measured, it does not always obey: "Instagram post about what
+    Zavorik does, including an image" came back as a single content_writer sub-task, and
+    what reached the founder was copy plus a SUGGESTION to design an image - the product
+    answering a request to make something by proposing to make it.
+
+    On Instagram that is not cosmetic. There is no text-only post, so the copy could never
+    have been published, and nothing in the reply said so.
+
+    Deterministic because the plan is checkable against its own instruction: a visual was
+    asked for, the department has someone who makes visuals, and nobody was assigned. The
+    same shape as the presentation backstop beside it, pointing the other way - that one
+    removes a maker nobody invited, this one adds the one that was.
+
+    Adds nothing when the department has no designer: a sub-task for an empty seat is a
+    gap pretending to be a plan.
+    """
+    wants_visual = any(w in (task or "").lower() for w in (
+        "image", "images", "graphic", "graphics", "visual", "visuals", "picture",
+        "photo", "illustration", "creative", "carousel", "banner", "thumbnail",
+    ))
+    if not wants_visual:
+        return sub_tasks
+    if any("creative_designer" in (s.get("role") or "").lower() for s in sub_tasks):
+        return sub_tasks
+    if not any("creative_designer" in (m.get("role") or "").lower() for m in (team or [])):
+        return sub_tasks
+
+    log.info("decompose_task: added the missing creative_designer sub-task - visuals were "
+             "requested and nobody was assigned to make them")
+    return sub_tasks + [{
+        "role": "creative_designer",
+        "task": f"Create the image asked for in: {(task or '')[:300]}",
+        "depends_on": None,
+        "reason": "the founder asked for a visual and no sub-task produced one",
+    }]
+
+
 class MarketingDirector(EmployeeAgent):
 
     ROLE = "marketing_director"
@@ -610,6 +651,9 @@ class MarketingDirector(EmployeeAgent):
                 sub_tasks = [s for s in sub_tasks if "presentation" not in (s.get("role") or "").lower()]
                 log.info(f"decompose_task: dropped {len(dropped)} presentation sub-task(s) - "
                          "no deck was requested; director synthesises instead")
+
+        # The mirror of the rule above, and the one that actually bit.
+        sub_tasks = add_missing_designer(task, sub_tasks, team)
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
         if gaps:

@@ -1,0 +1,92 @@
+"""A post that was asked for with an image, and came back without one.
+
+Reported from the running product. "Instagram ke liye ek post banao — image bhi chahiye"
+routed correctly: the router sent it to the Marketing DEPARTMENT rather than one
+specialist, and the task text it passed on said "including an image". The director then
+planned a single content_writer sub-task, and what reached the founder was copy plus a
+suggestion chip reading "Design the Instagram image for Zavorik".
+
+So the product answered a request to MAKE something by proposing to make it - the same
+shape as an assistant saying "I'll connect Gmail for you" and calling nothing.
+
+On Instagram this is not cosmetic. There is no text-only post, so that copy could never
+have been published, and nothing in the reply said so.
+
+The director's own prompt already demands a creative_designer sub-task when the task
+mentions images; it did not obey. Because the plan is checkable against that instruction
+after the fact - a visual was asked for, the team has someone who makes visuals, nobody
+was assigned - the repair is deterministic, and lives beside the presentation backstop
+that already does the reverse.
+"""
+
+import pytest
+
+from app.agents.marketing.director import add_missing_designer
+
+TEAM = [{"role": "content_writer"}, {"role": "creative_designer"},
+        {"role": "social_media_manager"}]
+WRITER_ONLY = [{"role": "content_writer", "task": "draft the copy"}]
+
+
+def roles(sub_tasks):
+    return [s["role"] for s in sub_tasks]
+
+
+@pytest.mark.parametrize("task", [
+    # The one that was actually reported, and the English the router produced from it.
+    "Create an Instagram post about what Zavorik does, including an image",
+    "Make an Instagram post about what Zavorik does with an image",
+    "Write a LinkedIn post and a graphic to go with it",
+    "We need a carousel for the launch",
+    "Blog post with a banner",
+])
+def test_a_requested_visual_always_gets_a_maker(task):
+    assert "creative_designer" in roles(add_missing_designer(task, WRITER_ONLY, TEAM)), task
+
+
+def test_the_writer_is_not_replaced_only_joined():
+    """The copy still has to be written. This adds the missing half; it does not swap one
+    craft for another."""
+    out = roles(add_missing_designer("IG post, including an image", WRITER_ONLY, TEAM))
+    assert out == ["content_writer", "creative_designer"]
+
+
+def test_the_added_task_carries_what_was_asked_for():
+    """A sub-task reading "make an image" tells the designer nothing. The founder's own
+    words are the brief."""
+    out = add_missing_designer("IG post about our launch, with an image", WRITER_ONLY, TEAM)
+    added = out[-1]
+    assert "our launch" in added["task"]
+    assert added["depends_on"] is None
+
+
+def test_a_plan_that_already_has_a_designer_is_untouched():
+    plan = WRITER_ONLY + [{"role": "creative_designer", "task": "make it"}]
+    assert roles(add_missing_designer("with an image", plan, TEAM)) == roles(plan)
+
+
+@pytest.mark.parametrize("task", [
+    "Write a LinkedIn post about our launch",
+    "Draft a blog on AI departments",
+    "Plan next month's posting calendar",
+    "",
+])
+def test_text_only_work_gets_no_designer(task):
+    """It must not conjure an artist for every piece of copy - an uninvited maker is
+    exactly the bug the presentation backstop next to it exists to prevent."""
+    assert roles(add_missing_designer(task, WRITER_ONLY, TEAM)) == ["content_writer"]
+
+
+def test_nothing_is_added_when_the_department_has_no_designer():
+    """A sub-task for a seat nobody fills is a gap pretending to be a plan. Better that
+    the gap stays visible than that work is routed into an empty chair."""
+    out = add_missing_designer("with an image", WRITER_ONLY, [{"role": "content_writer"}])
+    assert roles(out) == ["content_writer"]
+
+
+def test_it_is_wired_into_the_planner():
+    """A repair nothing calls is a repair that never runs."""
+    import inspect
+
+    from app.agents.marketing.director import MarketingDirector
+    assert "add_missing_designer" in inspect.getsource(MarketingDirector._decompose_task)
