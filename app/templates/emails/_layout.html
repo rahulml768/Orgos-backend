@@ -1,64 +1,149 @@
 <!DOCTYPE html>
-<html>
+<html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="x-apple-disable-message-reformatting" />
+  {# Tells Apple Mail and Outlook.com we have styled both schemes, so they stop
+     auto-inverting our colours and producing combinations nobody designed. #}
+  <meta name="color-scheme" content="light dark" />
+  <meta name="supported-color-schemes" content="light dark" />
   <title>{% block title %}Zavorik AI{% endblock %}</title>
+  <!--[if mso]>
+  <xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml>
+  <![endif]-->
   <style>
     /* Inbox clients strip most of a <style> block, so every rule that MATTERS is inlined
        on the element itself below. What lives here is polish for the clients that keep it. */
-    body { margin:0; padding:0; background:#F4F4F5; -webkit-font-smoothing:antialiased;
-           font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
-    .wrapper { max-width:600px; margin:40px auto; background:#ffffff; border-radius:16px;
-               overflow:hidden; box-shadow:0 4px 20px rgba(0,0,0,0.07); }
-    @media (max-width:620px) { .wrapper { margin:0; border-radius:0; } }
+    body { margin:0; padding:0; width:100% !important; background:#F4F4F5;
+           -webkit-font-smoothing:antialiased; -webkit-text-size-adjust:100%;
+           font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; }
+    table { border-collapse:collapse; }
+    img { border:0; outline:none; text-decoration:none; }
+
+    @media (max-width:620px) {
+      .card { border-radius:0 !important; }
+      .gutter { padding-left:22px !important; padding-right:22px !important; }
+      .hero { padding-left:22px !important; padding-right:22px !important; }
+      .headline { font-size:21px !important; }
+    }
+
+    /* Dark mode. The hero is already near-black, so it needs nothing; what has to change is
+       the white card underneath it, which clients otherwise invert to a muddy grey and then
+       leave our #26272B body text on top of - unreadable, and only for the people whose
+       phones are in dark mode, which is why it goes unnoticed. */
+    @media (prefers-color-scheme: dark) {
+      body, .bg { background:#0B0B0D !important; }
+      .card { background:#17171B !important; border-color:#2A2A30 !important; }
+      .t-primary { color:#F4F4F5 !important; }
+      .t-muted { color:#9CA3AF !important; }
+      .rule { border-color:#2A2A30 !important; }
+      .panel { background:#1E1E24 !important; }
+      .chip { background:#1E1E24 !important; }
+    }
   </style>
 </head>
-<body style="margin:0;padding:0;background:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-  <div class="wrapper" style="max-width:600px;margin:40px auto;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.07);">
+<body style="margin:0;padding:0;background:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
 
-    {#
-      The dark hero, shared by everything Alex sends UNPROMPTED.
-
-      These arrive without being asked for, from one sender, into one inbox - the check-in,
-      the weekly review, the meeting brief, the roster. Given their own separate designs
-      they would open identically anyway, and a founder who cannot tell four of them apart
-      learns to skip all four. So the eyebrow names which one this is, and the headline says
-      what it found, before anything is scrolled.
-    #}
-    <div style="background:#0F0F12;padding:30px 34px;">
-      <p style="margin:0 0 6px;color:#A78BFA;font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
-        {{ eyebrow }}
-      </p>
-      <h1 style="margin:0;color:#ffffff;font-size:23px;font-weight:700;letter-spacing:-0.4px;line-height:1.3;">
-        {{ headline }}
-      </h1>
-      {% block hero_extra %}{% endblock %}
-    </div>
-
-    {% block content %}{% endblock %}
-
-    {% if chat_url %}
-    {#
-      The reply path. Without it these are dead ends: acting on "next I'd do X" meant
-      opening a new chat and re-explaining context Alex already had, which is why the plan
-      usually just sat there.
-    #}
-    <div style="padding:26px 34px 4px;">
-      <a href="{{ chat_url }}" style="display:inline-block;background:#0F0F12;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;padding:13px 24px;border-radius:10px;">
-        Reply to Alex →
-      </a>
-      <p style="margin:11px 0 0;font-size:12.5px;color:#9CA3AF;">
-        Opens a chat that already has all of this in it — just say what you want done.
-      </p>
-    </div>
-    {% endif %}
-
-    <div style="margin-top:28px;padding:20px 34px;border-top:1px solid #F1F1F3;">
-      <p style="margin:0;color:#A1A1AA;font-size:12px;line-height:1.6;">
-        {% block footer %}Zavorik AI · Alex wrote this on his own — nobody asked for it.{% endblock %}
-      </p>
-    </div>
+  {#
+    The inbox snippet. Gmail and Apple Mail print the first text they find next to the
+    subject line, so with nothing here they printed the eyebrow followed by the headline
+    again - the list view said the same thing twice and answered nothing. This says what
+    the mail FOUND, so the decision to open it can be made from the list.
+  #}
+  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">
+    {% block preheader %}{{ preheader | default('', true) }}{% endblock %}
+    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
   </div>
+
+  {#
+    Table-based, not a div. `max-width` on a div is ignored by Outlook's Word renderer, so
+    on every Outlook desktop client this email was rendered edge to edge across the whole
+    window - 34px of padding on a 1400px column, with the hero as a letterbox stripe. It
+    looked broken rather than plain, and it never showed up in testing because it renders
+    correctly everywhere else.
+  #}
+  <table role="presentation" class="bg" cellpadding="0" cellspacing="0" border="0" width="100%"
+         style="background:#F4F4F5;">
+    <tr>
+      <td align="center" style="padding:40px 12px;">
+
+        <!--[if mso]>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" align="center"><tr><td>
+        <![endif]-->
+
+        {# border AND box-shadow on purpose: Outlook drops the shadow, and without the
+           border the card would have no edge there at all. #}
+        <table role="presentation" class="card" cellpadding="0" cellspacing="0" border="0" width="100%"
+               style="max-width:600px;background:#ffffff;border:1px solid #EAEAEE;border-radius:16px;
+                      box-shadow:0 4px 20px rgba(0,0,0,0.07);overflow:hidden;">
+
+          {#
+            The dark hero, shared by everything Alex sends UNPROMPTED.
+
+            These arrive without being asked for, from one sender, into one inbox - the
+            check-in, the weekly review, the meeting brief, the roster. Given their own
+            separate designs they would open identically anyway, and a founder who cannot
+            tell four of them apart learns to skip all four. So the eyebrow names which one
+            this is, and the headline says what it found, before anything is scrolled.
+          #}
+          <tr>
+            <td class="hero" style="background:#0F0F12;padding:30px 34px;">
+              <p style="margin:0 0 6px;color:#A78BFA;font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
+                {{ eyebrow }}
+              </p>
+              <h1 class="headline" style="margin:0;color:#ffffff;font-size:23px;font-weight:700;letter-spacing:-0.4px;line-height:1.3;">
+                {{ headline }}
+              </h1>
+              {% block hero_extra %}{% endblock %}
+            </td>
+          </tr>
+
+          <tr>
+            <td>
+              {% block content %}{% endblock %}
+            </td>
+          </tr>
+
+          {% if chat_url %}
+          {#
+            The reply path. Without it these are dead ends: acting on "next I'd do X" meant
+            opening a new chat and re-explaining context Alex already had, which is why the
+            plan usually just sat there.
+          #}
+          <tr>
+            <td class="gutter" style="padding:26px 34px 4px;">
+              {# Padded anchor rather than a styled table cell: it keeps the whole button
+                 tappable on mobile without VML, which Outlook would need for a rounded
+                 background. Outlook renders it square, which is fine - it is still a
+                 button-shaped, clearly clickable thing. #}
+              <a href="{{ chat_url }}"
+                 style="display:inline-block;background:#0F0F12;color:#ffffff;font-size:14px;font-weight:700;
+                        text-decoration:none;padding:13px 24px;border-radius:10px;">
+                Reply to Alex &rarr;
+              </a>
+              <p class="t-muted" style="margin:11px 0 0;font-size:12.5px;color:#9CA3AF;">
+                Opens a chat that already has all of this in it — just say what you want done.
+              </p>
+            </td>
+          </tr>
+          {% endif %}
+
+          <tr>
+            <td class="gutter rule" style="padding:20px 34px;border-top:1px solid #F1F1F3;">
+              <p class="t-muted" style="margin:0;color:#A1A1AA;font-size:12px;line-height:1.6;">
+                {% block footer %}Zavorik AI · Alex wrote this on his own — nobody asked for it.{% endblock %}
+              </p>
+            </td>
+          </tr>
+        </table>
+
+        <!--[if mso]>
+        </td></tr></table>
+        <![endif]-->
+
+      </td>
+    </tr>
+  </table>
 </body>
 </html>

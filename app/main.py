@@ -102,6 +102,8 @@ async def _heartbeat_loop():
     recall = _service("conversation recall", "app.services.conversation_recall_service",
                       "ConversationRecallService")
     hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    marketing = _service("marketing", "app.services.marketing_tick_service", "MarketingTick")
+    approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
     replies = _service("candidate replies", "app.services.candidate_reply_service",
@@ -197,6 +199,27 @@ async def _heartbeat_loop():
                 # who were assessed within half an hour and have been waiting on a human
                 # ever since - the queue this whole thing exists to stop being silent.
                 log.info(f"Hiring: {hire['waiting_on_a_person']} candidate(s) waiting on a person")
+
+            # ── Marketing: put written content in front of an audience - every tick ──
+            # The autonomous pass writes content and is architecturally barred from
+            # publishing it, so drafts accumulated with `platform` and `scheduled_at` NULL
+            # and no route to anybody. This places them on connected channels, fans one
+            # piece out across those channels, and publishes what is waiting on nothing we
+            # do not already have. Auto-publish is per-company opt-in; without it this
+            # still places and still raises ONE approval per piece instead of three.
+            mkt = await _step("marketing", marketing, "run_for_all_companies",
+                              timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if mkt.get("published") or mkt.get("placed") or mkt.get("gated"):
+                log.info(f"Marketing tick: {mkt}")
+
+            # ── Approval SLA: chase what is live, retire what is not - every tick ──
+            # An approval was announced once, at creation, and then never mentioned again:
+            # five publish approvals sat pending for a month while the content they gated
+            # went stale. Escalation re-asks with the copy attached; expiry clears the dead
+            # rows that were making the live ones impossible to find.
+            sla = await _step("approval SLA", approval_sla, "run_for_all_companies") or {}
+            if sla.get("escalated") or sla.get("expired"):
+                log.info(f"Approval SLA tick: {sla}")
 
             # ── Meetings: brief before, follow up after - every tick, never once a day ──
             # This is the one pass whose value is entirely in its timing. A brief on a 4pm

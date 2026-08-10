@@ -47,6 +47,7 @@ class ApprovalRepository(BaseRepository):
         department_id: str | None = None,
         risk_level: str = "medium",
         created_by: str | None = None,
+        expires_at: str | None = None,
     ) -> dict | None:
         record = {
             "company_id": company_id,
@@ -60,6 +61,12 @@ class ApprovalRepository(BaseRepository):
             record["department_id"] = department_id
         if created_by:
             record["created_by"] = created_by
+        # A shelf life, for the kinds of approval that have one. The column existed from the
+        # start and nothing ever wrote it, so an approval gating a launch post stayed
+        # actionable a month after the launch - and the dead rows are what made the live
+        # ones unfindable. See ApprovalSLA.
+        if expires_at:
+            record["expires_at"] = expires_at
         try:
             result = self._db.table(self._table).insert(record).execute()
             return result.data[0] if result.data else None

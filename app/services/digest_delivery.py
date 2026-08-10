@@ -79,6 +79,7 @@ def deliver(
     subject_id: str | None = None,
     want_thread: bool = False,
     chat_title: str | None = None,
+    save_in_app: bool = True,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
 
@@ -134,15 +135,19 @@ def deliver(
 
     owner = company.get("owner_id")
     if owner:
-        try:
-            from app.repositories.briefing_repository import BriefingRepository
-            saved = BriefingRepository().save(
-                company_id, owner, body, approvals_count=0, tasks_count=0,
-                kind=kind, subject_id=subject_id,
-            )
-            sent["in_app"] = bool(saved)
-        except Exception as e:
-            log.debug(f"digest in-app save skipped: {e}")
+        # `save_in_app=False` is for callers that have ALREADY written their row and just
+        # need the fan-out - BriefingService being the one. Without it the morning briefing
+        # would be stored twice, and the second copy would re-trip its own exists_today().
+        if save_in_app:
+            try:
+                from app.repositories.briefing_repository import BriefingRepository
+                saved = BriefingRepository().save(
+                    company_id, owner, body, approvals_count=0, tasks_count=0,
+                    kind=kind, subject_id=subject_id,
+                )
+                sent["in_app"] = bool(saved)
+            except Exception as e:
+                log.debug(f"digest in-app save skipped: {e}")
 
         email = owner_email(owner)
         if email:
@@ -158,39 +163,64 @@ def deliver(
             except Exception as e:
                 log.debug(f"digest owner email skipped: {e}")
 
-        _to_whatsapp(owner, body, sent, want_thread)
+        _to_whatsapp(owner, body, sent, kind)
 
     return sent
 
 
-def _to_whatsapp(owner_id: str, body: str, sent: dict, want_thread: bool) -> None:
+def _to_whatsapp(owner_id: str, body: str, sent: dict, kind: str) -> None:
     """The founder's phone - the one channel that reaches them away from a desk.
 
-    Only for digests that ASK something. A daily briefing on WhatsApp is a push
-    notification at 9am every morning for something they can read whenever; the meeting
-    nudge is the opposite, worth a buzz precisely because it is time-bound and one line.
+    This used to be restricted to digests that ASK something, on the argument that a daily
+    briefing is a 9am push for something readable whenever. That was a reasonable call and
+    it is not the one the founder wants: the phone is where they actually are, and "the
+    briefing never arrives on WhatsApp" was reported as a bug, repeatedly, because from the
+    outside a channel that was never wired up is indistinguishable from one that is broken.
+    So every digest goes now.
 
-    Meta's 24-hour rule applies: free-form text is only allowed within a day of the
-    founder's last message to us. Outside that, this fails and `whatsapp` stays False -
-    which is the honest outcome. Slack, email and the app already carried it.
+    Meta's 24-hour rule still applies and is the real constraint: free-form text is only
+    allowed within a day of the founder's last message to us. Outside that window this
+    fails, `whatsapp` stays False, and Slack/email/the app have already carried the digest.
+    Sending reliably at 9am every morning needs an approved message template - that is a
+    Meta-side setup step, not something this code can work around.
+
+    Every failure here is logged at warning. It used to be `log.debug`, so a digest that
+    reached nobody's phone for weeks looked exactly like one that was never meant to.
     """
-    if not want_thread:
-        return
     try:
         from app.messaging.adapters.whatsapp import configured, send_text, sent_message_id
         if not configured():
+            log.warning(f"digest[{kind}] whatsapp: WHATSAPP_ACCESS_TOKEN / "
+                        f"WHATSAPP_PHONE_NUMBER_ID not set - nothing sent")
             return
         from app.repositories.user_repository import UserRepository
         phone = ((UserRepository().get_by_user_id(owner_id) or {}).get("phone_number") or "")
         if not phone.strip():
+            log.warning(f"digest[{kind}] whatsapp: owner {owner_id} has no phone number on "
+                        f"their profile - nothing sent")
             return
+
+        from app.messaging.adapters.whatsapp import normalise_phone
+        digits = normalise_phone(phone)
+        # Meta wants full international form. A bare national number is accepted by this
+        # code, rejected by the Graph API, and the rejection reads as a generic send
+        # failure - so say which of the two it is. Deliberately NOT auto-prefixed: guessing
+        # the country from the digit count is the same kind of inference company_clock
+        # refuses to make about timezones, and it would silently message a stranger.
+        if len(digits) <= 10:
+            log.warning(f"digest[{kind}] whatsapp: {owner_id}'s number has {len(digits)} "
+                        f"digits and no country code - Meta will reject it. Store it in "
+                        f"full international form (e.g. 91XXXXXXXXXX).")
+
         res = send_text(phone, body)
         wamid = sent_message_id(res)
         if not wamid:
+            err = ((res or {}).get("error") or {})
+            log.warning(f"digest[{kind}] whatsapp: not delivered to {owner_id} - "
+                        f"{err.get('message') or res}. Outside Meta's 24-hour window this "
+                        f"is expected; free-form text needs an approved template.")
             return
-        from app.messaging.adapters.whatsapp import normalise_phone
         sent["whatsapp"] = True
-        sent["refs"]["whatsapp"] = {"channel_id": normalise_phone(phone),
-                                    "thread_id": wamid}
+        sent["refs"]["whatsapp"] = {"channel_id": digits, "thread_id": wamid}
     except Exception as e:
-        log.debug(f"digest whatsapp deliver skipped: {e}")
+        log.warning(f"digest[{kind}] whatsapp deliver failed: {e}")

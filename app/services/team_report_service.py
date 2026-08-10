@@ -404,6 +404,13 @@ class TeamReportService:
         try:
             from app.repositories.memory_repository import MemoryRepository
 
-            MemoryRepository().save(company_id, "team_report_run", self._this_week())
+            # `content=`, by keyword. The third positional parameter of save() is `title`,
+            # and save() stores `f"{title}: {content}"` when a title is given - so passing
+            # the week positionally wrote "2026-W33: " into content, with a trailing colon
+            # and space. _already_sent_this_week compares content against "2026-W33", which
+            # never matched, so the roster was emailed on every 30-minute tick forever. The
+            # marker was written correctly-looking and did nothing.
+            MemoryRepository().save(company_id, "team_report_run",
+                                    content=self._this_week(), source="team_report")
         except Exception as e:
             log.warning(f"team report marker not written for {company_id}: {e}")

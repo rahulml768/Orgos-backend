@@ -61,6 +61,10 @@ class CompanyGuardrailsRequest(BaseModel):
     max_daily_agent_failures: Optional[int] = None
     monitoring_enabled: Optional[bool] = None
     alert_stale_approval_hours: Optional[int] = None
+    # Let MarketingTick publish organic social copy unattended. Needed here as well as in
+    # DEFAULT_GUARDRAILS: this model is what the PATCH body is parsed into, so a field absent
+    # from it never reaches save_guardrails at all.
+    auto_publish_organic: Optional[bool] = None
 
 
 class InstallDepartmentsRequest(BaseModel):

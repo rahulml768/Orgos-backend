@@ -4,6 +4,12 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: Kinds that are operational nags rather than something Alex wrote. They belong in the
+#: list and in their own screen, but never as the headline "today's briefing" - a queue
+#: reminder standing where the morning check-in should be reads as the check-in not
+#: arriving, which is exactly how it was read.
+_NOT_HEADLINE = {"stale_approval"}
+
 
 class BriefingRepository(BaseRepository):
     """Daily briefings - Alex's proactive heartbeat output."""
@@ -65,6 +71,8 @@ class BriefingRepository(BaseRepository):
             return None
 
         for row in rows:
+            if row.get("kind") in _NOT_HEADLINE:
+                continue
             if row.get("kind") == "campaign_alert" and row.get("subject_id"):
                 if not self._subject_alive("campaigns", row["subject_id"]):
                     continue

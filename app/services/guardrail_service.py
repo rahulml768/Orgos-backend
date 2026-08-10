@@ -33,6 +33,18 @@ DEFAULT_GUARDRAILS: dict = {
     # (80% of must-haves is enough to pass the hard gate).
     "ats_strict": True,
     "ats_minimum_must_match": 100,
+    # May MarketingTick publish organic social copy without a person seeing it first?
+    #
+    # False by default, and that is a real default rather than caution for its own sake:
+    # publishing to a company's actual audience is outward-facing and not retractable, so it
+    # is a decision an owner makes, not one that arrives with a deploy.
+    #
+    # Registered here because save_guardrails whitelists against these keys - a flag missing
+    # from this dict is silently dropped by PATCH /company/guardrails, which means it can be
+    # read but never set, and the feature it gates is unreachable through the product.
+    # Turning it on does not remove the other gates: paid spend, the first post on a newly
+    # connected channel, unsourced claims and the quality floor all still hold.
+    "auto_publish_organic": False,
 }
 
 _FAILURE_ACTIONS = frozenset({

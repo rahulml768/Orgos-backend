@@ -121,13 +121,50 @@ def _send_blocking(company_id: str, text: str, channel: str) -> None:
     # correct path when the bot token isn't for this workspace (or isn't set at all).
     try:
         if not is_connected(company_id):
-            return  # Slack not linked - nothing to do, no noise.
+            # Not an error, but not nothing either: this is the branch where a digest
+            # reaches no Slack at all, and it used to return in total silence - so a
+            # workspace that was never linked looked exactly like one that was.
+            log.warning(f"Slack notify: company {company_id} has no Slack connection and "
+                        f"the bot token is for a different workspace - nothing posted")
+            return
         from app.services.integration_action_service import IntegrationActionService
+        # to_mrkdwn, same as the bot-token path above. Without it this branch posted raw
+        # Markdown: Alex writes **bold** and `## headings` by reflex, Slack's mrkdwn uses
+        # single asterisks and has no headings, so every digest that went out through
+        # Pipedream showed literal **asterisks** and ## hashes. It read as broken, and it
+        # affected MORE companies than the working path - the bot token speaks for exactly
+        # one workspace, so everybody else was on this branch.
+        from app.messaging.adapters.slack_format import to_mrkdwn
         res = asyncio.run(IntegrationActionService().execute(
             company_id, "slack", _ACTION,
-            {"conversation": channel, "text": text[:3900], "mrkdwn": True},
+            {"conversation": channel, "text": _clip(to_mrkdwn(text)), "mrkdwn": True},
         ))
         if not res.get("success"):
             log.warning(f"Slack notify failed: {res.get('error')}")
     except Exception as e:
         log.warning(f"Slack notify error: {e}")
+
+
+#: Pipedream's Slack action is far less generous than the bot API's 39k, and a digest is
+#: routinely longer than this.
+_MAX_PIPEDREAM_TEXT = 3900
+
+
+def _clip(text: str) -> str:
+    """Trim to the Pipedream limit on a line boundary, and SAY that it was trimmed.
+
+    A hard `text[:3900]` cut mid-sentence - which is what this was - is indistinguishable
+    from a digest that simply stopped having anything to say, so the reader has no idea the
+    rest exists. Cutting at a newline also avoids severing an mrkdwn span and leaving a
+    dangling asterisk that swallows the remaining formatting.
+    """
+    if len(text) <= _MAX_PIPEDREAM_TEXT:
+        return text
+    marker = "\n\n_…trimmed — open the app for the rest._"
+    budget = _MAX_PIPEDREAM_TEXT - len(marker)
+    cut = text[:budget]
+    nl = cut.rfind("\n")
+    # Only honour the line boundary if it isn't throwing away most of the message.
+    if nl > budget * 0.6:
+        cut = cut[:nl]
+    return cut.rstrip() + marker
