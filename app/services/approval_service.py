@@ -62,11 +62,22 @@ class ApprovalService:
         department_id: str | None = None,
         risk_level: str = "medium",
         created_by: str | None = None,
+        expires_at: str | None = None,
     ) -> dict | None:
-        """Create a pending approval gating an action. Returns the approval row."""
+        """Create a pending approval gating an action. Returns the approval row.
+
+        `expires_at` defaults per type - a social post is tied to a week's news and stops
+        being worth publishing long before a landing page does. Pass it explicitly to
+        override; the types with no natural shelf life (an agent review, a hiring step) get
+        none. ApprovalSLA is what acts on it.
+        """
+        if expires_at is None:
+            from app.services.approval_sla_service import expiry_for
+            expires_at = expiry_for(type)
         row = self._approvals.create(
             company_id, title, type, payload,
             department_id=department_id, risk_level=risk_level, created_by=created_by,
+            expires_at=expires_at,
         )
         if row:
             self._route_new_approval(company_id, department_id, row)
@@ -553,6 +564,8 @@ class ApprovalService:
                 return HiringAutomation().execute_approved(payload)
             if type_ == "social_post":
                 return self._execute_social_post(payload)
+            if type_ == "multi_channel_post":
+                return self._execute_multi_channel_post(payload)
             if type_ == "email_campaign":
                 return self._execute_email_campaign(payload)
             if type_ == "outreach_email":
@@ -648,6 +661,59 @@ class ApprovalService:
         "linkedin": ("linkedin-create-text-post-user",
                      lambda copy: {"text": copy, "visibility": "PUBLIC"}),
     }
+
+    def _execute_multi_channel_post(self, payload: dict) -> dict:
+        """One piece of content, every channel it was written for, one decision.
+
+        Previously a single "Feature Launch" produced three separate `social_post`
+        approvals - linkedin, instagram, twitter - so the founder made the same call three
+        times, and in the real queue they approved none of them. This carries the variants
+        together.
+
+        Per-channel outcomes are reported individually and a partial success stays a partial
+        success: LinkedIn going live must not be reported as "posted everywhere", and one
+        channel refusing must not discard the two that worked. Each variant reuses
+        _execute_social_post, so an approved multi-channel publish and a single one cannot
+        drift apart.
+        """
+        company_id = payload.get("company_id")
+        variants = [v for v in (payload.get("variants") or []) if isinstance(v, dict)]
+        if not company_id or not variants:
+            return {"status": "error", "message": "missing company or variants"}
+
+        results, live, failed = [], [], []
+        for v in variants:
+            platform = (v.get("platform") or "").strip().lower()
+            res = self._execute_social_post({
+                "company_id": company_id, "platform": platform,
+                "post_copy": v.get("post_copy") or payload.get("post_copy") or "",
+            })
+            ok = res.get("status") in ("published", "submitted_unverified", "success")
+            (live if ok else failed).append(platform)
+            results.append({"platform": platform, "status": res.get("status"),
+                            "link": res.get("link"),
+                            "error": res.get("error") or (None if ok else res.get("message"))})
+            item_id = v.get("calendar_item_id")
+            if item_id and ok:
+                try:
+                    # published_at is stamped by update_item when status becomes published.
+                    from app.services.calendar_service import CalendarService
+                    CalendarService().update_item(company_id, item_id,
+                                                  {"status": "published"})
+                except Exception as e:
+                    log.warning(f"[social] calendar not updated for {item_id}: {e}")
+
+        if live and failed:
+            status, message = "partially_published", (
+                f"Published to {', '.join(live)}. Could NOT publish to {', '.join(failed)} - "
+                f"see per-channel errors.")
+        elif live:
+            status, message = "published", f"Published to {', '.join(live)}."
+        else:
+            status, message = "not_published", (
+                f"Could not publish to any channel ({', '.join(failed)}).")
+        log.info(f"[social] multi-channel: {status} live={live} failed={failed}")
+        return {"status": status, "message": message, "channels": results}
 
     def _execute_social_post(self, payload: dict) -> dict:
         """Publish an approved social post via the existing Pipedream integration (free,

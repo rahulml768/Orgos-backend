@@ -15,10 +15,14 @@
   {% endif %}
 {% endblock %}
 
+{% block preheader %}
+  {%- if stat_value -%}{{ stat_value }}{% if stat_label %} {{ stat_label }}{% endif %}{%- else -%}{{ intro }}{%- endif -%}
+{% endblock %}
+
 {% block content %}
-<div style="padding:26px 34px 4px;">
+<div class="gutter" style="padding:26px 34px 4px;">
   {% if intro %}
-  <p style="margin:0 0 18px;font-size:14.5px;line-height:1.62;color:#26272B;">{{ intro }}</p>
+  <p class="t-primary" style="margin:0 0 18px;font-size:14.5px;line-height:1.62;color:#26272B;">{{ intro }}</p>
   {% endif %}
 
   {% if highlights %}
@@ -45,7 +49,7 @@
   {% endif %}
 
   {% if filename %}
-  <div style="margin-top:22px;background:#F9FAFB;border:1px solid #EFEFF2;border-radius:12px;padding:14px 16px;">
+  <div class="panel rule" style="margin-top:22px;background:#F9FAFB;border:1px solid #EFEFF2;border-radius:12px;padding:14px 16px;">
     <table role="presentation" cellpadding="0" cellspacing="0" border="0">
       <tr>
         <td style="vertical-align:middle;padding-right:11px;">
@@ -54,8 +58,8 @@
           </div>
         </td>
         <td style="vertical-align:middle;">
-          <p style="margin:0;font-size:13.5px;font-weight:700;color:#26272B;">{{ filename }}</p>
-          <p style="margin:2px 0 0;font-size:12.5px;color:#6B7280;">Attached to this email</p>
+          <p class="t-primary" style="margin:0;font-size:13.5px;font-weight:700;color:#26272B;">{{ filename }}</p>
+          <p class="t-muted" style="margin:2px 0 0;font-size:12.5px;color:#6B7280;">Attached to this email</p>
         </td>
       </tr>
     </table>
@@ -65,7 +69,7 @@
   {% if note %}
   {# The caveat about how to READ the sheet. Kept out of the highlights block because it is
      not a finding - and a blank cell mistaken for a zero is the whole reason it is here. #}
-  <p style="margin:18px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">{{ note }}</p>
+  <p class="t-muted" style="margin:18px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">{{ note }}</p>
   {% endif %}
 </div>
 {% endblock %}

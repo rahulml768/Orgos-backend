@@ -15,6 +15,7 @@ from app.repositories.company_repository import CompanyRepository
 from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.approval_repository import ApprovalRepository
 from app.repositories.briefing_repository import BriefingRepository
+from app.repositories.memory_repository import MemoryRepository
 from app.repositories.task_repository import TaskRepository
 from app.repositories.department_authority_repository import DepartmentAuthorityRepository
 from app.services.guardrail_service import GuardrailService
@@ -26,6 +27,10 @@ log = get_logger(__name__)
 _REMINDER_COOLDOWN_HOURS = 24
 # No due_date set, but sitting untouched this long → treat as needing a nudge too.
 _STALE_TASK_DAYS = 3
+#: Memory type holding "the stale-approval nag already went out on this day" - the same
+#: per-day marker idiom the proactive pass uses, for the same reason: the heartbeat wakes
+#: every 30 minutes and an approval stays stale until somebody answers it.
+_STALE_ALERT_MARKER = "stale_approval_alert"
 
 
 class MonitoringService:
@@ -35,6 +40,7 @@ class MonitoringService:
         self._workflows = WorkflowRepository()
         self._approvals = ApprovalRepository()
         self._briefings = BriefingRepository()
+        self._memory = MemoryRepository()
         self._tasks = TaskRepository()
         self._authorities = DepartmentAuthorityRepository()
         self._guardrails = GuardrailService()
@@ -154,6 +160,12 @@ class MonitoringService:
         if not owner:
             return 0
 
+        # An approval stays stale until a person answers it, so "is it stale" is true on
+        # every one of the day's ~48 ticks. Without this the nag was written 48 times a
+        # day, which did far worse than spam: see _alert_sent_today.
+        if self._alert_sent_today(company_id):
+            return 0
+
         titles = ", ".join((a.get("title") or "Approval")[:40] for a in stale[:3])
         extra = f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""
         content = (
@@ -161,7 +173,15 @@ class MonitoringService:
             "Review in Approvals when ready - workflows stay paused until you decide."
         )
         try:
-            self._briefings.save(company_id, owner, content, approvals_count=len(stale), tasks_count=0)
+            # `kind` is what stops this from impersonating the morning briefing. Everything
+            # Alex writes unprompted shares this one table, and save() leaves `kind` to the
+            # column default ('daily') unless it is told otherwise - so a nag written with
+            # no kind was indistinguishable from a real check-in, and BriefingService's
+            # exists_today() read it as "already briefed" and skipped the founder's
+            # briefing for the rest of the day, every day, silently.
+            self._briefings.save(company_id, owner, content, approvals_count=len(stale),
+                                 tasks_count=0, kind="stale_approval")
+            self._mark_alert_sent(company_id)
             from app.services.audit_service import AuditService
             AuditService().log(
                 company_id,
@@ -173,6 +193,35 @@ class MonitoringService:
             log.warning(f"stale approval alert failed: {e}")
             return 0
         return len(stale)
+
+    def _alert_sent_today(self, company_id: str) -> bool:
+        """Has today's stale-approval nag already gone out?
+
+        Keyed on the COMPANY's day, not the server's - the same rule company_clock exists
+        for. Keyed on UTC, a nag written at 23:00 in Asia/Kolkata would mark itself against
+        tomorrow and fire again a few hours later.
+
+        Fails open (False) on a lookup error: a nag sent twice is noise, a nag never sent is
+        an approval queue nobody is told about.
+        """
+        try:
+            rows = self._memory.get_by_type(company_id, _STALE_ALERT_MARKER, limit=1)
+            return bool(rows) and (rows[0].get("content") or "").strip() == self._today(company_id)
+        except Exception:
+            return False
+
+    def _mark_alert_sent(self, company_id: str) -> None:
+        try:
+            self._memory.save(company_id, _STALE_ALERT_MARKER, title=None,
+                              content=self._today(company_id), source="monitoring")
+        except Exception as e:
+            log.debug(f"stale approval marker skipped: {e}")
+
+    @staticmethod
+    def _today(company_id: str) -> str:
+        from app.services.company_clock import local_date
+
+        return local_date(company_id)
 
     def _cover_stalled_human_tasks(self, company_id: str, guardrails: dict) -> int:
         """Let an AI teammate finish a human's workflow task once it is far enough

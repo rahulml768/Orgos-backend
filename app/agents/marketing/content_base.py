@@ -506,6 +506,171 @@ class ContentBaseAgent(EmployeeAgent):
                     found.append(token)
         return found
 
+    def critique(self, copy: str, *, sources: str = "", channel: str = "") -> dict:
+        """Is what I just wrote worth reading? Available to every agent that inherits this.
+
+        Deliberately here rather than in ContentWriter. Fifteen agents inherit this base -
+        eleven marketing, four sales - and every one of them can produce a post, an email or
+        a page. A critic living in one of them would grade a fraction of what goes out, and
+        the fraction it missed is the fraction nobody was watching.
+
+        This is the IMPROVEMENT call: cheap to act on here, because the agent still has its
+        research in context and can add the missing fact in the same turn. The publish gate
+        in MarketingTick calls the same critic as ENFORCEMENT, for anything that reaches
+        publication by another route - including copy a person pasted in.
+
+        Returns the critique as a plain dict so it can go straight into a tool result and be
+        read by the model that has to act on it. Never raises: a critic that cannot run must
+        not cost the deliverable it was judging.
+        """
+        try:
+            from app.services.content_critic import ContentCritic
+
+            # The company's own name is what the substitution test needs: swap it for a
+            # competitor's and see whether the post is still true.
+            return ContentCritic().review(
+                copy,
+                sources=sources or self._company_profile_line() or "",
+                company_name=self._company_name(),
+                channel=channel,
+            ).as_dict()
+        except Exception as e:
+            log.warning(f"content critique skipped: {e}")
+            return {"score": None, "scorable": False, "publishable": False,
+                    "findings": ["critic unavailable"], "fix": ""}
+
+    #: Rewrites allowed per piece. Bounded for the usual reason - each round is a search plus
+    #: a write plus a judgement - but mostly because an unbounded loop against a scorer is a
+    #: machine for finding the scorer's blind spots, which is the failure content_quality
+    #: already recorded ("it grades exactly what `humanize` is prompted to move").
+    REFINE_ROUNDS = 2
+
+    def refine(self, copy: str, *, sources: str = "", channel: str = "",
+               topic: str = "", rounds: int | None = None) -> dict:
+        """Critique it, go and LEARN the missing thing, rewrite, judge again.
+
+        The loop goes through RESEARCH, and that is the whole design. "Score it, rewrite,
+        score again" cannot work here: a piece scores badly because there was nothing to say,
+        and asking the same model to say the same nothing more beautifully produces the same
+        score - or worse, a higher one for the same emptiness, because craft is the part a
+        rewriter genuinely can move. So each round takes the critic's `fix` - which is written
+        to name the missing INFORMATION, not a style change - and goes looking for it before
+        writing anything.
+
+        Three guards, and the middle one matters most:
+
+          * bounded rounds (REFINE_ROUNDS)
+          * STOP IF THE SCORE DID NOT IMPROVE. A rewrite that does not raise the score added
+            no information, and every further round is then pure gradient ascent on whatever
+            the critic cannot see. This is the guard that separates this from the loop that
+            broke ai_likeness.
+          * no evidence, no rewrite. If the search comes back empty there is nothing to add,
+            and rewriting anyway is exactly the laundering this exists to prevent.
+
+        Returns the BEST version seen, not the last - a rewrite can be worse, and shipping the
+        last one because it was last would be superstition. The trail is included so an
+        approval can say why it is being asked.
+        """
+        best = (copy or "").strip()
+        verdict = self.critique(best, sources=sources, channel=channel)
+        trail = [{"round": 0, "score": verdict.get("score"),
+                  "findings": verdict.get("findings"), "fix": verdict.get("fix")}]
+        if verdict.get("publishable") or not verdict.get("scorable"):
+            # Nothing to do, or nothing written yet - a brief is not a bad post and must not
+            # be sent round a rewrite loop that will only make the brief prettier.
+            return {"copy": best, "critique": verdict, "rounds": trail, "improved": False}
+
+        best_score = verdict.get("score") or 0.0
+        for n in range(1, (rounds or self.REFINE_ROUNDS) + 1):
+            gap = str(verdict.get("fix") or "").strip()
+            if not gap:
+                trail.append({"round": n, "stopped": "critic named no specific gap"})
+                break
+
+            evidence = self._evidence_for(gap, topic=topic)
+            if not evidence:
+                trail.append({"round": n, "stopped": "no evidence found for the gap",
+                              "gap": gap})
+                break
+
+            rewritten = self._rewrite_with(best, gap=gap, evidence=evidence, channel=channel)
+            if not rewritten:
+                trail.append({"round": n, "stopped": "rewrite returned nothing"})
+                break
+
+            fresh = self.critique(rewritten, sources=(sources + "\n" + evidence).strip(),
+                                  channel=channel)
+            score = fresh.get("score") or 0.0
+            trail.append({"round": n, "score": score, "gap": gap,
+                          "findings": fresh.get("findings"), "fix": fresh.get("fix")})
+
+            if score > best_score:
+                best, best_score, verdict = rewritten, score, fresh
+            if score <= (trail[n - 1].get("score") or 0.0):
+                trail[-1]["stopped"] = ("score did not improve - the rewrite added no "
+                                        "information, so further rounds would only be "
+                                        "chasing the scorer")
+                break
+            if fresh.get("publishable"):
+                break
+
+        return {"copy": best, "critique": verdict, "rounds": trail,
+                "improved": best_score > (trail[0].get("score") or 0.0)}
+
+    def _evidence_for(self, gap: str, *, topic: str = "") -> str:
+        """Go and find the thing the critic said was missing.
+
+        Our own material first: the gap is usually something the company already knows and
+        the writer simply was not given - a number from a past deliverable, what actually
+        happened in an incident. The web is the fallback, not the default, because a fact
+        about us is not on the web and a fact from the web is not about us.
+        """
+        parts: list[str] = []
+        try:
+            recalled = self._extra_llm_context(f"{gap} {topic}".strip())
+            if recalled:
+                parts.append(recalled)
+        except Exception as e:
+            log.debug(f"refine recall skipped: {e}")
+        if not parts:
+            try:
+                found = self._search_web(f"{topic} {gap}".strip(), max_results=3)
+                if found:
+                    parts.append(found)
+            except Exception as e:
+                log.debug(f"refine search skipped: {e}")
+        return "\n".join(parts).strip()
+
+    def _rewrite_with(self, copy: str, *, gap: str, evidence: str, channel: str) -> str:
+        """Rewrite to ADD the missing information - explicitly not to polish.
+
+        Said out loud in the instruction because the model's reflex on "improve this" is to
+        adjust rhythm and swap adjectives, which is the one change guaranteed not to help and
+        the one the critic is built to ignore.
+        """
+        try:
+            data = self._llm_json_ctx(
+                "Rewrite this post so it carries the missing information named below.\n\n"
+                f"WHAT IS MISSING: {gap}\n\n"
+                f"WHAT WE NOW KNOW (use only what is here - inventing a fact is worse than "
+                f"leaving the gap):\n{evidence[:4000]}\n\n"
+                f"THE POST:\n{copy[:4000]}\n\n"
+                "RULES:\n"
+                "- ADD the information. Do NOT merely rephrase: rhythm, adjectives and a "
+                "punchier opening are not what is missing here and will not help.\n"
+                "- Keep what already worked. This is an edit, not a fresh draft.\n"
+                "- Every specific you add must be traceable to WHAT WE NOW KNOW. If it is "
+                "not in there, you do not know it.\n"
+                f"- Same channel and length as the original ({channel or 'social'}).\n"
+                "Return JSON: {\"copy\": str, \"added\": str (one line: what information you "
+                "added and where it came from)}",
+                max_tokens=1400,
+            )
+            return str((data or {}).get("copy") or "").strip()
+        except Exception as e:
+            log.warning(f"refine rewrite failed: {e}")
+            return ""
+
     def _founder_supplied(self, value: str) -> bool:
         """Did the founder actually say this, or did we fill it in for them?
 

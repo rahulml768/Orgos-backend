@@ -53,15 +53,33 @@ class BriefingService:
         )
         if saved:
             log.info(f"Briefing generated: company={company_id}")
-            # Push the morning briefing to Slack too - the whole point is the founder
-            # gets it without opening the app. Fire-and-forget.
+            # The morning briefing went to Slack and NOWHERE else - no email, no WhatsApp,
+            # no chat thread to answer it in. So a founder whose workspace has no Slack link
+            # (or whose Slack link is to a different workspace than the bot token's) received
+            # the briefing precisely nowhere, and slack_service.notify returns without a word
+            # in that case. That is the whole of "the daily brief never arrives".
+            #
+            # Routed through the shared fan-out now, the same one the proactive digest uses,
+            # so a channel cannot be missing from one kind of unprompted mail and present in
+            # the other. save_in_app=False because the row above IS the in-app copy.
             try:
-                from app.services.slack_service import notify
-                from app.core.config import SLACK_BRIEFING_CHANNEL
-                notify(company_id, f":sunrise: *Your Zavorik AI morning briefing*\n\n{content}",
-                       channel=SLACK_BRIEFING_CHANNEL)
-            except Exception:
-                pass
+                from app.services.digest_delivery import deliver
+
+                # _gather's company lookup is best-effort and can come back empty; the
+                # fan-out needs an owner_id or it silently drops email AND WhatsApp.
+                co = dict(data.get("company") or {})
+                co.setdefault("owner_id", user_id)
+                took = deliver(
+                    company_id, co, content,
+                    header=":sunrise: *Your Zavorik AI morning briefing*\n\n",
+                    subject="Your Zavorik AI morning briefing",
+                    kind="daily", want_thread=True, save_in_app=False,
+                    chat_title="Morning briefing",
+                )
+                log.info(f"Briefing delivered: company={company_id} "
+                         f"{ {k: v for k, v in took.items() if k != 'refs'} }")
+            except Exception as e:
+                log.warning(f"Briefing delivery failed for {company_id}: {e}")
         return saved
 
     def generate_for_all_companies(self, briefing_hour: int | None = None) -> int:

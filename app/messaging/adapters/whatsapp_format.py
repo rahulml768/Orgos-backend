@@ -22,6 +22,8 @@ _BOLD_UNDERSCORE_RE = re.compile(r"__(?=\S)(.+?)(?<=\S)__", re.DOTALL)
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _BULLET_RE = re.compile(r"^(\s*)[-*+][ \t]+(?=\S)")
 _RULE_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
+_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
+_EMPH_STAR_RE = re.compile(r"\*{1,2}(?=\S)(.+?)(?<=\S)\*{1,2}")
 
 #: WhatsApp rejects a body over 4096 characters outright. Chunks are cut below that so the
 #: continuation marker fits without pushing the message back over the line.
@@ -91,10 +93,21 @@ def _convert(text: str) -> str:
     text = _BOLD_RE.sub(r"*\1*", text)
     text = _BOLD_UNDERSCORE_RE.sub(r"*\1*", text)
 
+    src = text.split("\n")
     lines: list[str] = []
-    for line in text.split("\n"):
+    i = 0
+    while i < len(src):
+        rows = _table_at(src, i)
+        if rows:
+            lines.extend(_render_table(rows))
+            i += len(rows)
+            continue
+        line = src[i]
+        i += 1
         if _RULE_RE.match(line):
-            lines.append("---")
+            # Literal "---" reads as leftover Markdown that failed to render. A drawn rule
+            # is what the author meant, and WhatsApp carries the character fine.
+            lines.append("──────────")
             continue
         heading = _HEADING_RE.match(line)
         if heading:
@@ -105,3 +118,69 @@ def _convert(text: str) -> str:
         # `*` as a bullet would be read as an unclosed bold marker.
         lines.append(_BULLET_RE.sub(r"\1• ", line))
     return "\n".join(lines)
+
+
+# ── Tables ────────────────────────────────────────────────────────────────────
+# WhatsApp has no table support, and until this ran a Markdown table went through
+# completely untouched - pipes, dashes and all - which is the single ugliest thing a digest
+# could arrive as.
+#
+# Deliberately NOT the monospace grid the Slack converter uses. ``` does render monospace
+# here, but this is a phone: a three-column grid padded to its widest cell wraps at the
+# screen edge and the alignment that was the whole point is destroyed. So each row is
+# flattened into one readable line instead - the first cell as its label, the rest as
+# "column: value" pairs. Narrow, and nothing is lost.
+
+def _is_row(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("|") and s.count("|") >= 2
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _is_separator(line: str) -> bool:
+    cells = _cells(line)
+    return bool(cells) and all(_SEP_CELL_RE.match(c) for c in cells if c != "")
+
+
+def _table_at(lines: list[str], i: int) -> list[str]:
+    """The table starting at line i, or []. A row followed by a separator - requiring the
+    separator is what stops a stray pipe in prose from swallowing the paragraph."""
+    if not (_is_row(lines[i]) and i + 1 < len(lines) and _is_separator(lines[i + 1])):
+        return []
+    end = i + 2
+    while end < len(lines) and _is_row(lines[end]):
+        end += 1
+    return lines[i:end]
+
+
+def _plain(text: str) -> str:
+    """Strip emphasis markers inside a cell. The label already gets its own asterisks, and
+    a nested one would close that span early and mangle the rest of the line."""
+    return _EMPH_STAR_RE.sub(r"\1", text).replace("*", "").strip()
+
+
+def _render_table(rows: list[str]) -> list[str]:
+    grid = [[_plain(c) for c in _cells(r)] for r in rows if not _is_separator(r)]
+    if not grid:
+        return []
+    header, body = grid[0], grid[1:]
+    if not body:
+        # Header with no data rows - there is nothing to label, so just list it.
+        return [" · ".join(c for c in header if c)]
+
+    out: list[str] = []
+    for row in body:
+        row = row + [""] * (len(header) - len(row))
+        label = row[0]
+        pairs = [f"{header[c] or '?'}: {row[c]}"
+                 for c in range(1, len(row)) if row[c]]
+        if label and pairs:
+            out.append(f"*{label}* — " + " · ".join(pairs))
+        elif label:
+            out.append(f"*{label}*")
+        elif pairs:
+            out.append(" · ".join(pairs))
+    return out
