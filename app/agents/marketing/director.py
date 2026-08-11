@@ -947,8 +947,18 @@ class MarketingDirector(EmployeeAgent):
     def _dispatch_subtasks(self, sub_tasks: list, delegations: list) -> list:
         """Run the decomposed sub-tasks: independent ones (depends_on null) together in
         PARALLEL, then any dependent ones, feeding each the output of the sub-task it waited
-        on. Returns the delegation records created (in `delegations`)."""
-        from concurrent.futures import ThreadPoolExecutor
+        on. Returns the delegation records created (in `delegations`).
+
+        Each parallel worker gets its OWN list (not a shared `delegations` append) - measured
+        live: Blake+Jordan racing on one list left the turn hanging with only Alex's
+        'On it' lead-in saved and no final post. Per-specialist wall clock so one hung
+        image gen / writer loop cannot eat the whole request.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait, TimeoutError as FuturesTimeout
+
+        # Wall clock per specialist. Image gen alone can take ~2 min; past ~3 min the
+        # chat proxy usually drops and the founder only ever sees "On it".
+        _SPECIALIST_TIMEOUT_S = 150
 
         def norm(r):
             return (r or "").strip().lower().replace("-", "_").replace(" ", "_")
@@ -957,15 +967,67 @@ class MarketingDirector(EmployeeAgent):
         dependent = [s for s in sub_tasks if norm(s.get("depends_on"))]
         before = len(delegations)
 
-        def run_one(s):
-            return self._delegate({"target": s["role"], "subtask": s["task"]}, delegations)
+        def run_one(s: dict) -> tuple[list, str | None]:
+            local: list = []
+            try:
+                self._delegate({"target": s["role"], "subtask": s["task"]}, local)
+                return local, None
+            except Exception as e:
+                log.warning(f"dispatch {s.get('role')} failed: {e}")
+                return local, str(e)[:200]
 
-        # Wave 1 - everything with no dependency, concurrently.
-        if len(independent) > 1:
-            with ThreadPoolExecutor(max_workers=min(len(independent), 6)) as ex:
-                list(ex.map(run_one, independent))
-        elif independent:
-            run_one(independent[0])
+        def _timeout_record(s: dict, err: str) -> dict:
+            return {
+                "to": s.get("role"),
+                "name": s.get("role"),
+                "subtask": s.get("task"),
+                "output": (
+                    f"(Timed out after {_SPECIALIST_TIMEOUT_S}s — {err}. "
+                    "Continue with whatever other specialists delivered; do not invent "
+                    "their work.)"
+                ),
+                "actions": [],
+                "delegations": [],
+                "assets": [],
+                "artifacts": [],
+                "presentations": [],
+                "timed_out": True,
+            }
+
+        def _shutdown(ex: ThreadPoolExecutor) -> None:
+            # Critical: plain `with ThreadPoolExecutor` calls shutdown(wait=True), which
+            # would sit on hung Blake/Jordan forever and undo the timeout.
+            try:
+                ex.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                ex.shutdown(wait=False)
+
+        # Wave 1 - everything with no dependency, concurrently + bounded wait.
+        if independent:
+            ex = ThreadPoolExecutor(max_workers=min(len(independent), 6))
+            try:
+                futures = {ex.submit(run_one, s): s for s in independent}
+                done, not_done = wait(futures.keys(), timeout=_SPECIALIST_TIMEOUT_S)
+                for fut in done:
+                    s = futures[fut]
+                    try:
+                        local, err = fut.result()
+                    except Exception as e:
+                        local, err = [], str(e)[:200]
+                    if local:
+                        delegations.extend(local)
+                    elif err:
+                        delegations.append(_timeout_record(s, err))
+                for fut in not_done:
+                    s = futures[fut]
+                    log.warning(
+                        f"decompose_task: {s.get('role')} exceeded "
+                        f"{_SPECIALIST_TIMEOUT_S}s - continuing without them"
+                    )
+                    delegations.append(
+                        _timeout_record(s, "specialist did not finish in time"))
+            finally:
+                _shutdown(ex)
 
         # Wave 2+ - dependents, after their input exists; hand them that input verbatim.
         # Also attach Morgan's research when it ran earlier, even if this role depends on
@@ -1000,7 +1062,32 @@ class MarketingDirector(EmployeeAgent):
             asset_block = handoff_assets(all_delegations=delegations)
             if asset_block:
                 task_text += asset_block
-            self._delegate({"target": s["role"], "subtask": task_text}, delegations)
+            # Bound dependents the same way - Quinn waiting forever is the same dead chat.
+            # Bind role/task_text in defaults - late-bound loop vars would share the last s.
+            role = s["role"]
+            ex = ThreadPoolExecutor(max_workers=1)
+            try:
+                fut = ex.submit(
+                    self._delegate,
+                    {"target": role, "subtask": task_text},
+                    delegations,
+                )
+                try:
+                    fut.result(timeout=_SPECIALIST_TIMEOUT_S)
+                except FuturesTimeout:
+                    log.warning(
+                        f"decompose_task: dependent {role} exceeded "
+                        f"{_SPECIALIST_TIMEOUT_S}s - continuing without them"
+                    )
+                    if not any(norm(d.get("to")) == norm(role) for d in delegations[before:]):
+                        delegations.append(
+                            _timeout_record(s, "specialist did not finish in time"))
+                except Exception as e:
+                    log.warning(f"decompose_task: dependent {role} failed: {e}")
+                    if not any(norm(d.get("to")) == norm(role) for d in delegations[before:]):
+                        delegations.append(_timeout_record(s, str(e)[:120] or "error"))
+            finally:
+                _shutdown(ex)
 
         return delegations[before:]
 
