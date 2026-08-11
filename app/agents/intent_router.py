@@ -1623,6 +1623,23 @@ class IntentRouter:
 
         role = self._normalize_role(data.get("role"), roles_table)
         task = (data.get("task") or "").strip() or None
+
+        # Creating a platform post is NEVER Quinn alone. She adapts/schedules; Blake
+        # drafts and (on Instagram) Jordan designs. Solo social_media_manager produced
+        # "I need Blake's draft" as the deliverable. Force the Marketing director.
+        _SOLO_SOCIAL = {"social_media_manager", "social_manager"}
+        role_key = (role or "").strip().lower().replace("-", "_").replace(" ", "_")
+        probe = (task or reason or "")
+        from app.agents.marketing.director import _SOCIAL_POST_RE
+        from app.agents.brief_checks import platform_post_implies_visual
+        if role_key in _SOLO_SOCIAL and _SOCIAL_POST_RE.search(probe):
+            log.info("router: social post create → Marketing director (not solo Quinn)")
+            role = None
+        elif role_key == "content_writer" and platform_post_implies_visual(probe):
+            # Instagram needs a visual - Blake alone leaves Jordan out.
+            log.info("router: Instagram post → Marketing director (writer+designer+Quinn)")
+            role = None
+
         return RouteDecision(action="delegate", department=dept, role=role,
                              task=task, source="llm", reason=reason)
 

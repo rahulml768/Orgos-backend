@@ -89,7 +89,54 @@ def test_it_is_wired_into_the_planner():
     import inspect
 
     from app.agents.marketing.director import MarketingDirector
-    assert "add_missing_designer" in inspect.getsource(MarketingDirector._decompose_task)
+    src = inspect.getsource(MarketingDirector._decompose_task)
+    assert "add_missing_designer" in src
+    assert "add_missing_writer" in src
+
+
+# ── Instagram implies a visual + writer ───────────────────────────────────────
+
+from app.agents.marketing.director import add_missing_writer, add_missing_social_manager
+from app.agents.brief_checks import platform_post_implies_visual
+
+
+def test_instagram_post_implies_visual_without_saying_image():
+    assert platform_post_implies_visual("can you create a instagram post for zavorik")
+    assert platform_post_implies_visual("Create an Instagram post about our launch")
+    assert not platform_post_implies_visual("Write a LinkedIn post about our launch")
+    assert not platform_post_implies_visual("Instagram caption only, text-only please")
+
+
+def test_instagram_post_gets_jordan_even_without_image_word():
+    """Live failure: 'create an Instagram post for Zavorik' → Quinn alone, no Jordan."""
+    out = roles(add_missing_designer(
+        "can you create a instagram post for zavorik",
+        WRITER_ONLY, TEAM,
+    ))
+    assert "creative_designer" in out
+
+
+def test_quinn_alone_gets_blake_for_platform_post():
+    quinn_only = [{"role": "social_media_manager", "task": "adapt and schedule"}]
+    out = roles(add_missing_writer(
+        "Create an Instagram post for Zavorik",
+        quinn_only, TEAM,
+    ))
+    assert out[0] == "content_writer"
+    assert "social_media_manager" in out
+
+
+def test_full_instagram_backstop_chain():
+    """Empty/wrong plan for an IG post ends as Blake + Jordan + Quinn."""
+    task = "can you create a instagram post for zavorik"
+    plan = [{"role": "social_media_manager", "task": "do the post"}]
+    plan = add_missing_writer(task, plan, TEAM)
+    plan = add_missing_designer(task, plan, TEAM)
+    plan = add_missing_social_manager(task, plan, TEAM)
+    r = roles(plan)
+    assert "content_writer" in r
+    assert "creative_designer" in r
+    assert "social_media_manager" in r
 
 
 # ── A post is not a page ────────────────────────────────────────────────────────

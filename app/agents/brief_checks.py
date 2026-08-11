@@ -64,6 +64,34 @@ def visual_requested(task: str) -> bool:
     return any(w in (task or "").lower() for w in _VISUAL_WORDS)
 
 
+_TEXT_ONLY_MARKERS = (
+    "text only", "text-only", "just text", "no image", "no media",
+    "caption only", "words only",
+)
+
+_IG_VISUAL_RE = re.compile(
+    r"\b(instagram|instgram|insta|\big\b|reel|reels|story|stories)\b",
+    re.IGNORECASE,
+)
+_POST_ACTION_RE = re.compile(
+    r"\b(post|reel|story|caption|create|make|draft|write|banao|banado)\b",
+    re.IGNORECASE,
+)
+
+
+def platform_post_implies_visual(task: str) -> bool:
+    """Instagram feed/reel/story cannot be text-only — a designer is required.
+
+    Measured: 'create an Instagram post for Zavorik' went to Quinn alone; she asked
+    Blake for copy as her deliverable and Jordan never ran. LinkedIn can be text-only;
+    Instagram cannot publish without a visual.
+    """
+    t = (task or "").strip().lower()
+    if not t or any(m in t for m in _TEXT_ONLY_MARKERS):
+        return False
+    return bool(_IG_VISUAL_RE.search(t) and _POST_ACTION_RE.search(t))
+
+
 def can_make_images(node: dict | None) -> bool:
     """Whether this agent row can actually produce an image.
 

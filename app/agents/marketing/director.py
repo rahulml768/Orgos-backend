@@ -18,7 +18,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-from app.agents.brief_checks import _LANDING_PAGE_MARKERS, visual_requested
+from app.agents.brief_checks import _LANDING_PAGE_MARKERS, visual_requested, platform_post_implies_visual
 
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
@@ -27,8 +27,8 @@ _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 #: 'run instagram ads' or 'our linkedin strategy' are not posts, and sweeping those in
 #: would move real work off the specialists who own it.
 _SOCIAL_POST_RE = re.compile(
-    r"\b(instagram|linkedin|facebook|twitter|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
-    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|linkedin|facebook|twitter|tiktok)\b",
+    r"\b(instagram|instgram|linkedin|facebook|twitter|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
+    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|instgram|linkedin|facebook|twitter|tiktok)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -133,7 +133,8 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
     answering a request to make something by proposing to make it.
 
     On Instagram that is not cosmetic. There is no text-only post, so the copy could never
-    have been published, and nothing in the reply said so.
+    have been published, and nothing in the reply said so. Even without the word "image",
+    an Instagram post implies a visual (see platform_post_implies_visual).
 
     Deterministic because the plan is checkable against its own instruction: a visual was
     asked for, the department has someone who makes visuals, and nobody was assigned. The
@@ -143,7 +144,8 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
     Adds nothing when the department has no designer: a sub-task for an empty seat is a
     gap pretending to be a plan.
     """
-    if not visual_requested(task):
+    needs_visual = visual_requested(task) or platform_post_implies_visual(task)
+    if not needs_visual:
         return sub_tasks
     if any("creative_designer" in (s.get("role") or "").lower() for s in sub_tasks):
         return sub_tasks
@@ -151,13 +153,45 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
         return sub_tasks
 
     log.info("decompose_task: added the missing creative_designer sub-task - visuals were "
-             "requested and nobody was assigned to make them")
+             "required and nobody was assigned to make them")
     return sub_tasks + [{
         "role": "creative_designer",
-        "task": f"Create the image asked for in: {(task or '')[:300]}",
+        "task": f"Create the image for: {(task or '')[:300]}",
         "depends_on": None,
-        "reason": "the founder asked for a visual and no sub-task produced one",
+        "reason": "platform post / visual request needs a designer",
     }]
+
+
+def add_missing_writer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
+    """A platform post needs Blake's draft before Quinn adapts it.
+
+    Measured live: 'create an Instagram post for Zavorik' landed on Quinn alone. Her
+    specialty refuses first-draft copy, so she returned 'I need Blake's draft' as the
+    deliverable - asking for work instead of producing it. When the plan has Quinn (or
+    only Quinn) for a named-platform post and no content_writer, insert Blake.
+    """
+    if not _SOCIAL_POST_RE.search(task or ""):
+        return sub_tasks
+    if any("content_writer" in (s.get("role") or "").lower() for s in sub_tasks):
+        return sub_tasks
+    if not any("content_writer" in (m.get("role") or "").lower() for m in (team or [])):
+        return sub_tasks
+    # Only intervene when social/design is already in the plan (or the plan is empty
+    # and we're about to add Quinn) — don't invent Blake for unrelated marketing work.
+    roles = {(s.get("role") or "").lower() for s in sub_tasks}
+    if sub_tasks and not any(
+        r for r in roles
+        if "social_media" in r or "creative_designer" in r or "social_manager" in r
+    ):
+        return sub_tasks
+
+    log.info("decompose_task: added missing content_writer - platform posts need Blake's draft")
+    return [{
+        "role": "content_writer",
+        "task": f"Draft the social post copy for: {(task or '')[:300]}",
+        "depends_on": None,
+        "reason": "Quinn adapts; she does not write the first draft",
+    }] + list(sub_tasks)
 
 
 def add_missing_social_manager(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
@@ -850,6 +884,7 @@ class MarketingDirector(EmployeeAgent):
 
         # The mirror of the rule above, and the one that actually bit.
         sub_tasks = keep_posts_away_from_the_page_builder(task, sub_tasks)
+        sub_tasks = add_missing_writer(task, sub_tasks, team)
         sub_tasks = add_missing_designer(task, sub_tasks, team)
         sub_tasks = add_missing_social_manager(task, sub_tasks, team)
         sub_tasks = wire_research_and_copy_depends(sub_tasks)
