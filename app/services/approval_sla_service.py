@@ -43,7 +43,7 @@ log = get_logger(__name__)
 #: a delayed yes, it is a wrong one. Approvals not listed here (an agent review, a hiring
 #: step) have no natural shelf life and are never expired.
 PUBLISH_TYPES = frozenset({
-    "social_post", "multi_channel_post", "email_campaign",
+    "social_post", "multi_channel_post", "social_campaign", "email_campaign",
     "blog_publish", "landing_page_publish",
 })
 
@@ -52,6 +52,7 @@ PUBLISH_TYPES = frozenset({
 DEFAULT_TTL_HOURS = {
     "social_post": 72,
     "multi_channel_post": 72,
+    "social_campaign": 72,        # a week plan - still stale after ~3 days unreviewed
     "email_campaign": 168,        # a send window, not a moment
     "blog_publish": 336,
     "landing_page_publish": 336,
@@ -363,4 +364,11 @@ def _preview(type_: str, payload: dict) -> str:
         first = str((variants[0] or {}).get("post_copy") or "").strip()
         head = first if len(first) <= 320 else first[:320].rstrip() + "…"
         return f"_{where}_\n{head}"
+    posts = payload.get("posts")
+    if isinstance(posts, list) and posts:
+        n = len(posts)
+        where = ", ".join(sorted({str(p.get("platform") or "?") for p in posts[:8]}))
+        first = str((posts[0] or {}).get("post_copy") or "").strip()
+        head = first if len(first) <= 280 else first[:280].rstrip() + "…"
+        return f"_{n} posts · {where}_\n{head}"
     return "(no preview available - open the app to see it)"

@@ -731,25 +731,34 @@ class CreativeDesigner(ContentBaseAgent):
     def _brand_prompt_suffix(self) -> str:
         """Turn the stored identity into a prompt fragment so generation stays on-brand.
         Empty string when no identity is set - we never invent a palette."""
-        ident = self._load_brand_identity()
-        if not ident:
-            return ""
         bits: list[str] = []
-        colors = ident.get("colors") or []
-        pal = ", ".join(
-            f"{(c.get('name') or '').strip() or 'colour'} {c.get('hex')}"
-            + (f" ({c.get('use')})" if c.get("use") else "")
-            for c in colors if isinstance(c, dict) and c.get("hex"))
-        if pal:
-            bits.append(f"Use the brand palette: {pal}")
-        typo = ident.get("typography") or []
-        fonts = ", ".join(
-            f"{(t.get('role') or '').strip() or 'text'}: {t.get('font')}"
-            for t in typo if isinstance(t, dict) and t.get("font"))
-        if fonts:
-            bits.append(f"Typography — {fonts}")
-        if (ident.get("imagery_style") or "").strip():
-            bits.append(f"Imagery direction: {ident['imagery_style'].strip()}")
+        # Research angles from Morgan when this visual was briefed after a research hop.
+        try:
+            handoff = self._research_handoff_from_task()
+            if handoff:
+                # Keep short — image models choke on long prose.
+                bits.append("Visual brief from research: " + handoff.replace("\n", " ")[:350])
+        except Exception:
+            pass
+        ident = self._load_brand_identity()
+        if not ident and not bits:
+            return ""
+        if ident:
+            colors = ident.get("colors") or []
+            pal = ", ".join(
+                f"{(c.get('name') or '').strip() or 'colour'} {c.get('hex')}"
+                + (f" ({c.get('use')})" if c.get("use") else "")
+                for c in colors if isinstance(c, dict) and c.get("hex"))
+            if pal:
+                bits.append(f"Use the brand palette: {pal}")
+            typo = ident.get("typography") or []
+            fonts = ", ".join(
+                f"{(t.get('role') or '').strip() or 'text'}: {t.get('font')}"
+                for t in typo if isinstance(t, dict) and t.get("font"))
+            if fonts:
+                bits.append(f"Typography — {fonts}")
+            if (ident.get("imagery_style") or "").strip():
+                bits.append(f"Imagery direction: {ident['imagery_style'].strip()}")
         return (". " + ". ".join(bits)) if bits else ""
 
     def _set_brand_identity(self, args: dict):

@@ -43,6 +43,48 @@ def correct_landing_page_role(role: str | None) -> str | None:
     return role
 
 
+#: Words that, in someone's ROLE or FIELD, mean making pictures is their craft. Read from
+#: role/field only and never the system prompt: almost every marketing persona calls itself
+#: "creative" or "visual" somewhere in its prose, and reading the prompt handed a drawing
+#: tool to the brand-voice writer and the ads manager. What a job is TITLED is the honest
+#: signal.
+IMAGE_CAP_KEYWORDS = (
+    "design", "graphic", "visual", "creative", "illustrat",
+    "presentation", "slide", "deck", "artist",
+)
+
+_VISUAL_WORDS = (
+    "image", "images", "graphic", "graphics", "visual", "visuals", "picture",
+    "photo", "illustration", "creative", "carousel", "banner", "thumbnail",
+)
+
+
+def visual_requested(task: str) -> bool:
+    """True when the founder asked to be given something to LOOK at."""
+    return any(w in (task or "").lower() for w in _VISUAL_WORDS)
+
+
+def can_make_images(node: dict | None) -> bool:
+    """Whether this agent row can actually produce an image.
+
+    The same precedence EmployeeAgent._has_capability uses, deliberately: an explicit
+    non-empty capability list wins, and an EMPTY list means the persona generator never
+    filled the field in - not "forbidden everything".
+
+    Shared rather than duplicated because the router and the agent must never disagree.
+    If the router believed someone could draw when they cannot, it would hand them the
+    whole request and the founder would get a post with no picture - which is exactly the
+    bug this exists to stop.
+    """
+    if not node:
+        return False
+    explicit = node.get("capabilities")
+    if isinstance(explicit, (list, tuple)) and explicit:
+        return "image_generation" in explicit
+    blob = " ".join(str(node.get(k) or "") for k in ("role", "field")).lower()
+    return any(kw in blob for kw in IMAGE_CAP_KEYWORDS)
+
+
 def vague_visual_request(task: str) -> bool:
     """True when an image/graphic request lacks subject or use-case."""
     t = (task or "").strip().lower()

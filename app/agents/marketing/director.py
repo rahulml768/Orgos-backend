@@ -18,7 +18,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-from app.agents.brief_checks import _LANDING_PAGE_MARKERS
+from app.agents.brief_checks import _LANDING_PAGE_MARKERS, visual_requested
 
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
@@ -62,6 +62,67 @@ def keep_posts_away_from_the_page_builder(task: str, sub_tasks: list[dict]) -> l
     return fixed
 
 
+_UUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+
+
+def handoff_assets(prior: dict | None = None, *, all_delegations: list | None = None) -> str:
+    """Hand the next specialist the FILES the last one made, not a description of them.
+
+    A dependent sub-task is given its predecessor's prose output and nothing else. That is
+    enough when the input is words. It is not enough when the input is a picture: Jordan
+    generates a real image and reports it in his ACTIONS as an asset id, while his prose
+    only says one exists.
+
+    Measured end to end: Jordan produced a 373KB PNG, and Quinn - who needs an asset id to
+    put an image on an Instagram post - called schedule_social_post with the literal string
+    "<image_asset_id_placeholder>". The image was made, stored, and never reached the post
+    it was made for. Nothing errored until a UUID parse failed deep in the asset lookup.
+
+    Jordan often runs in parallel with Blake, so Quinn's direct `depends_on` is usually
+    content_writer - not creative_designer. Asset ids must therefore be collected from
+    EVERY delegation so far, not only from the one step immediately before Quinn.
+
+    So the id travels as a fact. A model asked to carry an identifier it was never given
+    will invent one that looks right, which is the same failure as a post naming a .jpg
+    nobody made - and the fix is the same: give it the real thing, or let it say it has
+    none.
+    """
+    sources: list[dict] = []
+    if all_delegations:
+        sources = [d for d in all_delegations if isinstance(d, dict)]
+    elif prior:
+        sources = [prior]
+
+    ids: list[str] = []
+    from_roles: list[str] = []
+    for src in sources:
+        role = str(src.get("to") or "").strip()
+        for a in (src.get("actions") or []):
+            v = str(a.get("asset_id") or "").strip()
+            if v and _UUID_RE.fullmatch(v) and v not in ids:
+                ids.append(v)
+                if role and role not in from_roles:
+                    from_roles.append(role)
+        for a in (src.get("assets") or []):
+            v = str((a or {}).get("asset_id") or "").strip()
+            if v and _UUID_RE.fullmatch(v) and v not in ids:
+                ids.append(v)
+                if role and role not in from_roles:
+                    from_roles.append(role)
+    if not ids:
+        return ""
+    who = ", ".join(from_roles) if from_roles else "the previous step"
+    log.info(f"decompose_task: passing {len(ids)} real asset id(s) from {who} "
+             f"to the next specialist")
+    return ("\n\nASSETS ALREADY CREATED by " + who
+            + " - use these EXACT ids, they are real and already stored:\n"
+            + "\n".join(f"- {i}" for i in ids)
+            + "\nNever write a placeholder id. When scheduling an Instagram post, pass one "
+              "of these to schedule_social_post as asset_id. If you need an asset that is "
+              "not listed here, say so plainly instead of inventing an id.")
+
+
 def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
     """Give a requested visual someone to make it.
 
@@ -82,11 +143,7 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
     Adds nothing when the department has no designer: a sub-task for an empty seat is a
     gap pretending to be a plan.
     """
-    wants_visual = any(w in (task or "").lower() for w in (
-        "image", "images", "graphic", "graphics", "visual", "visuals", "picture",
-        "photo", "illustration", "creative", "carousel", "banner", "thumbnail",
-    ))
-    if not wants_visual:
+    if not visual_requested(task):
         return sub_tasks
     if any("creative_designer" in (s.get("role") or "").lower() for s in sub_tasks):
         return sub_tasks
@@ -101,6 +158,82 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
         "depends_on": None,
         "reason": "the founder asked for a visual and no sub-task produced one",
     }]
+
+
+def add_missing_social_manager(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
+    """A named-platform post is not done until Quinn shapes and queues it.
+
+    The director's prompt says content_writer AND social_media_manager together for
+    LinkedIn/Instagram posts, but measured it often plans only Blake. What reaches the
+    founder is a draft caption with no platform adaptation, no schedule, and no path to
+    publish - even when Jordan's image id is waiting to be attached.
+    """
+    if not _SOCIAL_POST_RE.search(task or ""):
+        return sub_tasks
+    if any("social_media_manager" in (s.get("role") or "").lower() for s in sub_tasks):
+        return sub_tasks
+    if not any("social_media_manager" in (m.get("role") or "").lower() for m in (team or [])):
+        return sub_tasks
+
+    depends = None
+    if any("content_writer" in (s.get("role") or "").lower() for s in sub_tasks):
+        depends = "content_writer"
+
+    log.info("decompose_task: added missing social_media_manager - a platform post needs Quinn")
+    return sub_tasks + [{
+        "role": "social_media_manager",
+        "task": (
+            f"Adapt Blake's draft for the platform and schedule the post (use schedule_social_post "
+            f"with a real asset_id when an image was generated): {(task or '')[:280]}"
+        ),
+        "depends_on": depends,
+        "reason": "platform posts need format adaptation, critique, and scheduling",
+    }]
+
+
+def wire_research_and_copy_depends(sub_tasks: list[dict]) -> list[dict]:
+    """Research must finish before anyone who builds on it starts.
+
+    Not only Blake — Quinn, Jordan, Sterling, Parker, Sage, etc. Measured: Taylor often
+    plans research_analyst + several craft roles all with depends_on null, so they run
+    in parallel and nobody sees Morgan's findings. Prefer a natural craft chain when
+    present (Quinn after Blake), otherwise hang the consumer directly on research.
+    """
+    if not sub_tasks:
+        return sub_tasks
+
+    def norm(r):
+        return (r or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+    # Roles that consume research evidence (everyone except Morgan / directors).
+    _RESEARCH_CONSUMERS = frozenset({
+        "content_writer", "social_media_manager", "creative_designer",
+        "brand_strategist", "brand_voice_specialist", "campaign_manager",
+        "demand_gen_specialist", "seo_specialist", "email_ops",
+        "email_marketing_manager", "ads_manager", "paid_ads_specialist",
+        "meta_ads_manager", "google_ads_manager", "marketing_analyst",
+    })
+
+    roles = {norm(s.get("role")) for s in sub_tasks}
+    has_research = "research_analyst" in roles
+    has_writer = "content_writer" in roles
+    out = []
+    for s in sub_tasks:
+        role = norm(s.get("role"))
+        dep = norm(s.get("depends_on"))
+        patched = dict(s)
+        if dep or role not in _RESEARCH_CONSUMERS:
+            out.append(patched)
+            continue
+        # Prefer craft chain: adapt/publish after copy when both exist.
+        if role == "social_media_manager" and has_writer:
+            patched["depends_on"] = "content_writer"
+            log.info("decompose_task: social_media_manager now depends_on content_writer")
+        elif has_research:
+            patched["depends_on"] = "research_analyst"
+            log.info(f"decompose_task: {role} now depends_on research_analyst")
+        out.append(patched)
+    return out
 
 
 class MarketingDirector(EmployeeAgent):
@@ -324,15 +457,20 @@ class MarketingDirector(EmployeeAgent):
                  "Produce a structured campaign brief (no spend). Use to design a campaign before launching.",
                  {"objective": {"type": "string"}, "audience": {"type": "string"},
                   "channels": {"type": "array", "items": {"type": "string"}},
-                  "budget": {"type": "string", "description": "Budget amount as text, e.g. '75000' or 'Rs 75,000'"}},
+                  "budget": {"type": "string", "description": "Budget amount in USD, e.g. '500' or '$500'"}},
                  ["objective"]),
             tool("launch_ads_campaign",
                  "Launch a PAID ads campaign. This SPENDS MONEY, so it does NOT run directly - it "
                  "creates a high-risk approval request for the human to approve first. platform: "
-                 "meta_ads | google_ads | linkedin_ads | tiktok_ads.",
+                 "meta_ads | google_ads | linkedin_ads | tiktok_ads. For google_ads pass "
+                 "landing_url (required for create) plus optional keywords/headlines/descriptions.",
                  {"platform": {"type": "string"}, "objective": {"type": "string"},
                   "audience": {"type": "string"}, "budget": {"type": "string", "description": "Budget amount as text"},
-                  "targeting": {"type": "string"}, "creative_angle": {"type": "string"}},
+                  "targeting": {"type": "string"}, "creative_angle": {"type": "string"},
+                  "landing_url": {"type": "string", "description": "Landing page URL (required for Google Ads create)"},
+                  "keywords": {"type": "array", "items": {"type": "string"}},
+                  "headlines": {"type": "array", "items": {"type": "string"}},
+                  "descriptions": {"type": "array", "items": {"type": "string"}}},
                  ["platform", "objective", "budget"]),
             tool("decompose_task",
                  "Break a task that genuinely needs several kinds of work in sequence into "
@@ -484,27 +622,37 @@ class MarketingDirector(EmployeeAgent):
                 {"type": "campaign_planned", "objective": objective, "agent": self.ROLE})
 
     def _launch_ads_campaign(self, args: dict):
+        from app.utils.money import parse_usd
         platform = (args.get("platform") or "").strip().lower()
         objective = (args.get("objective") or "").strip()
-        try:
-            budget = float(args.get("budget")) if args.get("budget") is not None else None
-        except (TypeError, ValueError):
-            budget = None
+        budget = parse_usd(args.get("budget"))
         if not platform or not objective or budget is None:
-            return ({"error": "platform, objective and budget are required"},
+            return ({"error": "platform, objective and budget are required "
+                              "(budget like 500 or $500)"},
                     {"type": "error", "tool": "launch_ads_campaign"})
         payload = {
             "platform": platform,
             "objective": objective,
             "audience": args.get("audience"),
             "budget": budget,
+            "budget_currency": "USD",
             "targeting": args.get("targeting"),
             "creative_angle": args.get("creative_angle"),
+            "landing_url": args.get("landing_url") or args.get("final_url"),
+            "keywords": args.get("keywords"),
+            "headlines": args.get("headlines"),
+            "descriptions": args.get("descriptions"),
             "requested_by": self.node.get("name"),
         }
+        if not payload.get("landing_url"):
+            try:
+                co = self._agents.get_company(self.company_id) or {}
+                payload["landing_url"] = co.get("website")
+            except Exception:
+                pass
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
-            title=f"Launch {platform} ads: {objective} (₹{budget})",
+            title=f"Launch {platform} ads: {objective} (${budget:g})",
             type="ads_campaign",
             payload=payload,
             department_id=self.node.get("department_id"),
@@ -516,7 +664,7 @@ class MarketingDirector(EmployeeAgent):
                     {"type": "error", "tool": "launch_ads_campaign"})
         return (
             {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "message": f"Campaign queued - needs human approval before it spends ₹{budget} on {platform}."},
+             "message": f"Campaign queued - needs human approval before it spends ${budget:g} on {platform}."},
             {"type": "approval_requested", "approval_id": approval["id"],
              "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
         )
@@ -647,7 +795,9 @@ class MarketingDirector(EmployeeAgent):
             "    never needs this, brand profile or not.\n"
             "  - depends_on: set it to the role slug whose OUTPUT this sub-task needs before it\n"
             "    can start (e.g. social_media_manager adapting content_writer's draft → depends_on\n"
-            "    'content_writer'). Leave it null when the sub-task can run on its own. Independent\n"
+            "    'content_writer'; content_writer writing from research_analyst findings →\n"
+            "    depends_on 'research_analyst'). Leave it null when the sub-task can run on its\n"
+            "    own. Independent\n"
             "    sub-tasks (e.g. an analytics report for our site AND an SEO audit of another\n"
             "    site) each get depends_on null so they run in PARALLEL - never chain independent\n"
             "    work.\n\n"
@@ -664,7 +814,7 @@ class MarketingDirector(EmployeeAgent):
                   "subject the founder tied to each one - do not merge, drop, or swap subjects. "
                   "Then return only valid JSON, no markdown."},
                  {"role": "user", "content": prompt}],
-                None, 0.1, max_tokens=1200, reasoning_effort="high",
+                None, 0.1, max_tokens=4000, reasoning_effort="medium",
                 provider_override="cerebras",
             )
             raw = (resp.choices[0].message.content or "").strip()
@@ -701,6 +851,8 @@ class MarketingDirector(EmployeeAgent):
         # The mirror of the rule above, and the one that actually bit.
         sub_tasks = keep_posts_away_from_the_page_builder(task, sub_tasks)
         sub_tasks = add_missing_designer(task, sub_tasks, team)
+        sub_tasks = add_missing_social_manager(task, sub_tasks, team)
+        sub_tasks = wire_research_and_copy_depends(sub_tasks)
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]
         if gaps:
@@ -765,13 +917,38 @@ class MarketingDirector(EmployeeAgent):
             run_one(independent[0])
 
         # Wave 2+ - dependents, after their input exists; hand them that input verbatim.
+        # Also attach Morgan's research when it ran earlier, even if this role depends on
+        # someone else (e.g. Quinn → Blake) — otherwise research dies at the first hop.
+        research = next(
+            (d for d in delegations if norm(d.get("to")) == "research_analyst"), None)
+
+        def _append_prior(task_text: str, prior: dict | None, *, label: str | None = None) -> str:
+            if not prior or not (prior.get("output") or "").strip():
+                return task_text
+            who = label or prior.get("to") or "prior"
+            task_text += (f"\n\nInput from {who} to build on:\n"
+                          f"{(prior.get('output') or '')[:3000]}")
+            arts = [a for a in (prior.get("artifacts") or []) if isinstance(a, dict)]
+            if arts:
+                names = [str(a.get("name") or a.get("filename") or "").strip()
+                         for a in arts]
+                names = [n for n in names if n]
+                if names:
+                    task_text += ("\n\nResearch files already published (open these, do not "
+                                  "re-narrate): " + ", ".join(names[:8]))
+            return task_text
+
         for s in dependent:
             dep = norm(s.get("depends_on"))
             prior = next((d for d in delegations if norm(d.get("to")) == dep), None)
             task_text = s["task"]
-            if prior and (prior.get("output") or "").strip():
-                task_text += (f"\n\nInput from {prior.get('to')} to build on:\n"
-                              f"{(prior.get('output') or '')[:3000]}")
+            task_text = _append_prior(task_text, prior)
+            if research and dep != "research_analyst":
+                task_text = _append_prior(task_text, research, label="research_analyst")
+            # Asset ids may come from Jordan running in parallel with Blake - collect all.
+            asset_block = handoff_assets(all_delegations=delegations)
+            if asset_block:
+                task_text += asset_block
             self._delegate({"target": s["role"], "subtask": task_text}, delegations)
 
         return delegations[before:]

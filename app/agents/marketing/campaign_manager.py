@@ -22,6 +22,7 @@ from app.agents.base import EmployeeAgent, tool
 from app.services.research_deliverable_service import ResearchDeliverableService
 from app.repositories.okr_repository import OkrRepository
 from app.repositories.campaign_repository import CampaignRepository
+from app.repositories.company_repository import CompanyRepository
 from app.services.ads_platform_service import AdsPlatformService
 from app.services.campaign_guardian import evaluate_guardrails
 from app.core.logger import get_logger
@@ -122,10 +123,16 @@ class CampaignManager(EmployeeAgent):
             tool("launch_campaign",
                  "Launch a PAID campaign on a channel. Spends money → ALWAYS routed through human "
                  "approval; does NOT go live directly. ALWAYS set guardrails (safety limits) so the "
-                 "Guardian can auto-pause it if it bleeds cash. platform: meta_ads|google_ads|linkedin_ads|tiktok_ads.",
+                 "Guardian can auto-pause it if it bleeds cash. platform: meta_ads|google_ads|"
+                 "linkedin_ads|tiktok_ads. For google_ads pass landing_url plus optional "
+                 "keywords/headlines/descriptions so approval can create the Search+RSA objects.",
                  {"platform": {"type": "string"}, "objective": {"type": "string"},
-                  "budget": {"type": "string", "description": "Budget amount as text"}, "audience": {"type": "string"},
+                  "budget": {"type": "string", "description": "Budget in USD, e.g. '500' or '$500'"}, "audience": {"type": "string"},
                   "creative_angle": {"type": "string"},
+                  "landing_url": {"type": "string", "description": "Landing page URL (needed for Google Ads create)"},
+                  "keywords": {"type": "array", "items": {"type": "string"}},
+                  "headlines": {"type": "array", "items": {"type": "string"}},
+                  "descriptions": {"type": "array", "items": {"type": "string"}},
                   "guardrails": {"type": "object", "description": "Safety limits",
                                  "properties": {
                                      "max_daily_spend": {"type": "number"},
@@ -348,18 +355,34 @@ class CampaignManager(EmployeeAgent):
     # ── Launch / monitor / optimise (integration-gated) ─────────────────────────
 
     def _launch_campaign(self, args: dict):
+        from app.utils.money import parse_usd
         platform = (args.get("platform") or "").strip().lower()
         objective = (args.get("objective") or "").strip()
-        budget = self._to_float(args.get("budget"))
+        budget = parse_usd(args.get("budget"))
         if not platform or not objective or budget is None:
-            return self._err("launch_campaign", "platform, objective and budget required")
+            return self._err("launch_campaign",
+                             "platform, objective and budget required "
+                             "(budget like 500 or $500 USD)")
         from app.services.approval_service import ApprovalService
+        landing = args.get("landing_url") or args.get("final_url")
+        if not landing:
+            try:
+                co = CompanyRepository().find_one(id=self.company_id) or {}
+                landing = co.get("website")
+            except Exception:
+                landing = None
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
-            title=f"Launch {platform} campaign: {objective} (₹{budget})",
+            title=f"Launch {platform} campaign: {objective} (${budget:g})",
             type="ads_campaign",
             payload={"platform": platform, "objective": objective, "budget": budget,
-                     "audience": args.get("audience"), "creative_angle": args.get("creative_angle"),
+                     "budget_currency": "USD",
+                     "audience": args.get("audience"),
+                     "creative_angle": args.get("creative_angle"),
+                     "landing_url": landing,
+                     "keywords": args.get("keywords"),
+                     "headlines": args.get("headlines"),
+                     "descriptions": args.get("descriptions"),
                      "requested_by": self.node.get("name")},
             department_id=self._dept_id, risk_level="high", created_by=self.node.get("name"))
         if not approval:
@@ -374,13 +397,13 @@ class CampaignManager(EmployeeAgent):
         # limit nobody can break is the daily cap set inside the ad account itself, so
         # say that before the money moves rather than after it has gone.
         daily_cap_note = (
-            f" Also set a daily budget cap of about ₹{max(int(budget / 30), 1)} inside the "
+            f" Also set a daily budget cap of about ${max(int(budget / 30), 1)} inside the "
             f"{platform.replace('_', ' ')} account itself - that limit is enforced by the ad "
             "platform even if Zavorik AI cannot reach it to pause anything."
         )
         return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
                  "guardrails_set": bool(guardrails),
-                 "message": f"Campaign queued - needs approval before spending ₹{budget} on {platform}. "
+                 "message": f"Campaign queued - needs approval before spending ${budget:g} on {platform}. "
                             + ("Guardrails set - Guardian will auto-pause if it bleeds cash."
                                if guardrails else "TIP: set guardrails so it can auto-pause on overspend.")
                             + daily_cap_note},

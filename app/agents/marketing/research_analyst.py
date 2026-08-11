@@ -631,12 +631,11 @@ class ResearchAnalyst(EmployeeAgent):
                            ("Implication", "implications")):
             for item in (data.get(key) or []):
                 rows.append([label, item.get("point") or "", item.get("evidence") or ""])
-        self._publish_research_table(f"Trend - {topic[:40]}", ["category", "point", "evidence"], rows)
+        manifest = self._publish_research_table(
+            f"Trend - {topic[:40]}", ["category", "point", "evidence"], rows)
         return ({"topic": topic, "trend": data, "news_items": len(news),
-                 "instruction": "Present the trend by category (new launches, funding, acquisitions, "
-                 "other shifts) each with its evidence, then the implications for us. Never collapse "
-                 "this into a vague one-liner like 'X is growing' - name the specific, evidenced moves. "
-                 "Cite news/sources where used."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("trend report", manifest)},
                 {"type": "trend_tracked", "topic": topic, "agent": self.ROLE})
 
     def _tool_find_leads(self, args: dict):
@@ -1098,6 +1097,30 @@ class ResearchAnalyst(EmployeeAgent):
         self._artifacts.append(manifest)
         return manifest
 
+    @staticmethod
+    def _table_handback(what: str, manifest: dict | None) -> str:
+        """Point at HTML + Excel — do not retype the table into chat."""
+        if not manifest:
+            return f"Present the {what} from the research."
+        primary = manifest.get("primary_html")
+        names = [str(f.get("name") or "") for f in (manifest.get("files") or [])
+                 if isinstance(f, dict) and f.get("name")]
+        xlsx = next((n for n in names if n.endswith((".xlsx", ".csv"))), None)
+        bits = []
+        if primary:
+            bits.append(f"HTML report '{primary}'")
+        if xlsx:
+            bits.append(f"spreadsheet '{xlsx}'")
+        files = " and ".join(bits) if bits else "the published files"
+        points = manifest.get("summary_points") or []
+        tip = ""
+        if points:
+            tip = " Headline rows (verbatim): " + "; ".join(str(p)[:120] for p in points[:3]) + "."
+        return (
+            f"The {what} IS the deliverable in {files}.{tip} Your reply is a short hand-back "
+            "naming those files and 2-3 headline points — do NOT retype the full table into chat."
+        )
+
     def _tool_swot_analysis(self, args: dict):
         subject = (args.get("subject") or "").strip()
         if not subject:
@@ -1123,11 +1146,10 @@ class ResearchAnalyst(EmployeeAgent):
         for quad in ("strengths", "weaknesses", "opportunities", "threats"):
             for item in (data.get(quad) or []):
                 rows.append([quad.title(), item])
-        self._publish_research_table(f"SWOT - {subject[:40]}", ["quadrant", "point"], rows)
+        manifest = self._publish_research_table(f"SWOT - {subject[:40]}", ["quadrant", "point"], rows)
         return ({"success": True, "subject": subject, "swot": data, "assessment": data.get("assessment"),
-                 "instruction": "Present the SWOT quadrant by quadrant, each point grounded in the "
-                                "research. Close with the assessment. Don't pad a quadrant - a short "
-                                "honest quadrant beats invented items."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("SWOT", manifest)},
                 {"type": "swot_analysis", "subject": subject, "agent": self.ROLE})
 
     def _tool_feature_research(self, args: dict):
@@ -1152,12 +1174,12 @@ class ResearchAnalyst(EmployeeAgent):
             return ({"error": "Research didn't surface concrete products with this feature - refine "
                      "the feature name or name competitors."}, {"type": "error", "tool": "feature_research"})
         rows = [[w.get("product"), w.get("their_version")] for w in who]
-        self._publish_research_table(f"Feature research - {feature[:40]}", ["product", "their version"], rows)
+        manifest = self._publish_research_table(
+            f"Feature research - {feature[:40]}", ["product", "their version"], rows)
         return ({"success": True, "feature": feature, "research": data,
                  "recommendation": data.get("recommendation"),
-                 "instruction": "Present who has the feature and their version, then table-stakes vs "
-                                "differentiators, gaps to exploit, and the build recommendation. All "
-                                "from real products in the research."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("feature research", manifest)},
                 {"type": "feature_research", "feature": feature, "agent": self.ROLE})
 
     def _tool_pricing_research(self, args: dict):
@@ -1179,12 +1201,12 @@ class ResearchAnalyst(EmployeeAgent):
         rows = [[r.get("competitor"), r.get("entry_price") or "not disclosed",
                  r.get("free_trial") or "?", r.get("enterprise") or "not disclosed",
                  r.get("api_pricing") or "-"] for r in prows]
-        self._publish_research_table("Pricing comparison",
-                                     ["competitor", "entry price", "free trial", "enterprise", "API"], rows)
+        manifest = self._publish_research_table(
+            "Pricing comparison",
+            ["competitor", "entry price", "free trial", "enterprise", "API"], rows)
         return ({"success": True, "competitors": competitors, "pricing": prows, "note": data.get("note"),
-                 "instruction": "Present the pricing table. Every figure is from a real pricing page or "
-                                "marked 'not disclosed' - a 'not disclosed' is the true state, not a "
-                                "gap to fill with a guess."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("pricing comparison", manifest)},
                 {"type": "pricing_research", "count": len(prows), "agent": self.ROLE})
 
     def _tool_user_feedback_themes(self, args: dict):
@@ -1214,12 +1236,12 @@ class ResearchAnalyst(EmployeeAgent):
                     {"type": "user_feedback_themes", "count": 0, "agent": self.ROLE})
         rows = [["pain point", p.get("theme"), p.get("frequency") or "", p.get("evidence") or ""] for p in pains]
         rows += [["requested", r.get("feature"), r.get("frequency") or "", r.get("evidence") or ""] for r in reqs]
-        self._publish_research_table(f"User feedback - {topic[:40]}",
-                                     ["type", "theme", "frequency", "evidence"], rows)
+        manifest = self._publish_research_table(
+            f"User feedback - {topic[:40]}",
+            ["type", "theme", "frequency", "evidence"], rows)
         return ({"success": True, "topic": topic, "pain_points": pains, "most_requested": reqs,
-                 "instruction": "Present the top pain points and most-requested features, each backed "
-                                "by real discussion - cite the evidence quote for every theme. Every "
-                                "theme came from the research - claim no demand the evidence doesn't show."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("user feedback themes", manifest)},
                 {"type": "user_feedback_themes", "count": len(pains) + len(reqs), "agent": self.ROLE})
 
     def _tool_market_sizing(self, args: dict):
@@ -1247,10 +1269,10 @@ class ResearchAnalyst(EmployeeAgent):
                 ["SAM", _cell(data.get("sam")), (data.get("sam") or {}).get("source") or "-"],
                 ["SOM", _cell(data.get("som")), (data.get("som") or {}).get("source") or "-"],
                 ["CAGR", _cell(data.get("cagr")), (data.get("cagr") or {}).get("source") or "-"]]
-        self._publish_research_table(f"Market sizing - {market[:40]}", ["metric", "figure", "source"], rows)
+        manifest = self._publish_research_table(
+            f"Market sizing - {market[:40]}", ["metric", "figure", "source"], rows)
         return ({"success": True, "market": market, "sizing": data, "caveat": data.get("caveat"),
-                 "instruction": "Present TAM/SAM/SOM and growth, each WITH its source. Any 'no credible "
-                                "figure found' is stated as such - never replaced with a plausible "
-                                "number. Lead with the caveat that market sizes are third-party "
-                                "estimates, not measured facts."},
+                 "artifacts": [manifest] if manifest else [],
+                 "instruction": self._table_handback("market sizing", manifest)
+                 + " Lead with the caveat that market sizes are third-party estimates."},
                 {"type": "market_sizing", "market": market, "agent": self.ROLE})

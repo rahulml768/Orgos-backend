@@ -291,7 +291,14 @@ class MarketingTick:
                 if self._publish_one(company_id, item):
                     published += 1
             if hold:
-                gated += self._raise_one_approval(company_id, hold)
+                # Campaign slots were already Approve-all'd once. Never raise a second
+                # approval for them - that is the daily re-ask this flow exists to kill.
+                reask = [
+                    (i, r) for i, r in hold
+                    if not (i.get("metadata") or {}).get("campaign_approved")
+                ]
+                if reask:
+                    gated += self._raise_one_approval(company_id, reask)
         return published, gated
 
     def _due_now(self, company_id: str, connected: list[str]) -> list[dict]:
@@ -311,8 +318,13 @@ class MarketingTick:
                 continue
             if (r.get("content_type") or "post").lower() != "post":
                 continue
-            if (r.get("metadata") or {}).get("approval_id") or r.get("approval_id"):
-                continue          # already waiting on a person
+            meta = r.get("metadata") or {}
+            aid = meta.get("approval_id") or r.get("approval_id")
+            # Pending multi_channel / social_post approvals stamp approval_id and must wait.
+            # social_campaign Approve-all also stamps approval_id, but campaign_approved
+            # means the founder already said yes - those must still publish on schedule.
+            if aid and not meta.get("campaign_approved"):
+                continue
             out.append(r)
         return sorted(out, key=lambda r: r.get("scheduled_at") or "")
 
@@ -321,7 +333,9 @@ class MarketingTick:
         """Empty means this is waiting on nothing we do not already have. Any string is the
         reason a person has to see it - and it travels into the approval, so the founder is
         told WHY they are being asked rather than just asked."""
-        if not auto:
+        meta = item.get("metadata") or {}
+        # Batch Approve-all is the explicit gate - auto_publish_organic can stay off.
+        if not auto and not meta.get("campaign_approved"):
             return "auto-publish is off for this workspace"
         body = (item.get("body") or "").strip()
         if len(body) < MIN_BODY_CHARS:
@@ -362,11 +376,13 @@ class MarketingTick:
         """Publish through the SAME executor an approved post goes through - so an
         unattended publish and an approved one cannot drift apart."""
         platform = (item.get("platform") or "").lower()
+        meta = item.get("metadata") or {}
         try:
             from app.services.approval_service import ApprovalService
             res = ApprovalService()._execute_social_post({
                 "company_id": company_id, "platform": platform,
                 "post_copy": (item.get("body") or "").strip(),
+                "asset_id": meta.get("asset_id"),
             })
         except Exception as e:
             log.error(f"marketing tick: publish raised for {item.get('id')}: {e}")

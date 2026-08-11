@@ -607,6 +607,11 @@ class ContentWriter(ContentBaseAgent):
                 f"\n\n{brand_ctx}\n"
                 "Follow the brand voice EXACTLY - match the tone, vocabulary, personality above.\n"
             )
+        if self._research_handoff_from_task():
+            brand_instruction += (
+                "\nGround every claim in the RESEARCH HANDOFF in the evidence. Prefer its "
+                "angles. Do NOT invent metrics or case studies that are not there.\n"
+            )
 
         data = self._llm_json_ctx(
             f"Create {ppp} social media posts per platform for topic '{topic}' "

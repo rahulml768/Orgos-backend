@@ -98,7 +98,19 @@ class AdsPlatformService:
     def pause_on_platform_sync(self, company_id: str, campaign: dict) -> dict:
         return _run_async(self.pause_on_platform(company_id, campaign))
 
+    def create_google_search_campaign_sync(self, company_id: str, **kwargs) -> dict:
+        """Create Search + RSA via Google Ads API (approval path). Sync wrapper."""
+        return _run_async(self.create_google_search_campaign(company_id, **kwargs))
+
     # ── Async API ─────────────────────────────────────────────────────────────
+
+    async def create_google_search_campaign(self, company_id: str, **kwargs) -> dict:
+        if not self.is_connected(company_id, "google_ads"):
+            return {"success": False, "error": "google_ads not connected"}
+        api = self._google_ads()
+        if not api:
+            return {"success": False, "error": "Google Ads API not configured (developer token)"}
+        return await api.create_search_campaign(company_id, **kwargs)
 
     async def fetch_metrics(self, company_id: str, campaign: dict) -> dict | None:
         platform = normalize_provider(campaign.get("platform") or "")

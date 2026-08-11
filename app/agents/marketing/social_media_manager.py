@@ -8,6 +8,8 @@ live publishes through human approval.
 
 from __future__ import annotations
 
+import re
+
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
@@ -15,6 +17,34 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 _SOCIAL_PLATFORMS = ("linkedin", "instagram", "facebook", "twitter", "tiktok")
+
+#: A string shaped like a file is a claim that the file exists.
+_FILENAME_RE = re.compile(
+    r"\S+\.(jpg|jpeg|png|gif|webp|svg|mp4|mov|pdf)\b", re.IGNORECASE)
+
+
+def name_no_invented_files(media: str, real_assets: list[dict]) -> str:
+    """Let the queue say what visual is NEEDED, never that one already exists.
+
+    A posting queue is a PLAN, and its media column is written by the model as free text.
+    Asked for an Instagram post with an image, it filled that column with
+    'zavorik_ai_department_image.jpg' - a filename for a file nobody had made, in a row
+    marked ready, next to a post that could not be published without it. The founder read
+    a queue that looked complete and had no image in it.
+
+    Quinn cannot generate images at all, so in her hands EVERY filename here is invented
+    unless it names an asset actually produced in this run. Rewriting it to what it is -
+    a visual still to be made - keeps the plan useful and stops it claiming work that has
+    not happened.
+    """
+    text = (media or "").strip()
+    if not text or not _FILENAME_RE.search(text):
+        return text
+    known = {str(a.get("asset_id") or "") for a in (real_assets or [])}
+    known |= {str(a.get("url") or "") for a in (real_assets or [])}
+    if any(k and k in text for k in known):
+        return text
+    return _FILENAME_RE.sub("(visual still to be created)", text)
 
 
 class SocialMediaManager(ContentBaseAgent):
@@ -28,7 +58,23 @@ class SocialMediaManager(ContentBaseAgent):
             "(Kai/Logan), or own cross-channel campaign strategy (Parker).\n"
             "DO: adapt copy per platform, posting calendars, publishing queues, hashtag "
             "strategy, engagement playbooks, cross-post rollouts, performance snapshots, "
-            "and scheduling live posts (via approval). Reuse Blake's drafts from memory."
+            "and scheduling live posts (via approval). Reuse Blake's drafts from memory.\n"
+            "WEEK / CAMPAIGN PLANS: when the founder asks for a 1-week calendar, reputation "
+            "recovery week, or a batch of posts across days - use "
+            "submit_campaign_for_approval so they Approve all ONCE. Do NOT call "
+            "schedule_social_post once per day (that forces daily approvals nobody clears).\n"
+            "WHEN AN IMAGE WAS GENERATED: your task may list ASSETS ALREADY CREATED with "
+            "real UUIDs from Jordan. Pass one of those EXACT ids as asset_id on Instagram "
+            "slots - Instagram cannot publish without it. Never invent a placeholder id "
+            "or filename."
+        )
+
+    def _delegated_task_suffix(self) -> str:
+        return (
+            "\n\nThis is a delegated social subtask. If ASSETS ALREADY CREATED ids appear "
+            "above, pass a real asset_id on Instagram slots. For a multi-day / 1-week plan, "
+            "call submit_campaign_for_approval with ALL posts in one batch - one approval "
+            "for the founder, not one per day. Do NOT invent image filenames or placeholder ids."
         )
 
     def _connected_platforms(self) -> list[str]:
@@ -103,7 +149,7 @@ class SocialMediaManager(ContentBaseAgent):
                 "copy per platform, build the publish queue, plan a cross-platform "
                 "rollout, and schedule a post (through approval)",
                 ("adapt_posts_for_platforms", "posting_queue", "cross_post_rollout",
-                 "schedule_social_post"),
+                 "schedule_social_post", "submit_campaign_for_approval"),
             ),
             "ENGAGE": (
                 "listening to and replying in the community - sweep every recent post for "
@@ -202,8 +248,9 @@ class SocialMediaManager(ContentBaseAgent):
             ),
             tool(
                 "schedule_social_post",
-                "Request approval to publish or schedule a social post on LinkedIn, Instagram, "
-                "Facebook, or Twitter/X. ALWAYS requires human approval before any live post. "
+                "Request approval to publish or schedule ONE social post on LinkedIn, Instagram, "
+                "Facebook, or Twitter/X. For a week plan / multiple days of posts, use "
+                "submit_campaign_for_approval instead (one Approve-all card). "
                 "INSTAGRAM REQUIRES AN IMAGE - pass the asset_id of a generated visual, or ask "
                 "Jordan (creative_designer) for one first; the API has no text-only post there.",
                 {
@@ -218,6 +265,35 @@ class SocialMediaManager(ContentBaseAgent):
                     "campaign": {"type": "string"},
                 },
                 ["platform", "post_copy"],
+            ),
+            tool(
+                "submit_campaign_for_approval",
+                "Submit a BATCH of social posts (e.g. a 1-week LinkedIn + Instagram calendar) "
+                "as ONE approval. The founder reviews/edits once and hits Approve all — posts "
+                "then go out on their scheduled dates without daily re-approval. Prefer this "
+                "over schedule_social_post whenever there are 2+ dated posts. Instagram slots "
+                "need asset_id or they are skipped with a note.",
+                {
+                    "campaign": {"type": "string",
+                                 "description": "Short name, e.g. reputation recovery week"},
+                    "posts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "platform": {"type": "string"},
+                                "post_copy": {"type": "string"},
+                                "scheduled_at": {"type": "string",
+                                                 "description": "ISO datetime for that slot"},
+                                "asset_id": {"type": "string"},
+                                "title": {"type": "string"},
+                            },
+                            "required": ["platform", "post_copy", "scheduled_at"],
+                        },
+                        "description": "Every post in the campaign, one object per slot",
+                    },
+                },
+                ["campaign", "posts"],
             ),
             tool(
                 "social_strategy",
@@ -321,6 +397,7 @@ class SocialMediaManager(ContentBaseAgent):
             "cross_post_rollout": self._cross_post_rollout,
             "social_performance_snapshot": self._social_performance_snapshot,
             "schedule_social_post": self._schedule_social_post,
+            "submit_campaign_for_approval": self._submit_campaign_for_approval,
             "social_strategy": self._social_strategy,
             "community_reply": self._community_reply,
             "trend_analyzer": self._trend_analyzer,
@@ -811,7 +888,9 @@ class SocialMediaManager(ContentBaseAgent):
         if not queue:
             return self._empty_llm("posting_queue")
 
-        rows = [[q.get("slot"), q.get("platform"), q.get("copy_preview"), q.get("media"),
+        real_assets = getattr(self, "_generated_assets", None) or []
+        rows = [[q.get("slot"), q.get("platform"), q.get("copy_preview"),
+                 name_no_invented_files(q.get("media"), real_assets),
                  q.get("scheduled_at"), q.get("status"), q.get("blocker")] for q in queue]
         self._publish_table(f"Posting queue - {campaign}",
                             ["slot", "platform", "copy_preview", "media",
@@ -996,6 +1075,9 @@ class SocialMediaManager(ContentBaseAgent):
         campaign = args.get("campaign") or ""
         title = campaign or f"{platform.title()} post"
 
+        # Posts a person approves should pass the critic first - same gate as adapt tools.
+        copy = self.improve_before_showing(copy, channel=platform, topic=campaign or title)
+
         # A real picture, not a note about one. `media_notes` was always prose - "carousel,
         # 3 slides" - so nothing an approval carried could ever be published with an image.
         image_url = ""
@@ -1106,4 +1188,201 @@ class SocialMediaManager(ContentBaseAgent):
                   "instruction": instruction}
         action = (extra_action or
                   {"type": "schedule_social_post", "platform": platform, "agent": self.ROLE})
+        return result, action
+
+    def _submit_campaign_for_approval(self, args: dict):
+        """One week of posts = one Approve-all card.
+
+        Mirror outreach_specialist._launch_campaign: one approval for the batch, because an
+        approval per day is a queue nobody clears - which in practice means the calendar
+        never ships.
+        """
+        campaign = (args.get("campaign") or "").strip() or "Social campaign"
+        raw_posts = args.get("posts") or []
+        if not isinstance(raw_posts, list) or not raw_posts:
+            return self._err("submit_campaign_for_approval", "posts array required")
+
+        from datetime import datetime, timedelta, timezone
+        from app.services.calendar_service import CalendarService
+        from app.services.social_media_upload import publishable_url
+
+        cal = CalendarService()
+        packed: list[dict] = []
+        skipped: list[dict] = []
+
+        for i, raw in enumerate(raw_posts):
+            if not isinstance(raw, dict):
+                continue
+            platform = (raw.get("platform") or "").strip().lower()
+            copy = (raw.get("post_copy") or "").strip()
+            scheduled = (raw.get("scheduled_at") or "").strip() or "asap"
+            if not platform or not copy:
+                skipped.append({"index": i, "reason": "platform and post_copy required"})
+                continue
+            if platform not in _SOCIAL_PLATFORMS:
+                skipped.append({"index": i, "platform": platform,
+                                "reason": f"unsupported platform (use {', '.join(_SOCIAL_PLATFORMS)})"})
+                continue
+
+            asset_id = (raw.get("asset_id") or "").strip()
+            image_url = ""
+            if asset_id:
+                staged = publishable_url(self.company_id, asset_id)
+                if not staged.get("ok"):
+                    skipped.append({
+                        "index": i, "platform": platform,
+                        "reason": f"image can't be published: {staged.get('error')}",
+                    })
+                    continue
+                image_url = staged["url"]
+
+            # Instagram has no text-only post - exclude the slot; do not invent an asset_id.
+            if platform == "instagram" and not image_url:
+                skipped.append({
+                    "index": i, "platform": "instagram",
+                    "reason": "Instagram needs asset_id - slot excluded (not invented)",
+                })
+                continue
+
+            copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
+            title = (raw.get("title") or f"{campaign} · {platform}")[:500]
+            if scheduled.lower() == "asap":
+                sched_iso = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+                    hour=10, minute=0, second=0, microsecond=0,
+                ).isoformat()
+            else:
+                sched_iso = scheduled
+
+            calendar_row = None
+            try:
+                calendar_row = cal.create_item(self.company_id, {
+                    "department_id": self._dept_id,
+                    "title": title,
+                    "content_type": "post",
+                    "platform": platform,
+                    "status": "draft",
+                    "scheduled_at": sched_iso,
+                    "body": copy[:20000],
+                    "author_name": self.node.get("name"),
+                    "author_role": self.ROLE,
+                    "metadata": {
+                        "campaign": campaign,
+                        "asset_id": asset_id or None,
+                        "image_url": image_url or None,
+                        "awaiting_campaign_approval": True,
+                    },
+                })
+            except Exception as e:
+                log.warning(f"calendar item for campaign post failed: {e}")
+                skipped.append({"index": i, "platform": platform, "reason": str(e)[:120]})
+                continue
+
+            packed.append({
+                "platform": platform,
+                "post_copy": copy[:2000],
+                "scheduled_at": sched_iso,
+                "calendar_item_id": (calendar_row or {}).get("id"),
+                "asset_id": asset_id or None,
+                "image_url": image_url or None,
+                "title": title,
+            })
+
+        if not packed:
+            detail = ""
+            if skipped:
+                reasons = "; ".join(
+                    f"{s.get('platform') or s.get('index')}: {s.get('reason')}"
+                    for s in skipped[:4]
+                )
+                detail = f" All skipped — {reasons}"
+            return self._err(
+                "submit_campaign_for_approval",
+                f"no posts could be packed.{detail}".rstrip("."),
+            )
+
+        from app.services.approval_service import ApprovalService
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Approve all: {campaign} ({len(packed)} posts)",
+            type="social_campaign",
+            payload={
+                "company_id": self.company_id,
+                "campaign": campaign,
+                "posts": packed,
+                "skipped": skipped,
+                "drafted_by": self.node.get("name"),
+            },
+            department_id=self._dept_id,
+            risk_level="high",
+            created_by=self.node.get("name"),
+        )
+        if not approval:
+            return self._err("submit_campaign_for_approval", "could not create approval")
+
+        aid = approval.get("id")
+        if aid:
+            for p in packed:
+                item_id = p.get("calendar_item_id")
+                if not item_id:
+                    continue
+                try:
+                    cal.update_item(self.company_id, item_id, {
+                        "approval_id": aid,
+                        "metadata": {
+                            "campaign": campaign,
+                            "asset_id": p.get("asset_id"),
+                            "image_url": p.get("image_url"),
+                            "awaiting_campaign_approval": True,
+                            "approval_id": aid,
+                        },
+                    })
+                except Exception:
+                    pass
+
+        self._auto_save(
+            f"Campaign '{campaign}' queued: {len(packed)} posts, 1 approval"
+            + (f", {len(skipped)} skipped" if skipped else "")
+        )
+
+        platforms = sorted({p["platform"] for p in packed})
+        disconnected = [p for p in platforms if not self.provider_connected(p)]
+        if disconnected:
+            labels = ", ".join(p.title() for p in disconnected)
+            instruction = (
+                f"Tell the user ONE approval covers all {len(packed)} posts in "
+                f"'{campaign}' - they edit once and Approve all. Posts go out on their "
+                f"dates after that. Note: {labels} not connected yet, so those slots "
+                "cannot publish until Integrations are linked. Do NOT say anything is live."
+            )
+            extra_action = {
+                "type": "connect_tool_suggestion",
+                "provider": disconnected[0],
+                "reason": f"to publish the {disconnected[0]} slots in this campaign",
+                "agent": self.ROLE,
+            }
+        else:
+            instruction = (
+                f"Tell the user ONE approval covers all {len(packed)} posts in "
+                f"'{campaign}' - open Approvals, edit any copy if needed, hit Approve all. "
+                "Posts then publish on their scheduled dates with no daily re-approval. "
+                "Do NOT say anything is live yet."
+            )
+            extra_action = None
+
+        result = {
+            "success": True,
+            "status": "pending_approval",
+            "approval_id": approval["id"],
+            "campaign": campaign,
+            "posts_count": len(packed),
+            "skipped": skipped,
+            "platforms": platforms,
+            "instruction": instruction,
+        }
+        action = extra_action or {
+            "type": "submit_campaign_for_approval",
+            "campaign": campaign,
+            "posts": len(packed),
+            "agent": self.ROLE,
+        }
         return result, action

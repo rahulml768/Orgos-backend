@@ -663,6 +663,41 @@ GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"   # 20K TPM free - used when 70b is rate-limited
 GROQ_TEMPERATURE_TOOL = 0.1  # low = deterministic tool routing (no hallucination on decisions)
 GROQ_TEMPERATURE_CHAT = 0.4  # slightly higher for final natural-language reply
+
+#: A letter from outside the Latin block - Devanagari, Cyrillic, Arabic, CJK, anything.
+#: Deliberately not a list of scripts: the rule below is about NOT CHANGING the one the
+#: founder chose, whichever it happens to be.
+_NON_LATIN_RE = re.compile("[^\x00-\u02ff]")
+
+
+def script_reminder(user_message: str) -> dict | None:
+    """Keep the founder in the script they wrote in.
+
+    Reported: the founder writes Hinglish - Hindi in Roman letters - and the reply comes
+    back in देवनागरी. The system prompt has said not to do this for a long time, and it is
+    message zero of a conversation that then appends several 'CRITICAL:' instructions
+    about what to say. By the time the model writes, the script rule is thousands of
+    tokens back and nothing next to the generation repeats it.
+
+    So it is repeated here, last, next to the work it governs. Only when there is
+    something to enforce: if the founder wrote in a non-Latin script themselves, they
+    chose it and this stays quiet.
+
+    General rather than Hindi-specific on purpose - the same mistake is Arabizi answered
+    in Arabic, or Roman-script Russian answered in Cyrillic. The class is 'the reply
+    changed the script the founder was using', not one language pair.
+
+    A reminder rather than a check on the output, because the reply is STREAMED - by the
+    time the wrong script is on screen the founder has already read it.
+    """
+    text = (user_message or "").strip()
+    if not text or _NON_LATIN_RE.search(text):
+        return None
+    return {"role": "system", "content":
+            "The founder wrote to you in Latin script. Reply in Latin script. If their "
+            "words are Hindi, that is Hinglish - its own register, not a request for "
+            "Devanagari - so answer in Roman-script Hinglish. Never move them into a "
+            "script they did not use themselves."}
 GROQ_MAX_TOKENS = 500       # was 900 - enough for tool decisions + concise replies
 # Reasoning models (gpt-oss on Cerebras, DeepSeek's thinking mode, grok-4.3) think INSIDE
 # this same budget. 500 tokens is right for a model that answers immediately and far too
@@ -962,6 +997,16 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
     return "I'm having trouble right now. Please try again."
 
 
+#: Room for gpt-oss to think AND answer when the caller only budgeted for the answer.
+#: "low" effort measured ~200 characters of reasoning on a real task, so this leaves the
+#: output the space its caller intended. "high" can burn thousands of tokens before any
+#: content appears - measured on marketing decompose_task: max_tokens=1200 +
+#: reasoning_effort="high" returned finish=length with has_text=False, so the director
+#: could not parse a plan at all.
+_CEREBRAS_MIN_BUDGET = 2000
+_CEREBRAS_BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
+
+
 def _llm_call(
     use_gemini: bool, model_override: str | None = None,
     *, provider_override: str | None = None, grok_fast: bool = False, **kwargs,
@@ -1003,8 +1048,31 @@ def _llm_call(
             resp = get_deepseek().chat.completions.create(**kwargs)
         elif provider == "cerebras":
             kwargs["model"] = CEREBRAS_MODEL
-            if _effort:
-                kwargs["reasoning_effort"] = _effort
+            # gpt-oss-120b THINKS INSIDE THE SAME BUDGET IT ANSWERS FROM. A caller who
+            # sizes max_tokens for the answer alone - which is the natural thing to do,
+            # and correct on every other provider - gets the whole budget spent on
+            # deliberation and an EMPTY reply with finish_reason="length".
+            #
+            # Measured live: the intent router asks for 800 tokens of JSON classification.
+            # On Cerebras it came back with no content at all, so the router read it as
+            # "the model returned no JSON", logged a warning and silently dropped to its
+            # keyword fallback - which answers "chat" to almost everything. Routing quality
+            # collapsed and nothing in the product said so.
+            #
+            # Fixed here rather than at the call sites because it is not one caller's bug:
+            # every small structured call in the codebase has it, and each new one would
+            # arrive with it again. Raising the cap costs nothing - max_tokens is a limit,
+            # not a spend, and a model that finishes early is billed for what it wrote.
+            kwargs["reasoning_effort"] = _effort or "low"
+            # Always size the budget for the effort level — not only when effort was
+            # left unset. Callers that pass reasoning_effort="high" with a small
+            # max_tokens (correct on every other provider) used to get an EMPTY reply
+            # because the whole ceiling was spent thinking. That is what broke
+            # MarketingDirector.decompose_task on the reputation probe.
+            _floor = _CEREBRAS_BUDGET_BY_EFFORT.get(
+                str(kwargs["reasoning_effort"]).lower(), _CEREBRAS_MIN_BUDGET)
+            if (kwargs.get("max_tokens") or 0) < _floor:
+                kwargs["max_tokens"] = _floor
             resp = get_cerebras().chat.completions.create(**kwargs)
         elif provider == "grok":
             kwargs["model"] = GROK_CHAT_MODEL if grok_fast else GROK_MODEL
@@ -2491,6 +2559,11 @@ class CeoAgent:
                                 "Do NOT summarize. Show it with 'Here's the draft:' then FULL content. "
                                 "After, ask if they want changes or if it's ready to publish."
                             })
+
+                    # Last, next to the generation - see script_reminder.
+                    _script = script_reminder(user_message)
+                    if _script:
+                        messages.append(_script)
 
                 is_final = iteration == max_iters - 1
                 # Once tools have run, this call may be the one writing the ANSWER (the model
@@ -9534,6 +9607,12 @@ class CeoAgent:
         # Whatever path got us here (a delegation, a clarifying question, plain chat), the
         # speculative call is no longer wanted. Idempotent - a no-op if it was consumed.
         _drop_speculation()
+
+        # Last, so it sits next to the generation instead of thousands of tokens back,
+        # behind every CRITICAL instruction appended above.
+        _script = script_reminder(user_message)
+        if _script:
+            messages.append(_script)
 
         full_reply = (lead_in + "\n\n") if lead_in else ""
         phase2_reply = ""

@@ -7,12 +7,12 @@ This module applies org-wide policy before workflows and paid actions run.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone, timedelta
 
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.audit_repository import AuditRepository
 from app.core.logger import get_logger
+from app.utils.money import parse_inr
 
 log = get_logger(__name__)
 
@@ -68,30 +68,8 @@ _FAILURE_ACTIONS = frozenset({
 
 
 def _parse_inr(value) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    s = str(value).strip().lower()
-    if not s:
-        return None
-    s = s.replace(",", "").replace("₹", "").replace("inr", "").strip()
-    mult = 1.0
-    if s.endswith("k"):
-        mult = 1_000.0
-        s = s[:-1]
-    elif s.endswith("l") or s.endswith("lac"):
-        mult = 100_000.0
-        s = re.sub(r"lac$", "", s).rstrip("l")
-    elif s.endswith("cr"):
-        mult = 10_000_000.0
-        s = s[:-2]
-    try:
-        return float(s) * mult
-    except ValueError:
-        m = re.search(r"[\d.]+", s)
-        return float(m.group()) * mult if m else None
-
+    """Back-compat alias — prefer app.utils.money.parse_inr."""
+    return parse_inr(value)
 
 class GuardrailService:
 

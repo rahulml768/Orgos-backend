@@ -133,6 +133,22 @@ class ApprovalService:
             platform = (payload.get("platform") or "").strip()
             head = f"Post to {platform}:" if platform else "Post:"
             return f"{head}\n{copy[:600]}" if copy else head
+        if type_ == "social_campaign":
+            posts = [p for p in (payload.get("posts") or []) if isinstance(p, dict)]
+            n = len(posts)
+            campaign = (payload.get("campaign") or "Social campaign").strip()
+            plats = sorted({str(p.get("platform") or "?").lower() for p in posts if p.get("platform")})
+            where = ", ".join(plats) if plats else "social"
+            lines = [f"{n} posts · {where} · {campaign}"]
+            for p in posts[:2]:
+                plat = (p.get("platform") or "?").strip()
+                copy = (p.get("post_copy") or "").strip()
+                if copy:
+                    snippet = copy if len(copy) <= 180 else copy[:180].rstrip() + "…"
+                    lines.append(f"• {plat}: {snippet}")
+            if n > 2:
+                lines.append(f"…and {n - 2} more")
+            return "\n".join(lines)
         if type_ == "email_campaign":
             subj = (payload.get("subject_line") or "").strip()
             seg = (payload.get("segment") or "").strip()
@@ -307,6 +323,34 @@ class ApprovalService:
         if status == "approved":
             if stage != "ceo" and (approval.get("approval_stage") or "").lower() != "ceo":
                 return updated
+            # Founder edits must reach the executor. Previously edited_inputs were only
+            # persisted AFTER _execute_approved, so "Approve all" with rewritten copies
+            # still published the draft the agent wrote.
+            if edited_inputs:
+                payload = dict(approval.get("payload") or {})
+                payload["edited_inputs"] = {
+                    **(payload.get("edited_inputs") or {}), **edited_inputs,
+                }
+                for k in (
+                    "posts", "variants", "post_copy",
+                    # Paid ads launch fields (AdsCampaignApprovalCard edits).
+                    "platform", "objective", "budget", "audience", "targeting",
+                    "creative_angle", "landing_url", "final_url", "keywords",
+                    "headlines", "descriptions", "campaign_name", "status",
+                ):
+                    if k in edited_inputs:
+                        payload[k] = edited_inputs[k]
+                if "budget" in payload:
+                    from app.utils.money import parse_usd
+                    parsed = parse_usd(payload.get("budget"))
+                    if parsed is not None:
+                        payload["budget"] = parsed
+                        payload["budget_currency"] = "USD"
+                if "inputs" in edited_inputs and isinstance(edited_inputs["inputs"], dict):
+                    payload["inputs"] = {
+                        **(payload.get("inputs") or {}), **edited_inputs["inputs"],
+                    }
+                approval = {**approval, "payload": payload}
             result = self._execute_approved(approval)
             payload["execution_result"] = result
             # Tell Slack the outcome - an approval nudge without a resolution leaves the
@@ -417,6 +461,11 @@ class ApprovalService:
                 log.warning(f"human_task_review reject handling failed: {e}")
 
         elif status == "rejected":
+            if approval.get("type") == "social_campaign":
+                try:
+                    self._cancel_social_campaign(approval)
+                except Exception as e:
+                    log.warning(f"social_campaign reject cancel failed: {e}")
             try:
                 from app.services.learning_service import LearningService
                 LearningService().capture_approval_rejection(
@@ -566,6 +615,8 @@ class ApprovalService:
                 return self._execute_social_post(payload)
             if type_ == "multi_channel_post":
                 return self._execute_multi_channel_post(payload)
+            if type_ == "social_campaign":
+                return self._execute_social_campaign(payload, approval_id=approval.get("id"))
             if type_ == "email_campaign":
                 return self._execute_email_campaign(payload)
             if type_ == "outreach_email":
@@ -619,9 +670,11 @@ class ApprovalService:
                             "platform yourself and I'll watch the spend."),
             }
 
-        # 3. Attempt the real launch via discovery (finds the create-campaign action for the
-        # platform and fills its props). Money-touching, so every non-success is reported
-        # honestly rather than dressed up as launched.
+        # 3a. Google Ads — create Search + RSA via our Ads API (Pipedream has no create).
+        if (platform or "").lower() == "google_ads":
+            return self._execute_google_ads_create(payload)
+
+        # 3b. Other platforms — discovery (finds create-campaign when the connector exposes it).
         goal = (f"Create and launch a {platform.replace('_',' ')} advertising campaign. "
                 f"Objective: {objective or 'drive results'}. Budget: {budget}. "
                 f"Target audience: {audience or 'the core audience'}.")
@@ -652,6 +705,125 @@ class ApprovalService:
             "status": "launched", "platform": platform, "budget": budget,
             "link": res.get("link"),
             "message": res.get("message") or f"Campaign launched on {platform.replace('_',' ')}.",
+        }
+
+    def _execute_google_ads_create(self, payload: dict) -> dict:
+        """Build a real Search campaign in the connected Google Ads account."""
+        import asyncio
+        from app.services.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        objective = (payload.get("objective") or payload.get("goal") or "").strip()
+        from app.utils.money import parse_usd
+        budget = parse_usd(payload.get("budget"))
+        # Keep a numeric USD budget on the payload so create + guardrails see the same value.
+        if budget is not None:
+            payload = {**payload, "budget": budget, "budget_currency": "USD"}
+        final_url = (payload.get("landing_url") or payload.get("final_url")
+                     or payload.get("website") or "").strip()
+        if not final_url and company_id:
+            try:
+                from app.repositories.company_repository import CompanyRepository
+                co = CompanyRepository().find_one(id=company_id) or {}
+                final_url = (co.get("website") or "").strip()
+            except Exception:
+                final_url = ""
+        if final_url and not final_url.startswith(("http://", "https://")):
+            final_url = "https://" + final_url
+
+        if budget is None or budget <= 0:
+            return {
+                "status": "not_launched", "platform": "google_ads", "budget": payload.get("budget"),
+                "error": "missing_budget",
+                "message": ("Google Ads needs a USD budget before create. Set budget on the "
+                            "approval form (e.g. $500) and approve again."),
+            }
+
+        if not final_url:
+            return {
+                "status": "not_launched", "platform": "google_ads", "budget": budget,
+                "error": "missing_landing_url",
+                "message": ("Google Ads needs a landing page URL to create the campaign. "
+                            "Add the company website in settings, or pass landing_url on the "
+                            "approval, then approve again."),
+            }
+
+        # PAUSED by default so the objects exist in Google without immediate spend;
+        # founder can enable in Ads UI. Pass status=ENABLED in payload to go live now.
+        want_status = (payload.get("status") or "PAUSED").upper()
+        if want_status not in ("PAUSED", "ENABLED"):
+            want_status = "PAUSED"
+
+        async def _go():
+            return await GoogleAdsApiService().create_search_campaign(
+                company_id,
+                name=(payload.get("campaign_name") or objective or "Zavorik Search")[:120],
+                daily_budget=budget,
+                final_url=final_url,
+                objective=objective,
+                audience=(payload.get("audience") or ""),
+                creative_angle=(payload.get("creative_angle") or ""),
+                targeting=(payload.get("targeting") or ""),
+                headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
+                descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
+                keywords=payload.get("keywords") if isinstance(payload.get("keywords"), list) else None,
+                status=want_status,
+            )
+
+        try:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                res = asyncio.run(_go())
+            else:
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    res = pool.submit(asyncio.run, _go()).result()
+        except Exception as e:
+            log.error(f"[ads] google create failed: {e}")
+            return {"status": "error", "platform": "google_ads", "message": str(e)[:300]}
+
+        if not res.get("success"):
+            return {
+                "status": "not_launched", "platform": "google_ads", "budget": budget,
+                "error": res.get("error"),
+                "message": (f"Couldn't create the Google Ads campaign: "
+                            f"{res.get('error') or 'Google rejected it'}. "
+                            "The plan is ready to build manually in Google Ads."),
+            }
+
+        # Sync local campaigns row: attach Google campaign id if Parker already queued one.
+        try:
+            from app.repositories.campaign_repository import CampaignRepository
+            crepo = CampaignRepository()
+            name = res.get("campaign_name") or (objective or "google ads")[:80]
+            existing = crepo.find_by_name(company_id, name) if company_id else None
+            if existing and res.get("campaign_id"):
+                crepo.set_external_ref(existing["id"], company_id, str(res["campaign_id"]))
+            elif company_id:
+                crepo.create(
+                    company_id,
+                    name=name,
+                    platform="google_ads",
+                    objective=objective,
+                    budget=budget,
+                    created_by=payload.get("requested_by") or "approval",
+                    external_ref=str(res["campaign_id"]) if res.get("campaign_id") else None,
+                )
+        except Exception as e:
+            log.debug(f"[ads] local campaign row skip: {e}")
+
+        log.info(f"[ads] google campaign created id={res.get('campaign_id')} "
+                 f"status={res.get('status')}")
+        return {
+            "status": "launched" if want_status == "ENABLED" else "created",
+            "platform": "google_ads",
+            "budget": budget,
+            "campaign_id": res.get("campaign_id"),
+            "campaign_name": res.get("campaign_name"),
+            "customer_id": res.get("customer_id"),
+            "ads_status": res.get("status"),
+            "message": res.get("message"),
         }
 
     # A personal-profile post action per platform. The generic discovery LLM sometimes
@@ -714,6 +886,159 @@ class ApprovalService:
                 f"Could not publish to any channel ({', '.join(failed)}).")
         log.info(f"[social] multi-channel: {status} live={live} failed={failed}")
         return {"status": status, "message": message, "channels": results}
+
+    def _execute_social_campaign(self, payload: dict, *, approval_id: str | None = None) -> dict:
+        """One week (or any batch) of posts = one decision.
+
+        Approving does NOT publish immediately. It marks every slot as scheduled and stamps
+        campaign_approved so MarketingTick can publish each on its scheduled_at without
+        raising another approval per day - the founder already said yes once.
+        """
+        company_id = payload.get("company_id")
+        edits = payload.get("edited_inputs") or {}
+        posts = [p for p in (edits.get("posts") or payload.get("posts") or [])
+                 if isinstance(p, dict)]
+        if not company_id or not posts:
+            return {"status": "error", "message": "missing company or posts"}
+
+        from datetime import datetime, timezone
+        from app.services.calendar_service import CalendarService
+        cal = CalendarService()
+        now = datetime.now(timezone.utc)
+        scheduled, cancelled, asap = [], [], []
+
+        for p in posts:
+            platform = (p.get("platform") or "").strip().lower()
+            copy = (p.get("post_copy") or "").strip()
+            item_id = p.get("calendar_item_id")
+            if not platform or not copy:
+                cancelled.append({"platform": platform or "?", "reason": "missing copy"})
+                continue
+            if platform == "instagram" and not (p.get("asset_id") or "").strip():
+                # Instagram has no text-only post - leave it out rather than schedule a
+                # failure. The founder already saw the note when the campaign was packed.
+                cancelled.append({"platform": "instagram", "reason": "needs image asset_id"})
+                if item_id:
+                    try:
+                        cal.update_item(company_id, item_id, {
+                            "status": "cancelled",
+                            "metadata": {"campaign_skip": "instagram_needs_image"},
+                        })
+                    except Exception as e:
+                        log.warning(f"[social_campaign] cancel skipped for {item_id}: {e}")
+                continue
+
+            sched_raw = (p.get("scheduled_at") or "").strip()
+            when = None
+            if sched_raw and sched_raw.lower() != "asap":
+                try:
+                    when = datetime.fromisoformat(sched_raw.replace("Z", "+00:00"))
+                except Exception:
+                    when = None
+            publish_now = when is None or when <= now
+
+            meta = {
+                "campaign_approved": True,
+                "approval_id": approval_id,
+                "asset_id": (p.get("asset_id") or None),
+                "campaign": payload.get("campaign"),
+            }
+            if item_id:
+                try:
+                    cal.update_item(company_id, item_id, {
+                        "status": "scheduled",
+                        "scheduled_at": (when or now).isoformat(),
+                        "body": copy[:20000],
+                        "platform": platform,
+                        "approval_id": approval_id,
+                        "metadata": meta,
+                    })
+                except Exception as e:
+                    log.warning(f"[social_campaign] schedule failed for {item_id}: {e}")
+                    cancelled.append({"platform": platform, "reason": str(e)[:120]})
+                    continue
+            else:
+                try:
+                    row = cal.create_item(company_id, {
+                        "title": (payload.get("campaign") or f"{platform} post")[:500],
+                        "content_type": "post",
+                        "platform": platform,
+                        "status": "scheduled",
+                        "scheduled_at": (when or now).isoformat(),
+                        "body": copy[:20000],
+                        "approval_id": approval_id,
+                        "metadata": meta,
+                        "author_name": payload.get("drafted_by") or "Quinn",
+                        "author_role": "social_media_manager",
+                    })
+                    item_id = (row or {}).get("id")
+                except Exception as e:
+                    log.warning(f"[social_campaign] create failed: {e}")
+                    cancelled.append({"platform": platform, "reason": str(e)[:120]})
+                    continue
+
+            entry = {"platform": platform, "calendar_item_id": item_id,
+                     "scheduled_at": (when or now).isoformat()}
+            if publish_now:
+                # Due now — publish in this same approval so "asap" slots do not wait
+                # for the next tick heartbeat.
+                pub = self._execute_social_post({
+                    "company_id": company_id, "platform": platform, "post_copy": copy,
+                    "asset_id": p.get("asset_id"),
+                })
+                entry["publish"] = pub.get("status")
+                if pub.get("status") in ("published", "submitted_unverified", "success") and item_id:
+                    try:
+                        cal.update_item(company_id, item_id, {
+                            "status": "published",
+                            "metadata": {**meta, "published_by": "social_campaign_approve",
+                                         "post_link": pub.get("link")},
+                        })
+                    except Exception:
+                        pass
+                asap.append(entry)
+            else:
+                scheduled.append(entry)
+
+        msg_parts = []
+        if scheduled:
+            msg_parts.append(f"{len(scheduled)} post(s) scheduled on their dates")
+        if asap:
+            msg_parts.append(f"{len(asap)} post(s) publishing now")
+        if cancelled:
+            msg_parts.append(f"{len(cancelled)} skipped")
+        status = "scheduled" if (scheduled or asap) else "error"
+        log.info(f"[social_campaign] {status}: scheduled={len(scheduled)} asap={len(asap)} "
+                 f"skipped={len(cancelled)}")
+        return {
+            "status": status,
+            "message": "; ".join(msg_parts) or "nothing to schedule",
+            "scheduled": scheduled,
+            "published_now": asap,
+            "skipped": cancelled,
+        }
+
+    def _cancel_social_campaign(self, approval: dict) -> None:
+        """Rejecting the week cancels the drafts so they do not keep asking."""
+        payload = approval.get("payload") or {}
+        company_id = approval.get("company_id") or payload.get("company_id")
+        posts = [p for p in (payload.get("posts") or []) if isinstance(p, dict)]
+        if not company_id or not posts:
+            return
+        from app.services.calendar_service import CalendarService
+        cal = CalendarService()
+        for p in posts:
+            item_id = p.get("calendar_item_id")
+            if not item_id:
+                continue
+            try:
+                cal.update_item(company_id, item_id, {
+                    "status": "cancelled",
+                    "metadata": {"campaign_rejected": True,
+                                 "approval_id": approval.get("id")},
+                })
+            except Exception as e:
+                log.warning(f"[social_campaign] reject cancel failed for {item_id}: {e}")
 
     def _execute_social_post(self, payload: dict) -> dict:
         """Publish an approved social post via the existing Pipedream integration (free,

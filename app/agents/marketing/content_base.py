@@ -238,6 +238,71 @@ _SOCIAL_PROOF_RE = re.compile(
     re.IGNORECASE)
 
 
+#: A gap left where a number belonged. `[]`, `[X]`, `[number]`, `___`, "by X weeks".
+#: Markdown links are excluded - `[text](url)` is a link, not a blank.
+_PLACEHOLDER_RE = re.compile(
+    r"\[\s*\](?!\()|\[(?:[A-Za-z0-9 _%/.\-]{0,30})\](?!\()|_{3,}"
+    r"|\bby\s+X+\s+(?:weeks?|days?|months?|hours?|%|percent)\b",
+    re.IGNORECASE,
+)
+
+#: An unnamed customer carrying a result: "a fast-growing startup", "one client", "a
+#: leading SMB" followed by an outcome. fabricated_proof catches NAMED entities; this is
+#: the anonymous version, which is the easier lie to write and reads just as convincingly.
+_ANON_CUSTOMER_RE = re.compile(
+    r"\b(?:a|one|another|several|many)\s+"
+    r"(?:fast[- ]growing\s+|leading\s+|major\s+|large\s+|small\s+|early\s+)*"
+    r"(?:startup|client|customer|company|business|brand|team|agency|smb|firm)s?\b",
+    re.IGNORECASE,
+)
+
+
+def invented_in_rewrite(before: str, after: str, sources: str) -> list[str]:
+    """What the rewrite made up that the original did not claim.
+
+    The refine loop asks a critic what is missing and then asks a writer to add it. That
+    is sound only while the missing thing EXISTS. Measured on a live run for a pre-launch
+    company with no customers, the critic's fix was "Add a concrete outcome, e.g., a client
+    who cut campaign setup time by 50%" - and the writer obliged: "Zavorik's AI
+    Department-as-a-Service cut recruitment time by [] weeks for a fast-growing startup".
+    An invented customer, and a blank where the number should have been. It scored 10/10,
+    because the scorer asks whether the copy is specific, not whether it is true.
+
+    So the writer's "do not invent" instruction is not enough on its own, and neither is
+    the critic: the loop needs an acceptance test that does not care what either of them
+    intended. Checked as a DIFFERENCE - copy that already said something keeps saying it;
+    only what the rewrite introduced is judged - so this rejects new lies without
+    demanding the original be perfect.
+
+    Fails closed: a rewrite that trips this is discarded and the loop stops, leaving the
+    honest weaker version. Weak copy is a bad post; invented proof is a false claim about
+    the company, and those are not the same size of mistake.
+    """
+    new = (after or "").strip()
+    old = (before or "").strip()
+    if not new:
+        return []
+    out: list[str] = []
+
+    for m in _PLACEHOLDER_RE.finditer(new):
+        if m.group(0) not in old:
+            out.append(f"placeholder left where a fact belonged: {m.group(0).strip()!r}")
+            break
+
+    src_low = (sources or "").lower()
+    for m in _ANON_CUSTOMER_RE.finditer(new):
+        phrase = m.group(0)
+        if phrase.lower() in old.lower() or phrase.lower() in src_low:
+            continue
+        tail = new[m.end():m.end() + 240]
+        if _RESULT_VERB_RE.search(tail) or _RESULT_VERB_RE.search(new[max(0, m.start() - 120):m.start()]):
+            out.append(f"invented customer result for {phrase!r}")
+            break
+
+    out.extend(f for f in fabricated_proof(new, sources) if f not in fabricated_proof(old, sources))
+    return out
+
+
 def fabricated_proof(text: str, sources: str) -> list[str]:
     """Fabricated testimonials, named customers and certifications in `text` that appear
     nowhere in `sources`. Returned as human-readable flags for the removal editor."""
@@ -598,6 +663,12 @@ class ContentBaseAgent(EmployeeAgent):
                 trail.append({"round": n, "stopped": "rewrite returned nothing"})
                 break
 
+            invented = invented_in_rewrite(best, rewritten, (sources + "\n" + evidence))
+            if invented:
+                trail.append({"round": n, "stopped": "rewrite invented proof we do not have",
+                              "invented": invented, "gap": gap})
+                break
+
             fresh = self.critique(rewritten, sources=(sources + "\n" + evidence).strip(),
                                   channel=channel)
             score = fresh.get("score") or 0.0
@@ -616,6 +687,37 @@ class ContentBaseAgent(EmployeeAgent):
 
         return {"copy": best, "critique": verdict, "rounds": trail,
                 "improved": best_score > (trail[0].get("score") or 0.0)}
+
+    def improve_before_showing(self, copy: str, *, channel: str = "",
+                               topic: str = "", rounds: int = 1) -> str:
+        """Put copy through the critic on its way to the founder.
+
+        `refine` was written, tested and then never called from anywhere in the product.
+        The critic it wraps DOES run - but only at the unattended publish gate in
+        MarketingTick, which decides whether a queued post may go out by itself. Copy
+        handed to the founder in chat passed no judgement at all, so the one path a person
+        actually reads was the one nothing was watching. That is how a post the founder
+        called unreadable reached them with nothing having flagged it.
+
+        One round by default, not the usual two: a platform adaptation runs this per post,
+        and the second round earns much less than the first (the loop stops itself as soon
+        as a rewrite fails to raise the score). Returns the best version seen - never worse
+        than what came in, and never raises: a critic that cannot run must not cost the
+        deliverable it was judging.
+        """
+        text = (copy or "").strip()
+        if not text:
+            return copy
+        try:
+            out = self.refine(text, channel=channel, topic=topic, rounds=rounds)
+        except Exception as e:
+            log.warning(f"improve_before_showing skipped: {e}")
+            return copy
+        better = (out.get("copy") or "").strip()
+        if better and better != text:
+            log.info(f"content improved before showing ({channel or 'copy'}): "
+                     f"{out.get('rounds')}")
+        return better or copy
 
     def _evidence_for(self, gap: str, *, topic: str = "") -> str:
         """Go and find the thing the critic said was missing.
@@ -722,9 +824,29 @@ class ContentBaseAgent(EmployeeAgent):
         except Exception:
             return False
 
+    def _research_handoff_from_task(self) -> str:
+        """Morgan's findings (or any 'Input from research_analyst' block) from the
+        delegated task. Content tools that ignore _task silently drop the research
+        handoff — pull it here so every _llm_json_ctx call can ground in it."""
+        task = (getattr(self, "_task", None) or "").strip()
+        if not task:
+            return ""
+        low = task.lower()
+        marker = "input from research_analyst"
+        idx = low.find(marker)
+        if idx < 0 and "headline points" not in low:
+            return ""
+        chunk = task[idx:] if idx >= 0 else task
+        return (
+            "RESEARCH HANDOFF (ground claims here only — do not invent metrics, "
+            "multipliers, or case studies absent from this block):\n"
+            + chunk[:3500]
+        )
+
     def _llm_json_ctx(self, instruction: str, evidence: str = "",  # noqa: C901
                       *, max_tokens: int = 2400, recall_query: str = "",
-                      include_company_context: bool = True) -> dict:
+                      include_company_context: bool = True,
+                      critique_copy: bool = True) -> dict:
         """Call the writing model with grounded context.
 
         `include_company_context=False` is for work explicitly commissioned for a
@@ -738,6 +860,12 @@ class ContentBaseAgent(EmployeeAgent):
         """
         if include_company_context and self._task_targets_foreign_site():
             include_company_context = False
+
+        # Research from Morgan (or a prior hop that still carries it) must reach every
+        # content tool, not only the ones that remembered to pass evidence=.
+        handoff = self._research_handoff_from_task()
+        if handoff:
+            evidence = f"{evidence}\n\n{handoff}".strip() if evidence else handoff
 
         ctx_parts: list[str] = []
         query = recall_query or instruction[:80]
@@ -795,7 +923,63 @@ class ContentBaseAgent(EmployeeAgent):
         self._last_sources = "\n".join(
             p for p in (enriched.strip(), instruction, self._task or "") if p
         )
-        return self.llm_json(instruction, enriched.strip(), max_tokens=max_tokens)
+        data = self.llm_json(instruction, enriched.strip(), max_tokens=max_tokens)
+        if critique_copy and include_company_context:
+            data = self._improve_copy_fields(
+                data, topic=(recall_query or instruction)[:80])
+        return data
+
+    #: Keys whose value is prose a person will READ. Taken from what the tools actually
+    #: ask the model for, not guessed: `summary`, `status`, `platform`, `owner` and the
+    #: rest are labels and internal fields, and putting a label through a writing critic
+    #: would be nonsense.
+    _COPY_KEYS = frozenset({"copy", "body", "content", "headline", "subject",
+                            "caption", "post", "subhead", "script"})
+    #: Below this it is a label, a fragment or an empty field, not a piece of writing.
+    _COPY_MIN_CHARS = 25
+    #: Bounded per call. A queue of twelve posts must not become twelve critic loops
+    #: on one tool call; the first few are what the founder reads first anyway.
+    _COPY_MAX_FIELDS = 4
+
+    def _improve_copy_fields(self, data, *, topic: str = "", _budget: list | None = None):
+        """Run the critic over the prose in a tool's result, wherever it sits.
+
+        Wired HERE, at the one call every content tool already goes through, rather than
+        at each tool. Fifteen agents inherit this base and there are over a hundred of
+        those call sites; three of them were wired by hand first, which is precisely the
+        mistake `critique`'s own docstring warns about - "a critic living in one of them
+        would grade a fraction of what goes out, and the fraction it missed is the
+        fraction nobody was watching."
+
+        Walks the structure because copy is nested differently everywhere: posts[].copy,
+        emails[].body, a bare headline. The key names decide what is prose; a length floor
+        keeps labels out; a per-call budget keeps a twelve-slot queue from becoming twelve
+        critic loops.
+
+        Skipped for work commissioned for someone else's brand (include_company_context
+        False) - the critic judges copy against WHO WE ARE, and that is the wrong yardstick
+        for a page being written for another company.
+        """
+        budget = _budget if _budget is not None else [self._COPY_MAX_FIELDS]
+        if budget[0] <= 0:
+            return data
+        if isinstance(data, list):
+            return [self._improve_copy_fields(v, topic=topic, _budget=budget) for v in data]
+        if not isinstance(data, dict):
+            return data
+
+        channel = str(data.get("platform") or data.get("channel") or "").strip()
+        out = {}
+        for k, v in data.items():
+            if isinstance(v, (dict, list)):
+                out[k] = self._improve_copy_fields(v, topic=topic, _budget=budget)
+            elif (isinstance(v, str) and k in self._COPY_KEYS
+                    and len(v.strip()) >= self._COPY_MIN_CHARS and budget[0] > 0):
+                budget[0] -= 1
+                out[k] = self.improve_before_showing(v, channel=channel, topic=topic)
+            else:
+                out[k] = v
+        return out
 
     def _extra_llm_context(self, recall_query: str) -> str:
         """Subclass hook - e.g. Blake injects brand voice snippets."""

@@ -23,6 +23,7 @@ from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.news_repository import NewsRepository
 from app.core.logger import get_logger
+from app.agents.brief_checks import IMAGE_CAP_KEYWORDS
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 
 log = get_logger(__name__)
@@ -447,10 +448,9 @@ class EmployeeAgent:
     # department get an LLM-invented role slug ("presentation_designer", "graphic_artist"),
     # which no registry entry matches - and a designer with no way to draw silently
     # returns a text-only deck. Recognise the job, not the slug.
-    _IMAGE_CAP_KEYWORDS = (
-        "design", "graphic", "visual", "creative", "illustrat",
-        "presentation", "slide", "deck", "artist",
-    )
+    #: Shared with the router, which must reach the SAME verdict about who can draw -
+    #: see brief_checks.IMAGE_CAP_KEYWORDS for why role/field and never the prompt.
+    _IMAGE_CAP_KEYWORDS = IMAGE_CAP_KEYWORDS
 
     def _has_capability(self, cap: str) -> bool:
         """Whether this agent is allowed a capability.

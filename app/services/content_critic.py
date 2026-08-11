@@ -150,6 +150,57 @@ class Critique:
                 f"{'publishable' if self.publishable else 'held'}>")
 
 
+#: Traces of a company that has customers: a result somebody measured, someone who used
+#: the thing, a story about it going well or badly.
+_CUSTOMER_PROOF_RE = re.compile(
+    r"\b(case stud(?:y|ies)|testimonial|our customers?|our clients?|a client\b|a customer\b"
+    r"|users? (?:told|said|reported)|churn|retention|revenue|MRR|ARR|pilot"
+    r"|onboarded|deployed for|results? for)\b",
+    re.IGNORECASE,
+)
+
+
+def _proof_available_line(sources: str) -> str:
+    """Tell the judge what kind of proof this company can honestly have.
+
+    The rubric's best question - could a stranger have written this from an armchair? -
+    stays right for a company with no customers. The FIX it proposes does not. Measured on
+    Zavorik's own homepage copy, pre-launch, five rounds running: "Add a concrete result
+    from a real client, e.g. 'Reduced busy-work by 45% for a retail client in the first
+    month'". There is no retail client. That leaves the writer two moves - invent one, or
+    stay at 4.5 forever - and it took the first, producing "cut recruitment time by []
+    weeks for a fast-growing startup".
+
+    The acceptance gate in `refine` now rejects that rewrite, which stops the lie but not
+    the waste: the loop still spends its rounds chasing proof that cannot exist.
+
+    So the judge is told which proof is on the table. Not "this company is pre-launch" -
+    nobody set a flag saying so, and inferring it would be a guess - but the thing we can
+    actually check: whether anything in the sources is a customer, a case study or a
+    measured result. If nothing is, asking for one is asking for a fabrication.
+
+    What it asks for instead is still specificity, and still unfakeable: what the product
+    does step by step, what is genuinely live versus not yet, what it refuses to do. A
+    pre-launch company that says "Marketing and HR are live; Sales is built but not
+    shipped, and you are not charged for it" has said something no competitor could copy
+    and no stranger could invent - which is the whole test.
+    """
+    if _CUSTOMER_PROOF_RE.search(sources or ""):
+        return ""
+    return (
+        "PROOF AVAILABLE: nothing in the sources is a customer, a case study or a measured "
+        "result, so this company cannot honestly show one yet. Do NOT make "
+        "one_sentence_fix a request for a client result, a named customer, a percentage "
+        "improvement or a case study - that fix can only be satisfied by inventing it, and "
+        "the writer has already done exactly that once.\n"
+        "Judge earned_detail and concrete_example against the specifics this company DOES "
+        "have: exactly what the product does step by step, what is genuinely live versus "
+        "still coming, what it deliberately refuses to do, the honest limits it states. "
+        "Those are just as unfakeable - a stranger cannot invent them either - so hold the "
+        "same bar, and point the fix at whichever of them is missing.\n\n"
+    )
+
+
 class ContentCritic:
     """Scores whether a piece says anything. Deterministic first, model second."""
 
@@ -308,6 +359,7 @@ class ContentCritic:
                 f"COMPANY: {company_name or 'unknown'}\n"
                 f"CHANNEL: {channel or 'social'}\n"
                 f"WHAT WE CAN VOUCH FOR (sources):\n{(sources or '(none given)')[:2000]}\n\n"
+                f"{_proof_available_line(sources)}"
                 f"THE POST:\n{text[:4000]}\n\nJudge it."
             )
             resp = _llm_call(

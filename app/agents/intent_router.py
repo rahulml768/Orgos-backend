@@ -29,7 +29,9 @@ import re
 from dataclasses import dataclass, replace
 
 from app.agents.ceo_agent import _llm_call, _default_use_gemini, GROQ_MODEL
-from app.agents.brief_checks import vague_visual_request
+from app.agents.brief_checks import (
+    can_make_images, vague_visual_request, visual_requested,
+)
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -738,6 +740,55 @@ class IntentRouter:
                 decision = replace(decision, department=corrected,
                                    reason=f"{decision.reason}; role lives in {corrected}"[:160])
 
+        # A visual was asked for and the one person picked cannot draw → give the work to
+        # the TEAM, not to them.
+        #
+        # Reported: "Instagram ke liye ek post banao - image bhi chahiye" went to Quinn
+        # alone. Quinn owns organic social; she has no image tool and no way to ask anyone
+        # for one, so what came back was copy and a posting queue whose media column named
+        # a .jpg that was never made. Nothing errored - the request was simply given to
+        # someone who could not fulfil it, and routing to ONE specialist skips the
+        # director, and with it the plan that would have added the designer.
+        #
+        # Deterministic because both halves are facts, not judgement: whether a picture was
+        # asked for, and whether that role can produce one (the agent's own capability
+        # check, shared so the two can never disagree). The role is dropped rather than
+        # swapped - the director decides who does what; this only stops one pair of hands
+        # being the whole answer.
+        if decision.action == "delegate" and decision.role and decision.department:
+            # A short follow-up carries the brief it is continuing: "connected now we can
+            # start" is the second half of a request whose image was named a turn earlier.
+            # Only for short messages - a full brief speaks for itself, and reaching back
+            # into the thread would let an image asked for in unrelated earlier work widen
+            # routing for everything after it.
+            brief = f"{message} {decision.task or ''}"
+            if len(message.split()) <= 12:
+                brief += " " + " ".join(
+                    (h.get("content") or "") for h in (history or [])[-6:]
+                    if h.get("role") == "user"
+                )
+            if visual_requested(brief):
+                chosen = decision.role.strip().lower()
+                dept_low = decision.department.strip().lower()
+                in_dept = [
+                    n for n in (agents or [])
+                    if ((n.get("departments") or {}).get("name") or "").strip().lower()
+                    == dept_low
+                ]
+                picked = next(
+                    (n for n in in_dept
+                     if (n.get("role") or "").strip().lower() == chosen), None)
+                if not can_make_images(picked) and any(
+                        can_make_images(n) for n in in_dept):
+                    log.info(
+                        f"IntentRouter: '{decision.role}' cannot make images and one was "
+                        f"asked for - handing the whole request to {decision.department} "
+                        f"so its director can bring in someone who can"
+                    )
+                    decision = replace(
+                        decision, role=None,
+                        reason=f"{decision.reason}; visual needs the team"[:160])
+
         # A periodic report with no stated window → ask the window first. WHICH requests need
         # one is the router LLM's judgement (ask_report_window); enforced here is only the
         # consequence: the turn becomes plain "chat" so the nudge can ask that single question
@@ -1145,9 +1196,17 @@ class IntentRouter:
             raw = (resp.choices[0].message.content or "").strip()
             data = _extract_json(raw)
             if not isinstance(data, dict):
+                # An EMPTY reply is a different failure from a malformed one, and it was
+                # being reported as the same thing: "no JSON in router reply" reads like
+                # the model answered badly, when in fact it never got to answer. Say which,
+                # because the two have opposite fixes - one is a prompt problem, the other
+                # is a budget one - and this fell back to keyword routing for every
+                # request in between while looking like ordinary noise in the log.
+                finish = getattr(resp.choices[0], "finish_reason", None)
                 log.warning(
-                    "IntentRouter: no JSON in router reply, using keyword fallback: "
-                    f"{raw[:120]!r}"
+                    f"IntentRouter: {'EMPTY' if not raw else 'unparseable'} router reply "
+                    f"(finish_reason={finish}) - falling back to keyword routing, which "
+                    f"answers 'chat' to most things: {raw[:120]!r}"
                 )
                 return None
             decision = self._decision_from(data, dept_names, roles_table)

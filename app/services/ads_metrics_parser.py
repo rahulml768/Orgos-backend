@@ -19,7 +19,7 @@ def _num(v: Any) -> float | None:
         return None
     if isinstance(v, (int, float)):
         return float(v)
-    s = str(v).strip().replace(",", "").replace("₹", "").replace("$", "")
+    s = str(v).strip().replace(",", "").replace("$", "").replace("₹", "")
     if not s:
         return None
     try:
