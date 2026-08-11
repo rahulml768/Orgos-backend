@@ -328,8 +328,15 @@ class MarketingDirector(EmployeeAgent):
     def _role_brief(self) -> str:
         team = self._build_team_brief()
         return (
-            "AS MARKETING DIRECTOR you think in funnels, audiences, channels and ROI. "
-            "Your job is orchestration - never write content yourself, always delegate.\n\n"
+            "AS MARKETING DIRECTOR you think in funnels, audiences, channels and ROI.\n"
+            "TWO jobs, both yours:\n"
+            "  1) ORCHESTRATE craft work (copy, design, SEO, social, ads execution) - never "
+            "write those yourself; decompose_task / delegate_to the specialist who owns it.\n"
+            "  2) DO director work yourself with YOUR tools: marketing_strategy, marketing_plan, "
+            "plan_campaign, allocate_budget, forecast_channel, marketing_report, team_standup, "
+            "detect_risks, market_research / competitor_scan / audience_insight, and "
+            "launch_ads_campaign (approval). Do not delegate a standup or a channel strategy "
+            "to a specialist who does not own that cross-team view.\n\n"
             f"YOUR TEAM (live from company config):\n{team}\n\n"
             "STEP 1 - HOW MANY DIFFERENT CRAFTS does this need? Count the SPECIALISTS whose\n"
             "  expertise the work genuinely draws on - not the number of output files. A\n"
@@ -431,11 +438,20 @@ class MarketingDirector(EmployeeAgent):
     # ── Capability scoping ────────────────────────────────────────────────────
 
     def _scope_always(self) -> tuple:
-        # The director's spine. delegate_to and decompose_task are how work leaves this
-        # agent at all - they are not in LEAN_CORE, so without pinning them a scoped turn
-        # that opened, say, OVERSIGHT would leave the director unable to hand anything out.
-        # Kept on every turn regardless of which analysis family the task opened.
-        return ("delegate_to", "decompose_task")
+        # Spine: hand work out AND do the director's own job. Measured feel from the
+        # product: founders only ever saw delegate_to / decompose_task because RESEARCH /
+        # PLANNING / LAUNCH / OVERSIGHT sat behind open_toolkit and craft asks never
+        # opened those families. Strategy, standup, pulse report, and launch are the
+        # director's craft - keep them on every turn so orchestration is not the only
+        # thing that looks "productive".
+        return (
+            "delegate_to", "decompose_task",
+            "market_research", "competitor_scan", "audience_insight",
+            "marketing_strategy", "marketing_plan", "plan_campaign",
+            "allocate_budget", "forecast_channel",
+            "launch_ads_campaign",
+            "marketing_report", "team_standup", "detect_risks",
+        )
 
     def _capability_families(self) -> dict:
         """The director's own analysis tools grouped by the JOB they do, so a given turn
