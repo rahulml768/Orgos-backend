@@ -829,10 +829,40 @@ class ApprovalService:
     # A personal-profile post action per platform. The generic discovery LLM sometimes
     # picks the ORGANISATION variant (which needs a company page id and posts nowhere the
     # user sees) - so for a personal post we call the personal action directly.
+    # Instagram has NO text-only post: caption + a Meta-fetchable image_url are required.
+    # Measured live: approving an IG post ran discovery with copy only, Alex said
+    # "Marketing is moving forward", and nothing published.
+    # Each props fn: (copy, *, image_url="") -> dict
     _PERSONAL_POST_ACTIONS = {
         "linkedin": ("linkedin-create-text-post-user",
-                     lambda copy: {"text": copy, "visibility": "PUBLIC"}),
+                     lambda copy, **_: {"text": copy, "visibility": "PUBLIC"}),
+        "instagram": ("instagram-create-photo-post",
+                      lambda copy, **kw: {
+                          "caption": copy, "imageUrl": kw.get("image_url") or "",
+                      }),
+        "facebook": ("facebook_pages-create-post",
+                     lambda copy, **kw: (
+                         {"message": copy, "imageUrl": kw["image_url"]}
+                         if kw.get("image_url") else {"message": copy}
+                     )),
     }
+
+    def _stage_social_image(self, company_id: str, payload: dict) -> tuple[str | None, str | None]:
+        """Fresh signed URL for Meta/FB to fetch, or (None, error)."""
+        image_url = (payload.get("image_url") or "").strip()
+        asset_id = (payload.get("asset_id") or "").strip()
+        if asset_id:
+            try:
+                from app.services.social_media_upload import publishable_url
+                staged = publishable_url(company_id, asset_id)
+                if staged.get("ok") and staged.get("url"):
+                    return staged["url"], None
+                return None, staged.get("error") or "could not stage image"
+            except Exception as e:
+                return None, str(e)[:140]
+        if image_url:
+            return image_url, None
+        return None, None
 
     def _execute_multi_channel_post(self, payload: dict) -> dict:
         """One piece of content, every channel it was written for, one decision.
@@ -859,6 +889,9 @@ class ApprovalService:
             res = self._execute_social_post({
                 "company_id": company_id, "platform": platform,
                 "post_copy": v.get("post_copy") or payload.get("post_copy") or "",
+                "asset_id": v.get("asset_id") or payload.get("asset_id"),
+                "image_url": v.get("image_url") or payload.get("image_url"),
+                "calendar_item_id": v.get("calendar_item_id"),
             })
             ok = res.get("status") in ("published", "submitted_unverified", "success")
             (live if ok else failed).append(platform)
@@ -1052,20 +1085,47 @@ class ApprovalService:
         if not company_id or not platform or not copy:
             return {"status": "error", "message": "missing platform or post copy"}
 
+        image_url, image_err = self._stage_social_image(company_id, payload)
+        if platform == "instagram" and not image_url:
+            return {
+                "status": "error",
+                "platform": platform,
+                "message": (
+                    "Instagram cannot publish without an image. "
+                    + (image_err
+                       or "No asset_id was on the approval - ask Jordan for a visual and re-queue.")
+                ),
+            }
+
         try:
             direct = self._PERSONAL_POST_ACTIONS.get(platform)
             if direct:
-                # Deterministic: personal-profile action with the exact props it needs.
                 import asyncio
                 from app.services.integration_action_service import IntegrationActionService
+                from app.utils.provider_utils import is_provider_connected
+                from app.repositories.integration_repository import IntegrationRepository
+                if not is_provider_connected(IntegrationRepository(), company_id, platform):
+                    return {
+                        "status": "not_connected", "platform": platform,
+                        "message": (
+                            f"{platform.replace('_', ' ').title()} isn't connected, so I "
+                            "can't publish. Connect it in Integrations (with posting "
+                            "permission), then approve again - or post this copy manually."
+                        ),
+                        "needs_reconnect": True,
+                    }
                 action_key, props_fn = direct
+                props = props_fn(copy, image_url=image_url or "")
                 res = asyncio.run(IntegrationActionService().execute(
-                    company_id, platform, action_key, props_fn(copy)))
+                    company_id, platform, action_key, props))
                 res.setdefault("link", None)
             else:
                 from app.services.integration_discovery_service import IntegrationDiscoveryService
+                goal = f"Publish this post to {platform}:\n\n{copy}"
+                if image_url:
+                    goal += f"\n\nImage URL (required media): {image_url}"
                 res = IntegrationDiscoveryService().run_for_goal(
-                    company_id, platform, goal=f"Publish this post to {platform}:\n\n{copy}")
+                    company_id, platform, goal=goal)
         except Exception as e:
             log.error(f"[social] publish failed: {e}")
             return {"status": "error", "message": str(e)}
@@ -1091,10 +1151,19 @@ class ApprovalService:
                             "can't confirm it went live. Check your profile; if it's not "
                             f"there, reconnect {platform.title()} granting POST permission."),
             }
+
+        item_id = payload.get("calendar_item_id")
+        if item_id:
+            try:
+                from app.services.calendar_service import CalendarService
+                CalendarService().update_item(
+                    company_id, item_id, {"status": "published"})
+            except Exception as e:
+                log.warning(f"[social] calendar not updated for {item_id}: {e}")
+
         log.info(f"[social] published approved post to {platform}: {link or summary}")
         return {"status": "published", "platform": platform, "link": link,
                 "message": summary or res.get("message")}
-
     @staticmethod
     def _extract_post_url(data) -> str | None:
         """A real post id/URN/URL out of a provider response, if present."""

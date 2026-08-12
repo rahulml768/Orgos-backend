@@ -220,11 +220,15 @@ def _render_executive(spec: dict) -> str:
             f'<p>{_e(p.get("detail") or "")}</p></div></li>'
             for p in (c.get("present") or [])
         ) or '<li class="muted">No positive signal verified in this crawl.</li>'
-        findings = "".join(
-            f'<li><span class="warn">!</span><div><b>{_e(i.get("title"))}</b>'
-            f'<p>{_e(i.get("detail") or "")}</p></div></li>'
-            for i in (c.get("issues") or [])
-        ) or '<li class="muted">No issue detected in the sampled evidence.</li>'
+        finding_rows = list(c.get("issues") or []) or _score_shortfall_findings(c)
+        if finding_rows:
+            findings = "".join(
+                f'<li><span class="warn">!</span><div><b>{_e(i.get("title"))}</b>'
+                f'<p>{_e(i.get("detail") or "")}</p></div></li>'
+                for i in finding_rows
+            )
+        else:
+            findings = '<li class="muted">No issue detected in the sampled evidence.</li>'
         category_html += f"""
 <section class="cat-card" id="exec-{_e(c.get("id"))}">
   <div class="cat-head">
@@ -390,6 +394,94 @@ def _cwv_block(psi: dict | None) -> str:
 """
 
 
+def _score_shortfall_findings(c: dict | None) -> list[dict]:
+    """Why a sub-100 score is not a clean bill of health when no issue cards are shown.
+
+    Category scores are mostly checklist formulas (Local SEO awards points for phone,
+    maps, schema…). Missing a signal never becomes an `issues` row — it just never
+    earns those points — so the executive card used to print "85/100" beside
+    "No issue detected". Name the uncredited inputs instead of pretending the section
+    is clean.
+
+    Caller must only invoke this when the issue list being rendered is empty.
+    """
+    if not c or c.get("score") is None or int(c["score"]) >= 100:
+        return []
+
+    steps = c.get("breakdown") or []
+    losses = [
+        s for s in steps
+        if not s.get("is_input") and isinstance(s.get("delta"), int) and s["delta"] < 0
+    ]
+    if losses:
+        parts = ", ".join(
+            f'{s.get("label") or "Issue"} ({s["delta"]:+d})' for s in losses[:4]
+        )
+        more = f", +{len(losses) - 4} more" if len(losses) > 4 else ""
+        return [{
+            "title": f"{100 - int(c['score'])} points off this category",
+            "detail": f"From: {parts}{more}.",
+        }]
+
+    gaps: list[dict] = []
+    inputs = [s for s in steps if s.get("is_input")]
+    for s in inputs:
+        label = (s.get("label") or "Signal").strip()
+        detail = str(s.get("detail") or "").strip()
+        pts = s.get("delta")
+        detail_l = detail.lower()
+        unpaid = (
+            (isinstance(pts, int) and pts == 0)
+            or detail_l in ("fail", "no", "not found", "missing")
+            or detail_l.startswith("not found")
+            or detail_l.startswith("no ")
+            or "not measured" in detail_l
+            or "unavailable" in detail_l
+        )
+        if not unpaid:
+            continue
+        if isinstance(pts, int) and pts == 0:
+            tip = (f"{detail}. " if detail else "") + (
+                "This signal was not awarded toward the category score."
+            )
+        else:
+            tip = (f"{detail}. " if detail else "") + "This readiness check did not pass."
+        gaps.append({"title": f"{label} not credited", "detail": tip})
+    if gaps:
+        return gaps
+
+    # Formula ceiling / partial credit with no zero-point row (e.g. content depth band).
+    if any("cap" in str(s.get("detail") or "").lower() for s in inputs):
+        parts = "; ".join(
+            f'{s.get("label")}: {s.get("detail") or "counted"}' for s in inputs[:5]
+        )
+        return [{
+            "title": f"Readiness score {int(c['score'])}/100 — no open faults",
+            "detail": (
+                "Nothing broken in the crawl sample; the number is a checklist formula "
+                f"(not a clean/dirty grade). How it was built: {parts}."
+            ),
+        }]
+
+    credited = sum(
+        int(s["delta"]) for s in inputs
+        if isinstance(s.get("delta"), int) and s["delta"] > 0
+    )
+    if credited and credited < 100:
+        parts = "; ".join(
+            f'{s.get("label")}: {s.get("detail") or ("+" + str(s["delta"]))}'
+            for s in inputs[:5]
+        )
+        return [{
+            "title": f"Readiness score {int(c['score'])}/100 — no open faults",
+            "detail": (
+                "Nothing flagged as broken. Points below 100 are checklist credit not "
+                f"earned yet. Credited so far: {parts}."
+            ),
+        }]
+    return []
+
+
 def _points_off_line(c: dict | None) -> str:
     """Say what cost the points, in the section itself.
 
@@ -402,12 +494,26 @@ def _points_off_line(c: dict | None) -> str:
         return ""
     losses = [s for s in (c.get("breakdown") or [])
               if not s.get("is_input") and isinstance(s.get("delta"), int) and s["delta"] < 0]
-    if not losses:
+    if losses:
+        parts = ", ".join(f'{_e(s.get("label"))} ({s["delta"]:+d})' for s in losses[:4])
+        more = f", +{len(losses) - 4} more" if len(losses) > 4 else ""
+        return (f'<p class="muted" style="padding:0 20px 16px">Nothing here needs its own fix - '
+                f'the {100 - int(c["score"])} points off come from: {parts}{more}.</p>')
+    # Checklist shortfalls (uncredited signals) — same contradiction, different shape.
+    gaps = _score_shortfall_findings(c)
+    if not gaps:
         return ""
-    parts = ", ".join(f'{_e(s.get("label"))} ({s["delta"]:+d})' for s in losses[:4])
-    more = f", +{len(losses) - 4} more" if len(losses) > 4 else ""
-    return (f'<p class="muted" style="padding:0 20px 16px">Nothing here needs its own fix - '
-            f'the {100 - int(c["score"])} points off come from: {parts}{more}.</p>')
+    if len(gaps) == 1:
+        g = gaps[0]
+        return (f'<p class="muted" style="padding:0 20px 16px"><b>{_e(g.get("title"))}</b> — '
+                f'{_e(g.get("detail") or "")}</p>')
+    items = "".join(
+        f'<li><b>{_e(g.get("title"))}</b> — {_e(g.get("detail") or "")}</li>' for g in gaps[:5]
+    )
+    return (f'<div class="muted" style="padding:0 20px 16px">'
+            f'<p style="margin:0 0 6px">Score is below 100 because these readiness signals '
+            f'were not credited (not open crawl faults):</p>'
+            f'<ul style="margin:0;padding-left:18px">{items}</ul></div>')
 
 
 def _issue_cards(issues: list[dict], c: dict | None = None) -> str:

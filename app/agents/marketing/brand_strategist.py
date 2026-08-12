@@ -11,6 +11,7 @@ strategic instead of generic. This is the shared-brief handoff, at company scale
 from __future__ import annotations
 
 import json
+import re
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
@@ -38,8 +39,10 @@ class BrandStrategist(ContentBaseAgent):
             "available vs off-limits), the competitor matrix, and the homepage message. You "
             "decide the strategy every writer then executes.\n"
             "GROUND IT: read the real site before you position it, and contrast a REAL "
-            "competitor. Positioning is a decision from what the product actually is - never "
-            "invent a category, a customer, or traction the site does not support."
+            "competitor. Positioning is a decision from what the business actually is - never "
+            "invent a category, a customer, or traction the site does not support. A services "
+            "firm / agency is never a 'platform' or SaaS product unless buyers can log into a "
+            "product the company ships."
         )
 
     def _role_status_extra(self) -> str:
@@ -159,35 +162,43 @@ class BrandStrategist(ContentBaseAgent):
             "generic framing. A sharp position is as much what the company REFUSES to be as "
             "what it is. You set STRATEGY only - never voice, tone or vocabulary lists, those "
             "belong to the Brand Voice Specialist; do not emit them.\n"
-            "CATEGORY: classify the space THIS product should OWN and LEAD - and claim it at the "
-            "ALTITUDE OF THE COMPANY'S AMBITION, the biggest category it can credibly own, not a "
-            "narrow label for the current feature set. A product that today ships one component "
-            "but whose vision is the whole system should claim the SYSTEM-level category; the "
-            "smaller framing quietly concedes the very vision that makes it fundable. If the "
-            "founder's steer names the category or vision they intend to own, that is "
-            "AUTHORITATIVE - claim it exactly, never downgrade it to what the current site "
-            "literally says. Give confidence + reasoning, and say why it is NOT each adjacent "
-            "category a buyer would lazily file it under (derive those from what the product "
-            "does - a fintech, a coffee brand and an AI tool have entirely different wrong boxes).\n"
+            "BUSINESS MODEL FIRST (non-negotiable): from OUR SITE evidence, decide whether this "
+            "is (a) a PRODUCT / SaaS / platform buyers log into or subscribe to, or (b) a "
+            "SERVICES / agency / consultancy that sells expertise (SEO, ads, design, "
+            "development, consulting) via projects, retainers, or consultations. Free "
+            "consultation CTAs, client counts, case studies, service menus, and 'we help "
+            "businesses' language = SERVICES. Login, pricing tiers, dashboards, trials, APIs = "
+            "PRODUCT. Do NOT upgrade a services firm into a 'platform' to sound ambitious - "
+            "that invents a product that does not exist and breaks trust on every landing page.\n"
+            "CATEGORY: name the space THIS company should OWN, at the highest altitude that is "
+            "still HONEST for that business model. For a product, claim the system-level "
+            "category the vision can credibly own. For a services firm, claim the integrated "
+            "partner / agency category (e.g. 'Digital growth partner for SMBs' or 'Marketing "
+            "& technology agency') - NEVER 'Growth Acceleration Platform', 'SaaS', or "
+            "'software platform' unless the evidence shows a real product. If the founder's "
+            "steer names the category or vision they intend to own, that is AUTHORITATIVE - "
+            "claim it exactly. Give confidence + reasoning, and say why it is NOT each adjacent "
+            "wrong box (for an agency, wrong boxes include pure SEO shop, pure software "
+            "platform, pure app-dev shop - derive from the evidence).\n"
             "WORLDVIEW & NARRATIVE: the contrarian thesis ('the old way is X, we believe Y'), "
-            "and why it matters NOW (the market shift making this urgent). This worldview, NOT a "
-            "feature, is what the messaging leads with.\n"
-            "MESSAGING HIERARCHY: the ONE primary message - the category + worldview, the thing a "
-            "hero must say - then secondary messages for section headers and supporting messages "
-            "for body. The primary message sells the NEW CATEGORY, not a feature or a saving.\n"
-            "OBJECTIONS: the real objections a buyer raises, each with the answer - so landing "
-            "pages, emails and sales all handle them the same way.\n"
-            "PROOF STRATEGY (critical): what social proof this company may HONESTLY use today "
-            "and what it may NOT. If there are no customers, testimonials and customer counts "
-            "are NOT allowed - list what IS (a founder story, the product itself, a methodology) "
-            "and a placeholder rule for the rest. List proof TYPES only - never attach a "
-            "specific number or count you cannot verify from the evidence (do not write '400+ "
-            "companies'); if a real figure is not in the evidence, the count is not allowed. "
-            "This is how writers know never to fabricate proof.\n"
+            "and why it matters NOW. For agencies the old way is usually fragmented vendors / "
+            "siloed work; do not invent a platform narrative. Worldview, NOT a feature, leads.\n"
+            "MESSAGING HIERARCHY: the ONE primary message - category + worldview - then "
+            "secondary messages for section headers and supporting messages for body. Sell "
+            "the category honestly; do not sell a product the company does not ship.\n"
+            "OBJECTIONS: real buyer objections with answers - same answers landing pages, "
+            "emails and sales will use.\n"
+            "PROOF STRATEGY (critical): what social proof this company may HONESTLY use TODAY "
+            "from the evidence. If the site shows testimonials, client logos, case studies, or "
+            "published customer counts, those ARE allowed (use only figures that appear in the "
+            "evidence - never inflate them). If there are no customers or testimonials on the "
+            "site, they are NOT allowed - list what IS (founder story, methodology, process) "
+            "instead. List proof TYPES; never invent a number that is not in the evidence.\n"
             "COMPETITORS: for each real competitor, their position vs ours and the one-line "
-            "difference, so a writer can build an honest comparison.\n"
-            "Ground everything in what the product genuinely is - invent no traction, customers "
-            "or numbers.\n"
+            "difference. Prefer competitors in the SAME business model (agency vs agency, "
+            "product vs product) - do not compare a services firm to an unrelated app shop.\n"
+            "Ground everything in what the business genuinely is - invent no traction, "
+            "customers, platforms, or numbers.\n"
             "Return JSON with EXACTLY these keys: {"
             "\"company_category\": str, "
             "\"category_confidence\": number (0-1), \"category_reasoning\": str, "
@@ -214,6 +225,7 @@ class BrandStrategist(ContentBaseAgent):
             return self._empty_llm("set_brand_strategy")
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
+        profile = self._ground_profile_to_evidence(profile, own, notes=notes)
         # Versioning + freshness, so we know when a strategy is stale (a pivot, a site change).
         from datetime import datetime, timezone
         prior_v = (existing.get("meta") or {}).get("strategy_version", 0) if existing else 0
@@ -225,6 +237,7 @@ class BrandStrategist(ContentBaseAgent):
             "last_generated": datetime.now(timezone.utc).isoformat(),
             "last_crawl_site": site or None,
             "competitors_analysed": competitors,
+            "business_model": self._business_model_from_evidence(own),
         }
         self._save_brand_profile(profile)
 
@@ -243,15 +256,177 @@ class BrandStrategist(ContentBaseAgent):
                             "adjacent ones), then the worldview, the primary message, the "
                             "audience, the objections+answers, the competitor matrix, and the "
                             "homepage message. Flag the PROOF STRATEGY plainly - what proof is "
-                            "allowed and what is off-limits (e.g. no testimonials without real "
-                            "customers). Say this is now the strategy every writer follows, so "
-                            "content is on-strategy, not generic - and grounded, claiming no "
-                            "traction the product does not have."},
+                            "allowed and what is off-limits. Say this is now the strategy every "
+                            "writer follows - on-strategy, and grounded in what the business "
+                            "actually is (no invented platform or traction)."},
             {"type": "set_brand_strategy", "category": profile.get("company_category"),
              "pillars": len(profile.get("messaging_pillars") or []), "agent": self.ROLE},
         )
 
     # ── Helpers ────────────────────────────────────────────────────────────────
+
+    _PRODUCT_WORDS = re.compile(
+        r"\b(saas|software\s+platform|our\s+platform|product\s+platform|"
+        r"growth\s+acceleration\s+platform|login|sign[\s-]?up|free\s+trial|"
+        r"pricing\s+plans?|api\b|dashboard)\b",
+        re.I,
+    )
+    _SERVICES_WORDS = re.compile(
+        r"\b(agency|services?|consultation|consulting|clients?|case\s+stud|"
+        r"we\s+help\s+business|digital\s+marketing|seo\b|ppc\b|retainers?|"
+        r"happy\s+customers?|free\s+consultation|our\s+team\s+provides)\b",
+        re.I,
+    )
+    _PLATFORM_CLAIM = re.compile(
+        r"\b(platform|saas|software\s+platform|growth\s+acceleration\s+platform)\b",
+        re.I,
+    )
+
+    @classmethod
+    def _evidence_blob(cls, own: dict) -> str:
+        if not isinstance(own, dict):
+            return ""
+        bits = [
+            own.get("title") or "",
+            own.get("meta_description") or "",
+            " ".join(own.get("h2_sample") or []) if isinstance(own.get("h2_sample"), list)
+            else (own.get("h2_sample") or ""),
+            own.get("summary") or "",
+        ]
+        return " ".join(str(b) for b in bits if b)
+
+    @classmethod
+    def _business_model_from_evidence(cls, own: dict) -> str:
+        """services | product | unclear - from site copy, not from ambition."""
+        blob = cls._evidence_blob(own)
+        if not blob:
+            return "unclear"
+        svc = len(cls._SERVICES_WORDS.findall(blob))
+        prod = len(cls._PRODUCT_WORDS.findall(blob))
+        if svc >= 2 and svc > prod:
+            return "services"
+        if prod >= 2 and prod > svc:
+            return "product"
+        if svc > 0 and prod == 0:
+            return "services"
+        if prod > 0 and svc == 0:
+            return "product"
+        return "unclear"
+
+    @classmethod
+    def _founder_claims_platform(cls, notes: str) -> bool:
+        return bool(notes and cls._PLATFORM_CLAIM.search(notes))
+
+    @classmethod
+    def _ground_profile_to_evidence(
+        cls, profile: dict, own: dict, *, notes: str = "",
+    ) -> dict:
+        """Deterministic guard: never leave a services firm labeled as a platform.
+
+        Measured: Nucleo's site is a digital marketing & technology agency; ambition-
+        altitude prompting produced 'Growth Acceleration Platform for SMBs' and banned
+        the testimonials the homepage already publishes. Prompt alone is not enough.
+        """
+        out = dict(profile or {})
+        model = cls._business_model_from_evidence(own)
+        blob = cls._evidence_blob(own)
+        founder_platform = cls._founder_claims_platform(notes)
+
+        if model == "services" and not founder_platform:
+            cat = str(out.get("company_category") or "")
+            if cls._PLATFORM_CLAIM.search(cat) or not cat:
+                out["company_category"] = (
+                    "Digital growth partner for SMBs "
+                    "(marketing, technology & AI services)"
+                )
+                out["category_confidence"] = min(
+                    float(out.get("category_confidence") or 0.85), 0.9)
+                reason = (out.get("category_reasoning") or "").strip()
+                out["category_reasoning"] = (
+                    (reason + " " if reason else "")
+                    + "Grounded to SERVICES: site sells marketing/tech work via "
+                    "consultation and client delivery, not a login product. "
+                    "Category must not claim 'platform'."
+                ).strip()
+            nots = list(out.get("category_is_not") or [])
+            if not any(
+                isinstance(x, dict) and cls._PLATFORM_CLAIM.search(str(x.get("category") or ""))
+                for x in nots
+            ):
+                nots.append({
+                    "category": "SaaS / growth acceleration platform",
+                    "why_not": (
+                        "Buyers do not log into a Nucleo product; the company delivers "
+                        "services (SEO, ads, development, AI solutions) as a partner."
+                    ),
+                })
+            out["category_is_not"] = nots
+
+            pos = str(out.get("company_positioning") or "")
+            if cls._PLATFORM_CLAIM.search(pos):
+                out["company_positioning"] = (
+                    "The integrated digital growth partner for SMBs - marketing, "
+                    "custom technology, and AI under one strategy, not a stack of "
+                    "disconnected vendors."
+                )
+            mh = out.get("messaging_hierarchy") if isinstance(
+                out.get("messaging_hierarchy"), dict) else {}
+            mh = dict(mh)
+            primary = str(mh.get("primary_message") or "")
+            if cls._PLATFORM_CLAIM.search(primary) or not primary:
+                mh["primary_message"] = (
+                    "The digital growth partner that unifies marketing, technology, "
+                    "and AI for SMBs."
+                )
+            out["messaging_hierarchy"] = mh
+
+            tags = out.get("taglines") or []
+            if isinstance(tags, list):
+                out["taglines"] = [
+                    cls._PLATFORM_CLAIM.sub("Partner", str(t)) if cls._PLATFORM_CLAIM.search(str(t))
+                    else t
+                    for t in tags
+                ] or ["Growth, Unified.", "One Partner. All Growth Levers."]
+
+            pitch = str(out.get("elevator_pitch") or "")
+            if cls._PLATFORM_CLAIM.search(pitch):
+                out["elevator_pitch"] = (
+                    "We help SMBs grow by combining digital marketing, custom "
+                    "development, and AI solutions under one accountable team."
+                )
+
+        # Proof must match what the site already publishes.
+        proof = out.get("proof_strategy") if isinstance(out.get("proof_strategy"), dict) else {}
+        proof = dict(proof)
+        allowed = [str(x) for x in (proof.get("allowed_social_proof") or []) if str(x).strip()]
+        banned = [str(x) for x in (proof.get("not_allowed") or []) if str(x).strip()]
+        has_social = bool(re.search(
+            r"\b(testimonial|review|happy\s+customers?|case\s+stud|client\s+success|"
+            r"\d[\d,+]*\s*\+?\s*(clients?|customers?))\b",
+            blob, re.I,
+        ))
+        if has_social:
+            for label in (
+                "Published client testimonials and reviews",
+                "Case studies shown on the company site",
+                "Client/customer counts published on the site (as written, not inflated)",
+            ):
+                if not any(label.lower() in a.lower() for a in allowed):
+                    allowed.append(label)
+            banned = [
+                b for b in banned
+                if not re.search(r"testimonial|client\s*count|case\s*stud|review", b, re.I)
+            ]
+            if not any("guarantee" in b.lower() or "unverified" in b.lower() for b in banned):
+                banned.append("Unverified percentages, guarantees, or invented performance claims")
+            proof["placeholder_strategy"] = (
+                proof.get("placeholder_strategy")
+                or "Use only proof already published on the site; never invent new numbers."
+            )
+        proof["allowed_social_proof"] = allowed
+        proof["not_allowed"] = banned
+        out["proof_strategy"] = proof
+        return out
 
     def _brand_site_url(self) -> str:
         c = self._company_record() if hasattr(self, "_company_record") else {}

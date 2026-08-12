@@ -8,6 +8,9 @@ All generated assets are stored and tracked for reuse across the team.
 
 from __future__ import annotations
 
+import base64
+from pathlib import Path
+
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.brief_checks import vague_visual_request
 from app.agents.marketing.content_base import ContentBaseAgent
@@ -108,6 +111,12 @@ class CreativeDesigner(ContentBaseAgent):
             "DESIGN PRINCIPLES:\n"
             "- Every visual must serve the message - no decoration for decoration's sake.\n"
             "- Match the brand palette and voice. Pull from brand memory when available.\n"
+            "- PRODUCT FIDELITY (non-negotiable): the image must depict THIS company's "
+            "actual product/category from the company profile on file - whatever that "
+            "is (AI ops, fintech/payments, auto, …). Never invent a nearby category "
+            "just because stock creatives like it. Wrong product for THIS profile = fail.\n"
+            "- Text on image: only use text_overlay when the brief gives exact words. "
+            "Do NOT invent slogans. Prefer visuals without slogan text when unsure.\n"
             "- Social graphics: platform-optimized dimensions automatically applied.\n"
             "- Be specific about what you want in the image: subject, composition, colors, mood.\n"
             "- Video briefs: include shot list, timing, text overlays, transitions, and music mood.\n"
@@ -344,6 +353,82 @@ class CreativeDesigner(ContentBaseAgent):
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
+    def _product_grounded_prompt(
+        self, concept: str, *, text_overlay: str = "", colors: str = "",
+    ) -> str:
+        """Image models invent plausible-but-wrong product slogans without grounding.
+
+        Measured live: Zavorik (AI Department-as-a-Service) Instagram graphic came back
+        as 'Simplify Your Payments with Zavorik' - classic fintech stock hallucination
+        because the prompt was only a vague concept with no company identity. Also saw
+        other brand names appear when the model treated 'startup SaaS' as a free slot.
+        """
+        from app.agents.language_pref import company_lock_image_rules
+        profile = (self._company_profile_line() or "").strip()
+        brand = (self._brand_prompt_suffix() or "").strip()
+        name = (self._company_name() or "").strip()
+        parts: list[str] = []
+        if profile:
+            parts.append(profile)
+        parts.append(company_lock_image_rules(name, profile))
+        parts.append(f"Visual concept: {concept.strip()}")
+        overlay = (text_overlay or "").strip()
+        if overlay:
+            parts.append(
+                f"Render ONLY this exact on-image text (no other slogans): '{overlay}'"
+            )
+        else:
+            if name:
+                parts.append(
+                    f"Prefer NO slogan text in the image. If any text appears, use "
+                    f"only the company name '{name}' - never a made-up tagline, never "
+                    f"another company's name."
+                )
+            else:
+                parts.append("Prefer NO promotional slogan text in the image.")
+        if colors:
+            parts.append(f"Use these brand colors: {colors}")
+        if brand:
+            parts.append(brand)
+        return ". ".join(parts)
+
+    def _image_fails_product_lock(self, file_path: str, company_name: str) -> str | None:
+        """Vision sniff against THIS company's profile - not a static deny-list.
+
+        A fintech profile may correctly say 'payments'. Fail only when the pixels claim
+        another brand, or a product category the profile does not support.
+        """
+        try:
+            from app.core.vision import describe_image
+            p = Path(file_path)
+            if not p.is_file():
+                root = Path(__file__).resolve().parents[3]
+                p = root / file_path
+            if not p.is_file():
+                return None
+            profile = (self._company_profile_line() or "").strip() or "(no profile on file)"
+            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+            data_url = f"data:image/png;base64,{b64}"
+            q = (
+                f"Company name: '{company_name}'.\n"
+                f"Company profile (source of truth):\n{profile[:600]}\n\n"
+                "Read ALL text visible in this marketing image. Answer YES on the first "
+                "line if EITHER: (1) it names/logos any company other than the company "
+                "name above, OR (2) the on-image slogan/product claim is NOT supported by "
+                "the profile (invented category). Answer NO if the image matches the "
+                "profile (including when the profile IS payments/fintech and the image "
+                "says payments). Second line: quote the visible text."
+            )
+            desc = describe_image(data_url, q)
+            if not desc or desc.startswith("["):
+                return None
+            head = desc.strip().splitlines()[0].upper()
+            if head.startswith("YES"):
+                return desc[:240]
+        except Exception as e:
+            log.warning(f"product-lock vision check skipped: {e}")
+        return None
+
     def _generate_social_graphic(self, args: dict):
         platform = (args.get("platform") or "instagram").strip().lower()
         concept = (args.get("concept") or "").strip()
@@ -355,11 +440,9 @@ class CreativeDesigner(ContentBaseAgent):
         colors = args.get("brand_colors") or ""
         dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
 
-        prompt = concept
-        if text_overlay:
-            prompt += f". Include text: '{text_overlay}'"
-        if colors:
-            prompt += f". Use these brand colors: {colors}"
+        prompt = self._product_grounded_prompt(
+            concept, text_overlay=text_overlay, colors=colors,
+        )
 
         result = self._assets.generate_image(
             self.company_id,
@@ -380,6 +463,36 @@ class CreativeDesigner(ContentBaseAgent):
                  "fallback": "Describe what you need - I can retry or adjust the prompt."},
                 {"type": "error", "tool": "generate_social_graphic"},
             )
+
+        # One retry if pixels invent another brand or a product the profile doesn't support.
+        name = (self._company_name() or "").strip() or "our company"
+        abs_or_rel = result.get("file_path") or result.get("relative_path") or ""
+        bad = self._image_fails_product_lock(abs_or_rel, name)
+        if bad:
+            log.warning(f"social graphic failed product lock - regenerating once: {bad[:120]}")
+            profile = (self._company_profile_line() or "").strip()[:300]
+            retry_prompt = (
+                prompt
+                + f". CRITICAL RETRY: previous render wrongly showed: {bad[:160]}. "
+                f"Redraw faithful to this profile only: {profile or name}. "
+                f"ZERO invented slogans; if any text, only '{name}' or profile words. "
+                "No other brands."
+            )
+            retry = self._assets.generate_image(
+                self.company_id,
+                prompt=retry_prompt,
+                platform=platform,
+                style=style,
+                dimensions=dims,
+                aspect_ratio=aspect,
+                agent_role=self.ROLE,
+                department_id=self._dept_id,
+                tags=["social", platform, style, "product_lock_retry"],
+                context=f"Social media graphic for {platform} (product-lock retry)",
+            )
+            if retry.get("success"):
+                result = retry
+                prompt = retry_prompt
 
         self._auto_save(
             f"Generated {platform} graphic: {concept[:60]}. "

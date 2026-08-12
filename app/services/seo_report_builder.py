@@ -1403,11 +1403,20 @@ def _score_categories(pages: list[dict], n: int, sm: dict, rb: dict, psi: dict |
                        f"WebSite, Article, BlogPosting, FAQPage, BreadcrumbList)"},
         ],
         "keyword": [
+            {"label": "Crawl baseline",
+             "detail": "45 starting points once pages were crawled", "points": 45},
             {"label": "Location modifier in any crawled title",
              "detail": "yes" if loc_titles else "no", "points": loc_titles * 20},
             {"label": "Average page depth 400+ words",
              "detail": "yes" if avg_w >= DEPTH_CREDIT_WORDS else "no",
              "points": 10 if avg_w >= DEPTH_CREDIT_WORDS else 0},
+            # Formula tops out at 75 without rank data. Leaving the last 25 unnamed made
+            # "Keyword Targeting 75/100" sit beside "No issue detected" with nothing to
+            # attribute the missing points to.
+            {"label": "Keyword rank / intent match",
+             "detail": "not measured in this audit (needs Search Console or a named "
+                       "target keyword) — remaining points unavailable",
+             "points": 0},
         ],
         "competitor": [
             {"label": label, "detail": "pass" if ok else "fail"}

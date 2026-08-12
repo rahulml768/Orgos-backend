@@ -383,6 +383,8 @@ class MarketingTick:
                 "company_id": company_id, "platform": platform,
                 "post_copy": (item.get("body") or "").strip(),
                 "asset_id": meta.get("asset_id"),
+                "image_url": meta.get("image_url"),
+                "calendar_item_id": item.get("id"),
             })
         except Exception as e:
             log.error(f"marketing tick: publish raised for {item.get('id')}: {e}")

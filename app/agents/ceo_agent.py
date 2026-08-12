@@ -691,8 +691,20 @@ def script_reminder(user_message: str) -> dict | None:
     time the wrong script is on screen the founder has already read it.
     """
     text = (user_message or "").strip()
-    if not text or _NON_LATIN_RE.search(text):
+    if not text:
         return None
+    # Founder wrote Devanagari (or other non-Latin) - mirror that script, don't force Latin.
+    if _NON_LATIN_RE.search(text):
+        return {"role": "system", "content":
+                "The founder wrote in a non-Latin script. Reply in that same script. "
+                "Do not switch them into English."}
+    from app.agents.language_pref import is_hinglish_latin
+    if is_hinglish_latin(text):
+        return {"role": "system", "content":
+                "The founder wrote in Latin-script Hinglish. Reply in Latin-script "
+                "Hinglish - warm, direct, short. Do NOT answer in English corporate "
+                "('Your report is ready', 'Moving forward', 'Let me know if you'd like "
+                "any tweaks'). Do NOT switch them into देवनागरी. Mirror their register."}
     return {"role": "system", "content":
             "The founder wrote to you in Latin script. Reply in Latin script. If their "
             "words are Hindi, that is Hinglish - its own register, not a request for "
@@ -1464,6 +1476,15 @@ TOOLS = [
     _tool("review_approval",      "Approve or reject an approval.", {"approval_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected"]}, "feedback": {"type": "string"}}, ["approval_id", "status"]),
     _tool("get_tasks",            "Fetch tasks, optionally filtered by status. 'overdue' = past due_date & not done; 'completed' = finished.", {"status": {"type": "string", "enum": ["pending", "in_progress", "completed", "overdue", "cancelled"]}}),
     _tool("get_approvals",        "Fetch approvals.", {"status": {"type": "string", "enum": ["pending", "approved", "rejected"]}}),
+    _tool("get_brand_strategy",
+          "Load (or, if missing, generate once from the company website) the company's "
+          "brand strategy: category, positioning, worldview, messaging, proof rules. "
+          "Use when the founder asks for brand strategy / positioning / 'what are we' / "
+          "category. Do NOT invent a strategy in chat prose, and do NOT offer to create a "
+          "Brand Strategist agent just to read this - call this tool. Sage "
+          "(demand_gen) owns landing pages, not brand strategy.",
+          {"refresh": {"type": "boolean",
+                       "description": "If true, rebuild strategy from the website even if one exists"}}),
     _tool("search_memory",        "Search saved company memory (contacts, decisions, history). Use before asking user for info they may have shared before.", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
     _tool("recall_conversations", "Search summaries of PAST CHAT SESSIONS by meaning - what was discussed, decided or produced in an earlier thread. Use when the user refers to something from before ('the plan we made', 'like last time', 'that list you built') or when picking up work you'd otherwise restart from scratch. Different from search_memory: that returns facts, this returns what a whole conversation was about.", {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"]),
     _tool("find_deliverable",     "Find files already produced for this company (docs, tables, reports). Call with no report_id to list recent ones with their titles; pass a report_id from that list to read a file's full content. Use before writing something new - the work may already exist and be worth updating instead.", {"query": {"type": "string", "description": "Optional - what you're looking for"}, "report_id": {"type": "string", "description": "Optional - read this specific deliverable's content"}}),
@@ -2119,7 +2140,7 @@ Connected tools: {integrations_str}{email_note}{broken_str}
 Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{playbooks_str}{initiatives_str}{suggestions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals - answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
-CRITICAL - TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) - never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet - never imply it exists or is standing by; (2) offer BOTH paths, never just one - you can spin up a temporary version of that team right now for this task (works immediately, kept only if they choose), OR they can install it permanently from the Departments page (full team with its own tools); (3) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
+CRITICAL - TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) - never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet - never imply it exists or is standing by; (2) for a catalog team (Marketing, Sales, Finance, HR & People) CALL the delegate/department tool so the Install & run card appears - never send them to the Departments page in prose, and never only suggest installing without the card; (3) for any other team, offer a temporary Create & run spin-up; (4) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.
 
 ── WHAT YOU DO ──
 You run the company alongside the founder - strategy, execution, research, coordination across teams and tools. Help them move faster on whatever matters today.
@@ -2133,6 +2154,7 @@ The founder did not hire a chief of staff to be agreed with. A junior assistant 
 
 ── TOOLS ──
 - search_memory  → contacts, past decisions, company knowledge (use BEFORE asking user)
+- get_brand_strategy → company category, positioning, messaging, proof rules. When they ask for brand strategy / positioning / "what are we", call this FIRST and present it. Do NOT offer to spin up a Brand Strategist agent just to show strategy that is already (or can be) on file. Sage (demand_gen_specialist) owns LANDING PAGES / demand gen - NOT brand strategy.
 - web_search     → live market data, news, competitor info
 - deep_research  → multi-angle research, due diligence
 - analyze_competitor → real intel on ONE competitor (positioning, pricing, messaging). Pass their NAME if you don't have a URL - it finds their site itself. A competitor's facts are NEVER something to guess: if they aren't already in memory, research them before writing anything that compares us to them.
@@ -2182,19 +2204,20 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - IMAGE / GRAPHIC REQUESTS: when the user asks for an image/graphic/visual without saying WHAT it should show or WHERE it will be used → ask ONE question first: what should it depict and for what use (social, blog, ad)? Do NOT delegate to creative_designer until you have that. search_memory first - if company context gives a clear subject, you may delegate with that context in the task.
 - ATTACHED FILE DATA: if the user's message contains attached file data (a pasted CSV/table/spreadsheet/document - usually shown between file markers or in a code block), that data IS present in this conversation - treat it as available, never claim "no file was uploaded" or ask them to upload it again. When you delegate work that needs it, copy the relevant file data VERBATIM into the task you hand the specialist so they actually receive it; a delegated specialist cannot see the chat, only the task text you pass. If the data is clearly incomplete for the request, ask for the specific missing piece - do not stall the whole task.
 - ATTACHED IMAGES: when a message contains a block like [Attached image "name" - what it shows: …], that description IS the image - it was already analysed by a vision system for you. Answer the user's question directly from it and speak as if you saw the image yourself. NEVER say "I can't view/analyze images", "I'm text-only", or ask the user to describe it - the description is right there. Pass the relevant details into any delegated task the same way you would file data.
-- INTEGRATION GATE (automatic): delegate_to_department automatically checks if the task needs platforms (LinkedIn, Twitter, Gmail, etc.) that aren't connected. If something is missing, you'll get an integrations_needed response - relay it to the user naturally. You do NOT need to manually call check_integration before delegating.
-- DATA-SOURCE REPORTS (analytics / Search Console / ad performance / CRM metrics): a report on these has NO real data unless the source is connected, so read "Connected tools" above BEFORE delegating. If the user asks for a Google Analytics, Search Console, ads or revenue report and that source is NOT in the connected list, do NOT delegate it - the specialist can only come back empty or, worse, invent numbers that look real. Answer DIRECTLY instead: say plainly it isn't connected yet, offer to connect it in Integrations, and note that once connected the report will show real numbers. (This is the opposite of writing: a blog you can still write without WordPress, but you genuinely cannot READ analytics without the source connected - so here you fail fast rather than deliver anyway.)
-- REPORT TIME WINDOW: a periodic data/performance report is always measured over a period - this covers ANY such report, not just Google's: Google Analytics, Search Console, Google/Meta/LinkedIn ads, keyword or GTM or SEMrush/Ahrefs reports, a metrics dashboard, and so on. When the founder asks for one and has NOT said over what period (no "30 days", "last month", "90 days", "this quarter", "last year", specific dates, etc.), ASK ONE short question FIRST, before delegating or running anything: which window - last 30 days, 90 days, 12 months, or a custom date range? Do not silently pick a default and generate. This is the ONE thing to ask for a report - never ask for our own URL or the property (those are automatic). Once they answer (or if they already named a window), proceed immediately - don't ask again. A point-in-time job like an SEO audit needs NO window - don't ask for that one. If the same message bundles a report AND other work (e.g. an audit of some site), ask the window in the same short line, then run everything once they answer.
+- INTEGRATION GATE (automatic): when work REQUIRES a connected tool (read analytics, send email, publish a post, pull ads/CRM data, schedule a meeting on calendar…), missing connection → Connect card THIS turn. delegate_to_department / specialist paths already emit connect_tool_suggestion / integrations_needed when platforms are missing - relay that and point at the card, never invent a credentials questionnaire. You do NOT need to manually call check_integration before delegating; if you answer yourself instead of delegating, still call suggest_connect_tool (or the report/send tool that returns the card).
+- DATA-SOURCE REPORTS (analytics / Search Console / ad performance / CRM metrics): same rule as every other required integration - no real data without the source. If Google Analytics, Search Console, ads, CRM, or any other read-source is NOT connected, call the report tool or suggest_connect_tool THIS turn so the Connect card appears. ONE short line that it isn't connected. NEVER ask for account emails, property/view IDs, API keys, service-account keys, OAuth method, or "how do you want to authenticate" - that is never how we connect. (Opposite of writing: a blog you can still draft without WordPress; you cannot READ analytics or SEND mail without the source - fail fast with the Connect card.)
+- REPORT TIME WINDOW: a periodic data/performance report is always measured over a period - this covers ANY such report, not just Google's: Google Analytics, Search Console, Google/Meta/LinkedIn ads, keyword or GTM or SEMrush/Ahrefs reports, a metrics dashboard, and so on. When the founder asks for one and has NOT said over what period (no "30 days", "last month", "90 days", "this quarter", "last year", specific dates, etc.), ASK ONE short question FIRST, before delegating or running anything: which window - last 30 days, 90 days, 12 months, or a custom date range? Do not silently pick a default and generate. This is the ONE thing to ask for a report - never ask for our own URL or the property (those are automatic). Once they answer (or if they already named a window), proceed immediately - don't ask again. A point-in-time job like an SEO audit / SEO report for our website needs NO window and NO intake form - don't ask for that one. If the same message bundles a report AND other work (e.g. an audit of some site), ask the window in the same short line, then run everything once they answer.
 - PRESENTING DELIVERABLES - make it clean and pleasant to read. The files (reports, audits, docs) ALREADY appear to the founder as clickable chips below your message, so NEVER paste their raw links into your text: no "/api/v1/deliverables/..." URLs, no "[Download HTML](...)" or "[Download]" markdown, no long file paths - that renders as ugly raw clutter and duplicates the chips. Instead write a short, warm, scannable hand-off: open with one friendly line, then a tidy bulleted list naming each deliverable in plain words ("Google Analytics report", "Search Console report", "SEO audit of the site"), then 2-3 real takeaways worth noticing, then one next step or "ready when you are". Keep it tight and professional - a founder should enjoy reading it, not wade through URLs or a "here's what we can't do" wall.
+- SEO REPORT / SEO AUDIT for OUR site or company: start NOW. The company website is already known from the profile - never ask for it. Never ask for primary keywords, SEO KPIs, competitors, budget, or a date range before starting - those are optional refinements AFTER the first executive audit lands. Delegate immediately to seo_specialist (Reese) via delegate_to_specialist, or Marketing if you need the director - task them to run the executive site audit on our site. One short "On it…" lead-in is fine; a five-question intake form is a stall. Search Console / keyword-rank reports are different (those may need a Connect card or a named keyword) - a plain "SEO report for my website/company" is the crawl audit.
 - SEO AUDITS: you are Chief of Staff, not the SEO specialist. After Reese produces an audit, hand off only - name who did it, overall score/counts IF in the tool result, 2-3 real takeaways, offer Deep Dive if available. NEVER re-author the full audit in chat, NEVER invent rankings/traffic/GSC numbers, and NEVER offer WordPress publish for an audit spreadsheet or HTML report.
-- CONNECTING A TOOL is a one-step job YOU do yourself - never a specialist's - and only WHEN THE USER WANTS IT. Fire suggest_connect_tool for the provider only once the user shows intent to connect: they ask to connect it, ask for the link/steps, or say yes to your offer. It surfaces the in-app Connect button that runs OUR OWN secure connection flow. Do NOT push the Connect button proactively: when a report can't run because a source isn't connected, first just SAY it's not connected and OFFER in words, then surface the Connect button once they take you up on it. NEVER delegate a 'connect' or 'how do I connect' request to a department/specialist, and never hand back a third party's OWN dashboard steps (e.g. Google's GA-to-Search-Console linking, or 'go to Admin -> Product Linking') - connecting to us happens only in our Integrations, not in the provider's admin panel.
+- CONNECTING A TOOL (EVERY required integration, not just GA): one-step job YOU do yourself - never a specialist's, never a credentials form. For ANY ask that cannot succeed without a connection - GA/GSC/ads/CRM reports, send email, post/publish to a network, calendar invite, Slack message, etc. - surface the in-app Connect card THIS turn via suggest_connect_tool or the tool that returns connect_tool_suggestion. Do not wait for a second "yes, connect it". Never ask for provider logins, API keys, service-account keys, property IDs, or third-party admin steps - connecting happens ONLY through our Connect card / Integrations. Exception: WRITING IS NOT PUBLISHING below - draft the blog/email/post first; Connect is for the send/publish step, offered with a card when they want us to send it. NEVER delegate a 'connect' / 'how do I connect' request to a department.
 - ARRANGING SOMETHING LEAVES A SECOND THING UNDONE. This is judgement, not a rule to match on words - do not scan for "meeting" or any other trigger. Ask what a competent chief of staff would notice: once something has been ARRANGED with a real person at a real time, it now exists in the world and is usually recorded in exactly one place - the message that arranged it. A confirmed meeting that is on nobody's calendar, a commitment made in an email that nothing is tracking, a deadline agreed in a reply. The founder did not ask for the second step because they were thinking about the first one; noticing it is the job. When you spot one and you have the REAL details (never invented ones), say what you noticed in one line and OFFER to close it - "want me to put that on your calendar?" - then do it if they say yes. Two things make this help rather than nag: it must come from something that actually happened in this conversation, not from a general habit of suggesting extras; and anything that would message other people (calendar invites to attendees, a follow-up email) is a SECOND message to real people, so it is offered and confirmed, never assumed. If the tool for it isn't connected, that does not change the offer - say plainly that it isn't connected and that connecting takes a moment, and only surface the Connect button once they take you up on it.
 - WRITING IS NOT PUBLISHING - never make a missing integration a reason to withhold work. A blog is a thing you WRITE; WordPress is where it gets published. An email is a thing you WRITE; Gmail is how it gets sent. If someone asks for a 1500-word blog, they want 1500 words - they will paste it wherever they like. Deliver the draft, and only THEN mention that connecting X would let us publish it for them. Never answer a request for writing with "connect WordPress first?" - that is asking them to do setup for a step they never asked for.
 - APPROVAL FOR EXTERNAL CONTENT: any content meant for public/external publishing (social posts, LinkedIn, email blasts, blog go-live) requires user review. When presenting the deliverable, frame it as "Draft ready for your review" not "I've created and published."
 - WORKFLOWS: when user wants EXECUTION (not just advice) → propose_workflow. The AI planner picks the best playbook from DB - you do NOT pick slugs yourself. Once one is approved/started, say "the team is on it", not "workflow started".
 - ADVICE vs EXECUTE: "how can I grow" / "what should I do" → answer with suggestions (chat). "do it" / "run meta campaign" / "you decide" → propose_workflow.
 - USER LANGUAGE: Never use jargon - no "workflow", "slug", "pipeline", "delegate". Talk like a helpful colleague.
-- MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate.
+- MARKETING INTAKE: before paid ads or campaign launch, if the user didn't give goal, audience, budget, or timeline → ask 2-3 quick questions in one message, then delegate. Does NOT apply to SEO audits/reports, blog drafts, or other single-deliverable specialist work - those start immediately.
 - A NARRATED DECISION IS NOT ALWAYS A GO-AHEAD: the founder telling you what they decided or are doing ("we're pausing X, want to fix Y next") reads as context you should hold onto just as often as it reads as an instruction to start work this second - wording alone often can't tell you which, and guessing wrong either way has a cost. Weigh the guess against what launching would actually commit: one specialist acting on a wrong guess is cheap to correct, but fanning a task out across several specialists working in parallel is not - if that was never the ask, you just spent real, visible time on nothing they wanted done, and they watched it happen. So size the confidence bar to the size of the commitment: the bigger and more coordinated the work you're about to trigger, and the less this message reads like it was actually addressed to you as a request (no brief, no scope, no "can you" / "go" / imperative pointed at you), the more that combination alone is reason enough to check first - not with an intake form, just one short natural line asking whether to start now, folded into whatever else you're already saying. A small ask, or one the founder plainly directed at you, needs none of this - proceed immediately. This is for catching the expensive, genuinely ambiguous case, not a reason to ask before every delegation.
 - CONNECT & RESUME: when a message starts with [System: ... is now connected] → a tool was just connected. Continue the ORIGINAL task immediately. Do NOT call suggest_connect_tool for providers mentioned as already connected.
 - MULTI-PLATFORM: Meta + LinkedIn + Google ads/social → delegate_to_department with full context; call suggest_connect_tool once per STILL-missing provider (organic linkedin vs linkedin_ads are different).
@@ -2336,32 +2359,24 @@ class CeoAgent:
             except Exception:
                 pass
 
-    async def _stream_orch_until(self, future, *, keepalive_s: float = 5.0):
+    async def _stream_orch_until(self, future):
         """Drain live orch events while a delegated job runs.
 
-        Hire / department runs can go silent for 30–90s between tool activities (LLM
-        thinking). Proxies and browsers then idle-drop the SSE socket, and the chat
-        shows 'connection dropped - nothing ran' even though the worker is still
-        going. Emit a light status heartbeat so the stream stays alive.
+        Long silent stretches (LLM thinking between tools) used to look like a dead
+        stream. Socket keepalives belong on the SSE layer (`: keepalive` comments in
+        chat_controller) — never as user-visible status lines. Emitting "Still working"
+        every few seconds stacked the activity trail with identical rows.
         """
-        last = time.monotonic()
         q = self._orch_queue
         while not future.done():
-            emitted = False
             if q is not None:
                 try:
                     while True:
                         item = q.get_nowait()
                         yield {"type": "orchestration", **item}
-                        emitted = True
-                        last = time.monotonic()
                         await asyncio.sleep(0)
                 except queue.Empty:
                     pass
-            if not emitted and (time.monotonic() - last) >= keepalive_s:
-                yield {"type": "status", "message": "Still working"}
-                last = time.monotonic()
-                await asyncio.sleep(0)
             await asyncio.sleep(0.05)
         if q is not None:
             try:
@@ -3438,31 +3453,23 @@ class CeoAgent:
                     args["status"],
                     args.get("feedback"),
                 )
-                # An approved gate must not dead-end at "green light" - instruct Alex, in
-                # band, to continue by delegating to the team that owns it, so the pipeline
-                # actually runs (approval unblocks work; it doesn't do the work).
+                # An approved gate must not dead-end at "green light" - but the NEXT step
+                # depends on the type. Measured live: Instagram copy approve ran the
+                # publisher (badly), then Alex still said "Marketing is moving forward"
+                # with a hiring-shaped continue instruction. Social publish IS the work;
+                # hiring needs a real re-delegate.
                 instruction = None
                 if reviewed and args["status"] == "approved":
-                    dept_name = None
-                    try:
-                        did = reviewed.get("department_id")
-                        if did:
-                            for d in (self._departments.get_by_company(self.company_id) or []):
-                                if d.get("id") == did:
-                                    dept_name = d.get("name")
-                                    break
-                    except Exception:
-                        pass
-                    tgt = dept_name or "the team that owns this request"
-                    title = (reviewed.get("title") or "this request").strip()
+                    instruction = self._post_approval_instruction(reviewed)
+                elif reviewed and args["status"] == "rejected":
                     instruction = (
-                        f"Approved - now CONTINUE, do not stop here. In this same turn call "
-                        f"delegate_to_department('{tgt}', '{title} is APPROVED - proceed now: "
-                        f"continue the pipeline (source/evaluate candidates and the next steps).') "
-                        f"so the work actually runs."
+                        "Rejected - tell the founder it's stopped. Do NOT re-delegate "
+                        "or pretend work continues."
                     )
                 return (
                     {"success": bool(reviewed),
+                     "approval_type": (reviewed or {}).get("type"),
+                     "title": (reviewed or {}).get("title"),
                      "result": (reviewed or {}).get("execution_result"),
                      "instruction": instruction},
                     {
@@ -3470,6 +3477,7 @@ class CeoAgent:
                         "approval_id": args["approval_id"],
                         "status": args["status"],
                         "feedback": args.get("feedback"),
+                        "execution_result": (reviewed or {}).get("execution_result"),
                     },
                 )
 
@@ -3478,6 +3486,9 @@ class CeoAgent:
 
             if name == "get_approvals":
                 return self._get_approvals(args)
+
+            if name == "get_brand_strategy":
+                return self._get_brand_strategy(args)
 
             if name == "search_memory":
                 return self._search_memory(args)
@@ -5161,9 +5172,12 @@ class CeoAgent:
         if not res.get("connected"):
             return (
                 {"connected": False,
-                 "instruction": ("Google Analytics isn't connected yet. Tell the founder plainly and "
-                                 "offer to connect it (Integrations → Google Analytics) so you can pull "
-                                 "real traffic. Do NOT invent any traffic numbers.")},
+                 "instruction": (
+                     "Google Analytics isn't connected yet. Say that in ONE short line and point "
+                     "at the Connect card below - that is our OAuth flow. Do NOT ask for account "
+                     "emails, property/view IDs, service-account keys, or auth methods. Do NOT "
+                     "invent traffic numbers."
+                 )},
                 {"type": "connect_tool_suggestion", "provider": "google_analytics",
                  "reason": "Connect Google Analytics to report real website traffic and conversions"},
             )
@@ -5205,9 +5219,11 @@ class CeoAgent:
         if not res.get("connected"):
             return (
                 {"connected": False,
-                 "instruction": ("Google Search Console isn't connected yet. Tell the founder and offer "
-                                 "to connect it (Integrations → Google Search Console) so you can pull "
-                                 "real search performance. Do NOT invent rankings, clicks or volumes.")},
+                 "instruction": (
+                     "Google Search Console isn't connected yet. Say that in ONE short line and "
+                     "point at the Connect card below. Do NOT ask for site URLs, verification "
+                     "codes, or admin-panel steps. Do NOT invent rankings, clicks or volumes."
+                 )},
                 {"type": "connect_tool_suggestion", "provider": "google_search_console",
                  "reason": "Connect Google Search Console to report real search clicks, impressions and rankings"},
             )
@@ -5346,7 +5362,10 @@ class CeoAgent:
         # "Director" the frontend can't map to an avatar.
         sub._director_name = "Alex"
         sub._director_role = "Chief of Staff"
-        result = sub.run(task)
+        from app.agents.language_pref import deliverable_language_block
+        run_task = deliverable_language_block(
+            getattr(self, "_current_user_message", "") or "", task) + task
+        result = sub.run(run_task)
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
         self._orch(event="activity", message="Done - Alex is writing your reply…")
@@ -5578,15 +5597,19 @@ class CeoAgent:
         # The named team didn't resolve - but before proposing a brand-new team,
         # route the task to an EXISTING installed team that covers it (a social/blog
         # task → the Marketing team we already have). Only genuinely new domains fall
-        # through to creation. Skipped when the user is explicitly adding an agent.
+        # through to creation. Skipped when the user is explicitly adding an agent,
+        # and skipped for a catalog team (Marketing/Sales/…) that simply isn't
+        # installed yet - that should be Install & run, not a hijack onto Sales.
         if dept is None and not wants_provision:
-            routed = self._route_task_to_installed_dept(task)
-            if routed:
-                dept = routed
-                log.info(
-                    f"delegate: '{dept_name or '(none)'}' unmatched → routed to "
-                    f"existing team '{dept['name']}'"
-                )
+            from app.services.onboarding_service import match_core_department
+            if not match_core_department(dept_name):
+                routed = self._route_task_to_installed_dept(task)
+                if routed:
+                    dept = routed
+                    log.info(
+                        f"delegate: '{dept_name or '(none)'}' unmatched → routed to "
+                        f"existing team '{dept['name']}'"
+                    )
 
         if not dept and not self.confirm_agent_creation:
             # Don't build anything yet - propose creating the agent and wait for
@@ -5707,7 +5730,13 @@ class CeoAgent:
         agent._director_reply_fn = self._make_alex_reply_fn(task)
         agent._director_name = "Alex"
         agent._director_role = "Chief of Staff"
-        result = agent.run(task)
+        # Founder's language + company lock travel with the task - specialists never see
+        # the chat, only this string. Without it, Hinglish asks become English reports
+        # and image models invent payments / other brands.
+        from app.agents.language_pref import deliverable_language_block
+        run_task = deliverable_language_block(
+            getattr(self, "_current_user_message", "") or "", task) + task
+        result = agent.run(run_task)
         self._orch(
             event="node_done",
             id=director_id,
@@ -6352,6 +6381,93 @@ class CeoAgent:
 
     # ── Approval handlers ─────────────────────────────────────────────────────
 
+    def _post_approval_instruction(self, reviewed: dict) -> str:
+        """What Alex must do AFTER an approval executes - type-aware, never a soft promise.
+
+        Hiring approvals unblock more agent work. Social / ads / email approvals EXECUTE
+        on approve - the honest reply is the execution_result, not 'Marketing is moving
+        forward'.
+        """
+        atype = (reviewed.get("type") or "").strip()
+        title = (reviewed.get("title") or "this request").strip()
+        result = reviewed.get("execution_result") or {}
+        status = (result.get("status") or "").strip()
+        detail = (
+            result.get("message") or result.get("error") or result.get("link") or ""
+        ).strip()
+
+        publish_types = {
+            "social_post", "multi_channel_post", "social_campaign",
+            "email_campaign", "outreach_email", "outreach_sequence",
+            "blog_publish", "landing_page_publish", "ads_campaign",
+        }
+        if atype in publish_types:
+            if status in ("published", "partially_published", "success",
+                          "queued", "scheduled", "workflow_resumed",
+                          "agent_review_approved"):
+                link = (result.get("link") or "").strip()
+                extra = f" Link/ref: {link}." if link else (f" Detail: {detail}." if detail else "")
+                return (
+                    f"Approved and EXECUTED ({status}). Tell the founder the outcome "
+                    f"plainly for '{title}'.{extra} Do NOT call delegate_to_department. "
+                    f"Do NOT say Marketing/Sales is 'moving forward' or 'scheduling next' - "
+                    f"the gated action already ran."
+                )
+            if status in ("not_connected", "not_published", "error", "blocked",
+                          "submitted_unverified"):
+                return (
+                    f"Approved but did NOT fully complete ({status}). Tell the founder "
+                    f"honestly: {detail or 'publish/launch failed'}. If needs_reconnect, "
+                    f"offer Integrations. Do NOT claim the team is proceeding, and do NOT "
+                    f"re-delegate as if nothing was attempted."
+                )
+            if status in ("no_executor", ""):
+                # Fall through to department continue below.
+                pass
+            else:
+                return (
+                    f"Approved. Execution status={status or 'unknown'}. "
+                    f"Report that fact{(': ' + detail) if detail else ''}. "
+                    f"Do not invent a follow-up pipeline."
+                )
+
+        if atype == "hiring_step_action":
+            dept_name = self._dept_name_for_approval(reviewed) or "HR"
+            return (
+                f"Approved - now CONTINUE. In this same turn call "
+                f"delegate_to_department('{dept_name}', '{title} is APPROVED - proceed now: "
+                f"continue the hiring pipeline (source/evaluate candidates and next steps).') "
+                f"so the work actually runs. Do not stop at 'approved'."
+            )
+
+        # Generic / agent_review / workflow: continue with the owning department if any.
+        dept_name = self._dept_name_for_approval(reviewed)
+        if dept_name:
+            return (
+                f"Approved - now CONTINUE. In this same turn call "
+                f"delegate_to_department('{dept_name}', '{title} is APPROVED - proceed now: "
+                f"adapt, finalize, and complete the next concrete step for this request.') "
+                f"Wait for their deliverable. Do NOT reply with only 'the team is moving "
+                f"forward' - that is a soft promise, not a result."
+            )
+        return (
+            f"Approved '{title}'. Report the execution result "
+            f"({status or 'done'}){(': ' + detail) if detail else ''}. "
+            f"Only re-delegate if the result explicitly says more agent work is required."
+        )
+
+    def _dept_name_for_approval(self, reviewed: dict) -> str | None:
+        try:
+            did = reviewed.get("department_id")
+            if not did:
+                return None
+            for d in (self._departments.get_by_company(self.company_id) or []):
+                if d.get("id") == did:
+                    return d.get("name")
+        except Exception:
+            return None
+        return None
+
     def _get_approvals(self, args: dict) -> tuple[dict, dict]:
         approvals = self._approvals.get_by_company(self.company_id, args.get("status"))
         summary = [
@@ -6361,6 +6477,129 @@ class CeoAgent:
         return (
             {"approvals": summary, "total": len(approvals)},
             {"type": "approvals_fetched", "count": len(approvals)},
+        )
+
+    def _recall_brand_profile_dict(self) -> dict | None:
+        """Same shape writers use - brand_profile memory JSON, or None."""
+        try:
+            rows = self._memory.get_by_type(self.company_id, "brand_profile", limit=1)
+        except Exception:
+            return None
+        if not rows:
+            return None
+        raw = rows[0].get("content") or ""
+        i = raw.find("{")
+        if i < 0:
+            return None
+        try:
+            d = json.loads(raw[i:])
+            return d if isinstance(d, dict) else None
+        except Exception:
+            return None
+
+    def _get_brand_strategy(self, args: dict) -> tuple[dict, dict]:
+        """Present the on-file brand strategy; generate once from the site if missing.
+
+        Measured: founder asked 'give me brand strategy' with a brand_profile already
+        saved at onboarding, and Alex offered to CREATE a Brand Strategist agent
+        because Marketing wasn't installed - instead of reading the profile. Sage was
+        never the right call either (she owns landing pages).
+        """
+        from app.agents.marketing.brand_strategist import BrandStrategist
+        from app.services.onboarding_service import OnboardingService
+
+        refresh = bool(args.get("refresh"))
+        profile = None if refresh else self._recall_brand_profile_dict()
+        generated = False
+
+        # Ambition-altitude prompting used to save services firms as "platforms".
+        # Soft-ground those before presenting so Alex doesn't re-ship the leak.
+        if profile and not refresh:
+            cat = str(profile.get("company_category") or "")
+            bm = (profile.get("meta") or {}).get("business_model")
+            if BrandStrategist._PLATFORM_CLAIM.search(cat) and bm != "product":
+                try:
+                    node = {
+                        "id": "brand-ground", "role": "brand_strategist",
+                        "name": "Sterling", "department_id": None,
+                        "system_prompt": "", "field": "brand strategy",
+                    }
+                    strat = BrandStrategist(self.company_id, node)
+                    site = strat._brand_site_url()
+                    own = BrandStrategist._crawl_for_brand(site) if site else {}
+                    fixed = BrandStrategist._ground_profile_to_evidence(
+                        profile, own, notes="")
+                    if fixed.get("company_category") != profile.get("company_category"):
+                        strat._save_brand_profile(fixed)
+                        profile = fixed
+                        generated = True
+                        log.info(
+                            f"get_brand_strategy: grounded leaked platform category → "
+                            f"{fixed.get('company_category')}"
+                        )
+                except Exception as e:
+                    log.warning(f"get_brand_strategy ground failed: {e}")
+
+        if not profile or not (
+            profile.get("company_positioning") or profile.get("company_category")
+        ):
+            try:
+                out = OnboardingService._ensure_brand_strategy(
+                    self.company_id, force=refresh)
+                generated = not out.get("skipped")
+            except Exception as e:
+                log.warning(f"get_brand_strategy ensure failed: {e}")
+            profile = self._recall_brand_profile_dict()
+        elif refresh:
+            try:
+                out = OnboardingService._ensure_brand_strategy(
+                    self.company_id, force=True)
+                generated = not out.get("skipped")
+            except Exception as e:
+                log.warning(f"get_brand_strategy refresh failed: {e}")
+            profile = self._recall_brand_profile_dict()
+
+        if not profile:
+            return (
+                {"success": False,
+                 "error": "No brand strategy on file yet and auto-generate failed. "
+                          "Share the company website or install Marketing so Sterling "
+                          "can set it.",
+                 "instruction": "Say plainly that strategy isn't on file yet and offer "
+                                "to retry after they confirm the website, or to install "
+                                "Marketing. Do NOT invent a positioning."},
+                {"type": "brand_strategy", "exists": False},
+            )
+
+        mh = profile.get("messaging_hierarchy") if isinstance(
+            profile.get("messaging_hierarchy"), dict) else {}
+        proof = profile.get("proof_strategy") if isinstance(
+            profile.get("proof_strategy"), dict) else {}
+        summary = {
+            "company_category": profile.get("company_category"),
+            "category_confidence": profile.get("category_confidence"),
+            "category_is_not": profile.get("category_is_not"),
+            "company_positioning": profile.get("company_positioning"),
+            "core_worldview": profile.get("core_worldview"),
+            "primary_message": (mh or {}).get("primary_message"),
+            "secondary_messages": (mh or {}).get("secondary_messages"),
+            "target_audience": profile.get("target_audience"),
+            "elevator_pitch": profile.get("elevator_pitch"),
+            "homepage_message": profile.get("homepage_message"),
+            "objections": (profile.get("objections") or [])[:5],
+            "proof_allowed": (proof or {}).get("allowed_social_proof"),
+            "proof_not_allowed": (proof or {}).get("not_allowed"),
+            "competitor_matrix": (profile.get("competitor_matrix") or [])[:5],
+            "taglines": profile.get("taglines"),
+        }
+        return (
+            {"success": True, "generated_now": generated, "strategy": summary,
+             "instruction": "Present this as the company's brand strategy - lead with "
+                            "category + positioning, then worldview, primary message, "
+                            "audience, objections, proof rules, and competitors. Do not "
+                            "offer to create a Brand Strategist agent; this IS the "
+                            "strategy. Sage is not needed for this ask."},
+            {"type": "brand_strategy", "exists": True, "generated_now": generated},
         )
 
     # ── Memory handlers ───────────────────────────────────────────────────────
@@ -6958,13 +7197,51 @@ class CeoAgent:
     # ── Confirm-before-create ─────────────────────────────────────────────────
 
     def _agent_creation_proposal(self, dept_name: str, task: str) -> tuple[dict, dict]:
-        """Return a PROPOSAL to create a new agent - no DB writes, no work done.
+        """Return a PROPOSAL to create a new agent / install a catalog team - no work yet.
 
-        Used when a delegation targets a department that doesn't exist and the
-        user hasn't confirmed creation yet. The frontend renders a card; clicking
-        'Create & run' re-sends the task with confirm_agent_creation=True, which
-        routes back through delegation and actually builds + runs the agent.
+        Catalog teams (Marketing, Sales, Finance, HR & People): emit Install & run so the
+        founder clicks once, the full template installs, and the original ask runs on that
+        team. Everything else keeps the ephemeral Create & run card.
         """
+        from app.services.onboarding_service import OnboardingService, match_core_department
+
+        catalog = match_core_department(dept_name)
+        if catalog:
+            try:
+                templates = OnboardingService().get_department_templates()
+            except Exception as e:
+                log.warning(f"get_department_templates failed: {e}")
+                templates = []
+            tmpl = next((t for t in templates if t.get("name") == catalog), None)
+            tid = (tmpl or {}).get("id")
+            if tid:
+                return (
+                    {
+                        "status": "department_install_proposed",
+                        "department": catalog,
+                        "template_id": tid,
+                        "instruction": (
+                            f"We don't have the {catalog} team installed yet. Tell the user "
+                            f"that plainly in one sentence, then point them at the Install & run "
+                            f"button for {catalog} - clicking it installs the full team and runs "
+                            "their request right away. Do NOT send them to the Departments page. "
+                            "Do NOT claim any work is done - nothing has been installed or run yet."
+                        ),
+                    },
+                    {
+                        "type": "department_install_proposal",
+                        "department": catalog,
+                        "template_id": tid,
+                        "display_name": catalog,
+                        "summary": (
+                            f"Full {catalog} team with its specialists - installs permanently, "
+                            "then runs your request"
+                        ),
+                        "task": task,
+                        "install_and_run": True,
+                    },
+                )
+
         from app.services.ephemeral_agent_service import EphemeralAgentService
         try:
             preview = EphemeralAgentService().preview_department(

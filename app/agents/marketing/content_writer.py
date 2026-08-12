@@ -47,7 +47,10 @@ class ContentWriter(ContentBaseAgent):
             "sounding a note, not saying something. Work from that test, never from a list "
             "of banned words - given a list you write around it and keep the same voice.\n"
             "- Include specific details, opinions, personality. Be direct and punchy.\n"
-            "- Social posts should sound like a founder sharing something they believe, not a PR team."
+            "- Social posts should sound like a founder sharing something they believe, not a PR team.\n"
+            "- LANGUAGE: match the founder's register exactly. Hinglish in → Hinglish captions "
+            "(Roman script). Explicit Hindi / देवनागरी in → Devanagari captions. Never upgrade "
+            "Hinglish into देवनागरी, and never answer Hinglish with English brochure copy."
         )
 
     def _role_status_extra(self) -> str:
@@ -165,6 +168,9 @@ class ContentWriter(ContentBaseAgent):
                     "posts_per_platform": {"type": "string", "description": "e.g. 2, 3"},
                     "tone": {"type": "string"},
                     "audience": {"type": "string"},
+                    "language": {"type": "string",
+                                 "description": "Caption language, e.g. Hindi, English. "
+                                                "Match the founder's request."},
                 },
                 ["topic"],
             ),
@@ -599,6 +605,7 @@ class ContentWriter(ContentBaseAgent):
         ppp = args.get("posts_per_platform") or "2"
         tone = args.get("tone") or "engaging"
         audience = args.get("audience") or ""
+        language = (args.get("language") or "").strip()
 
         brand_ctx = self._extra_llm_context(f"social posts {topic} brand voice")
         brand_instruction = ""
@@ -613,17 +620,62 @@ class ContentWriter(ContentBaseAgent):
                 "angles. Do NOT invent metrics or case studies that are not there.\n"
             )
 
+        # Detect language from explicit arg OR the brief. Hinglish ≠ Devanagari Hindi.
+        from app.agents.language_pref import (
+            wants_devanagari_hindi, wants_hinglish_captions,
+        )
+        lang_blob = f"{language} {topic} {audience}"
+        wants_dev = wants_devanagari_hindi(lang_blob)
+        wants_hinglish = (not wants_dev) and (
+            wants_hinglish_captions(lang_blob)
+            or bool(re.search(r"(?i)\bhinglish\b", lang_blob))
+        )
+        lang_rules = ""
+        if wants_dev:
+            lang_rules = (
+                "\nLANGUAGE (non-negotiable):\n"
+                "- Write EVERY caption in natural native Hindi (Devanagari script).\n"
+                "- Sound like a real Indian founder on Instagram - short, spoken, punchy.\n"
+                "- FORBIDDEN: textbook explainers, English paragraphs with Hindi words "
+                "sprinkled, spreadsheet/export tone.\n"
+                "- One clear hook. Specific product truth from the company profile. "
+                "Personality. No fluff.\n"
+                "- Hashtags can mix; the body must be Devanagari Hindi.\n"
+            )
+        elif wants_hinglish:
+            lang_rules = (
+                "\nLANGUAGE (non-negotiable):\n"
+                "- Write EVERY caption in Hinglish (Hindi in Roman / Latin letters) - "
+                "same register as the founder.\n"
+                "- FORBIDDEN: switching into देवनागरी; English corporate brochure tone.\n"
+                "- Short, spoken, punchy. One clear hook. Product truth from the "
+                "company profile only.\n"
+            )
+        elif language:
+            lang_rules = (
+                f"\nLANGUAGE: write the post copy in {language}. Match native "
+                f"register for that language - not a stiff translation from English.\n"
+            )
+
+        profile = (self._company_profile_line() or "").strip()
+        product_line = f"\nCompany grounding: {profile}\n" if profile else ""
+
         data = self._llm_json_ctx(
             f"Create {ppp} social media posts per platform for topic '{topic}' "
             f"on {', '.join(platforms)}{f', audience: {audience}' if audience else ''}, tone: {tone}.\n"
+            f"{product_line}"
             "CRITICAL WRITING RULES:\n"
             "- Write like a REAL human founder/marketer, NOT like AI. No corporate fluff.\n"
-            "- Use contractions (we're, don't, it's). Use informal language where natural.\n"
+            "- Use contractions (we're, don't, it's). Use informal language where natural "
+            "(unless the language rules below say otherwise).\n"
             "- Vary sentence length. Start some with 'And' or 'But'. Use fragments.\n"
             "- Cut anything that is there to sound a certain way rather than to say "
             "something. If a phrase can be deleted and only polish is lost, delete it.\n"
             "- Sound like a person sharing genuine insight, not a press release.\n"
             "- Add personality, opinions, specific details. Be direct and punchy.\n"
+            "- The 'copy' field is the caption ONLY - never wrap it as a report, never "
+            "include meta lines like 'Social posts -' or 'Your report is ready'.\n"
+            f"{lang_rules}"
             f"{brand_instruction}"
             "Return JSON: {\"posts\": [{\"platform\": str, \"post_number\": int, "
             "\"copy\": str, \"hashtags\": str, \"cta\": str, \"format_hint\": str "

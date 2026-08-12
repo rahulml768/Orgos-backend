@@ -19,6 +19,35 @@ log = get_logger(__name__)
 # half-empty teams that look like someone else's org.
 CORE_DEPARTMENTS = ("Marketing", "Sales", "Finance", "HR & People")
 
+# Loose aliases founders type in chat ("hr", "people team") → canonical catalog name.
+_CORE_DEPT_ALIASES = {
+    "marketing": "Marketing",
+    "sales": "Sales",
+    "finance": "Finance",
+    "hr": "HR & People",
+    "hr & people": "HR & People",
+    "people": "HR & People",
+    "human resources": "HR & People",
+    "talent": "HR & People",
+}
+
+
+def match_core_department(name: str | None) -> str | None:
+    """Canonical CORE_DEPARTMENTS name if `name` refers to a catalog team, else None."""
+    raw = (name or "").strip().lower()
+    if not raw:
+        return None
+    for suffix in (" team", " department", " dept"):
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)].strip()
+            break
+    if raw in _CORE_DEPT_ALIASES:
+        return _CORE_DEPT_ALIASES[raw]
+    for core in CORE_DEPARTMENTS:
+        if core.lower() == raw:
+            return core
+    return None
+
 
 class OnboardingService:
 
@@ -83,18 +112,17 @@ class OnboardingService:
         cls, company_id: str, *, website: str, competitors: list,
     ) -> None:
         """Right after signup, go and LEARN the company: crawl the founder's own site,
-        then research each competitor they named.
+        research named competitors, then set brand strategy once from that evidence.
 
         Without this the teams only ever know the few lines typed into the form - they
         have the string 'Mindra' and nothing behind it, so any comparison or positioning
         work gets invented. Here the real facts land in company memory before the
         founder's first message.
 
-        Runs in ONE background thread (onboarding must never wait on slow sites). It
-        writes findings to MEMORY only - it never fills the founder's profile fields,
-        because a homepage doesn't reliably state things like target markets and the
-        extractor would end up asserting a "fact" the founder never gave us. Every step
-        is independently guarded: a dead site must not stop the rest.
+        Runs in ONE background thread (onboarding must never wait on slow sites). Crawl
+        findings go to MEMORY + `companies.knowledge`. Brand strategy writes the shared
+        `brand_profile` every writer (incl. demand gen) recalls. Profile form fields are
+        still not auto-filled from the homepage - that path invents audiences.
         """
         names = [str(c).strip() for c in (competitors or []) if str(c).strip()]
         names = names[:cls._MAX_AUTO_COMPETITORS]
@@ -149,7 +177,66 @@ class OnboardingService:
                 except Exception as e:
                     log.warning(f"Competitor auto-research failed for '{name}': {e}")
 
+            # Brand strategy AFTER crawl/knowledge - demand gen and every writer read this.
+            # Measured: Nucleo onboard crawled knowledge fine but brand_profile stayed empty,
+            # so positioning decisions had nothing real to stand on.
+            try:
+                cls._ensure_brand_strategy(company_id, competitors=names)
+            except Exception as e:
+                log.warning(f"Brand strategy auto-kickoff failed for {company_id}: {e}")
+
         threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def _ensure_brand_strategy(
+        company_id: str, *, competitors: list | None = None, force: bool = False,
+    ) -> dict:
+        """Set brand_profile once if missing (or always when force=True).
+
+        Uses a synthetic Brand Strategist node so this works even before Marketing is
+        installed - the profile is company-scoped memory, not a department artifact.
+        """
+        import uuid
+        from app.agents.marketing.brand_strategist import BrandStrategist
+
+        node = {
+            "id": str(uuid.uuid4()),
+            "role": "brand_strategist",
+            "name": "Sterling",
+            "department_id": None,
+            "system_prompt": "",
+            "field": "brand strategy",
+        }
+        strategist = BrandStrategist(company_id, node)
+        existing = strategist._recall_brand_profile()
+        if (not force) and existing and (
+            existing.get("company_positioning") or existing.get("company_category")
+        ):
+            log.info(f"Brand strategy already on file for {company_id} - skip auto-kickoff")
+            return {"ok": True, "skipped": True, "reason": "already_set"}
+
+        names = [str(c).strip() for c in (competitors or []) if str(c).strip()][:4]
+        result, action = strategist._set_brand_strategy({
+            "competitors": names,
+            "notes": (
+                "Auto-set at onboarding from the company's own website crawl. "
+                "This is the starting strategy writers and demand gen should follow; "
+                "refine with the founder if they steer otherwise."
+            ),
+        })
+        ok = bool(result.get("success") or result.get("company_category")
+                  or strategist._recall_brand_profile())
+        if ok:
+            log.info(
+                f"Brand strategy auto-set for {company_id}: "
+                f"category={result.get('company_category') or action.get('category')}"
+            )
+        else:
+            log.warning(
+                f"Brand strategy auto-set returned empty for {company_id}: "
+                f"{(result.get('error') or result) if isinstance(result, dict) else result}"
+            )
+        return {"ok": ok, "result": result, "action": action, "forced": force}
 
     def get_department_templates(self) -> list:
         """The platform catalog - core teams only (see CORE_DEPARTMENTS)."""
@@ -181,6 +268,23 @@ class OnboardingService:
                     f"Template '{template.get('name')}' is not a core department - "
                     f"skipping (create it as a custom team instead)"
                 )
+                continue
+
+            # Idempotent: Install & run clicked twice (or after a partial success) must not
+            # hang inventing a second Marketing team - reuse the one already on file.
+            existing = next(
+                (d for d in (self._dept_repo.get_by_company(company_id) or [])
+                 if (d.get("name") or "").strip().lower()
+                 == (template.get("name") or "").strip().lower()
+                 and not d.get("is_temporary")),
+                None,
+            )
+            if existing:
+                log.info(
+                    f"Department '{template['name']}' already installed for {company_id} - "
+                    f"reusing {existing.get('id')}"
+                )
+                installed.append(existing)
                 continue
 
             dept = self._dept_repo.create({
@@ -277,4 +381,22 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         from uuid import UUID
         updated = self._company_repo.update(UUID(company_id), {"onboarding_completed": True})
         log.info(f"Onboarding completed for company {company_id}")
+        # Belt-and-suspenders: create_company already kicked research, but if the thread
+        # died or Marketing finished before brand strategy landed, finish it here so
+        # demand gen is never left without a positioning.
+        try:
+            company = self._company_repo.find_one(id=company_id) or {}
+            cfg = self._search_cfg.get(company_id) or {}
+            comps = cfg.get("competitors") or []
+            website = (company.get("website") or "").strip()
+            if website or comps:
+                import threading
+                threading.Thread(
+                    target=self._ensure_brand_strategy,
+                    args=(company_id,),
+                    kwargs={"competitors": comps},
+                    daemon=True,
+                ).start()
+        except Exception as e:
+            log.warning(f"Brand strategy re-kick on complete failed for {company_id}: {e}")
         return updated

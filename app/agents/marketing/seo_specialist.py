@@ -24,9 +24,14 @@ class SeoSpecialist(ContentBaseAgent):
     def _audit_turn_mode(task: str) -> str | None:
         """Keep the two report levels as two user-controlled turns.
 
-        A broad audit request means the executive audit only. The implementation/deep
-        report is a second turn and must be explicitly requested; "full SEO audit" does
-        not grant permission to run every audit-shaped tool in Reese's toolkit.
+        A broad audit / SEO report request means the executive audit only. The
+        implementation/deep report is a second turn and must be explicitly requested;
+        "full SEO audit" does not grant permission to run every audit-shaped tool.
+
+        Measured: "seo report for my website" matched the tool name `seo_report` (a
+        keyword+rank snapshot that needs a real primary keyword) and came back with
+        placeholders like "your primary keyword" / "not tracked". That ask is a site
+        audit - crawl the homepage, score issues - not the combined keyword report.
         """
         text = re.sub(r"\s+", " ", (task or "").lower()).strip()
         if any(p in text for p in (
@@ -34,13 +39,28 @@ class SeoSpecialist(ContentBaseAgent):
             "full implementation report",
         )):
             return "deep"
+        # Narrow / other report tools - do not steal into site_audit.
+        if any(p in text for p in (
+            "search console", "gsc report", "weekly seo", "content performance",
+            "keyword performance", "rank tracking", "track ranking",
+        )):
+            return None
         # An audit needs a subject, and naming a domain IS naming one. Requiring the words
         # seo/site/website/url meant "audit nucleoanalytics.com" - which says exactly what
         # is wanted - missed the gate entirely and fell through to general routing.
-        subject = any(p in text for p in ("seo", "site", "website", "url")) or bool(
+        subject = any(p in text for p in (
+            "seo", "site", "website", "url", "my company", "our company", "our site",
+            "my site", "homepage", "landing page",
+        )) or bool(
             re.search(r"\b(?:https?://|www\.)|\b[a-z0-9-]+\.[a-z]{2,}\b", text)
         )
-        if "audit" in text and subject:
+        if not subject:
+            return None
+        if "audit" in text:
+            return "executive"
+        # "SEO report" / "give me an SEO report for my website" = executive site audit.
+        # The separate `seo_report` tool is for a named page + primary keyword snapshot.
+        if re.search(r"\bseo\b", text) and re.search(r"\breport\b", text):
             return "executive"
         return None
 
@@ -60,6 +80,11 @@ class SeoSpecialist(ContentBaseAgent):
         tools that exist today and the ones added tomorrow. Only an unambiguous single
         match scopes the turn: naming two tools is a request for both, and naming none
         leaves the usual routing alone.
+
+        Exception: `seo_report` is NOT matched from the bare phrase "seo report" - that
+        phrase means the executive site audit (see _audit_turn_mode). The keyword snapshot
+        tool only wins when the ask is clearly that tool (e.g. "combined seo report" or
+        "seo report for keyword X").
         """
         text = re.sub(r"\s+", " ", (task or "").lower())
         squashed = re.sub(r"[^a-z0-9]", "", text)
@@ -68,11 +93,22 @@ class SeoSpecialist(ContentBaseAgent):
             name = t.get("function", {}).get("name") or ""
             if len(name) < 8:                      # too short to be named unambiguously
                 continue
+            if name == "seo_report":
+                # Bare "seo report" is the audit. Only claim this tool when disambiguated.
+                if not (
+                    "combined seo" in text
+                    or "keyword seo report" in text
+                    or re.search(r"\bseo report\b.{0,40}\bkeyword\b", text)
+                    or re.search(r"\bkeyword\b.{0,40}\bseo report\b", text)
+                ):
+                    continue
             if name.replace("_", " ") in text or name.replace("_", "") in squashed:
                 hits.add(name)
         return next(iter(hits)) if len(hits) == 1 else None
 
     def _scope_tools(self, all_tools: list, task: str) -> list:
+        # Named narrow tools (technical_seo_audit, …) still win. Bare "seo report" does
+        # NOT name-match seo_report (see _tool_named_in), so it falls through to audit mode.
         named = self._tool_named_in(all_tools, task)
         if named:
             return [t for t in all_tools if t["function"]["name"] == named]
@@ -425,13 +461,14 @@ class SeoSpecialist(ContentBaseAgent):
             ),
             tool(
                 "seo_report",
-                "One combined SEO report for a page: primary keyword and current vs previous rank, "
-                "how many queries it ranks for, internal and external link counts, and missing "
-                "entities vs what ranks - each pulled from real data (our rank history / Search "
-                "Console, a live crawl, entity extraction). Ends with recommendations. Says plainly "
-                "what needs a paid SERP tool (featured snippet, AI Overview) rather than guessing.",
+                "Keyword+page SEO SNAPSHOT only: a named primary keyword's current vs previous "
+                "rank, how many queries the page ranks for, link counts, entity gaps. Requires a "
+                "REAL primary keyword the page targets - never invent 'your primary keyword'. "
+                "NOT for 'SEO report for my website/company' - that is site_audit (executive "
+                "crawl + score + issues). Use this only when the founder names a keyword or asks "
+                "for a combined keyword rank report on a specific page.",
                 {"url": {"type": "string", "description": "Page to report on. OMIT to use our own website (auto-filled)"},
-                 "keyword": {"type": "string", "description": "Primary keyword the page targets"},
+                 "keyword": {"type": "string", "description": "Real primary keyword the page targets - required"},
                  "competitors": {"type": "array", "items": {"type": "string"},
                                  "description": "Optional competitor URLs for the entity gap"}},
                 ["keyword"],
@@ -2341,8 +2378,17 @@ class SeoSpecialist(ContentBaseAgent):
         if err:
             return err
         kw = (args.get("keyword") or "").strip()
-        if not kw:
-            return self._err("seo_report", "keyword required")
+        # Measured: planner filled keyword="your primary keyword" when the founder asked
+        # for a generic SEO report - that is a site_audit, not this snapshot.
+        if not kw or re.search(
+            r"^(your\s+)?(primary\s+)?keyword$|placeholder|example|todo|tbd|\.\.\.",
+            kw, re.I,
+        ):
+            return (
+                {"error": "seo_report needs a real primary keyword the page targets. "
+                          "For 'SEO report for my website', call site_audit instead."},
+                {"type": "error", "tool": "seo_report", "hint": "site_audit"},
+            )
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
         from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT

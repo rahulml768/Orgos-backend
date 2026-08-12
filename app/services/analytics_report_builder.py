@@ -105,11 +105,14 @@ def build_ga4_report(agent, days: int = 30):
     if isinstance(totals_res, Exception) or not (totals_res or {}).get("connected"):
         return (
             {"connected": False, "provider": "google_analytics",
-             "instruction": "Google Analytics (GA4) is NOT connected for this company. Say that "
-                            "plainly in your first line, invent NO traffic numbers, and point the "
-                            "founder to Integrations to connect Google Analytics. Do not ask for a "
-                            "URL or a date range - connection is the only blocker."},
-            {"type": "analytics_report", "connected": False, "agent": agent.ROLE},
+             "instruction": (
+                 "Google Analytics (GA4) is NOT connected. Say that in ONE short line and point "
+                 "at the Connect card - never ask for account emails, property/view IDs, "
+                 "service-account keys, or auth methods. Invent NO traffic numbers."
+             )},
+            {"type": "connect_tool_suggestion", "provider": "google_analytics",
+             "reason": "Connect Google Analytics to pull the real traffic report",
+             "agent": agent.ROLE},
         )
     if totals_res.get("failure"):
         return (
@@ -304,11 +307,14 @@ def build_gsc_report(agent, days: int = 28):
     if isinstance(totals_res, Exception) or not (totals_res or {}).get("connected"):
         return (
             {"connected": False, "provider": "google_search_console",
-             "instruction": "Google Search Console is NOT connected for this company. Say that "
-                            "plainly in your first line, invent NO search numbers, and point the "
-                            "founder to Integrations to connect Search Console. Do not ask for a "
-                            "URL - connection is the only blocker."},
-            {"type": "search_console_report", "connected": False, "agent": agent.ROLE},
+             "instruction": (
+                 "Google Search Console is NOT connected. Say that in ONE short line and point "
+                 "at the Connect card - never ask for verification codes, site URLs, or "
+                 "admin-panel steps. Invent NO search numbers."
+             )},
+            {"type": "connect_tool_suggestion", "provider": "google_search_console",
+             "reason": "Connect Google Search Console to pull the real organic search report",
+             "agent": agent.ROLE},
         )
     if totals_res.get("failure"):
         return (

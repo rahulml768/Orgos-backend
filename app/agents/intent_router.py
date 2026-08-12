@@ -175,6 +175,28 @@ def _is_window_answer(msg: str) -> bool:
         return True
     return bool(_HAS_WINDOW.search(low)) or bool(re.search(r"\b\d+\b", low))
 
+
+def _is_our_seo_site_report(msg: str) -> bool:
+    """SEO report/audit of OUR site - executive crawl, not a windowed analytics report.
+
+    Measured: 'seo report for my company' became a five-question intake (keywords, KPIs,
+    period, competitors, budget) in chat instead of an immediate Reese site_audit.
+    """
+    text = re.sub(r"\s+", " ", (msg or "").lower()).strip()
+    if not text:
+        return False
+    if not re.search(r"\bseo\b", text):
+        return False
+    if not re.search(r"\b(report|audit)\b", text):
+        return False
+    # Other SEO-shaped reports that are NOT the executive site audit.
+    if any(p in text for p in (
+        "search console", "gsc", "weekly seo", "keyword performance",
+        "content performance", "rank tracking", "track ranking",
+    )):
+        return False
+    return True
+
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 # Roles whose deliverable is measured OVER A DATE RANGE, and so the only ones a reporting
@@ -675,7 +697,7 @@ class IntentRouter:
         hire_cont = self._hire_continue_decision(message, dept_names)
         if hire_cont is not None:
             self._memo[key] = hire_cont
-            _route_cache_set(shared_key, hire_cont)
+            _route_cache_put(shared_key, hire_cont)
             return hire_cont
 
         # NOTE: no keyword greeting fast-path here on purpose. A greeting can be in
@@ -721,6 +743,24 @@ class IntentRouter:
                     source=decision.source,
                     reason="slides create",
                 )
+
+        # SEO report/audit for our site → Reese immediately. Never chat-intake
+        # (keywords/KPIs/period/competitors/budget) and never a report window.
+        if _is_our_seo_site_report(message):
+            from app.services.onboarding_service import match_core_department
+            marketing = (
+                self._match_department("marketing", dept_names)
+                or match_core_department("Marketing")
+            )
+            decision = RouteDecision(
+                action="delegate",
+                department=marketing or "Marketing",
+                role="seo_specialist",
+                task=(decision.task or message).strip(),
+                source=decision.source,
+                reason="SEO site report → executive audit, no intake",
+                ask_report_window=False,
+            )
 
         # The LLM chooses the role and the department independently, so it can name a real
         # specialist inside a team that never staffed that role - the delegation then fails and
@@ -804,6 +844,11 @@ class IntentRouter:
                      f"measured over a period")
             decision = replace(decision, ask_report_window=False)
 
+        # Belt: SEO site report/audit never needs a window, even if the LLM set the flag
+        # on a chat turn with no role (the measured "which date range?" stall).
+        if decision.ask_report_window and _is_our_seo_site_report(message):
+            decision = replace(decision, ask_report_window=False)
+
         if decision.ask_report_window and decision.action != "chat":
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
@@ -850,11 +895,16 @@ class IntentRouter:
         no_teams_block = (
             "\n\nIMPORTANT: this company has NO AI teams installed yet, so there is nobody to "
             "hand work to - never choose delegate, coordinate, ask_owner or propose_workflow. "
-            "If the user asks for real work that would need a team ('write me a blog', 'run a "
-            "campaign'), choose \"provision_agent\" - the right team gets created for them, and "
-            "the work happens once they confirm. Do not just chat the request away. Everything "
-            "else is unchanged: judge wants_visual, needs_capture and needs_tools exactly as "
-            "normal, because Alex's own tools all work with or without a team.\n"
+            "If the user asks for real work that needs a SPECIALIST to produce a new artefact "
+            "('write me a blog', 'run a campaign', 'design a post'), choose \"provision_agent\" - "
+            "the right team gets created for them, and the work happens once they confirm. Do not "
+            "just chat that request away. "
+            "Exception - Alex's OWN tools still work with zero teams: reading company memory, "
+            "brand strategy / positioning already on file (or generatable from the website), "
+            "web search, research, metrics, forecasts. Those are \"chat\" with needs_tools true, "
+            "NOT provision_agent. Asking to SEE strategy is not asking to ADD a Brand Strategist. "
+            "Everything else is unchanged: judge wants_visual, needs_capture and needs_tools "
+            "exactly as normal.\n"
             if not dept_names else ""
         )
 
@@ -976,14 +1026,21 @@ class IntentRouter:
             "The test is MEASURED NUMBERS OVER TIME, never a tool's name appearing: researching a "
             "COMPANY that happens to sell an analytics tool - a competitor dossier, pricing or "
             "feature research on Ahrefs, SEMrush, Google - has no window at all, so leave it false "
-            "and route it as the research work it is. Point-in-time work (an SEO audit crawl) has "
-            "no window either.\n"
+            "and route it as the research work it is. Point-in-time work (an SEO audit / SEO "
+            "report of our website or company) has no window either - leave ask_report_window "
+            "false and delegate to seo_specialist. Never route that ask as chat with an intake "
+            "form (keywords, KPIs, competitors, budget).\n"
             "  • \"provision_agent\" - the user wants to instantly SPIN UP / ADD an AI agent they'll "
             "use directly (a tool-like teammate), with NO recruitment process. E.g. 'add a slides "
             "agent to Marketing', 'spin up a backend dev'. The thing to create IS an agent, there is "
             "no hiring/recruiting framing, and no work to run yet. Set \"department\" to the team they "
             "named or the best fit. This ONLY adds the specialist. IMPORTANT: to HIRE or RECRUIT a "
             "role or person is NOT this - use \"hire\".\n"
+            "    NOT provision_agent: asking to SEE / GET / SHOW brand strategy, positioning, or "
+            "'what is our category' is a deliverable request, not a request to add a Brand "
+            "Strategist seat. Choose \"chat\" (Alex has get_brand_strategy) - or \"delegate\" to "
+            "Marketing if that team is installed and they want it reworked. Creating an agent "
+            "card for a strategy that may already be on file is the wrong move.\n"
             "  • \"ask_hire_track\" - they want to hire, but have NOT said which kind: a human, a "
             "native AI agent we build, or a paid external agent we subscribe to. That choice "
             "decides everything after it - a native agent has no comp, no location and nothing to "
@@ -1146,7 +1203,8 @@ class IntentRouter:
             "competitor actually charges), checking whether a claim is true, a number computed "
             "from saved history, a grounded strategic analysis rather than an off-the-cuff "
             "opinion, reading or writing the company's own records (tasks, follow-ups, "
-            "preferences, per-person status), or drafting a real email or CRM action. The test is "
+            "preferences, per-person status, brand strategy / positioning on file), or drafting "
+            "a real email or CRM action. The test is "
             "not the topic, it's honesty: if a confident answer would force her to invent "
             "something, she needs a tool. Set false only when the answer truly is in the "
             "conversation or that thin snapshot, or it's a greeting or small talk.\n\n"
@@ -1578,6 +1636,17 @@ class IntentRouter:
         if action == "propose_workflow":
             dept = self._match_department(data.get("department"), dept_names)
             if not dept:
+                from app.services.onboarding_service import match_core_department
+                catalog = match_core_department(data.get("department"))
+                if catalog:
+                    # Catalog team exists as a template but isn't installed - Install & run
+                    # card (via delegate → proposal), not free-text "go to Departments".
+                    task = (data.get("task") or "").strip() or None
+                    return RouteDecision(
+                        action="delegate", department=catalog, task=task,
+                        source="llm",
+                        reason=reason or "catalog team not installed → install & run",
+                    )
                 # Not an installed team → let Alex handle it in plain chat; it decides
                 # from its snapshot whether/how the team exists.
                 return RouteDecision(action="chat", source="llm",
@@ -1591,7 +1660,11 @@ class IntentRouter:
         if action == "provision_agent":
             # Keep the team they named even if it's not installed yet (a new team is
             # created on confirm); don't downgrade to chat on an unknown department.
+            # Prefer the canonical catalog name so Install & run resolves the template.
+            from app.services.onboarding_service import match_core_department
+            catalog = match_core_department(data.get("department"))
             dept = self._match_department(data.get("department"), dept_names) \
+                or catalog \
                 or (data.get("department") or "").strip() or None
             task = (data.get("task") or "").strip() or None
             return RouteDecision(action="provision_agent", department=dept,
@@ -1609,6 +1682,20 @@ class IntentRouter:
         # Resolve the department against what's actually installed (case-insensitive).
         dept = self._match_department(data.get("department"), dept_names)
         if not dept:
+            from app.services.onboarding_service import match_core_department
+            catalog = match_core_department(data.get("department"))
+            if catalog:
+                # Founder asked for a real catalog team that isn't installed yet.
+                # Route as delegate so Alex is forced to call the tool → Install & run
+                # card (permanent template + original task). Do NOT downgrade to chat
+                # with "install from the Departments page".
+                task = (data.get("task") or "").strip() or None
+                role = self._normalize_role(data.get("role"), roles_table)
+                return RouteDecision(
+                    action="delegate", department=catalog, role=role, task=task,
+                    source="llm",
+                    reason=reason or "catalog team not installed → install & run",
+                )
             if not named:
                 # Work to do, but no installed team resolved AND the user never named
                 # one ("team se X bana do") → ask who should own it rather than letting
@@ -1616,8 +1703,8 @@ class IntentRouter:
                 # plausible candidates from its Active AI teams snapshot).
                 return RouteDecision(action="ask_owner", options=options,
                                      source="llm", reason=reason or "no owner named")
-            # User DID name a team but it isn't installed → let Alex handle it in
-            # plain chat (its TEAM EXISTENCE CHECK principle covers not-installed).
+            # User DID name a non-catalog team that isn't installed → chat (Create & run
+            # still available if Alex delegates).
             return RouteDecision(action="chat", source="llm",
                                  reason=reason or "department not installed")
 

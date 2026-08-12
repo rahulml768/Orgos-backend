@@ -9,6 +9,7 @@ the `_extra_tools` / `_execute_extra` / `_role_brief` extension hooks.
 """
 
 import json
+import re
 import uuid
 import time
 from typing import Callable
@@ -2586,9 +2587,38 @@ class EmployeeAgent:
         invented data, no raw links (the files already show as chips). Returns None when this
         branch doesn't apply (caller falls back to its normal text/synthesis path)."""
         dels = delegations or []
+
+        # Creative / social turns publish a posts TABLE as an export chip. That is not a
+        # research report. Measured live: an Instagram post came back as
+        # "Your report is ready — here's what came back:" plus the spreadsheet row, while
+        # the image was wrong. Fall through to synthesis so the founder gets a POST.
+        if any((d.get("assets") or []) for d in dels):
+            return None
+
+        def _is_research_report_artifact(a: dict) -> bool:
+            if not isinstance(a, dict):
+                return False
+            t = (a.get("title") or "").strip()
+            if not t:
+                return False
+            rt = (a.get("report_type") or "").strip().lower()
+            # Tables / landing pages / plain docs are exports - not the report-handback path.
+            if rt in ("table", "landing_page", "document"):
+                return False
+            # Defensive: even if type is missing, social export titles must not become reports.
+            if re.search(
+                r"\b(social posts?|instagram|linkedin caption|hashtag|carousel|"
+                r"ad copy|email sequence|content calendar)\b",
+                t, re.IGNORECASE,
+            ):
+                return False
+            return True
+
         report_items: list[tuple[str, list, list]] = []
         for d in dels:
             for a in (d.get("artifacts") or []):
+                if not _is_research_report_artifact(a):
+                    continue
                 t = (a.get("title") or "").strip()
                 if t and not any(t == x[0] for x in report_items):
                     report_items.append((t, a.get("summary_stats") or [],
@@ -2601,6 +2631,8 @@ class EmployeeAgent:
         if not dels:
             own_items: list[tuple[str, list, list]] = []
             for a in (getattr(self, "_artifacts", None) or []):
+                if not _is_research_report_artifact(a):
+                    continue
                 t = (a.get("title") or "").strip()
                 if t and not any(t == x[0] for x in own_items):
                     own_items.append((t, a.get("summary_stats") or [],

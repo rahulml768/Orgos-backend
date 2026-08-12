@@ -1,0 +1,96 @@
+"""Language preference + company lock — dynamic, register-faithful."""
+
+from __future__ import annotations
+
+from app.agents.language_pref import (
+    company_lock_image_rules,
+    deliverable_language_block,
+    is_hinglish_latin,
+    wants_devanagari_hindi,
+    wants_hinglish_captions,
+    wants_hindi_captions,
+)
+from app.agents.ceo_agent import script_reminder
+from app.agents.marketing.creative_designer import CreativeDesigner
+
+
+def test_hinglish_does_not_force_devanagari():
+    """Founder said: Hinglish bolo to Hinglish aaye, Hindi mat bana dena."""
+    msg = "instagram post banao zavorik ke liye"
+    assert wants_hinglish_captions(msg)
+    assert not wants_devanagari_hindi(msg)
+    assert not wants_hindi_captions(msg)
+
+
+def test_explicit_hindi_asks_devanagari():
+    assert wants_devanagari_hindi("hindi mein caption likho")
+    assert wants_devanagari_hindi("एक पोस्ट बनाओ")
+    assert not wants_hinglish_captions("hindi mein caption likho")
+
+
+def test_explicit_hinglish_ask():
+    assert wants_hinglish_captions("hinglish mein post likho")
+    assert not wants_devanagari_hindi("hinglish mein post likho")
+
+
+def test_english_post_no_language_force():
+    assert not wants_hinglish_captions("write an Instagram post in English")
+    assert not wants_devanagari_hindi("write an Instagram post in English")
+
+
+def test_is_hinglish_latin():
+    assert is_hinglish_latin("bhai ye payment nahi hona chahiye")
+    assert not is_hinglish_latin("Please draft the Instagram post")
+    assert not is_hinglish_latin("कृपया पोस्ट बनाओ")
+
+
+def test_deliverable_block_hinglish_not_devanagari():
+    block = deliverable_language_block(
+        "instagram post banao", "create IG post")
+    assert block.startswith("LANGUAGE")
+    assert "Hinglish" in block
+    assert "देवनागरी" in block  # forbidden upgrade named
+    assert "Devanagari)." not in block.replace("देवनागरी", "")
+    # Must not instruct Devanagari body for Hinglish founders
+    assert "native Hindi (Devanagari)" not in block
+
+
+def test_deliverable_block_hindi_asks_devanagari():
+    block = deliverable_language_block("hindi mein instagram post", "IG")
+    assert "Devanagari" in block or "native Hindi" in block
+
+
+def test_company_lock_is_profile_dynamic_not_static_payments_ban():
+    """Fintech tomorrow must be allowed payments; AI-ops must not invent them."""
+    rules = company_lock_image_rules(
+        "Zavorik", "OUR COMPANY - Zavorik · AI Department-as-a-Service")
+    assert "Zavorik" in rules
+    assert "profile" in rules.lower()
+    assert "PRODUCT FIDELITY" in rules
+    # Must NOT be a forever-ban on payments as a category
+    assert "never put 'payments'" not in rules.lower()
+
+    fintech = company_lock_image_rules(
+        "PayCo", "OUR COMPANY - PayCo · UPI payments and wallets for SMBs")
+    assert "PayCo" in fintech
+    assert "If the profile IS payments/fintech, payments" in fintech
+
+
+def test_script_reminder_hinglish_forbids_english_corporate():
+    msg = script_reminder("bhai ye bekaar content hai payment nahi hona chahiye")
+    assert msg is not None
+    assert "Hinglish" in msg["content"]
+    assert "Your report is ready" in msg["content"]
+
+
+def test_product_grounded_prompt_uses_profile_lock():
+    d = CreativeDesigner.__new__(CreativeDesigner)
+    d._company_profile_line = lambda: (  # type: ignore[method-assign]
+        "OUR COMPANY - Zavorik · AI Department-as-a-Service"
+    )
+    d._brand_prompt_suffix = lambda: ""  # type: ignore[method-assign]
+    d._company_name = lambda: "Zavorik"  # type: ignore[method-assign]
+    prompt = d._product_grounded_prompt("Instagram post")
+    assert "Brand lock" in prompt or "advertise ONLY" in prompt
+    assert "PRODUCT FIDELITY" in prompt
+    assert "Zavorik" in prompt
