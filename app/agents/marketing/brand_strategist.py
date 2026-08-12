@@ -133,6 +133,55 @@ class BrandStrategist(ContentBaseAgent):
             {"type": "brand_profile", "exists": True, "agent": self.ROLE},
         )
 
+    @staticmethod
+    def _competitor_keys(name: str) -> set[str]:
+        """Both forms a competitor is written in, so a name matches its own domain.
+
+        The founder types 'Mindra', the crawl records 'mindra.co', and a later run gets
+        'Overvue.ai' back with different capitalisation - all one competitor. Comparing the
+        raw strings would drop a name we genuinely researched, which is the one mistake this
+        filter must not make.
+        """
+        raw = (name or "").strip().lower()
+        raw = re.sub(r"^https?://", "", raw).removeprefix("www.").strip("/ ")
+        if not raw:
+            return set()
+        return {raw, raw.split(".")[0].strip()} - {""}
+
+    def _verified_competitors(
+        self, matrix, requested: list, existing: dict,
+    ) -> list:
+        """Keep only matrix rows for competitors we can show provenance for.
+
+        Provenance is one of: passed into this run (founder / search config, and therefore
+        crawled above), or analysed by a previous run. Anything else is the model filling a
+        gap, and it is dropped rather than corrected - there is no evidence to correct it
+        against.
+        """
+        rows = [r for r in (matrix or []) if isinstance(r, dict) and r.get("competitor")]
+        if not rows:
+            return []
+        allowed: set[str] = set()
+        for name in list(requested or []) + list(
+            (existing.get("meta") or {}).get("competitors_analysed") or []
+        ):
+            allowed |= self._competitor_keys(str(name))
+        if not allowed:
+            log.info(f"brand strategy: dropped {len(rows)} unresearched competitor(s) - "
+                     f"none were researched: {[r.get('competitor') for r in rows]}")
+            return []
+
+        kept, dropped = [], []
+        for r in rows:
+            if self._competitor_keys(str(r.get("competitor"))) & allowed:
+                kept.append(r)
+            else:
+                dropped.append(r.get("competitor"))
+        if dropped:
+            log.info(f"brand strategy: dropped unresearched competitor(s) {dropped} - "
+                     f"kept {[r.get('competitor') for r in kept]}")
+        return kept
+
     def _set_brand_strategy(self, args: dict):
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:4]
         notes = (args.get("notes") or "").strip()
@@ -147,6 +196,30 @@ class BrandStrategist(ContentBaseAgent):
                 comp_intel.append({"competitor": c, **info})
 
         existing = self._recall_brand_profile() or {}
+
+        # A competitor nobody researched is a competitor nobody knows exists. Asking for
+        # "each real competitor" with no competitor evidence in front of the model does not
+        # produce silence, it produces names - and this profile is what every writer, every
+        # landing page and every demand-gen brief then positions against. Measured on live
+        # workspaces that signed up without naming rivals: brand profiles carrying
+        # "XYZ Digital Agency" and "Agency A (pure SEO shop)" as literal competitors, and -
+        # worse, because it reads as researched - real firms the model recalled from
+        # training and we never once looked at.
+        if comp_intel:
+            competitor_instruction = (
+                "COMPETITORS: for each competitor IN THE EVIDENCE, their position vs ours and "
+                "the one-line difference. Use ONLY the competitors that appear in the crawled "
+                "COMPETITORS evidence above - do not add any others from your own knowledge, "
+                "however obvious a rival they seem.\n"
+            )
+        else:
+            competitor_instruction = (
+                "COMPETITORS: none have been researched, so there is no evidence about any "
+                "rival. Return \"competitor_matrix\": []. Do NOT name, guess or infer "
+                "competitors from what you know about this market - an unverified name here "
+                "is treated as fact by every writer and landing page downstream. An empty "
+                "matrix is the correct, honest answer.\n"
+            )
 
         evidence = "OUR SITE (crawled just now):\n" + json.dumps(own, indent=1)[:2500]
         if comp_intel:
@@ -194,9 +267,7 @@ class BrandStrategist(ContentBaseAgent):
             "evidence - never inflate them). If there are no customers or testimonials on the "
             "site, they are NOT allowed - list what IS (founder story, methodology, process) "
             "instead. List proof TYPES; never invent a number that is not in the evidence.\n"
-            "COMPETITORS: for each real competitor, their position vs ours and the one-line "
-            "difference. Prefer competitors in the SAME business model (agency vs agency, "
-            "product vs product) - do not compare a services firm to an unrelated app shop.\n"
+            + competitor_instruction +
             "Ground everything in what the business genuinely is - invent no traction, "
             "customers, platforms, or numbers.\n"
             "Return JSON with EXACTLY these keys: {"
@@ -226,6 +297,19 @@ class BrandStrategist(ContentBaseAgent):
 
         profile = {k: data.get(k) for k in self._PROFILE_FIELDS if data.get(k) not in (None, "", [], {})}
         profile = self._ground_profile_to_evidence(profile, own, notes=notes)
+        # The instruction above is the ask; this is the guarantee. Every other "do not invent"
+        # rule in this prompt is checked by a human reading the copy - an invented competitor
+        # is not, because it looks exactly like a researched one. So the matrix is filtered
+        # against provenance rather than trusted: a name survives only if we crawled it this
+        # run, the caller passed it (it came from the founder or from search config), or a
+        # previous run actually analysed it.
+        verified = self._verified_competitors(
+            profile.get("competitor_matrix"), competitors, existing,
+        )
+        if verified:
+            profile["competitor_matrix"] = verified
+        else:
+            profile.pop("competitor_matrix", None)
         # Versioning + freshness, so we know when a strategy is stale (a pivot, a site change).
         from datetime import datetime, timezone
         prior_v = (existing.get("meta") or {}).get("strategy_version", 0) if existing else 0
@@ -250,11 +334,25 @@ class BrandStrategist(ContentBaseAgent):
             f"{len(profile.get('objections') or [])} objections, "
             f"{len(profile.get('competitor_matrix') or [])} competitors mapped."
         )
+        # An empty matrix needs SAYING, and saying what would fill it. Left unexplained it
+        # reads as work half done: measured, the strategy came back without the comparison
+        # and the founder was told to run the strategist again - which produces the same
+        # empty matrix, because the missing input was never a second run, it was a name.
+        if profile.get("competitor_matrix"):
+            competitor_note = "the competitor matrix, "
+        else:
+            competitor_note = (
+                "NO competitor matrix - and say why in one line: nobody has named a rival "
+                "yet, and we do not invent them. Ask the founder for 2-3 competitor names "
+                "and offer to research each one properly. Do NOT suggest re-running this "
+                "work: the strategy is finished, the missing piece is a name only they "
+                "have. "
+            )
         return (
             {"success": True, "profile": profile,
              "instruction": "Present the strategy: lead with the CATEGORY (and why it is NOT the "
                             "adjacent ones), then the worldview, the primary message, the "
-                            "audience, the objections+answers, the competitor matrix, and the "
+                            f"audience, the objections+answers, {competitor_note}and the "
                             "homepage message. Flag the PROOF STRATEGY plainly - what proof is "
                             "allowed and what is off-limits. Say this is now the strategy every "
                             "writer follows - on-strategy, and grounded in what the business "

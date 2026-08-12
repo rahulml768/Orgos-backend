@@ -41,7 +41,18 @@ class BriefingService:
 
         # Skip empty briefings on the auto path - nothing worth pinging about.
         if not force and not data["has_content"]:
-            return None
+            # ...except once. A workspace signed up yesterday has no tasks, no approvals
+            # and nothing overdue, so this returned None every morning and the founder's
+            # first week was silence - from the product whose whole promise is that
+            # somebody is minding the shop. It is also the week they decide whether this
+            # is real. The signals for that briefing already exist and were going unread:
+            # the crawl of their own site knows what it fails to state, and there is a
+            # question waiting on them. Sent ONCE, never as a daily drip - see
+            # _starter_signals.
+            starter = self._starter_signals(company_id, data)
+            if not starter:
+                return None
+            data = {**data, "starter": starter, "has_content": True}
 
         content = self._compose(company_id, data)
         saved = self._briefings.save(
@@ -53,6 +64,10 @@ class BriefingService:
         )
         if saved:
             log.info(f"Briefing generated: company={company_id}")
+            # Marked only on a save, so a failed send is retried tomorrow rather than
+            # spending the one starter briefing on nothing.
+            if data.get("starter"):
+                self._mark_starter_sent(company_id)
             # The morning briefing went to Slack and NOWHERE else - no email, no WhatsApp,
             # no chat thread to answer it in. So a founder whose workspace has no Slack link
             # (or whose Slack link is to a different workspace than the bot token's) received
@@ -151,6 +166,24 @@ class BriefingService:
         except Exception:
             okrs = []
 
+        # What Alex asked and is still waiting to hear back on. Deliberately NOT part of
+        # has_content: a question is a reason to mention something in a briefing that is
+        # going out anyway, not a reason to send one every morning until they answer -
+        # that is the nagging the open_questions table exists to prevent.
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+
+            questions = OpenQuestionRepository().unanswered(company_id)
+        except Exception:
+            questions = []
+
+        try:
+            from app.repositories.department_repository import DepartmentRepository
+
+            departments = DepartmentRepository().get_by_company(company_id) or []
+        except Exception:
+            departments = []
+
         has_content = bool(
             overdue or commitments or pending_approvals or stale or open_tasks > 0,
         )
@@ -163,8 +196,83 @@ class BriefingService:
             "by_status": by_status,
             "company": company,
             "okrs": okrs,
+            "questions": questions,
+            "departments": departments,
             "has_content": has_content,
         }
+
+    #: The one-shot marker. Same shape the proactive pass uses for its daily marker - a
+    #: dated row rather than a flag column, so no migration and no new table.
+    _STARTER_MARKER = "briefing_starter_sent"
+
+    def _starter_signals(self, company_id: str, data: dict) -> list[str]:
+        """What is worth saying to a company that has not started working yet.
+
+        Strictly things already on file, gathered by something else, and currently read by
+        nobody: the fact sheet the signup crawl wrote about their own site (which records
+        what the site does NOT state - the questions their customers ask), and whatever
+        Alex is waiting on them to answer. No new crawls, no model call, nothing invented.
+
+        Returns [] when there is nothing real to say, or when this has been sent before.
+        The bar for unprompted mail on day one is that it tells them something they did
+        not know; a cheerful welcome that says nothing teaches them to ignore the next one.
+        """
+        if self._starter_already_sent(company_id):
+            return []
+
+        lines: list[str] = []
+        company = data.get("company") or {}
+
+        # The crawl writes "<heading>: NOT STATED" for anything the site is silent on -
+        # our own format, so this reads it rather than guessing at prose. Those gaps are
+        # the most useful thing we know on day one: a pricing page that states no price is
+        # a question every visitor has to email to ask.
+        gaps = [
+            line.lstrip("- ").split(":")[0].strip()
+            for line in (company.get("knowledge") or "").splitlines()
+            if line.strip().rstrip(".").upper().endswith("NOT STATED")
+        ]
+        if gaps:
+            lines.append(
+                f"THEIR OWN SITE DOES NOT STATE: {', '.join(gaps[:6])} - taken from the "
+                f"crawl of {company.get('website') or 'their site'} at signup. Every one "
+                "of these is something a buyer has to ask before they can decide."
+            )
+
+        if not (data.get("departments") or []):
+            lines.append(
+                "NO TEAMS INSTALLED YET - nothing is running on its own. Alex can still "
+                "research, analyse and write on his own; a team is what makes that "
+                "repeat without being asked."
+            )
+
+        # Open questions are not added here - _structured_summary carries them for every
+        # briefing. But they do count towards whether this one is worth sending.
+        substantive = bool(gaps or data.get("questions"))
+        # One thing they did not know is a briefing; "no teams installed" on its own is a
+        # settings screen, and mailing that on day one teaches them to ignore the next.
+        return lines if substantive else []
+
+    def _starter_already_sent(self, company_id: str) -> bool:
+        try:
+            from app.repositories.memory_repository import MemoryRepository
+
+            return bool(MemoryRepository().get_by_type(company_id, self._STARTER_MARKER, limit=1))
+        except Exception:
+            # Unreadable marker: assume sent. Sending a second welcome is worse than
+            # sending none, and the ordinary briefing takes over the moment work exists.
+            return True
+
+    def _mark_starter_sent(self, company_id: str) -> None:
+        try:
+            from datetime import datetime, timezone
+            from app.repositories.memory_repository import MemoryRepository
+
+            MemoryRepository().save(
+                company_id, self._STARTER_MARKER, title=None,
+                content=datetime.now(timezone.utc).date().isoformat(), source="briefing")
+        except Exception as e:
+            log.debug(f"starter briefing marker skipped: {e}")
 
     def _compose(self, company_id: str, data: dict) -> str:
         """Write the briefing. Try Alex's LLM voice; fall back to a clean template."""
@@ -220,6 +328,11 @@ class BriefingService:
                 for t in data["stale"][:5]
             )
             parts.append(f"STALE TASKS ({len(data['stale'])}): {items}")
+        # Answered questions close themselves, so anything still here is genuinely blocked
+        # on the founder - the briefing is the right place to raise it once more.
+        for q in (data.get("questions") or [])[:2]:
+            parts.append(f"WAITING ON THEM: {q.get('question', '')}")
+        parts.extend(data.get("starter") or [])
         return "\n".join(parts)
 
     _BRIEFING_SYSTEM = (

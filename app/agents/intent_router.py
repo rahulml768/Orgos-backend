@@ -1592,6 +1592,27 @@ class IntentRouter:
             if matched:
                 data = {**data, "department": matched[0]}
 
+        if action == "ask_owner" and not dept_names:
+            # NOTHING IS INSTALLED, so there is no fork to ask about - the question offers
+            # a choice between teams that do not exist. Measured on a fresh workspace: four
+            # turns in a row of "Marketing or an SEO specialist?", including one after the
+            # founder answered "haan kar do" and one after they wrote "tum khud karo, kisi
+            # team ko mat do". No work was ever started. The ask_owner directive forbids
+            # doing the work, so the loop cannot break itself.
+            #
+            # Downgraded rather than answered here: as ordinary work, a catalog team lands
+            # on Install & run below, and anything else reaches Alex as plain chat - where
+            # his own instructions already say to act, delegating if a specialist is needed
+            # (a missing department is auto-created).
+            proposed = (data.get("department") or "").strip() or (options[0] if options else "")
+            log.info(f"router: ask_owner suppressed - no teams installed "
+                     f"(proposed={proposed or 'none'})")
+            if proposed:
+                action = "delegate"
+                data = {**data, "department": proposed}
+            else:
+                action = "chat"
+
         if action == "ask_owner":
             # Even with <2 extracted options, the router judged the owner unclear -
             # Alex picks the plausible candidates itself from its Active AI teams.
@@ -1629,7 +1650,10 @@ class IntentRouter:
         # judgment says the user did NOT name an owner AND 2+ teams could own the
         # work → ask who should do it instead of silently picking one. The LLM makes
         # every judgment (named? plausible owners?); code only enforces the policy.
-        if action == "delegate" and not named and len(options) >= 2:
+        # ...and `dept_names`, for the same reason as the two suppressions around it: the
+        # policy is about choosing BETWEEN owners, which needs owners to exist. Without
+        # this gate the downgrade above is undone one branch later and the loop returns.
+        if action == "delegate" and not named and len(options) >= 2 and dept_names:
             return RouteDecision(action="ask_owner", options=options,
                                  source="llm", reason=reason or "owner ambiguous")
 
@@ -1696,11 +1720,15 @@ class IntentRouter:
                     source="llm",
                     reason=reason or "catalog team not installed → install & run",
                 )
-            if not named:
+            if not named and dept_names:
                 # Work to do, but no installed team resolved AND the user never named
                 # one ("team se X bana do") → ask who should own it rather than letting
                 # Alex silently pick a team (options may be empty; Alex then picks the
                 # plausible candidates from its Active AI teams snapshot).
+                #
+                # Gated on there BEING teams: with none installed the question names
+                # candidates that do not exist and no answer can end it - see the
+                # suppression above.
                 return RouteDecision(action="ask_owner", options=options,
                                      source="llm", reason=reason or "no owner named")
             # User DID name a non-catalog team that isn't installed → chat (Create & run

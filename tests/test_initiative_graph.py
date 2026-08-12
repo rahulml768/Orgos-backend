@@ -320,8 +320,8 @@ def test_a_dependency_is_named_by_title_because_ids_do_not_exist_yet():
 def test_the_tool_warns_that_sequence_is_not_dependency():
     """A false edge manufactures a risk that does not exist, which is worse than a missing
     one: it spends the founder's attention on a delay that was never real."""
-    from app.agents.ceo_agent import TOOLS
-    spec = next(t["function"] for t in TOOLS
+    from app.agents.ceo_agent import _HANDLER_TOOLS
+    spec = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "start_initiative")
     assert "CANNOT START" in spec["description"]
     assert "not dependent" in spec["description"]
@@ -331,7 +331,7 @@ def test_the_tool_warns_that_sequence_is_not_dependency():
 def test_dependencies_and_dates_can_be_added_after_the_fact(field):
     """Nobody knows the whole shape on day one; the edge that matters usually becomes
     clear later."""
-    from app.agents.ceo_agent import TOOLS
-    spec = next(t["function"] for t in TOOLS
+    from app.agents.ceo_agent import _HANDLER_TOOLS
+    spec = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "update_initiative")
     assert field in spec["parameters"]["properties"]

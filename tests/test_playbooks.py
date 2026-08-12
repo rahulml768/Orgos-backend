@@ -20,13 +20,13 @@ read.
 
 import pytest
 
-from app.agents.ceo_agent import TOOLS, build_system_prompt
+from app.agents.ceo_agent import _HANDLER_TOOLS, build_system_prompt
 from app.services import playbook_text as text
 from app.utils.action_permissions import is_action_blocked, is_action_pre_approved
 
 
 def _tool(name):
-    return next(t["function"] for t in TOOLS if t["function"]["name"] == name)
+    return next(t["function"] for t in _HANDLER_TOOLS if t["function"]["name"] == name)
 
 
 # ── The setting that did nothing ─────────────────────────────────────────────

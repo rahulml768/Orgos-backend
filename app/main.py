@@ -108,6 +108,8 @@ async def _heartbeat_loop():
                         "MeetingPrepService")
     replies = _service("candidate replies", "app.services.candidate_reply_service",
                        "CandidateReplyService")
+    competitors = _service("competitor intake", "app.services.competitor_intake",
+                           "CompetitorIntake")
     last_news_slot = -1
     last_maint_date = None
 
@@ -237,6 +239,17 @@ async def _heartbeat_loop():
             got = await _step("candidate replies", replies, "run_once") or {}
             if got.get("filed") or got.get("unmatched"):
                 log.info(f"Candidate replies: {got}")
+
+            # ── Competitors: ask who they are; never decide it for them ──
+            # A workspace with no rivals on file has a brand profile positioned against
+            # nobody - the strategist will not invent them, and neither will this. It only
+            # puts the question in front of founders who were never asked (signup asks the
+            # rest), which is two reads per company and no model call. Once a company has
+            # been asked, the unique index means it is never asked again.
+            comp = await _step("competitor intake", competitors,
+                               "run_for_all_companies") or {}
+            if comp.get("asked"):
+                log.info(f"Competitor intake tick: {comp}")
 
             # ── Conversation recall: summarise chats that have gone quiet ──
             # Every tick, not once a day: the summary is what makes an old thread

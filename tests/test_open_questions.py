@@ -238,8 +238,8 @@ def test_no_questions_means_no_block():
 
 
 def test_the_tool_exists_and_wants_their_actual_words():
-    from app.agents.ceo_agent import TOOLS
-    tool = next(t["function"] for t in TOOLS
+    from app.agents.ceo_agent import _HANDLER_TOOLS
+    tool = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "resolve_open_question")
     assert set(tool["parameters"]["required"]) == {"question_id", "answer"}
     assert "their words" in tool["description"]

@@ -20,14 +20,17 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from app.agents.ceo_agent import TOOLS, _iso_date, build_system_prompt
+from app.agents.ceo_agent import _HANDLER_TOOLS, _iso_date, build_system_prompt
 from app.repositories.initiative_repository import _days_until
 from app.services import playbook_text
 from app.services.proactive_service import (
     SAFE_TOOLS, STALE_STEP_DAYS, _REVIEW_PROMPT, _days_since,
 )
 
-_TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+#: Handler names, not the menu: SAFE_TOOLS allowlists handlers, and several of these are
+#: now reached through a tool family (`remember(suggestion)` rather than
+#: record_suggestion). What the model is offered changed; what may run did not.
+_TOOL_NAMES = {t["function"]["name"] for t in _HANDLER_TOOLS}
 
 
 def _prompt(**kw) -> str:
@@ -280,7 +283,7 @@ def test_the_new_tools_all_exist():
     ("resolve_suggestion", ["suggestion_id", "outcome"]),
 ])
 def test_the_tools_demand_the_fields_that_make_them_meaningful(tool, required):
-    spec = next(t["function"] for t in TOOLS if t["function"]["name"] == tool)
+    spec = next(t["function"] for t in _HANDLER_TOOLS if t["function"]["name"] == tool)
     assert spec["parameters"].get("required") == required
 
 

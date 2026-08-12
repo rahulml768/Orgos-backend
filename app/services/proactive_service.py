@@ -43,6 +43,11 @@ HORIZON_DAYS = 14
 # Every name here must exist in CeoAgent's TOOLS; _review asserts that, because a name that
 # doesn't resolve is worse than a missing tool - the prompt asks for something the model
 # cannot call, and it fills the gap by inventing the answer.
+# These are HANDLER names, deliberately, even though the model now calls tool families
+# (`pending`, `remember`, `resolve`…). A family is offered when any of its variants is
+# allowed and the variant that ran is checked after expansion, so this list keeps saying
+# exactly what it always said: resolve_commitment yes, resolve_open_question no - a
+# distinction that would vanish the moment the allowlist named the family instead.
 SAFE_TOOLS = {
     # look
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
@@ -595,10 +600,11 @@ class ProactiveService:
 
     def _review(self, company: dict, prompt: str = _REVIEW_PROMPT,
                 *, max_iterations: int | None = None) -> tuple[str, list]:
-        from app.agents.ceo_agent import CeoAgent, TOOLS
+        from app.agents.ceo_agent import CeoAgent, _HANDLER_TOOLS
         # Catch allowlist drift at the point of use: a SAFE_TOOLS name with no matching
-        # tool silently promises the model a capability it doesn't have.
-        real = {t.get("function", {}).get("name") for t in TOOLS}
+        # tool silently promises the model a capability it doesn't have. Checked against
+        # the HANDLER list, since that is what this allowlist names - see SAFE_TOOLS.
+        real = {t.get("function", {}).get("name") for t in _HANDLER_TOOLS}
         missing = SAFE_TOOLS - real
         if missing:
             log.warning(f"proactive: SAFE_TOOLS names not in TOOLS: {sorted(missing)}")

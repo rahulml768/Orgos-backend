@@ -185,6 +185,18 @@ class OnboardingService:
             except Exception as e:
                 log.warning(f"Brand strategy auto-kickoff failed for {company_id}: {e}")
 
+            # Named nobody? Then the strategy just written has no rivals in it - the
+            # strategist refuses to invent them, correctly, so the gap is real and the
+            # founder is the only one who can close it. Recorded as an open question
+            # rather than asked here: it then rides in Alex's context every turn until
+            # answered, and answering it triggers the crawl (see competitor_intake).
+            if not names:
+                try:
+                    from app.services.competitor_intake import ask_for_competitors
+                    ask_for_competitors(company_id)
+                except Exception as e:
+                    log.warning(f"Competitor ask failed for {company_id}: {e}")
+
         threading.Thread(target=run, daemon=True).start()
 
     @staticmethod
