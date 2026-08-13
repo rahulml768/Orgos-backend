@@ -223,6 +223,24 @@ class IntegrationActionService:
                 "permission": "remove",
             }
 
+        # A capability is our vocabulary, not Pipedream's. Translated here, and refused
+        # here when this backend has no equivalent - `email.reply_to_thread` is real on
+        # Composio and does not exist on Pipedream. Sending the capability name through
+        # would post `{"id": "email.reply_to_thread"}` and read Pipedream's 404 back to a
+        # founder as though their connection were broken.
+        from app.integrations import actions as capabilities
+        if capabilities.is_capability(action_name):
+            resolved = capabilities.resolve(action_name, "pipedream")
+            if not resolved:
+                label = provider.replace("_", " ").title()
+                return {
+                    "success": False,
+                    "error": f"{label} can't do that on this workspace's integrations "
+                             f"backend. Reconnect it to get the newer one.",
+                    "detail": f"capability {action_name} unmapped for pipedream",
+                }
+            action_name = resolved
+
         connection_id = integration["connection_id"]
         if not connection_id:
             return {

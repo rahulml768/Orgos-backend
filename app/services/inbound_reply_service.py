@@ -331,6 +331,16 @@ class InboundReplyService:
                     "asks_for": row.get("asks_for") or "",
                     "unknowns": unknowns or "",
                     "summary": self._approval_summary(row, unknowns),
+                    # What the customer actually wrote. Carried on the approval rather
+                    # than looked up when the card renders, because the decision and the
+                    # thing being decided must not be able to come apart: the founder is
+                    # approving a reply to THIS message, and a card that re-fetches could
+                    # show them a different one. Trimmed - the point is to remind, not to
+                    # reproduce the thread.
+                    "customer_wrote": self._customer_wrote(row),
+                    # Settled now, not at send time, so the conversation the reply lands in
+                    # is one the founder saw chosen. Empty means a new message.
+                    "thread_id": self._thread_id(row),
                 },
                 risk_level="high",
                 created_by="Alex",
@@ -339,6 +349,78 @@ class InboundReplyService:
         except Exception as e:
             log.warning(f"inbound reply: could not raise the approval: {e}")
             return None
+
+    def _thread_id(self, row: dict) -> str:
+        """The Gmail thread the customer's message belongs to, if it can be known exactly.
+
+        Looked up here, at draft time, rather than at send time - for the same reason the
+        address is: what the founder approves must be what goes out, and a conversation
+        chosen after they approved is one they did not see chosen.
+
+        MATCHED ON MESSAGE-ID AND NOTHING ELSE. Searching by sender and subject would find a
+        thread almost always and the right thread only almost always, and a reply posted
+        into the wrong conversation is delivered before anyone can notice. Not found is a
+        new message, which is imperfect; wrong is not recoverable.
+        """
+        if row.get("thread_lookedup"):
+            return str(row.get("thread_id") or "")
+
+        message_id = str(row.get("original_message_id") or "").strip().strip("<>")
+        found = ""
+        if message_id:
+            found = self._search_thread(row.get("company_id"), message_id)
+        # Recorded either way. Without it a miss is retried on every pass - a network call
+        # per draft, forever, for a thread that was never going to be there.
+        self._save(row.get("id"), {"thread_id": found or None, "thread_lookedup": True})
+        return found
+
+    @staticmethod
+    def _search_thread(company_id, message_id: str) -> str:
+        try:
+            import asyncio
+
+            from app.services.integration_action_service import IntegrationActionService
+
+            result = asyncio.run(IntegrationActionService().execute(
+                company_id, "gmail", "email.find",
+                {"query": f"rfc822msgid:{message_id}", "max_results": 1}))
+        except Exception as e:
+            log.warning(f"inbound reply: thread lookup failed: {e}")
+            return ""
+        if not result.get("success"):
+            return ""
+        data = result.get("data")
+        messages = (data or {}).get("messages") if isinstance(data, dict) else None
+        for m in messages or []:
+            thread = str((m or {}).get("threadId") or "").strip()
+            if thread:
+                return thread
+        return ""
+
+    @staticmethod
+    def _customer_wrote(row: dict) -> str:
+        """The customer's own words, with the forwarding scaffolding taken off.
+
+        A forward arrives as the founder's client wrote it: a banner, a block of headers,
+        then the message. Showing all of that on the approval card buries the two sentences
+        that actually matter under the plumbing, so the block is cut at the last header
+        line and what follows is the message.
+        """
+        raw = row.get("raw") or {}
+        body = str(raw.get("TextBody") or raw.get("StrippedTextReply") or "").strip()
+        if not body:
+            return ""
+        lines = body.splitlines()
+        # The forwarded header block ends at the last of its own lines - `To:` usually,
+        # but clients order them differently, so this finds the last one rather than
+        # assuming which comes last.
+        last_header = -1
+        for i, line in enumerate(lines[:30]):
+            stripped = line.strip().lower()
+            if stripped.startswith(("from:", "to:", "date:", "sent:", "subject:", "cc:")):
+                last_header = i
+        text = "\n".join(lines[last_header + 1:]) if last_header >= 0 else body
+        return text.strip()[:1500]
 
     @staticmethod
     def _approval_summary(row: dict, unknowns: str | None) -> str:

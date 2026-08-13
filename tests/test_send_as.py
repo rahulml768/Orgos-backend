@@ -110,6 +110,149 @@ def test_pipedream_still_sends_when_no_sender_was_named(monkeypatch):
     assert reached["id"] == "gmail-send-email"
 
 
+# ── Gmail's own send-as list, which was there the whole time ────────────────────
+
+def test_the_send_as_list_is_read_rather_than_asked_for():
+    """`ReplyIdentityService`'s docstring recorded the state of things: "the Gmail send-as
+    list is not mapped as a capability today", so the honest fallback was to ask the
+    founder. The tool exists - GMAIL_LIST_SEND_AS, verified against the live catalogue.
+
+    A question the product can answer for itself is one it should not ask.
+    """
+    from app.integrations.actions import CAPABILITIES
+
+    assert CAPABILITIES["email.list_send_as"]["composio"] == "GMAIL_LIST_SEND_AS"
+
+
+def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
+    """A pending alias is one Gmail refuses at send time. Recording it turns a question the
+    founder could have answered into a failure they meet after approving a reply."""
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
+        lambda company_id: [("rahul@zavorik.com", True), ("info@zavorik.com", False)]))
+    saved: dict = {}
+
+    class _Repo:
+        def get_by_company_and_provider(self, *a):
+            return {"config": {}}
+
+        def merge_config(self, company_id, provider, patch):
+            saved.update(patch)
+            return {}
+
+    import app.repositories.integration_repository as repo_mod
+    monkeypatch.setattr(repo_mod, "IntegrationRepository", _Repo)
+
+    out = ReplyIdentityService().refresh_addresses("co-1")
+    assert out == ["rahul@zavorik.com", "info@zavorik.com"]
+    assert saved["primary_address"] == "rahul@zavorik.com"
+
+
+def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
+    """Gmail's list does not know about a shared mailbox they forward from. Replacing the
+    list with Gmail's would re-ask a question they have already answered."""
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
+        lambda company_id: [("rahul@zavorik.com", True)]))
+    saved: dict = {}
+
+    class _Repo:
+        def get_by_company_and_provider(self, *a):
+            return {"config": {"addresses": ["support@zavorik.com"]}}
+
+        def merge_config(self, company_id, provider, patch):
+            saved.update(patch)
+            return {}
+
+    import app.repositories.integration_repository as repo_mod
+    monkeypatch.setattr(repo_mod, "IntegrationRepository", _Repo)
+
+    ReplyIdentityService().refresh_addresses("co-1")
+    assert saved["addresses"] == ["support@zavorik.com", "rahul@zavorik.com"]
+
+
+def test_gmail_is_asked_before_the_founder_is(monkeypatch):
+    """The order that makes the question rare. Only on a miss, and only once - after that
+    the address is on file for every message that ever comes to it."""
+    import inspect
+
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    src = inspect.getsource(ReplyIdentityService.resolve)
+    assert src.index("refresh_addresses") < src.index("self._ask("), (
+        "the founder must not be asked for something Gmail was never asked for")
+
+
+# ── Threading: the same problem one level up ────────────────────────────────────
+
+def _call(payload, primary, monkeypatch):
+    from app.services.approval_service import ApprovalService
+
+    monkeypatch.setattr(ApprovalService, "_primary_address", staticmethod(lambda cid: primary))
+    return ApprovalService._inbound_send_call(
+        "co-1", payload, "priya@northwind.co.uk", "Re: Pricing", "It's free.",
+        payload.get("reply_from", ""))
+
+
+def test_a_known_thread_is_replied_into(monkeypatch):
+    """A reply sent as a new message reads as somebody who never saw the original - it
+    arrives under its own heading, and working out what it answers is the customer's job."""
+    action, props = _call({"thread_id": "t-99", "reply_from": "rahul@zavorik.com"},
+                          "rahul@zavorik.com", monkeypatch)
+    assert action == "email.reply_to_thread"
+    assert props["thread_id"] == "t-99"
+    assert props["message_body"] == "It's free."
+
+
+def test_the_address_beats_the_thread(monkeypatch):
+    """The one real trade-off: reply_to_thread cannot set a From address and send cannot
+    keep the thread. The address wins - a reply from the wrong mailbox is not recognised as
+    coming from the business at all, and correct threading does not repair that. Being
+    outside the thread is merely untidy."""
+    action, props = _call({"thread_id": "t-99", "reply_from": "info@zavorik.com"},
+                          "rahul@zavorik.com", monkeypatch)
+    assert action == "gmail-send-email"
+    assert props["from_address"] == "info@zavorik.com"
+
+
+def test_no_thread_is_a_new_message(monkeypatch):
+    action, _ = _call({"reply_from": "rahul@zavorik.com"}, "rahul@zavorik.com", monkeypatch)
+    assert action == "gmail-send-email"
+
+
+def test_an_unknown_primary_never_assumes_it_matches(monkeypatch):
+    """The send-as list has never been read. Empty must fail the comparison, so the reply
+    goes out through the path that CAN set the address rather than the one that assumes."""
+    action, _ = _call({"thread_id": "t-99", "reply_from": "rahul@zavorik.com"}, "",
+                      monkeypatch)
+    assert action == "gmail-send-email"
+
+
+def test_a_thread_is_only_matched_on_message_id():
+    """Searching by sender and subject finds a thread nearly always and the RIGHT thread
+    only nearly always. A reply posted into the wrong conversation is visible to the
+    customer, looks deliberate, and is delivered before anyone can catch it."""
+    import inspect
+
+    from app.services.inbound_reply_service import InboundReplyService
+
+    src = inspect.getsource(InboundReplyService._search_thread)
+    assert "rfc822msgid" in src
+    assert "subject" not in src.lower()
+
+
+def test_a_missed_lookup_is_not_retried_forever():
+    """Most forwards carry no Message-ID, so most lookups find nothing. Without recording
+    the attempt that is a network call per draft, for a thread that was never there."""
+    import inspect
+
+    from app.services.inbound_reply_service import InboundReplyService
+
+    assert "thread_lookedup" in inspect.getsource(InboundReplyService._thread_id)
+
+
 def test_the_inbound_reply_actually_names_the_address(monkeypatch):
     """Step 5 works out `reply_from` and writes it onto the email and onto the approval.
     If the send does not carry it, all of that is a stored value nothing reads - which is

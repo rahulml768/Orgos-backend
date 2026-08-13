@@ -254,6 +254,62 @@ def test_the_reply_is_written_in_the_founders_own_voice():
     assert "first person" in mod._SYSTEM
 
 
+# ── What the founder is handed to decide with ───────────────────────────────────
+
+def test_the_customers_own_words_travel_with_the_approval():
+    """Before this, an inbound reply rendered on the generic approval card - a title, a
+    type, two buttons - so approving meant sending a customer an email without having read
+    it, or the message it answers. The plumbing was correct and the product was unusable.
+    """
+    s = _Reply()
+    s.draft(ROW)
+    payload_source = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
+    assert '"customer_wrote"' in payload_source
+
+    written = InboundReplyService._customer_wrote(ROW)
+    assert "40 seats" in written
+
+
+def test_the_forwarding_scaffolding_is_stripped_off():
+    """A forward arrives as the mail client wrote it: a banner, a block of headers, then
+    the message. Showing all of it buries the two sentences that matter under plumbing."""
+    row = {"raw": {"TextBody":
+        "---------- Forwarded message ---------\n"
+        "From: Priya Nair <priya@northwind.co.uk>\n"
+        "Date: Thu, Aug 13, 2026 at 9:12 AM\n"
+        "Subject: Pricing\n"
+        "To: <info@zavorik.com>\n\n"
+        "What does it cost for 12 people?\n"}}
+    written = InboundReplyService._customer_wrote(row)
+    assert written == "What does it cost for 12 people?"
+    assert "Forwarded message" not in written
+    assert "From:" not in written
+
+
+def test_an_email_that_was_never_a_forward_keeps_its_body():
+    """No header block is not a parse failure - the founder wrote it themselves. Cutting
+    at a header that is not there would leave the card blank."""
+    row = {"raw": {"TextBody": "Can you send them the deck?"}}
+    assert InboundReplyService._customer_wrote(row) == "Can you send them the deck?"
+
+
+def test_the_card_shows_what_only_the_founder_can_answer():
+    """`unknowns` is the one thing on the card Alex cannot supply. Anywhere it can be
+    scrolled past is somewhere the reply goes out with the real question unanswered."""
+    src = open("../Orgos-frontend/src/components/features/approvals/"
+               "InboundReplyApprovalCard.tsx", encoding="utf-8").read()
+    assert "I could not answer this" in src
+    # And the address, because four steps of the pipeline exist to get it right.
+    assert "reply_from" in src
+
+
+def test_the_card_sends_the_founders_edits_not_the_draft():
+    src = open("../Orgos-frontend/src/app/(dashboard)/dashboard/page.tsx",
+               encoding="utf-8").read()
+    assert "approveInboundReply" in src
+    assert "subject: edit.subject, body: edit.body" in src
+
+
 def test_the_probe_exists_and_names_what_to_look_for():
     """The prompt cannot be unit-tested for quality, so the thing that replaces the test is
     a script someone runs and reads. If it goes, the next prompt edit is unverifiable."""
@@ -290,10 +346,30 @@ def test_the_subject_keeps_the_customer_s_thread(original, expected):
 
 def test_nothing_in_the_drafting_service_can_send():
     """Structural, not a rule someone remembers. If this file ever gains a send path, the
-    approval stops being the gate and becomes a formality."""
+    approval stops being the gate and becomes a formality.
+
+    This used to ban IntegrationActionService outright, which was the right idea and the
+    wrong proxy: drafting now READS from Gmail to find the customer's thread, and a read is
+    not a send. So the ban is on the actions that put mail on the wire, named individually -
+    which is what was actually meant, and does not have to be relaxed again the next time
+    the draft needs to look something up.
+    """
     src = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
-    for forbidden in ("IntegrationActionService", "send-email", "smtplib", "FastMail"):
+    for forbidden in ("email.send", "gmail-send-email", "GMAIL_SEND_EMAIL",
+                      "email.reply_to_thread", "GMAIL_REPLY_TO_THREAD",
+                      "smtplib", "FastMail"):
         assert forbidden not in src, f"{forbidden} must not be reachable from the draft"
+
+
+def test_the_draft_only_ever_reads():
+    """The other half of the same guarantee, from the opposite side: every capability this
+    file names has to be a read. A ban list stops the sends we thought of; this stops the
+    one we did not."""
+    import re
+
+    src = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
+    used = set(re.findall(r'"(email\.[a-z_]+)"', src))
+    assert used <= {"email.find"}, f"drafting reached for something that is not a read: {used}"
 
 
 def test_the_approval_type_is_the_one_the_executor_dispatches_on():

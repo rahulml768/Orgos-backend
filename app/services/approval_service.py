@@ -1375,20 +1375,13 @@ class ApprovalService:
                                 "so I haven't sent it. Tell me which address to reply from "
                                 "and I'll send it then.")}
 
+        action, props = self._inbound_send_call(company_id, payload, to, subject, body,
+                                                reply_from)
         try:
             from app.services.integration_action_service import IntegrationActionService
             import asyncio
             result = asyncio.run(IntegrationActionService().execute(
-                company_id, "gmail", "gmail-send-email",
-                {"to": to, "subject": subject, "body": body, "bodyType": "plain",
-                 # The reason step 5 exists. Without it Gmail sends from the connected
-                 # account's primary address, which is right only by luck: the customer
-                 # wrote to info@ and would get an answer from rahul@, with nothing
-                 # anywhere saying so. Gmail requires the alias to be verified under
-                 # "Send mail as", so a wrong one fails at send - loudly, which is the
-                 # right way round.
-                 "from_address": reply_from},
-                account_ref=account_ref,
+                company_id, "gmail", action, props, account_ref=account_ref,
             ))
         except Exception as e:
             log.error(f"[inbound reply] send failed: {e}")
@@ -1406,6 +1399,71 @@ class ApprovalService:
         log.info(f"[inbound reply] sent to {to} from {reply_from or 'the connected account'}")
         return {"status": "sent", "to": to, "from": reply_from,
                 "message": f"Sent to {to}."}
+
+    @staticmethod
+    def _inbound_send_call(company_id: str, payload: dict, to: str, subject: str,
+                           body: str, reply_from: str) -> tuple[str, dict]:
+        """Which way this reply goes out, and with what.
+
+        Gmail offers two, and neither can do the other's job:
+
+            reply_to_thread   lands inside the customer's conversation. Takes no From
+                              address - it sends as the account's primary, always.
+            send              can send as a verified alias. Always starts a new message.
+
+        So this is a real choice, and the rule is: the ADDRESS wins. A reply from the wrong
+        mailbox reads as a stranger answering, and no amount of correct threading repairs
+        that - the customer does not recognise the sender. A reply outside the thread is
+        merely untidy: it is plainly from the right person, about a subject they can see.
+
+        Which means threading is taken only when it costs nothing - when the address the
+        customer wrote to IS the account's primary, so both tools would send from the same
+        place anyway. That is also the common case, and it becomes more common as
+        `refresh_addresses` learns which address is primary.
+        """
+        thread_id = str(payload.get("thread_id") or "").strip()
+        if thread_id and reply_from and reply_from.lower() == ApprovalService._primary_address(
+                company_id).lower():
+            return "email.reply_to_thread", {
+                "thread_id": thread_id,
+                "recipient_email": to,
+                "message_body": body,
+                "is_html": False,
+            }
+        if thread_id and reply_from:
+            log.info(f"[inbound reply] not threading: must send as {reply_from}, which is "
+                     f"not this account's primary")
+        # Pipedream's own id rather than the `email.send` capability, because this is the
+        # path a workspace on either backend takes and Composio translates the id for
+        # itself. reply_to_thread above has no Pipedream equivalent, so it can only be a
+        # capability - and saying so is how that workspace is told, instead of a 404.
+        return "gmail-send-email", {
+            "to": to, "subject": subject, "body": body, "bodyType": "plain",
+            # The reason step 5 exists. Without it Gmail sends from the connected account's
+            # primary, which is right only by luck: the customer wrote to info@ and would
+            # get an answer from rahul@, with nothing anywhere saying so. Gmail requires the
+            # alias to be verified under "Send mail as", so a wrong one fails at send -
+            # loudly, which is the right way round.
+            "from_address": reply_from,
+        }
+
+    @staticmethod
+    def _primary_address(company_id: str) -> str:
+        """The address this Gmail account sends as when nobody says otherwise.
+
+        Recorded by ReplyIdentityService.refresh_addresses from Gmail's own send-as list.
+        Empty when it has never been read - and empty deliberately fails the comparison
+        above, so the reply goes out through the path that CAN set the address rather than
+        through the one that assumes it.
+        """
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+
+            row = IntegrationRepository().get_by_company_and_provider(company_id, "gmail")
+            return str(((row or {}).get("config") or {}).get("primary_address") or "")
+        except Exception as e:
+            log.warning(f"[inbound reply] could not read the primary address: {e}")
+            return ""
 
     @staticmethod
     def _record_inbound_send(email_id: str, sent: bool, error: str | None = None) -> None:
