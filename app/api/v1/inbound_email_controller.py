@@ -134,6 +134,14 @@ def _triage_now(email_id: str) -> None:
         from app.services.inbound_triage_service import InboundTriageService
 
         InboundTriageService().triage_one(email_id)
+
+        # Then find who actually wrote it. After triage, not before: extraction only
+        # earns its keep for something that will be replied to, and triage is what says
+        # so. Both run in the same background task so a forwarded email is fully
+        # understood by the time the founder next looks, rather than in two visible steps.
+        from app.services.inbound_extract_service import InboundExtractService
+
+        InboundExtractService().sweep(limit=3)
     except Exception as e:
         # Never raises into the background runner. The row keeps a null `kind`, so the
         # sweep will find it - a failure here costs a delay, not the email.
