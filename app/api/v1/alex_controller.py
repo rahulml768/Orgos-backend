@@ -126,6 +126,15 @@ def _capture(company_id: str, question: dict, answer: str) -> None:
     Same framing the messaging gateway uses for a thread reply, for the same reason: on its
     own, "went well, pricing by Friday" is a sentence about nothing.
     """
+    # First, give the answer to whatever asked for it. Before the capture pass, because
+    # this is the part that cannot be reconstructed later: an address the founder named
+    # and we did not keep is a question they will be asked again.
+    try:
+        from app.services.question_answers import route_answer
+        route_answer(company_id, question, answer)
+    except Exception as e:
+        log.warning(f"alex answer: routing failed: {e}")
+
     try:
         from app.agents.ceo_agent import CeoAgent
         from app.repositories.company_repository import CompanyRepository

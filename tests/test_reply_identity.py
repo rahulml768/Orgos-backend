@@ -197,15 +197,11 @@ def test_an_answer_naming_no_address_records_nothing():
 
 def test_the_founders_answer_reaches_this_service():
     """Alex closing the question is not enough - closing it alone leaves the address list
-    as empty as it was, and nothing else fills it. Same shape as the competitors branch
-    beside it."""
-    import inspect
-
-    from app.agents.ceo_agent import CeoAgent
-
-    src = inspect.getsource(CeoAgent._resolve_open_question)
+    as empty as it was. Dispatched through the shared router because the founder can also
+    answer on the Alex page, which is a different code path entirely."""
+    src = open("app/services/question_answers.py", encoding="utf-8").read()
     assert "inbound_reply_address" in src
-    assert "record_from_answer" in src
+    assert "ReplyIdentityService" in src
 
 
 # ── Wiring ──────────────────────────────────────────────────────────────────────
