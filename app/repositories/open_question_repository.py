@@ -83,6 +83,36 @@ class OpenQuestionRepository(BaseRepository):
             log.warning(f"open question could not be closed: {e}")
             return None
 
+    def reopen(self, question_id: str, company_id: str,
+               question: str | None = None) -> dict | None:
+        """Put a question back, because the reply did not actually answer it.
+
+        Needed because closing and understanding are two different steps, and the close
+        happens first on purpose - a slow handler must not lose the fact that the founder
+        replied. So "yes" to "which address should I reply from?" closes the question, and
+        the handler then finds there is no address in it.
+
+        Without this that is permanent, not just unhelpful: the unique index on
+        (company_id, subject_kind, subject_id) carries no "still open" predicate, so the
+        answered row holds its key forever and `ask` can never insert again. The founder is
+        never asked, the address is never known, and every customer email to that mailbox
+        waits on nobody.
+
+        `question` rewrites the wording. Re-asking the same sentence that just produced
+        "yes" would produce "yes" again - the re-ask has to say what was missing.
+        """
+        fields: dict = {"answered_at": None, "answer": None}
+        if question:
+            fields["question"] = question.strip()[:2000]
+        try:
+            res = (self._db.table(self._table).update(fields)
+                   .eq("id", question_id).eq("company_id", company_id)
+                   .execute())
+            return res.data[0] if res.data else None
+        except Exception as e:
+            log.warning(f"open question could not be reopened: {e}")
+            return None
+
     def find_open_for_ref(self, platform: str, channel_id: str,
                           thread_id: str) -> dict | None:
         """Which unanswered question was asked right here, if any.

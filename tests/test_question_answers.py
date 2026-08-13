@@ -66,6 +66,94 @@ def test_a_handler_that_raises_never_breaks_answering(monkeypatch):
     assert out["routed"] is False
 
 
+# ── An answer that does not answer it ───────────────────────────────────────────
+
+class _FakeQuestions:
+    def __init__(self):
+        self.reopened: list[tuple] = []
+
+    def reopen(self, question_id, company_id, question=None):
+        self.reopened.append((question_id, company_id, question))
+        return {"id": question_id}
+
+
+@pytest.fixture
+def questions(monkeypatch):
+    import app.repositories.open_question_repository as mod
+
+    fake = _FakeQuestions()
+    monkeypatch.setattr(mod, "OpenQuestionRepository", lambda: fake)
+    return fake
+
+
+@pytest.mark.parametrize("answer", ["haan", "yes", "yep that's right", "the first one"])
+def test_yes_is_not_an_address_and_the_question_comes_back(answer, questions, monkeypatch):
+    """The one the founder actually hits. "Which address should I reply from?" - "haan".
+
+    Closing happens before the handler runs, deliberately, so a slow handler cannot lose
+    the fact that they replied. That means a useless answer still closes the question - and
+    a closed address question can NEVER be asked again, because uq_open_questions_subject
+    has no "still open" predicate and the answered row holds the key forever. Silent, and
+    permanent: every later customer email to that mailbox waits on nobody.
+    """
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_remember",
+                        lambda self, *a, **k: pytest.fail("nothing may be recorded"))
+
+    q = {"id": "q-1", "subject_kind": "inbound_reply_address",
+         "subject_label": "info@zavorik.com"}
+    out = route_answer("co-1", q, answer)
+
+    assert out["routed"] is False
+    assert len(questions.reopened) == 1, "the question has to come back"
+    assert questions.reopened[0][:2] == ("q-1", "co-1")
+
+
+def test_the_re_ask_says_what_was_missing(questions, monkeypatch):
+    """Re-asking the identical sentence that just produced "haan" produces "haan" again -
+    and now it reads as not having been listened to."""
+    from app.services import reply_identity_service as rid
+
+    monkeypatch.setattr(rid.ReplyIdentityService, "_remember", lambda self, *a, **k: True)
+    route_answer("co-1", {"id": "q-1", "subject_kind": "inbound_reply_address"}, "haan")
+
+    wording = questions.reopened[0][2]
+    assert wording == rid.REASK
+    assert "@" in wording, "it has to show the shape of what is being asked for"
+
+
+def test_an_answer_that_names_an_address_is_not_re_asked(questions, monkeypatch):
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_remember", lambda self, *a, **k: True)
+    monkeypatch.setattr(ReplyIdentityService, "_reresolve_waiting", lambda self, cid: 2)
+
+    out = route_answer("co-1", {"id": "q-1", "subject_kind": "inbound_reply_address"},
+                       "haan, info@zavorik.com se bhejo")
+    assert out["routed"] is True
+    assert questions.reopened == []
+
+
+def test_naming_no_competitors_is_a_real_answer_and_is_not_re_asked(questions):
+    """The distinction the whole opt-in exists for. "We don't really have any" answers the
+    competitor question completely; asking it again would be nagging."""
+    out = route_answer("co-1", {"id": "q-1", "subject_kind": "competitors"},
+                       "not sure, we don't really have any")
+    assert out["routed"] is False
+    assert questions.reopened == [], "a valid 'none' must not be asked again"
+
+
+def test_a_question_with_no_id_is_not_re_asked(questions, monkeypatch):
+    """Tests and older callers pass a bare {"subject_kind": ...}. Nothing to reopen, and
+    guessing an id would clear somebody else's question."""
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_remember", lambda self, *a, **k: True)
+    route_answer("co-1", {"subject_kind": "inbound_reply_address"}, "haan")
+    assert questions.reopened == []
+
+
 # ── Both ways of answering must use it ──────────────────────────────────────────
 
 def test_the_alex_page_routes_the_answer():

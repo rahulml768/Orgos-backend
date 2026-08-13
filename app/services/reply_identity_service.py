@@ -32,6 +32,15 @@ log = get_logger(__name__)
 
 SUBJECT_KIND = "inbound_reply_address"
 
+#: What to ask when the reply carried no address. Written as the follow-up it is - they
+#: already said yes to something, and being asked the identical question again reads as not
+#: having been listened to. It asks for the one thing that was missing and shows the shape,
+#: because "which address" and "yes" is how this goes wrong.
+REASK = (
+    "Sorry - I need the address itself, not just a yes: I have to put it on the reply and "
+    "I can't guess it. Write it out for me, like info@yourcompany.com."
+)
+
 #: Namespace for turning an address into the question's subject id.
 _ADDRESS_NS = uuid.UUID("6f9c1f2e-6c3a-4f4b-9a1e-8b2d5c7e4a10")
 
@@ -110,11 +119,16 @@ class ReplyIdentityService:
         """
         addresses = addresses_in(answer)
         if not addresses:
-            # They replied without naming an address ("the first one"). Recording nothing
-            # is better than picking one - and the question stays open, so they are asked
-            # again rather than a guess being sent to a customer.
-            log.info("reply identity: answer named no address - leaving the question open")
-            return {"recorded": False, "reason": "no address in the answer"}
+            # They replied without naming an address - "yes", "haan", "the first one".
+            # Recording nothing is right: a guessed address is a reply sent from somewhere
+            # the customer never wrote to. But it is NOT enough on its own, because the
+            # question was already closed before this ran, and a closed question about an
+            # address can never be asked again - the unique index holds its key forever. So
+            # this asks for it back, and says what was missing. Re-asking the original
+            # sentence would get "yes" a second time.
+            log.info("reply identity: answer named no address - asking again")
+            return {"recorded": False, "reason": "no address in the answer",
+                    "reask": REASK}
 
         chosen = addresses[0]
         added = self._remember(company_id, chosen)
