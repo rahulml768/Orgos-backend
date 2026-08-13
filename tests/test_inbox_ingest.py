@@ -1,0 +1,259 @@
+"""Reading the mailbox: the second door, and everything it must not touch.
+
+Two things make this safe, and neither is obvious from the code that does the reading.
+
+THE FIRST DOOR STAYS LOCKED. `InboundEmailService.receive` accepts a forwarded email only if
+the SENDER is a member of the workspace, because the forwarding address is public and anyone
+who has seen it can post to it. Inbox mail cannot pass that check - the sender is a customer,
+a stranger by definition - and the tempting fix is to relax it. That would turn the
+forwarding address into something a stranger can post into. So there are two doors with two
+locks, and the tests below are mostly about the wall between them.
+
+AND NOTHING ACTS ON WHAT COMES THROUGH IT. Every prompt downstream is written for a message
+a human chose to forward. An inbox is the opposite population, and pointing the pipeline at
+one unchanged spends a model call per newsletter and puts drafted replies to some of them in
+front of the founder. So the sweeps take `source = 'forward'` and inbox rows sit there until
+a filter exists - which is what this first pass is for: finding out what an inbox looks like
+rather than guessing.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.services.gmail_inbox_sync import GmailInboxSync, first_address
+
+
+# ── The wall between the two doors ──────────────────────────────────────────────
+
+def test_the_forward_door_still_checks_membership():
+    """The address is public - it travels in every thread a founder forwards on. Without
+    this check a stranger can post a fabricated "customer email" into a workspace, and it
+    would be triaged, drafted from, and eventually learned from."""
+    import inspect
+
+    from app.services.inbound_email_service import InboundEmailService
+
+    src = inspect.getsource(InboundEmailService.receive)
+    assert "_member_id" in src
+    assert "raise Rejected" in src
+
+
+def test_the_two_doors_share_storage_and_nothing_else():
+    """Shared insert, separate admission. Two copies of the insert would drift; one shared
+    admission rule would be the security hole."""
+    import inspect
+
+    from app.services import gmail_inbox_sync
+    from app.services.inbound_email_service import InboundEmailService
+
+    assert "store_message" in inspect.getsource(InboundEmailService._store)
+    assert "store_message" in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
+    # The sync must never reach for the forward path's admission check.
+    sync_src = open("app/services/gmail_inbox_sync.py", encoding="utf-8").read()
+    assert "InboundEmailService" not in sync_src
+    assert "_member_id" not in sync_src
+
+
+def test_every_row_says_which_door_it_came_through():
+    import inspect
+
+    from app.services import gmail_inbox_sync
+    from app.services.inbound_email_service import InboundEmailService
+
+    assert '"source": "forward"' in inspect.getsource(InboundEmailService._store)
+    assert '"source": "inbox"' in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
+
+
+# ── Nothing acts on inbox mail yet ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("module,method", [
+    ("app.services.inbound_triage_service", "InboundTriageService.sweep"),
+    ("app.services.inbound_extract_service", "InboundExtractService.sweep"),
+    ("app.services.reply_identity_service", "ReplyIdentityService.sweep"),
+    ("app.services.inbound_reply_service", "InboundReplyService.sweep"),
+])
+def test_no_sweep_picks_up_inbox_mail(module, method):
+    """The one that costs money if it is wrong. Every sweep selects on "not done yet", and
+    a mailbox is an endless supply of not-done-yet - newsletters becoming model calls, and
+    some of them becoming drafted replies waiting on a founder."""
+    import importlib
+    import inspect
+
+    cls_name, fn_name = method.split(".")
+    cls = getattr(importlib.import_module(module), cls_name)
+    src = inspect.getsource(getattr(cls, fn_name))
+    assert "PIPELINE_SOURCE" in src, f"{method} would sweep the whole mailbox"
+
+
+def test_one_answer_unblocking_others_also_stays_on_forwards():
+    """The path that is easy to miss: answering the address question re-resolves everything
+    that was waiting, and "everything" must not quietly include the inbox."""
+    import inspect
+
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    assert "PIPELINE_SOURCE" in inspect.getsource(ReplyIdentityService._reresolve_waiting)
+
+
+def test_the_pipeline_source_is_named_once():
+    """Five queries, one constant. The day it widens it has to widen everywhere at once -
+    a pipeline half-pointed at the inbox is worse than either state."""
+    from app.services.inbound_triage_service import PIPELINE_SOURCE
+
+    assert PIPELINE_SOURCE == "forward"
+
+
+# ── Consent ─────────────────────────────────────────────────────────────────────
+
+def test_nothing_is_read_until_a_workspace_says_yes(monkeypatch):
+    """Composio's Gmail toolkit asks for https://mail.google.com - the whole mailbox,
+    including delete - and founders granted it in order to SEND an email. Nobody reads an
+    OAuth screen and concludes they agreed to have their inbox read. The scope being
+    available is not the same as having been asked."""
+    import app.services.gmail_inbox_sync as mod
+
+    calls: list = []
+
+    class _Table:
+        def select(self, *a): return self
+        def eq(self, *a):
+            calls.append(a)
+            return self
+        def execute(self):
+            class R: data = []
+            return R()
+
+    monkeypatch.setattr(mod.supabase, "table", lambda name: _Table())
+    out = GmailInboxSync().run_for_all_companies()
+    assert out["companies"] == 0
+    assert ("enabled", True) in calls, "the sync must filter on consent, not read it later"
+
+
+def test_a_missing_state_table_is_silent_not_an_error(monkeypatch):
+    """Before migration 098 the table does not exist, which is the normal state of a
+    deployment that has not run it - not something to log every half hour forever."""
+    import app.services.gmail_inbox_sync as mod
+
+    def _boom(name):
+        raise RuntimeError("relation does not exist")
+
+    monkeypatch.setattr(mod.supabase, "table", _boom)
+    assert GmailInboxSync().run_for_all_companies()["companies"] == 0
+
+
+# ── Reading a message ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("value,expected", [
+    ("Priya Nair <priya@northwind.co.uk>", "priya@northwind.co.uk"),
+    ("PRIYA@NORTHWIND.CO.UK", "priya@northwind.co.uk"),
+    ("priya@northwind.co.uk, cc@x.com", "priya@northwind.co.uk"),
+    ("", ""),
+])
+def test_the_sender_is_read_out_of_however_it_was_written(value, expected):
+    assert first_address(value) == expected
+
+
+def _stored(monkeypatch, msg):
+    import app.services.gmail_inbox_sync as mod
+
+    seen: dict = {}
+    monkeypatch.setattr(mod, "store_message",
+                        lambda company_id, fields: seen.update(fields) or {"id": "x"})
+    GmailInboxSync()._store_one("co-1", {}, msg)
+    return seen
+
+
+MESSAGE = {
+    "messageId": "gm-1", "threadId": "th-1",
+    "sender": "Priya Nair <priya@northwind.co.uk>",
+    "to": "info@zavorik.com",
+    "subject": "Pricing for 12",
+    "messageText": "What does it cost?",
+    "labelIds": ["INBOX", "CATEGORY_UPDATES"],
+    "payload": {"headers": [{"name": "Message-ID", "value": "<abc123@mail.northwind.co.uk>"}]},
+}
+
+
+def test_the_headers_arrive_structured_so_nothing_has_to_be_parsed(monkeypatch):
+    """The quiet win of reading the mailbox. The forward path reconstructs original_from and
+    original_to out of prose a mail client wrote, and gets it wrong sometimes; here they are
+    fields, and `extracted_from` says so - the extract step has nothing to do and, more to
+    the point, nothing to get wrong."""
+    fields = _stored(monkeypatch, MESSAGE)
+    assert fields["original_from"] == "priya@northwind.co.uk"
+    assert fields["original_to"] == "info@zavorik.com"
+    assert fields["extracted_from"] == "gmail"
+
+
+def test_the_thread_comes_with_the_message(monkeypatch):
+    """No lookup, and none to retry: replying inside the customer's conversation is free
+    once mail is read this way."""
+    fields = _stored(monkeypatch, MESSAGE)
+    assert fields["thread_id"] == "th-1"
+    assert fields["thread_lookedup"] is True
+
+
+def test_the_senders_own_message_id_is_kept(monkeypatch):
+    """One customer email, forwarded by the founder AND read from their mailbox, is two
+    rows under Gmail's and Postmark's different ids - and two replies to one email. The RFC
+    Message-ID is the same on both, because the sending server stamped it."""
+    fields = _stored(monkeypatch, MESSAGE)
+    assert fields["rfc_message_id"] == "abc123@mail.northwind.co.uk"
+
+
+def test_a_message_with_no_id_is_not_stored(monkeypatch):
+    """Without an id there is no dedupe, and no dedupe means the same message again on
+    every pass, forever."""
+    import app.services.gmail_inbox_sync as mod
+
+    monkeypatch.setattr(mod, "store_message",
+                        lambda *a, **k: pytest.fail("must not store an unidentified message"))
+    assert GmailInboxSync()._store_one("co-1", {}, {"subject": "x"}) is False
+
+
+def test_the_backfill_is_bounded(monkeypatch):
+    """The first pass reads a window, not a mailbox. Nobody is waiting on an answer to
+    something from March, and reading years of it costs real money to produce nothing."""
+    import app.services.gmail_inbox_sync as mod
+
+    seen: dict = {}
+
+    class _Actions:
+        async def execute(self, company_id, provider, action, props, *, account_ref=None):
+            seen.update(props)
+            return {"success": True, "data": {"messages": []}}
+
+    import app.services.integration_action_service as actions_mod
+    monkeypatch.setattr(actions_mod, "IntegrationActionService", _Actions)
+
+    GmailInboxSync()._fetch("co-1", {"backfill_days": 7})
+    assert "newer_than:7d" in seen["query"]
+    assert seen["max_results"] == mod.PAGE_LIMIT
+
+
+def test_a_label_scope_reads_only_that_label(monkeypatch):
+    """A founder handing over one shelf instead of the room. Personal mail is the risk that
+    makes this feature refusable, and the answer is letting them draw the line."""
+    seen: dict = {}
+
+    class _Actions:
+        async def execute(self, company_id, provider, action, props, *, account_ref=None):
+            seen.update(props)
+            return {"success": True, "data": {"messages": []}}
+
+    import app.services.integration_action_service as actions_mod
+    monkeypatch.setattr(actions_mod, "IntegrationActionService", _Actions)
+
+    GmailInboxSync()._fetch("co-1", {"backfill_done": True, "scope_label": "Alex"})
+    assert 'label:"Alex"' in seen["query"]
+    assert "in:inbox" not in seen["query"]
+
+
+def test_this_pass_only_reads(monkeypatch):
+    """The point of the first pass. If it ever gains a send, a triage or a draft, the
+    numbers it exists to collect stop being the reason it runs."""
+    src = open("app/services/gmail_inbox_sync.py", encoding="utf-8").read()
+    for forbidden in ("email.send", "gmail-send-email", "InboundTriageService",
+                      "InboundReplyService", "email.reply_to_thread"):
+        assert forbidden not in src, f"{forbidden} has no business in the reading pass"

@@ -183,8 +183,11 @@ class InboundExtractService:
     def sweep(self, limit: int = 25) -> dict:
         """Anything triaged but not yet looked at, oldest first."""
         try:
+            from app.services.inbound_triage_service import PIPELINE_SOURCE
+
             rows = (supabase.table("inbound_emails").select("*")
                     .is_("extracted_from", "null").not_.is_("kind", "null")
+                    .eq("source", PIPELINE_SOURCE)
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"inbound extract sweep: could not list: {e}")

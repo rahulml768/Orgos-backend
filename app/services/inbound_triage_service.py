@@ -33,6 +33,19 @@ log = get_logger(__name__)
 
 KINDS = ("request", "fyi", "noise")
 
+#: Which door's mail this pipeline runs on, for now.
+#:
+#: Mail read straight from a mailbox lands in the same table (see migration 098) and is
+#: deliberately left alone: every prompt from here on is written for a message a human
+#: chose to forward, and an inbox is the opposite population - mostly machine-sent, mostly
+#: needing nothing. Pointed at one unchanged, this would spend a model call on every
+#: newsletter and put drafted replies to some of them in front of the founder.
+#:
+#: Named once and imported by each sweep rather than typed into five queries, because the
+#: day this widens it has to widen everywhere at once. A pipeline half-pointed at the inbox
+#: is worse than either state.
+PIPELINE_SOURCE = "forward"
+
 #: How many untriaged emails one sweep will work through. A backlog is worked oldest
 #: first; the cap is here so a bad night cannot turn the heartbeat into a long job that
 #: blocks everything else on the same tick.
@@ -127,7 +140,8 @@ class InboundTriageService:
         blip, an email stored while the key was wrong - is picked up here."""
         try:
             rows = (supabase.table("inbound_emails").select("*")
-                    .is_("kind", "null").order("received_at")
+                    .is_("kind", "null").eq("source", PIPELINE_SOURCE)
+                    .order("received_at")
                     .limit(SWEEP_LIMIT).execute().data or [])
         except Exception as e:
             log.warning(f"inbound triage sweep: could not list untriaged: {e}")

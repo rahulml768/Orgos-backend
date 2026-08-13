@@ -115,6 +115,8 @@ async def _heartbeat_loop():
     inbound_reply = _service("inbound reply",
                              "app.services.inbound_reply_service",
                              "InboundReplyService")
+    gmail_inbox = _service("gmail inbox", "app.services.gmail_inbox_sync",
+                           "GmailInboxSync")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -225,6 +227,16 @@ async def _heartbeat_loop():
                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if mkt.get("published") or mkt.get("placed") or mkt.get("gated"):
                 log.info(f"Marketing tick: {mkt}")
+
+            # ── Mailbox: read what arrived, act on none of it ─────────────────
+            # Off for every workspace that has not said yes - Composio's Gmail scope covers
+            # the whole mailbox and was granted in order to SEND, which is not the same as
+            # having been asked. Where it is on, this only writes rows: the sweeps below
+            # take `source = 'forward'` and leave these alone until there are real numbers
+            # to build a filter from. See scripts/inbox_report.py.
+            inbox = await _step("gmail inbox", gmail_inbox, "run_for_all_companies") or {}
+            if inbox.get("stored") or inbox.get("failed"):
+                log.info(f"Gmail inbox sync: {inbox}")
 
             # ── Forwarded email: the backstop, not the main path ──────────────
             # Triage normally runs the moment the email lands, from the webhook. This

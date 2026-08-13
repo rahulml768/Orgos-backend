@@ -184,9 +184,12 @@ class InboundReplyService:
         that nothing has written yet.
         """
         try:
+            from app.services.inbound_triage_service import PIPELINE_SOURCE
+
             rows = (supabase.table("inbound_emails").select("*")
                     .is_("draft_status", "null")
                     .eq("kind", "request").eq("identity_status", "resolved")
+                    .eq("source", PIPELINE_SOURCE)
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"inbound reply sweep: could not list: {e}")
