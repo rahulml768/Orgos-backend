@@ -4723,6 +4723,19 @@ class CeoAgent:
         # nothing else will ever fill it, because we do not invent competitors. This is the
         # only route in. Deterministic here rather than left to a follow-up tool call,
         # because the whole point of asking was to get these researched.
+        # Which address a reply may be sent FROM. Recorded on the connected account, not
+        # on this email, so the next customer who writes to the same mailbox does not
+        # produce the same question - one answer, permanently.
+        if (row.get("subject_kind") or "") == "inbound_reply_address":
+            try:
+                from app.services.reply_identity_service import ReplyIdentityService
+                out = ReplyIdentityService().record_from_answer(
+                    self.company_id, args.get("answer") or "", row.get("subject_id"))
+                if out.get("recorded"):
+                    log.info(f"CeoAgent: reply address from founder - {out.get('address')}")
+            except Exception as e:
+                log.warning(f"reply address capture from answer failed: {e}")
+
         if (row.get("subject_kind") or "") == "competitors":
             try:
                 from app.services.competitor_intake import CompetitorIntake

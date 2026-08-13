@@ -142,6 +142,13 @@ def _triage_now(email_id: str) -> None:
         from app.services.inbound_extract_service import InboundExtractService
 
         InboundExtractService().sweep(limit=3)
+
+        # And settle which address a reply would come from, while the founder is still
+        # here. If it needs asking, asking NOW is what makes the answer cheap - half an
+        # hour later they have moved on and the question arrives without its context.
+        from app.services.reply_identity_service import ReplyIdentityService
+
+        ReplyIdentityService().sweep(limit=3)
     except Exception as e:
         # Never raises into the background runner. The row keeps a null `kind`, so the
         # sweep will find it - a failure here costs a delay, not the email.

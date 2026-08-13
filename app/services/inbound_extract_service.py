@@ -135,14 +135,6 @@ def extract_from_attachment(attachments: list) -> dict:
     return {}
 
 
-ASK_TEXT = (
-    "A customer email came through that I could not read the original details from - I "
-    "cannot tell which of your addresses they wrote to, and replying from the wrong one "
-    "breaks their thread. Which address should I reply from?"
-)
-SUBJECT_KIND = "inbound_reply_address"
-
-
 class InboundExtractService:
 
     def extract(self, row: dict) -> dict:
@@ -179,9 +171,10 @@ class InboundExtractService:
         # it should come from. A direct email (no forward) needs no question, and neither
         # does an fyi nobody is answering - a question with no purpose is the nagging the
         # open-questions table exists to prevent.
-        if (source == "body" and not found.get("original_to")
-                and row.get("kind") == "request"):
-            self._ask_which_address(row)
+        # Deliberately does NOT ask here. Extraction knows the address was unreadable;
+        # it does not know which addresses the founder can send from, so the best question
+        # it could form is "which address?" with no options. The identity step knows both,
+        # asks once, and names the choices - see ReplyIdentityService.
 
         log.info(f"inbound extract [{source}]: from={found.get('original_from')} "
                  f"to={found.get('original_to')}")
@@ -210,22 +203,3 @@ class InboundExtractService:
         if done or failed:
             log.info(f"inbound extract sweep: {done} done, {failed} failed")
         return {"extracted": done, "failed": failed}
-
-    @staticmethod
-    def _ask_which_address(row: dict) -> None:
-        """Put the question in front of the founder rather than guessing.
-
-        Recording IS the asking - Alex reads open questions into context every turn - and
-        the table's unique key on (subject_kind, subject_id) means a redelivery cannot ask
-        the same thing twice.
-        """
-        try:
-            from app.repositories.open_question_repository import OpenQuestionRepository
-
-            OpenQuestionRepository().ask(
-                row["company_id"], ASK_TEXT,
-                subject_kind=SUBJECT_KIND, subject_id=str(row.get("id")),
-                subject_label=(row.get("subject") or "a forwarded email")[:300],
-            )
-        except Exception as e:
-            log.warning(f"inbound extract: could not record the question: {e}")

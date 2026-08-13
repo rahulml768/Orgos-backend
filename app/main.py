@@ -109,6 +109,9 @@ async def _heartbeat_loop():
     inbound_extract = _service("inbound extract",
                                "app.services.inbound_extract_service",
                                "InboundExtractService")
+    reply_identity = _service("reply identity",
+                              "app.services.reply_identity_service",
+                              "ReplyIdentityService")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -232,6 +235,10 @@ async def _heartbeat_loop():
             ext = await _step("inbound extract", inbound_extract, "sweep") or {}
             if ext.get("extracted") or ext.get("failed"):
                 log.info(f"Inbound extract sweep: {ext}")
+
+            ident = await _step("reply identity", reply_identity, "sweep") or {}
+            if ident.get("resolved") or ident.get("asked"):
+                log.info(f"Reply identity sweep: {ident}")
 
             # ── Approval SLA: chase what is live, retire what is not - every tick ──
             # An approval was announced once, at creation, and then never mentioned again:

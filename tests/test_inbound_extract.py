@@ -185,41 +185,15 @@ def test_no_usable_attachment_is_not_a_crash(attachments):
     assert extract_from_attachment(attachments) == {}
 
 
-# ── Asking, and not asking ──────────────────────────────────────────────────────
-
-def test_it_asks_only_when_a_reply_is_actually_needed():
-    """A question with no purpose is the nagging the open-questions table exists to
-    prevent: no question for an email that was never a forward, and none for an fyi
-    nobody is going to answer."""
-    import inspect
-
-    from app.services.inbound_extract_service import InboundExtractService
-
-    src = inspect.getsource(InboundExtractService.extract)
-    assert 'source == "body"' in src
-    assert 'not found.get("original_to")' in src
-    assert 'row.get("kind") == "request"' in src
+# ── Extraction does not ask ─────────────────────────────────────────────────────
 
 
-def test_the_question_names_the_real_problem():
-    """"Which address should I reply from" - not "extraction failed". The founder is being
-    asked a question about their business, not shown an error."""
-    from app.services.inbound_extract_service import ASK_TEXT
-
-    assert "reply from" in ASK_TEXT.lower()
-    assert "thread" in ASK_TEXT.lower()
-
-
-def test_asking_twice_about_the_same_email_is_impossible():
-    """Postmark redelivers and the sweep re-runs; neither may re-ask. The unique key on
-    (subject_kind, subject_id) settles it in the database rather than in a check that two
-    concurrent runs can both pass."""
-    import inspect
-
-    from app.services.inbound_extract_service import InboundExtractService
-
-    src = inspect.getsource(InboundExtractService._ask_which_address)
-    assert "subject_id=str(row.get(\"id\"))" in src
+def test_extraction_does_not_ask_anything():
+    """It knows the address was unreadable; it does NOT know which addresses the founder
+    can send from, so the best question it could form is "which address?" with no options.
+    ReplyIdentityService knows both, asks once, and names the choices."""
+    src = open("app/services/inbound_extract_service.py", encoding="utf-8").read()
+    assert "open_question" not in src
 
 
 def test_extracted_from_is_always_written():
