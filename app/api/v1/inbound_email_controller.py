@@ -24,7 +24,7 @@ import base64
 import binascii
 import hmac
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, BackgroundTasks, Header, Request
 from fastapi.responses import JSONResponse
 
 from app.core.config import POSTMARK_INBOUND_USER, POSTMARK_INBOUND_SECRET
@@ -80,7 +80,8 @@ def _from_postmark(payload: dict) -> InboundEmail:
 
 
 @router.post("/postmark")
-async def postmark_inbound(request: Request, authorization: str | None = Header(default=None)):
+async def postmark_inbound(request: Request, background: BackgroundTasks,
+                           authorization: str | None = Header(default=None)):
     if not _authorised(authorization):
         # Nothing about what was wrong, and nothing about what was sent. An endpoint that
         # explains its own auth failures teaches whoever is probing it.
@@ -109,5 +110,31 @@ async def postmark_inbound(request: Request, authorization: str | None = Header(
         log.error(f"inbound email failed, asking for a retry: {e}")
         return JSONResponse({"ok": False, "reason": "temporary failure"}, status_code=500)
 
+    # Triage AFTER the response, never inside it. Postmark gives a webhook about ten
+    # seconds and retries anything slower, so a model call in the request path would time
+    # out, be redelivered, and be triaged again - repeatedly, for the same email.
+    #
+    # Run as soon as the row exists rather than waiting for the half-hourly sweep: a
+    # founder who forwards a customer's email should not be watching nothing happen for
+    # thirty minutes. The sweep stays as the backstop for whatever this misses.
+    #
+    # A plain sync function, deliberately: hiring found that BackgroundTasks with nested
+    # async silently dropped work on some hosts, and a triage that never runs looks exactly
+    # like an email nobody cared about.
+    email_id = result.get("id")
+    if email_id and not result.get("duplicate"):
+        background.add_task(_triage_now, str(email_id))
+
     return JSONResponse({"ok": True, "duplicate": bool(result.get("duplicate"))},
                         status_code=200)
+
+
+def _triage_now(email_id: str) -> None:
+    try:
+        from app.services.inbound_triage_service import InboundTriageService
+
+        InboundTriageService().triage_one(email_id)
+    except Exception as e:
+        # Never raises into the background runner. The row keeps a null `kind`, so the
+        # sweep will find it - a failure here costs a delay, not the email.
+        log.warning(f"inbound triage (immediate) failed for {email_id}: {e}")

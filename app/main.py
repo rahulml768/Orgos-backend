@@ -103,6 +103,9 @@ async def _heartbeat_loop():
                       "ConversationRecallService")
     hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
     marketing = _service("marketing", "app.services.marketing_tick_service", "MarketingTick")
+    inbound_triage = _service("inbound triage",
+                              "app.services.inbound_triage_service",
+                              "InboundTriageService")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -213,6 +216,15 @@ async def _heartbeat_loop():
                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if mkt.get("published") or mkt.get("placed") or mkt.get("gated"):
                 log.info(f"Marketing tick: {mkt}")
+
+            # ── Forwarded email: the backstop, not the main path ──────────────
+            # Triage normally runs the moment the email lands, from the webhook. This
+            # catches what that missed - a restart mid-task, a model blip, mail that
+            # arrived while a key was wrong. Without it those rows sit untriaged forever
+            # and look identical to mail nobody sent.
+            tri = await _step("inbound triage", inbound_triage, "sweep") or {}
+            if tri.get("triaged") or tri.get("failed"):
+                log.info(f"Inbound triage sweep: {tri}")
 
             # ── Approval SLA: chase what is live, retire what is not - every tick ──
             # An approval was announced once, at creation, and then never mentioned again:
