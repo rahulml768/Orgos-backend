@@ -31,6 +31,21 @@ class _TransientActionError(Exception):
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
+#: The names a caller can use to say "send this from THIS address". Kept beside the guard
+#: that reads them rather than inside it, so adding a spelling here and forgetting the
+#: check is not possible.
+_SENDER_KEYS = ("from_address", "from_email", "from", "sender")
+
+
+def _sender_in(props: dict) -> str:
+    """The From address a caller asked for, if any."""
+    for key in _SENDER_KEYS:
+        value = str((props or {}).get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _map_aliases(props: dict, aliases: dict[str, str]) -> dict:
     result: dict = {}
     for key, value in props.items():
@@ -171,6 +186,25 @@ class IntegrationActionService:
                     }
                 return await registry.get(backend).execute(
                     company_id, provider, action_name, props, integration=integration)
+
+            # Past here is the Pipedream path, which cannot set a From address: its gmail
+            # component takes no such prop, and the prop map below would drop one silently.
+            # Silently is the problem. A caller that named a sender did so because sending
+            # from a different one is wrong - a reply from an address the customer never
+            # wrote to reads as a stranger answering - and Gmail's default is to use the
+            # account's primary, which looks like it worked. Refused out loud instead.
+            sender = _sender_in(props)
+            if sender:
+                label = provider.replace("_", " ").title()
+                log.warning(f"{provider}: refusing to send as {sender} - this workspace is "
+                            f"on Pipedream, which cannot set the From address")
+                return {
+                    "success": False,
+                    "error": f"This {label} account can't send as {sender}. Reconnect "
+                             f"{label} so it runs on the current integrations backend, "
+                             f"and it will.",
+                    "detail": "pipedream backend cannot set a From address",
+                }
 
         if not integration:
             provider_label = provider.replace("_", " ").title()

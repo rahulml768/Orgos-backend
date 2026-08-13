@@ -164,11 +164,102 @@ def test_what_could_not_be_answered_travels_with_the_draft():
     assert "no pricing on file" in s.approvals[0]["unknowns"]
 
 
+# The rules below were each written because a real draft failed without them. The failure
+# is named in every case, because a prompt rule whose reason is not recorded is one that
+# gets tidied away by whoever edits the prompt next. Read them with
+# scripts/probe_inbound_reply.py, which is where these were found and where a change to the
+# prompt has to be checked - there is no assertion for "this reads like the founder".
+
 def test_the_prompt_forbids_inventing_what_is_not_on_file():
     from app.services import inbound_reply_service as mod
 
-    assert "must NOT answer it" in mod._SYSTEM
-    assert "do not offer a range" in mod._SYSTEM
+    assert "Do not invent." in mod._SYSTEM
+    assert "no ranges" in mod._SYSTEM
+
+
+def test_the_prompt_forbids_agreeing_on_the_owners_behalf():
+    """A customer wrote "test by 15 aug 2026" and the draft came back "We will have the
+    test completed by 15 Aug 2026." Nobody had said the work could be done by then, and
+    `unknowns` was empty - the model did not read agreeing as a claim at all.
+
+    Worse than inventing a fact: an invented price is wrong and gets corrected, while an
+    agreed deadline is a promise the founder learns about when the customer holds them to
+    it.
+    """
+    from app.services import inbound_reply_service as mod
+
+    assert "Do not agree to anything." in mod._SYSTEM
+    assert "Only the owner can commit their business" in mod._SYSTEM
+
+
+def test_the_prompt_says_what_to_write_when_it_cannot_answer():
+    """Two rules about what NOT to do and none about what to do, and the model filled the
+    space with "We have received your request regarding SOC 2 certification and support
+    hours" - a form letter with a customer's name in it.
+
+    A refusal to invent has to come with something to write instead, or being careful and
+    being useless are the same output.
+    """
+    from app.services import inbound_reply_service as mod
+
+    assert "WHAT TO WRITE WHEN YOU CANNOT ANSWER" in mod._SYSTEM
+    # The distinction that makes the sentence possible: promising to come back is the
+    # owner's own act - they are sending this - while promising the thing is not.
+    assert "You may commit to REPLYING" in mod._SYSTEM
+
+
+def test_the_prompt_bans_opening_with_what_they_already_know():
+    """Every bad draft in the first probe run opened the same way: by telling the customer
+    what they had just sent. It is the default an LLM reaches for when it has nothing, and
+    no politeness rescues it - the reader has learned nothing by the end of the sentence.
+    """
+    from app.services import inbound_reply_service as mod
+
+    assert "FIRST SENTENCE MUST CARRY SOMETHING THEY DO NOT ALREADY HAVE" in mod._SYSTEM
+
+
+def test_the_prompt_lets_it_apologise():
+    """A customer chasing for three weeks got back "I see the HR agent has been duplicating
+    candidate emails" - their own problem, described to them, with no apology anywhere.
+
+    The cause was one of our own rules: told never to commit to anything, the model treated
+    saying sorry as a commitment. So the exception is explicit. An apology promises nothing,
+    and withholding one from someone who has chased three times is what turns an annoyed
+    customer into a former one.
+    """
+    from app.services import inbound_reply_service as mod
+
+    assert "APOLOGISING IS NOT A COMMITMENT" in mod._SYSTEM
+
+
+def test_the_prompt_reads_the_whole_fact_line():
+    """The first probe sent a pricing question back to the founder while their own fact
+    sheet said "Pricing and plans: NOT STATED, everything is free while in early access".
+    The model stopped reading at NOT STATED.
+
+    A customer waiting, and a founder answering by hand, for something written on their own
+    website - the most expensive kind of caution.
+    """
+    from app.services import inbound_reply_service as mod
+
+    assert "read the whole line" in mod._SYSTEM
+
+
+def test_the_reply_is_written_in_the_founders_own_voice():
+    """"We have noted your report. The issue is being reviewed." Passive, corporate, and
+    from a company rather than a person - which is exactly what a founder's customers do
+    not get from them anywhere else."""
+    from app.services import inbound_reply_service as mod
+
+    assert "first person" in mod._SYSTEM
+
+
+def test_the_probe_exists_and_names_what_to_look_for():
+    """The prompt cannot be unit-tested for quality, so the thing that replaces the test is
+    a script someone runs and reads. If it goes, the next prompt edit is unverifiable."""
+    src = open("scripts/probe_inbound_reply.py", encoding="utf-8").read()
+    assert "WHAT TO LOOK FOR" in src
+    assert "Would the founder send it unedited?" in src
 
 
 def test_the_draft_may_only_assert_this_company_s_own_facts():

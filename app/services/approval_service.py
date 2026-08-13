@@ -1380,7 +1380,14 @@ class ApprovalService:
             import asyncio
             result = asyncio.run(IntegrationActionService().execute(
                 company_id, "gmail", "gmail-send-email",
-                {"to": to, "subject": subject, "body": body, "bodyType": "plain"},
+                {"to": to, "subject": subject, "body": body, "bodyType": "plain",
+                 # The reason step 5 exists. Without it Gmail sends from the connected
+                 # account's primary address, which is right only by luck: the customer
+                 # wrote to info@ and would get an answer from rahul@, with nothing
+                 # anywhere saying so. Gmail requires the alias to be verified under
+                 # "Send mail as", so a wrong one fails at send - loudly, which is the
+                 # right way round.
+                 "from_address": reply_from},
                 account_ref=account_ref,
             ))
         except Exception as e:
