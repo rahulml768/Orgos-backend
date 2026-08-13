@@ -20,6 +20,7 @@ from app.api.v1.discussion_controller import router as discussion_router
 from app.api.v1.invitation_controller import router as invitation_router
 from app.api.v1.messaging_controller import router as messaging_router
 from app.api.v1.meta_data_deletion_controller import router as meta_router
+from app.api.v1.inbound_email_controller import router as inbound_email_router
 from app.api.v1.forecast_controller import router as forecast_router
 from app.api.v1.metrics_controller import router as metrics_router
 from app.api.v1.workspace_controller import router as workspace_router
@@ -57,6 +58,9 @@ api_router.include_router(messaging_router)
 # Meta's data-deletion callback. Unauthenticated by necessity - Meta's servers call
 # it, not a signed-in user - and secured by the signed_request HMAC instead.
 api_router.include_router(meta_router)
+# A forwarded customer email. Unauthenticated for the same reason as Meta's callback -
+# Postmark's servers call it - and secured by credentials in the webhook URL instead.
+api_router.include_router(inbound_email_router)
 api_router.include_router(proactive_router)
 api_router.include_router(alex_router)
 api_router.include_router(playbook_router)

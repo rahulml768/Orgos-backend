@@ -63,6 +63,12 @@ SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
 # inbound webhook really came from Meta; the endpoint is public, so this is the security
 # boundary and the adapter refuses everything without it.
 WHATSAPP_APP_SECRET = (os.getenv("WHATSAPP_APP_SECRET") or "").strip()
+
+# Postmark has no inbound signature, so the webhook URL carries these instead. Unset means
+# the inbound endpoint refuses everything - a half-configured service must not be an open
+# door into someone's workspace.
+POSTMARK_INBOUND_USER = (os.getenv("POSTMARK_INBOUND_USER") or "alex").strip()
+POSTMARK_INBOUND_SECRET = (os.getenv("POSTMARK_INBOUND_SECRET") or "").strip()
 # Permanent access token for a System User with whatsapp_business_messaging. A short-lived
 # token from the dashboard works for a day and then looks exactly like a broken integration.
 WHATSAPP_ACCESS_TOKEN = (os.getenv("WHATSAPP_ACCESS_TOKEN") or "").strip()
