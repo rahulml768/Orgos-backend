@@ -157,26 +157,36 @@ class InboundEmailService:
 
     @staticmethod
     def _store(company_id: str, user_id: str, sender: str, email: InboundEmail) -> dict | None:
-        """Insert, or None if this delivery is already on file.
+        return store_message(company_id, {
+            "forwarded_by": sender,
+            "forwarded_by_user": user_id,
+            "message_id": email.message_id,
+            "subject": (email.subject or "")[:500],
+            "to_address": email.to_address,
+            "raw": email.raw or {},
+            "source": "forward",
+        })
 
-        The uniqueness lives in the index, not in a check here: two retries can arrive at
-        once and both find nothing when they look.
-        """
-        try:
-            res = supabase.table("inbound_emails").insert({
-                "company_id": company_id,
-                "forwarded_by": sender,
-                "forwarded_by_user": user_id,
-                "message_id": email.message_id,
-                "subject": (email.subject or "")[:500],
-                "to_address": email.to_address,
-                "raw": email.raw or {},
-            }).execute()
-            return (res.data or [None])[0]
-        except Exception as e:
-            if _is_duplicate(e):
-                return None
-            raise
+
+def store_message(company_id: str, fields: dict) -> dict | None:
+    """Put one message on file, or None if it is already there.
+
+    Shared by both doors deliberately. What differs between a forwarded email and one read
+    from the mailbox is who may put it here - and that question is answered before this is
+    called, by `receive` for one and by the sync for the other. What happens afterwards is
+    identical, and two copies of an insert are two places for the columns to drift.
+
+    The uniqueness lives in the indexes, not in a check here: two retries can arrive at
+    once and both find nothing when they look.
+    """
+    try:
+        res = supabase.table("inbound_emails").insert(
+            {"company_id": company_id, **fields}).execute()
+        return (res.data or [None])[0]
+    except Exception as e:
+        if _is_duplicate(e):
+            return None
+        raise
 
 
 def _is_duplicate(err: Exception) -> bool:

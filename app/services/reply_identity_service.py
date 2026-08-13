@@ -32,6 +32,15 @@ log = get_logger(__name__)
 
 SUBJECT_KIND = "inbound_reply_address"
 
+#: What to ask when the reply carried no address. Written as the follow-up it is - they
+#: already said yes to something, and being asked the identical question again reads as not
+#: having been listened to. It asks for the one thing that was missing and shows the shape,
+#: because "which address" and "yes" is how this goes wrong.
+REASK = (
+    "Sorry - I need the address itself, not just a yes: I have to put it on the reply and "
+    "I can't guess it. Write it out for me, like info@yourcompany.com."
+)
+
 #: Namespace for turning an address into the question's subject id.
 _ADDRESS_NS = uuid.UUID("6f9c1f2e-6c3a-4f4b-9a1e-8b2d5c7e4a10")
 
@@ -91,6 +100,16 @@ class ReplyIdentityService:
             return self._save(email_id, {"identity_status": "n/a"})
 
         account = self._account_for(company_id, wanted)
+        if not account:
+            # Ask Gmail before asking the founder. The list is on their settings page and
+            # we can read it, so a question here would be the product making a person do
+            # its work - and the answer would be the same one Gmail already holds.
+            #
+            # Only on a miss, not on every resolve: this is a network call, and the
+            # addresses it returns are already on file for every message after the first.
+            if self.refresh_addresses(company_id):
+                account = self._account_for(company_id, wanted)
+
         if account:
             return self._save(email_id, {
                 "reply_from": wanted,
@@ -98,6 +117,8 @@ class ReplyIdentityService:
                 "identity_status": "resolved",
             })
 
+        # Gmail was asked and does not have it either. NOW the founder is the only one who
+        # knows - it is a shared mailbox, a forwarder, or an alias they have not verified.
         self._ask(row, wanted)
         return self._save(email_id, {"identity_status": "ask"})
 
@@ -110,11 +131,16 @@ class ReplyIdentityService:
         """
         addresses = addresses_in(answer)
         if not addresses:
-            # They replied without naming an address ("the first one"). Recording nothing
-            # is better than picking one - and the question stays open, so they are asked
-            # again rather than a guess being sent to a customer.
-            log.info("reply identity: answer named no address - leaving the question open")
-            return {"recorded": False, "reason": "no address in the answer"}
+            # They replied without naming an address - "yes", "haan", "the first one".
+            # Recording nothing is right: a guessed address is a reply sent from somewhere
+            # the customer never wrote to. But it is NOT enough on its own, because the
+            # question was already closed before this ran, and a closed question about an
+            # address can never be asked again - the unique index holds its key forever. So
+            # this asks for it back, and says what was missing. Re-asking the original
+            # sentence would get "yes" a second time.
+            log.info("reply identity: answer named no address - asking again")
+            return {"recorded": False, "reason": "no address in the answer",
+                    "reask": REASK}
 
         chosen = addresses[0]
         added = self._remember(company_id, chosen)
@@ -130,8 +156,11 @@ class ReplyIdentityService:
 
     def _reresolve_waiting(self, company_id: str) -> int:
         try:
+            from app.services.inbound_triage_service import PIPELINE_SOURCE
+
             rows = (supabase.table("inbound_emails").select("*")
                     .eq("company_id", company_id).eq("identity_status", "ask")
+                    .eq("source", PIPELINE_SOURCE)
                     .execute().data or [])
         except Exception as e:
             log.warning(f"reply identity: could not list waiting emails: {e}")
@@ -167,8 +196,11 @@ class ReplyIdentityService:
 
     def sweep(self, limit: int = 25) -> dict:
         try:
+            from app.services.inbound_triage_service import PIPELINE_SOURCE
+
             rows = (supabase.table("inbound_emails").select("*")
                     .is_("identity_status", "null").not_.is_("extracted_from", "null")
+                    .eq("source", PIPELINE_SOURCE)
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"reply identity sweep: could not list: {e}")
@@ -190,6 +222,85 @@ class ReplyIdentityService:
         return {"resolved": resolved, "asked": asked}
 
     # ── internals ──────────────────────────────────────────────────────────────
+
+    def refresh_addresses(self, company_id: str) -> list[str]:
+        """Ask Gmail which addresses this account can actually send as.
+
+        This is the answer the founder used to be asked for. Gmail has always known it -
+        "Send mail as" is a settings page - and until `email.list_send_as` was mapped there
+        was no way to reach it, so the honest fallback was a question. A question that can
+        be answered by the product is a question that should not be asked.
+
+        ONLY WHAT GMAIL WILL ACTUALLY ACCEPT. The primary address, and aliases Gmail
+        reports as verified. An unverified alias is one Gmail refuses at send time, and
+        recording it here would turn a question the founder could have answered into a
+        failure they discover after approving a reply.
+
+        Returns what was recorded. An empty list is a normal answer - a workspace on a
+        backend with no such capability, or a call that failed - and the caller falls back
+        to asking, which is where this started.
+        """
+        found = self._send_as_from_gmail(company_id)
+        if not found:
+            return []
+
+        addresses = [a for a, _ in found]
+        primary = next((a for a, is_primary in found if is_primary), "")
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+
+            repo = IntegrationRepository()
+            existing = repo.get_by_company_and_provider(company_id, self.PROVIDER) or {}
+            known = list((existing.get("config") or {}).get("addresses") or [])
+            # Merged, not replaced. An address the founder named by hand is a fact Gmail's
+            # list does not carry - a shared mailbox they forward from, say - and dropping
+            # it would re-ask a question they already answered.
+            merged = known + [a for a in addresses if a not in known]
+            patch: dict = {"addresses": merged}
+            if primary:
+                # Kept because the SEND has to know it: replying inside a thread cannot set
+                # a From address, so it is only safe when the address wanted IS the primary.
+                patch["primary_address"] = primary
+            repo.merge_config(company_id, self.PROVIDER, patch)
+        except Exception as e:
+            log.warning(f"reply identity: could not record the send-as list: {e}")
+            return []
+
+        log.info(f"reply identity: gmail can send as {addresses} (primary {primary or '?'})")
+        return addresses
+
+    @staticmethod
+    def _send_as_from_gmail(company_id: str) -> list[tuple[str, bool]]:
+        """[(address, is_primary)] straight from Gmail, or [] if it could not be asked."""
+        try:
+            import asyncio
+
+            from app.services.integration_action_service import IntegrationActionService
+
+            result = asyncio.run(IntegrationActionService().execute(
+                company_id, "gmail", "email.list_send_as", {}))
+        except Exception as e:
+            log.warning(f"reply identity: send-as lookup failed: {e}")
+            return []
+        if not result.get("success"):
+            log.info(f"reply identity: send-as unavailable - {result.get('error')}")
+            return []
+
+        data = result.get("data")
+        rows = (data or {}).get("sendAs") if isinstance(data, dict) else None
+        out: list[tuple[str, bool]] = []
+        for row in rows or []:
+            address = str((row or {}).get("sendAsEmail") or "").strip().lower()
+            if not address:
+                continue
+            is_primary = bool(row.get("isPrimary"))
+            # Gmail reports 'accepted' for a verified alias and 'pending' for one still
+            # waiting on the confirmation mail. The primary carries no status because it
+            # needs none. Anything else would fail at send.
+            status = str(row.get("verificationStatus") or "").strip().lower()
+            if is_primary or status in ("", "accepted"):
+                out.append((address, is_primary))
+        return out
 
     def _account_for(self, company_id: str, address: str):
         try:

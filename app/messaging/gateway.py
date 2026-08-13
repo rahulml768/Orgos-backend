@@ -211,7 +211,21 @@ class MessagingGateway:
     @staticmethod
     def _close_question(question: dict, company: dict, answer: str) -> None:
         """A reply in the thread we asked in IS the answer - no judgement call needed, so
-        this is closed deterministically rather than left to the model to remember."""
+        this is closed deterministically rather than left to the model to remember.
+
+        Closing is only half of it. Some answers are worth more than being marked answered:
+        the founder naming which address a customer reply may be sent from is a fact that has
+        to be RECORDED, and `route_answer` is what records it. This is the third way to
+        answer a question - the Alex page and Alex's own tool already routed, and this one
+        did not - so answering in Slack or on a phone closed the question and threw the
+        answer away.
+
+        That failure is silent and permanent, which is why it is worth the extra call: the
+        unique index on (company_id, subject_kind, subject_id) has no "still open" predicate,
+        so an answered question occupies its key forever. The address is never asked for
+        again and never recorded, and every future customer email to that mailbox waits on a
+        question nobody will ever be asked.
+        """
         try:
             from app.repositories.open_question_repository import OpenQuestionRepository
             OpenQuestionRepository().answer(question["id"], company["id"], answer)
@@ -219,6 +233,16 @@ class MessagingGateway:
             _invalidate_snapshot(company["id"])
         except Exception as e:
             log.warning(f"messaging: could not close open question: {e}")
+
+        # Separately guarded, and after the close. The founder has already been told their
+        # answer landed; a handler that fails here must not undo that, and must not stop the
+        # reply they are waiting on.
+        try:
+            from app.services.question_answers import route_answer
+
+            route_answer(company["id"], question, answer)
+        except Exception as e:
+            log.warning(f"messaging: could not route the answer: {e}")
 
     def _ask_alex(self, company: dict, text: str, msg: InboundMessage,
                   question: dict | None = None) -> tuple[str, list[dict]]:

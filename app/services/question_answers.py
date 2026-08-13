@@ -36,10 +36,40 @@ def route_answer(company_id: str, question: dict, answer: str) -> dict:
         return {"routed": False, "reason": "empty answer"}
 
     if kind == "competitors":
-        return _competitors(company_id, text)
-    if kind == "inbound_reply_address":
-        return _reply_address(company_id, text)
-    return {"routed": False, "reason": f"nothing listens for {kind!r}"}
+        out = _competitors(company_id, text)
+    elif kind == "inbound_reply_address":
+        out = _reply_address(company_id, text)
+    else:
+        return {"routed": False, "reason": f"nothing listens for {kind!r}"}
+
+    # A handler may say the reply did not actually answer the question - "yes" to "which
+    # address?". Only the handler can tell: for competitors, "we don't really have any" IS
+    # an answer and the right thing to do with it is nothing, while for an address there is
+    # no answer without the address. So the ask-again is opt-in, and carries its own new
+    # wording - re-asking the sentence that just produced "yes" produces "yes" again.
+    if out.get("reask"):
+        _ask_again(company_id, question, out["reask"])
+    return out
+
+
+def _ask_again(company_id: str, question: dict, wording: str) -> None:
+    """Put the question back, sharpened.
+
+    Reopening rather than asking fresh, because the row is already there and its key is
+    taken: `uq_open_questions_subject` has no "still open" predicate, so a new `ask` for the
+    same subject collides with the answered row and is silently dropped. Reopening the row
+    that exists is the only way the founder is ever asked again.
+    """
+    question_id = (question or {}).get("id")
+    if not question_id:
+        return
+    try:
+        from app.repositories.open_question_repository import OpenQuestionRepository
+
+        if OpenQuestionRepository().reopen(question_id, company_id, wording):
+            log.info(f"answer did not answer it - asked again: {wording[:60]}")
+    except Exception as e:
+        log.warning(f"could not re-ask the question: {e}")
 
 
 def _competitors(company_id: str, answer: str) -> dict:
@@ -67,7 +97,11 @@ def _reply_address(company_id: str, answer: str) -> dict:
         if out.get("recorded"):
             log.info(f"answer routed: reply address {out.get('address')} - "
                      f"{out.get('unblocked', 0)} email(s) unblocked")
-        return {"routed": bool(out.get("recorded")), "detail": out}
+        # `reask` is lifted out of the handler's detail rather than left inside it: the
+        # dispatcher acts on it, and something the caller has to dig for is something the
+        # next caller will not.
+        return {"routed": bool(out.get("recorded")), "detail": out,
+                **({"reask": out["reask"]} if out.get("reask") else {})}
     except Exception as e:
         log.warning(f"answer routing failed for reply address: {e}")
         return {"routed": False, "reason": str(e)[:120]}

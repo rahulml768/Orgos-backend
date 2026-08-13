@@ -149,6 +149,15 @@ class ApprovalService:
             if n > 2:
                 lines.append(f"…and {n - 2} more")
             return "\n".join(lines)
+        if type_ == "inbound_reply":
+            # The unanswered part first: it is the only thing on this card the founder,
+            # and not Alex, has to supply - and the only reason to open the app.
+            head = [f"Reply to {(payload.get('to') or 'a customer').strip()}"
+                    + (f" from {payload['reply_from']}" if payload.get("reply_from") else "")]
+            if payload.get("unknowns"):
+                head.append(f":warning: I could not answer: {payload['unknowns']}")
+            body = (payload.get("body") or "").strip()
+            return "\n".join(head + ([body[:600]] if body else []))
         if type_ == "email_campaign":
             subj = (payload.get("subject_line") or "").strip()
             seg = (payload.get("segment") or "").strip()
@@ -333,6 +342,10 @@ class ApprovalService:
                 }
                 for k in (
                     "posts", "variants", "post_copy",
+                    # A reply to a customer: the founder rewriting the body IS the review.
+                    # Without these the edited text sat in edited_inputs and Alex's original
+                    # draft went out - on an email that cannot be recalled.
+                    "subject", "body", "to",
                     # Paid ads launch fields (AdsCampaignApprovalCard edits).
                     "platform", "objective", "budget", "audience", "targeting",
                     "creative_angle", "landing_url", "final_url", "keywords",
@@ -466,6 +479,16 @@ class ApprovalService:
                     self._cancel_social_campaign(approval)
                 except Exception as e:
                     log.warning(f"social_campaign reject cancel failed: {e}")
+            if approval.get("type") == "inbound_reply":
+                # Close the email off, or the drafting sweep sees a request with no draft
+                # and writes another one - the founder turning a reply down and getting the
+                # same reply back is the product arguing with them.
+                try:
+                    from app.services.inbound_reply_service import mark_rejected
+
+                    mark_rejected(payload.get("email_id") or "", feedback)
+                except Exception as e:
+                    log.warning(f"inbound_reply reject handling failed: {e}")
             try:
                 from app.services.learning_service import LearningService
                 LearningService().capture_approval_rejection(
@@ -621,6 +644,8 @@ class ApprovalService:
                 return self._execute_email_campaign(payload)
             if type_ == "outreach_email":
                 return self._execute_outreach_email(payload)
+            if type_ == "inbound_reply":
+                return self._execute_inbound_reply(payload)
             if type_ == "outreach_sequence":
                 return self._execute_outreach_sequence(payload)
             if type_ == "blog_publish":
@@ -1309,6 +1334,153 @@ class ApprovalService:
         log.info(f"[outreach] sent to {to} via {provider}")
         return {"status": "sent", "to": to, "provider": provider,
                 "message": f"Sent to {to}."}
+
+    def _execute_inbound_reply(self, payload: dict) -> dict:
+        """Send the approved reply to the customer who wrote in.
+
+        This is the only code path in the product that can put an answer to a forwarded
+        email on the wire, and it runs only after a person approved it. Everything before
+        was reversible; this is not.
+
+        THE ADDRESS IS NOT RE-DECIDED HERE. `reply_account_ref` was settled in step 5 and
+        travels on the payload, so the account that sends is the one the founder was told
+        about when they approved. Working it out again at send time means the answer can
+        change between the approval and the send, and they would have approved something
+        else. If that account is gone, this refuses rather than falling back to whichever
+        Gmail happens to be primary - a reply from an address the customer never wrote to
+        reads as a stranger answering, and it is already sent by the time anyone notices.
+
+        A FAILED SEND IS REPORTED AS A FAILED SEND. The email row is marked `failed` with
+        the reason, never `sent`. A customer email recorded as answered when nothing left
+        is the one mistake in this whole flow that nobody would ever go looking for.
+        """
+        company_id = payload.get("company_id")
+        email_id = (payload.get("email_id") or "").strip()
+        to = (payload.get("to") or "").strip()
+        subject = (payload.get("subject") or "").strip()
+        body = (payload.get("body") or "").strip()
+        if not company_id or not to or not subject or not body:
+            return {"status": "error",
+                    "message": "recipient, subject and body are all required"}
+
+        account_ref = payload.get("reply_account_ref")
+        reply_from = (payload.get("reply_from") or "").strip()
+        if account_ref is None:
+            # Approved before step 5 ran, or a payload built by hand. Refuse: the whole
+            # point of the identity step is that nothing sends from a guessed address.
+            self._record_inbound_send(email_id, False, "no reply address was settled")
+            return {"status": "not_sent", "to": to,
+                    "error": "no reply address settled",
+                    "message": ("I don't know which of your addresses this may come from, "
+                                "so I haven't sent it. Tell me which address to reply from "
+                                "and I'll send it then.")}
+
+        action, props = self._inbound_send_call(company_id, payload, to, subject, body,
+                                                reply_from)
+        try:
+            from app.services.integration_action_service import IntegrationActionService
+            import asyncio
+            result = asyncio.run(IntegrationActionService().execute(
+                company_id, "gmail", action, props, account_ref=account_ref,
+            ))
+        except Exception as e:
+            log.error(f"[inbound reply] send failed: {e}")
+            self._record_inbound_send(email_id, False, str(e))
+            return {"status": "error", "message": str(e)}
+
+        if not result.get("success"):
+            self._record_inbound_send(email_id, False, result.get("error"))
+            return {"status": "not_sent", "to": to, "from": reply_from,
+                    "error": result.get("error"),
+                    "needs_reconnect": result.get("needs_reconnect", False),
+                    "message": f"Approved, but the send failed: {result.get('error')}"}
+
+        self._record_inbound_send(email_id, True)
+        log.info(f"[inbound reply] sent to {to} from {reply_from or 'the connected account'}")
+        return {"status": "sent", "to": to, "from": reply_from,
+                "message": f"Sent to {to}."}
+
+    @staticmethod
+    def _inbound_send_call(company_id: str, payload: dict, to: str, subject: str,
+                           body: str, reply_from: str) -> tuple[str, dict]:
+        """Which way this reply goes out, and with what.
+
+        Gmail offers two, and neither can do the other's job:
+
+            reply_to_thread   lands inside the customer's conversation. Takes no From
+                              address - it sends as the account's primary, always.
+            send              can send as a verified alias. Always starts a new message.
+
+        So this is a real choice, and the rule is: the ADDRESS wins. A reply from the wrong
+        mailbox reads as a stranger answering, and no amount of correct threading repairs
+        that - the customer does not recognise the sender. A reply outside the thread is
+        merely untidy: it is plainly from the right person, about a subject they can see.
+
+        Which means threading is taken only when it costs nothing - when the address the
+        customer wrote to IS the account's primary, so both tools would send from the same
+        place anyway. That is also the common case, and it becomes more common as
+        `refresh_addresses` learns which address is primary.
+        """
+        thread_id = str(payload.get("thread_id") or "").strip()
+        if thread_id and reply_from and reply_from.lower() == ApprovalService._primary_address(
+                company_id).lower():
+            return "email.reply_to_thread", {
+                "thread_id": thread_id,
+                "recipient_email": to,
+                "message_body": body,
+                "is_html": False,
+            }
+        if thread_id and reply_from:
+            log.info(f"[inbound reply] not threading: must send as {reply_from}, which is "
+                     f"not this account's primary")
+        # Pipedream's own id rather than the `email.send` capability, because this is the
+        # path a workspace on either backend takes and Composio translates the id for
+        # itself. reply_to_thread above has no Pipedream equivalent, so it can only be a
+        # capability - and saying so is how that workspace is told, instead of a 404.
+        return "gmail-send-email", {
+            "to": to, "subject": subject, "body": body, "bodyType": "plain",
+            # The reason step 5 exists. Without it Gmail sends from the connected account's
+            # primary, which is right only by luck: the customer wrote to info@ and would
+            # get an answer from rahul@, with nothing anywhere saying so. Gmail requires the
+            # alias to be verified under "Send mail as", so a wrong one fails at send -
+            # loudly, which is the right way round.
+            "from_address": reply_from,
+        }
+
+    @staticmethod
+    def _primary_address(company_id: str) -> str:
+        """The address this Gmail account sends as when nobody says otherwise.
+
+        Recorded by ReplyIdentityService.refresh_addresses from Gmail's own send-as list.
+        Empty when it has never been read - and empty deliberately fails the comparison
+        above, so the reply goes out through the path that CAN set the address rather than
+        through the one that assumes it.
+        """
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+
+            row = IntegrationRepository().get_by_company_and_provider(company_id, "gmail")
+            return str(((row or {}).get("config") or {}).get("primary_address") or "")
+        except Exception as e:
+            log.warning(f"[inbound reply] could not read the primary address: {e}")
+            return ""
+
+    @staticmethod
+    def _record_inbound_send(email_id: str, sent: bool, error: str | None = None) -> None:
+        """Write the outcome back onto the forwarded email.
+
+        Never raises: the send has already happened (or already failed), and an exception
+        here would turn a recorded outcome into an unrecorded one without changing what
+        the customer received.
+        """
+        if not email_id:
+            return
+        try:
+            from app.services.inbound_reply_service import mark_sent
+
+            mark_sent(email_id, sent=sent, error=error)
+        except Exception as e:
+            log.warning(f"[inbound reply] could not record the send for {email_id}: {e}")
 
     def _execute_email_campaign(self, payload: dict) -> dict:
         """Send an approved email via the connected provider (Gmail today, an ESP later),

@@ -61,6 +61,95 @@ def _user_id(company_id: str) -> str:
 _CONFIG_CACHE_SECONDS = 300
 
 
+#: What a caller writes, and what Composio calls it.
+#:
+#: `actions.py` already solves this problem one layer up - a caller asks for a capability
+#: (`email.send`) and that file decides which slug each backend wants. Arguments are the
+#: same problem and had no such layer: Pipedream has `_normalize_props`, Composio had
+#: nothing, so whatever the caller happened to type went straight to the API. Every call
+#: site in this product was written against Pipedream's names, which meant `bodyType:
+#: "plain"` - a prop Composio has never had - was being sent on every email and quietly
+#: doing nothing, while `is_html` (the one that exists) was never set.
+#:
+#: THE ONE THAT MATTERS IS `from_email`. Composio's own description: "Use this to send from
+#: a verified alias configured in Gmail's 'Send mail as' settings. When not provided, the
+#: authenticated user's primary email address is used." Not passing it is not a missing
+#: feature - it is a reply to a customer leaving from an address they never wrote to, with
+#: no error anywhere, which is the failure the whole inbound flow is built to prevent.
+#:
+#: Both spellings of every name are accepted, because the existing call sites use
+#: Pipedream's and must keep working.
+_ARGUMENTS: dict[str, dict[str, str]] = {
+    "gmail": {
+        "to": "recipient_email", "recipient": "recipient_email",
+        "email": "recipient_email", "to_email": "recipient_email",
+        "to_address": "recipient_email", "recipient_email": "recipient_email",
+        "subject": "subject", "title": "subject",
+        "body": "body", "message": "body", "content": "body", "text": "body",
+        "cc": "cc", "bcc": "bcc",
+        "from": "from_email", "from_email": "from_email",
+        "from_address": "from_email", "sender": "from_email",
+        "attachment": "attachment", "attachments": "attachment",
+        "user_id": "user_id",
+    },
+}
+
+#: Composio takes these as arrays. A caller with one address writes a string, and a string
+#: where an array is expected is rejected by the API - so the shape is fixed here rather
+#: than at each call site, where it would be got right in some and not others.
+_LIST_ARGUMENTS = {"cc", "bcc", "extra_recipients"}
+
+
+def _is_html(props: dict) -> bool | None:
+    """Whether the body is HTML, from whichever way the caller said so.
+
+    `bodyType` is Pipedream's spelling and is what every existing call site sends. Read
+    rather than dropped: a caller that said "html" and is silently sent as plain text
+    delivers a mail full of visible tags.
+    """
+    for key in ("is_html", "html", "isHtml"):
+        if key in props:
+            return bool(props[key])
+    body_type = str(props.get("bodyType") or props.get("body_type") or "").strip().lower()
+    if body_type in ("html", "text/html"):
+        return True
+    if body_type in ("plain", "text", "text/plain"):
+        return False
+    return None
+
+
+def normalise_arguments(provider: str, props: dict) -> dict:
+    """A caller's props, in the names Composio's tool actually declares.
+
+    An unmapped key is passed through unchanged rather than dropped. Dropping would be the
+    safer-looking choice and is the wrong one: this map covers the arguments we use, not
+    every argument Composio has, and silently discarding the rest turns "I forgot to map
+    it" into a call that succeeds while doing less than it said.
+    """
+    if not props:
+        return props or {}
+    aliases = _ARGUMENTS.get(provider)
+    if not aliases:
+        return props
+
+    out: dict = {}
+    for key, value in props.items():
+        if value is None or value == "":
+            continue
+        low = key.strip().lower().replace(" ", "_")
+        if low in ("is_html", "html", "ishtml", "bodytype", "body_type"):
+            continue                     # handled once, below
+        name = aliases.get(low, key)
+        if name in _LIST_ARGUMENTS and not isinstance(value, (list, tuple)):
+            value = [v.strip() for v in str(value).split(",") if v.strip()]
+        out[name] = value
+
+    html = _is_html(props)
+    if html is not None:
+        out["is_html"] = html
+    return out
+
+
 def _error_text(body: Any) -> str:
     """Whatever Composio put the message in, as a string.
 
@@ -310,7 +399,9 @@ class ComposioProvider(ToolProvider):
         status, body = await self._call("POST", f"/tools/execute/{tool_slug}", json={
             "user_id": _user_id(company_id),
             "connected_account_id": connection_id,
-            "arguments": props or {},
+            # Translated, not passed through. Every call site in this product was written
+            # against Pipedream's prop names - see _ARGUMENTS.
+            "arguments": normalise_arguments(provider, props or {}),
         })
         return self._to_result(status, body, provider, tool_slug)
 

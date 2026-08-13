@@ -149,6 +149,14 @@ def _triage_now(email_id: str) -> None:
         from app.services.reply_identity_service import ReplyIdentityService
 
         ReplyIdentityService().sweep(limit=3)
+
+        # And write the reply, so what the founder sees when they look is a draft waiting
+        # on them rather than an email waiting on Alex. It does not send - only their
+        # approval does that. Anything still waiting on the address question is skipped
+        # here and drafted when they answer it.
+        from app.services.inbound_reply_service import InboundReplyService
+
+        InboundReplyService().sweep(limit=3)
     except Exception as e:
         # Never raises into the background runner. The row keeps a null `kind`, so the
         # sweep will find it - a failure here costs a delay, not the email.

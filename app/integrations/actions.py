@@ -44,6 +44,20 @@ CAPABILITIES: dict[str, dict[str, str]] = {
     # ── Email ────────────────────────────────────────────────────────────────
     "email.send":            {"pipedream": "gmail-send-email",       "composio": "GMAIL_SEND_EMAIL"},
     "email.find":            {"pipedream": "gmail-find-email",       "composio": "GMAIL_FETCH_EMAILS"},
+    # Reply INSIDE the customer's thread rather than starting a new one. Deliberately a
+    # separate capability and not a flag on email.send: the two take different arguments
+    # and, more importantly, have different powers. reply_to_thread keeps the conversation
+    # and cannot set a From address; send can set From and cannot keep the thread. Which
+    # one is right is a decision with a rule behind it - see ApprovalService.
+    #
+    # Pipedream is deliberately absent. It has no equivalent, and `resolve` returning None
+    # is what makes a workspace on that backend say so instead of quietly sending a new
+    # email that reads, to the customer, as somebody who did not read theirs.
+    "email.reply_to_thread": {"composio": "GMAIL_REPLY_TO_THREAD"},
+    # The addresses this account may send as. Until this existed the founder was asked -
+    # see ReplyIdentityService, whose own docstring recorded that the send-as list "is not
+    # mapped as a capability" and that asking was the honest way round it. It is mapped now.
+    "email.list_send_as":    {"composio": "GMAIL_LIST_SEND_AS"},
     "email.list_labels":     {"pipedream": "gmail-list-labels",      "composio": "GMAIL_LIST_LABELS"},
     "email.add_label":       {"pipedream": "gmail-add-label-to-email", "composio": "GMAIL_ADD_LABEL_TO_EMAIL"},
 

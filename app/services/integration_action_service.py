@@ -31,6 +31,21 @@ class _TransientActionError(Exception):
 PIPEDREAM_API = "https://api.pipedream.com/v1"
 
 
+#: The names a caller can use to say "send this from THIS address". Kept beside the guard
+#: that reads them rather than inside it, so adding a spelling here and forgetting the
+#: check is not possible.
+_SENDER_KEYS = ("from_address", "from_email", "from", "sender")
+
+
+def _sender_in(props: dict) -> str:
+    """The From address a caller asked for, if any."""
+    for key in _SENDER_KEYS:
+        value = str((props or {}).get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _map_aliases(props: dict, aliases: dict[str, str]) -> dict:
     result: dict = {}
     for key, value in props.items():
@@ -97,6 +112,8 @@ class IntegrationActionService:
         provider: str,
         action_name: str,
         props: dict,
+        *,
+        account_ref: str | None = None,
     ) -> dict:
         """
         Dynamically execute any Pipedream action for any connected provider.
@@ -106,6 +123,14 @@ class IntegrationActionService:
             provider:     e.g. "gmail", "slack", "zoho_crm", "hubspot"
             action_name:  Pipedream action key e.g. "gmail-send-email"
             props:        Action-specific properties (to, subject, body, etc.)
+            account_ref:  Run against THIS account rather than the company's primary.
+                          For callers where the account is the decision, not a detail:
+                          a reply must leave from the mailbox the customer wrote to, and
+                          falling back to the primary would send it from somewhere else
+                          and look like it worked. Passing an account that no longer
+                          exists is refused rather than substituted. The empty string is
+                          the single account connected before multi-account existed, so
+                          it means "the default one", not "some account".
 
         Returns:
             {"success": True, "message": "..."} or {"success": False, "error": "..."}
@@ -113,7 +138,22 @@ class IntegrationActionService:
         from app.utils.provider_utils import resolve_connected_integration, normalize_provider
 
         provider = normalize_provider(provider)
-        _, integration = resolve_connected_integration(self._integrations, company_id, provider)
+        if account_ref:
+            integration = self._integrations.get_account(company_id, provider, account_ref)
+            if not integration or integration.get("status") != "connected":
+                label = provider.replace("_", " ").title()
+                log.warning(f"{provider} account {account_ref!r} is not connected - refusing "
+                            f"to run {action_name} against a different account")
+                return {
+                    "success": False,
+                    "needs_reconnect": True,
+                    "provider": provider,
+                    "error": f"The {label} account this was meant to run as is no longer "
+                             f"connected. Reconnect it and try again.",
+                }
+        else:
+            _, integration = resolve_connected_integration(
+                self._integrations, company_id, provider)
 
         # A workspace connected through a different backend is executed through that
         # backend. Checked here, before any Pipedream-specific work below, because this is
@@ -147,6 +187,25 @@ class IntegrationActionService:
                 return await registry.get(backend).execute(
                     company_id, provider, action_name, props, integration=integration)
 
+            # Past here is the Pipedream path, which cannot set a From address: its gmail
+            # component takes no such prop, and the prop map below would drop one silently.
+            # Silently is the problem. A caller that named a sender did so because sending
+            # from a different one is wrong - a reply from an address the customer never
+            # wrote to reads as a stranger answering - and Gmail's default is to use the
+            # account's primary, which looks like it worked. Refused out loud instead.
+            sender = _sender_in(props)
+            if sender:
+                label = provider.replace("_", " ").title()
+                log.warning(f"{provider}: refusing to send as {sender} - this workspace is "
+                            f"on Pipedream, which cannot set the From address")
+                return {
+                    "success": False,
+                    "error": f"This {label} account can't send as {sender}. Reconnect "
+                             f"{label} so it runs on the current integrations backend, "
+                             f"and it will.",
+                    "detail": "pipedream backend cannot set a From address",
+                }
+
         if not integration:
             provider_label = provider.replace("_", " ").title()
             return {
@@ -163,6 +222,24 @@ class IntegrationActionService:
                 "error": f"This action is disabled for {provider.replace('_', ' ')}. Enable it in Integrations.",
                 "permission": "remove",
             }
+
+        # A capability is our vocabulary, not Pipedream's. Translated here, and refused
+        # here when this backend has no equivalent - `email.reply_to_thread` is real on
+        # Composio and does not exist on Pipedream. Sending the capability name through
+        # would post `{"id": "email.reply_to_thread"}` and read Pipedream's 404 back to a
+        # founder as though their connection were broken.
+        from app.integrations import actions as capabilities
+        if capabilities.is_capability(action_name):
+            resolved = capabilities.resolve(action_name, "pipedream")
+            if not resolved:
+                label = provider.replace("_", " ").title()
+                return {
+                    "success": False,
+                    "error": f"{label} can't do that on this workspace's integrations "
+                             f"backend. Reconnect it to get the newer one.",
+                    "detail": f"capability {action_name} unmapped for pipedream",
+                }
+            action_name = resolved
 
         connection_id = integration["connection_id"]
         if not connection_id:

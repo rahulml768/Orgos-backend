@@ -230,8 +230,20 @@ def test_postmarks_payload_becomes_our_shape():
 def test_it_is_registered_and_public():
     """Unauthenticated on purpose - Postmark's servers call it, not a signed-in user. If
     this ever picks up an auth dependency, every forwarded email starts 401ing."""
-    from app.api.v1.router import api_router
+    # Asked of the running app rather than by reading `.routes`: since FastAPI 0.137 an
+    # included router sits in `.routes` as a lazy holder carrying no `.path`, so the search
+    # this test used to do found nothing for every endpoint in the product and passed on an
+    # empty list. Calling it is also the better question - what matters is not that no
+    # dependency is declared, but that an unauthenticated request reaches OUR handler
+    # instead of being turned away before it.
+    from fastapi.testclient import TestClient
 
-    routes = [r for r in api_router.routes if getattr(r, "path", "") == "/api/v1/inbound/postmark"]
-    assert routes, "inbound endpoint is not registered"
-    assert not getattr(routes[0], "dependencies", None)
+    from app.main import app
+
+    assert "/api/v1/inbound/postmark" in app.openapi()["paths"], "endpoint not registered"
+
+    res = TestClient(app).post("/api/v1/inbound/postmark", json={})
+    assert res.status_code == 401
+    assert res.json() == {"error": "unauthorised"}, (
+        "something other than this endpoint refused the request - an auth dependency has "
+        "been added, and every forwarded email is now 401ing")
