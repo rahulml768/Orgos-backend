@@ -23,6 +23,7 @@ not, because it looks like it worked.
 from __future__ import annotations
 
 import re
+import uuid
 
 from app.core.logger import get_logger
 from app.db.client import supabase
@@ -30,6 +31,26 @@ from app.db.client import supabase
 log = get_logger(__name__)
 
 SUBJECT_KIND = "inbound_reply_address"
+
+#: Namespace for turning an address into the question's subject id.
+_ADDRESS_NS = uuid.UUID("6f9c1f2e-6c3a-4f4b-9a1e-8b2d5c7e4a10")
+
+
+def question_subject_id(address: str) -> str:
+    """The question's identity, derived from the ADDRESS it is about.
+
+    Measured on the first real run: two customer emails arrived for the same unknown
+    address and the founder was asked the same question twice, word for word. The question
+    had been keyed on the email, but it is not about the email - it is about the address,
+    and the answer is the same for every message that ever comes to it. Three emails would
+    have been three questions.
+
+    Derived rather than stored because `open_questions.subject_id` is a uuid column, and
+    the unique index on (company_id, subject_kind, subject_id) is what makes the second ask
+    impossible - in the database, rather than in a check two concurrent sweeps can both
+    pass. The address itself is carried in subject_label so the row is still readable.
+    """
+    return str(uuid.uuid5(_ADDRESS_NS, (address or "").strip().lower()))
 
 _ADDR_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
@@ -81,7 +102,7 @@ class ReplyIdentityService:
         return self._save(email_id, {"identity_status": "ask"})
 
     def record_from_answer(self, company_id: str, answer: str,
-                           email_id: str | None = None) -> dict:
+                           _unused: str | None = None) -> dict:
         """The founder named an address. Keep it, and unblock what was waiting.
 
         Kept on the account rather than on the email, because the next customer who writes
@@ -99,16 +120,30 @@ class ReplyIdentityService:
         added = self._remember(company_id, chosen)
         out = {"recorded": bool(added), "address": chosen}
 
-        if email_id:
-            try:
-                rows = (supabase.table("inbound_emails").select("*")
-                        .eq("id", email_id).limit(1).execute().data or [])
-                if rows:
-                    out["email"] = self.resolve(rows[0])
-            except Exception as e:
-                log.warning(f"reply identity: could not re-resolve {email_id}: {e}")
-        log.info(f"reply identity: {chosen} recorded for {company_id}")
+        # Everything that was waiting, not just the email that happened to trigger the
+        # question. The question is about an address, so the answer unblocks every message
+        # ever sent to it - and anything still unresolved simply stays 'ask'.
+        out["unblocked"] = self._reresolve_waiting(company_id)
+        log.info(f"reply identity: {chosen} recorded for {company_id}, "
+                 f"{out['unblocked']} email(s) unblocked")
         return out
+
+    def _reresolve_waiting(self, company_id: str) -> int:
+        try:
+            rows = (supabase.table("inbound_emails").select("*")
+                    .eq("company_id", company_id).eq("identity_status", "ask")
+                    .execute().data or [])
+        except Exception as e:
+            log.warning(f"reply identity: could not list waiting emails: {e}")
+            return 0
+        freed = 0
+        for row in rows:
+            try:
+                if self.resolve(row).get("identity_status") == "resolved":
+                    freed += 1
+            except Exception as e:
+                log.warning(f"reply identity: re-resolve failed for {row.get('id')}: {e}")
+        return freed
 
     def known_addresses(self, company_id: str) -> list[str]:
         """Every address a connected account already claims - what the question offers.
@@ -204,8 +239,8 @@ class ReplyIdentityService:
 
             OpenQuestionRepository().ask(
                 row["company_id"], question,
-                subject_kind=SUBJECT_KIND, subject_id=str(row.get("id")),
-                subject_label=(row.get("subject") or "a customer email")[:300],
+                subject_kind=SUBJECT_KIND, subject_id=question_subject_id(wanted),
+                subject_label=wanted[:300],
             )
         except Exception as e:
             log.warning(f"reply identity: could not record the question: {e}")

@@ -133,13 +133,33 @@ def test_the_real_question_explains_the_consequence():
     assert "breaks their thread" in src
 
 
-def test_asking_twice_about_the_same_email_is_impossible():
-    """The sweep re-runs and Postmark redelivers; neither may re-ask. Settled by the
-    table's unique key rather than by a check two concurrent runs can both pass."""
+def test_the_question_is_about_the_address_not_the_email():
+    """Found on the first real run: two customer emails arrived for the same unknown
+    address and the founder was asked the same question twice, word for word. The question
+    is not about the email - it is about the address, and the answer is the same for every
+    message that ever comes to it."""
+    from app.services.reply_identity_service import question_subject_id
+
+    assert question_subject_id("info@zavorik.com") == question_subject_id("INFO@Zavorik.com ")
+    assert question_subject_id("info@zavorik.com") != question_subject_id("rahul@zavorik.com")
+
+
+def test_asking_twice_about_the_same_address_is_impossible():
+    """Settled by the unique index on (company_id, subject_kind, subject_id), rather than
+    by a check that two concurrent sweeps can both pass."""
     import inspect
 
     src = inspect.getsource(ReplyIdentityService._ask)
-    assert 'subject_id=str(row.get("id"))' in src
+    assert "question_subject_id(wanted)" in src
+
+
+def test_one_answer_unblocks_everything_that_was_waiting():
+    """Three emails to the same address ask once - so the single answer has to free all
+    three, not the one that happened to trigger the question."""
+    import inspect
+
+    src = inspect.getsource(ReplyIdentityService.record_from_answer)
+    assert "_reresolve_waiting" in src
 
 
 # ── The answer ──────────────────────────────────────────────────────────────────
