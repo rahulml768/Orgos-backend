@@ -97,6 +97,8 @@ class IntegrationActionService:
         provider: str,
         action_name: str,
         props: dict,
+        *,
+        account_ref: str | None = None,
     ) -> dict:
         """
         Dynamically execute any Pipedream action for any connected provider.
@@ -106,6 +108,14 @@ class IntegrationActionService:
             provider:     e.g. "gmail", "slack", "zoho_crm", "hubspot"
             action_name:  Pipedream action key e.g. "gmail-send-email"
             props:        Action-specific properties (to, subject, body, etc.)
+            account_ref:  Run against THIS account rather than the company's primary.
+                          For callers where the account is the decision, not a detail:
+                          a reply must leave from the mailbox the customer wrote to, and
+                          falling back to the primary would send it from somewhere else
+                          and look like it worked. Passing an account that no longer
+                          exists is refused rather than substituted. The empty string is
+                          the single account connected before multi-account existed, so
+                          it means "the default one", not "some account".
 
         Returns:
             {"success": True, "message": "..."} or {"success": False, "error": "..."}
@@ -113,7 +123,22 @@ class IntegrationActionService:
         from app.utils.provider_utils import resolve_connected_integration, normalize_provider
 
         provider = normalize_provider(provider)
-        _, integration = resolve_connected_integration(self._integrations, company_id, provider)
+        if account_ref:
+            integration = self._integrations.get_account(company_id, provider, account_ref)
+            if not integration or integration.get("status") != "connected":
+                label = provider.replace("_", " ").title()
+                log.warning(f"{provider} account {account_ref!r} is not connected - refusing "
+                            f"to run {action_name} against a different account")
+                return {
+                    "success": False,
+                    "needs_reconnect": True,
+                    "provider": provider,
+                    "error": f"The {label} account this was meant to run as is no longer "
+                             f"connected. Reconnect it and try again.",
+                }
+        else:
+            _, integration = resolve_connected_integration(
+                self._integrations, company_id, provider)
 
         # A workspace connected through a different backend is executed through that
         # backend. Checked here, before any Pipedream-specific work below, because this is

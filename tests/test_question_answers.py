@@ -1,8 +1,8 @@
 """An answer that goes nowhere.
 
-The founder can answer an open question two ways: typing into the Alex page, or telling
-Alex in chat. Those are different code paths, and the handling for what an answer MEANS
-lived on only one of them.
+The founder can answer an open question three ways: typing into the Alex page, telling Alex
+in chat, or replying in the Slack thread (or on WhatsApp) where she asked. Those are three
+different code paths, and the handling for what an answer MEANS lived on only one of them.
 
 So answering in chat recorded the competitor names; answering the same question on the
 page closed it and threw them away. Nothing errored - the list stayed as empty as it was
@@ -81,6 +81,39 @@ def test_answering_in_chat_routes_the_answer():
     from app.agents.ceo_agent import CeoAgent
 
     assert "route_answer" in inspect.getsource(CeoAgent._resolve_open_question)
+
+
+def test_answering_in_slack_or_on_a_phone_routes_the_answer():
+    """The third way, and the one that was missed - which matters most, because Slack is
+    where the approval nudge already goes, so it is where a founder is most likely to
+    answer. It closed the question and dropped the answer.
+
+    Silent AND permanent: `uq_open_questions_subject` carries no "still open" predicate, so
+    an answered row holds its key forever. The address is never recorded and never asked
+    for again, and every later customer email to that mailbox waits on a question nobody
+    will ever be asked.
+    """
+    import inspect
+
+    from app.messaging.gateway import MessagingGateway
+
+    assert "route_answer" in inspect.getsource(MessagingGateway._close_question)
+
+
+def test_every_way_of_closing_a_question_routes_it():
+    """The enumeration, so a fourth route cannot be added without this failing. Each of the
+    three that exist was written months apart by someone who did not know about the others,
+    and the routing was added to whichever one they were looking at."""
+    import re
+    from pathlib import Path
+
+    closes = re.compile(r"OpenQuestionRepository\(\)\.answer\(")
+    for path in Path("app").rglob("*.py"):
+        src = path.read_text(encoding="utf-8")
+        if closes.search(src):
+            assert "route_answer" in src, (
+                f"{path} closes an open question without routing the answer - it will be "
+                f"recorded as answered and the answer itself thrown away")
 
 
 def test_the_dispatch_exists_in_exactly_one_place():

@@ -112,6 +112,9 @@ async def _heartbeat_loop():
     reply_identity = _service("reply identity",
                               "app.services.reply_identity_service",
                               "ReplyIdentityService")
+    inbound_reply = _service("inbound reply",
+                             "app.services.inbound_reply_service",
+                             "InboundReplyService")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -239,6 +242,15 @@ async def _heartbeat_loop():
             ident = await _step("reply identity", reply_identity, "sweep") or {}
             if ident.get("resolved") or ident.get("asked"):
                 log.info(f"Reply identity sweep: {ident}")
+
+            # The reply itself - written here, sent by nobody. What this pass produces is
+            # an approval waiting on the founder. It also catches the emails that were held
+            # back for the address question: once they answer it, the identity sweep above
+            # resolves the row and this drafts it on the same tick.
+            drafted = await _step("inbound reply", inbound_reply, "sweep",
+                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if drafted.get("drafted") or drafted.get("failed"):
+                log.info(f"Inbound reply sweep: {drafted}")
 
             # ── Approval SLA: chase what is live, retire what is not - every tick ──
             # An approval was announced once, at creation, and then never mentioned again:
