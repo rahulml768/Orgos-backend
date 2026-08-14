@@ -261,21 +261,24 @@ class IntegrationService:
         """
         if provider != "gmail":
             return ""
-        try:
-            import asyncio
 
-            from app.integrations import registry
+        from app.core.async_bridge import run_async_safe
+        from app.integrations import registry
 
-            result = asyncio.run(registry.get(backend).execute(
+        # run_async_safe, not asyncio.run. This is called from an async request handler,
+        # where asyncio.run raises outright - so identification never once succeeded from
+        # the browser, only from scripts. Every connection made through the UI fell to the
+        # fallback below, and reconcile read the same failure as "this account is dead".
+        result = run_async_safe(
+            registry.get(backend).execute(
                 company_id, provider, "email.profile", {},
                 integration={"connection_id": account_id,
                              "config": {registry.BACKEND_KEY: backend}},
-            ))
-            data = result.get("data") if isinstance(result.get("data"), dict) else {}
-            address = str(data.get("emailAddress") or "").strip().lower()
-        except Exception as e:
-            log.warning(f"could not identify the {provider} account: {e}")
-            address = ""
+            ),
+            default={}, label=f"identify {provider}",
+        ) or {}
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        address = str(data.get("emailAddress") or "").strip().lower()
 
         if address:
             return address
@@ -342,9 +345,15 @@ class IntegrationService:
         fixed = 0
         for row in self._repo.get_accounts(company_id, canonical):
             account_ref = row.get("account_ref") or ""
-            # A ref that is a connection id is one this never managed to identify. A real
-            # one is the address the account signs in as.
-            if account_ref and "@" in account_ref:
+            # Only rows filed under a CONNECTION ID are candidates - those are the ones a
+            # half-finished OAuth left behind.
+            #
+            # An empty ref is deliberately left alone. It is the single account connected
+            # before any of this existed, and it is almost always the founder's working
+            # one; treating it as unidentified put a live Gmail through the "could not
+            # identify" path and marked it expired. An address is already identified and
+            # needs nothing.
+            if not account_ref.startswith("ca_"):
                 continue
             connection_id = row.get("connection_id")
             if not connection_id:
@@ -352,22 +361,17 @@ class IntegrationService:
             backend = registry.backend_for(row)
             identified = self._account_ref_for(company_id, canonical, connection_id, backend)
             if not identified or "@" not in identified:
-                # Still cannot say what it is. Either the founder has not signed in yet, or
-                # they never will - and a row saved before an OAuth that was abandoned is
-                # otherwise indistinguishable from a working account on the accounts screen:
-                # it says "connected" and names a connection id nobody recognises.
+                # Left exactly as it was.
                 #
-                # Marked rather than deleted. It is a record of an attempt, and the founder
-                # seeing "expired" next to something they half-finished is more use than it
-                # silently disappearing.
-                if (row.get("status") or "") == "connected":
-                    self._repo.upsert({**{k: v for k, v in row.items()
-                                          if k in ("company_id", "provider", "account_ref",
-                                                   "department_id", "connection_id",
-                                                   "config")},
-                                       "is_primary": bool(row.get("is_primary")),
-                                       "status": "expired"})
-                    log.info(f"{canonical}: a connection was never completed - marked expired")
+                # This used to mark the row expired, which is the mistake of treating not
+                # knowing as knowing: the identify call can fail because the founder has
+                # not signed in yet, because Composio was briefly unreachable, or because
+                # of a bug in our own calling code - and one of those actually happened,
+                # turning a working Gmail into "expired" on screen.
+                #
+                # A connection we could not ask about is a connection we know nothing new
+                # about. Saying nothing costs a row that looks unfinished until the next
+                # visit; saying "expired" costs a founder their mail.
                 continue
 
             # is_primary carried over deliberately: it defaults to true, so leaving it out
@@ -408,6 +412,12 @@ class IntegrationService:
 
         out = []
         for row in self._repo.get_accounts(company_id, normalize_provider(provider)):
+            # A disconnected account is not a connected account. Listing it under
+            # "Connected accounts (1)" with the word "disconnected" underneath is the
+            # screen contradicting itself, and it is what a founder sees right after
+            # pressing Disconnect and concluding the button did nothing.
+            if (row.get("status") or "") != "connected":
+                continue
             config = row.get("config") or {}
             out.append({
                 "account_ref": row.get("account_ref") or "",

@@ -61,7 +61,7 @@ def _service(rows=(), *, identity="", raises=False):
 
 
 GMAIL_A = {"provider": "gmail", "account_ref": "rahul@gmail.com",
-           "connection_id": "ca_A", "is_primary": True,
+           "connection_id": "ca_A", "is_primary": True, "status": "connected",
            "config": {"addresses": ["rahul@gmail.com"]}}
 
 
@@ -187,7 +187,7 @@ def test_an_unidentifiable_first_gmail_is_still_allowed(monkeypatch):
 def test_accounts_are_listed_by_the_address_a_founder_recognises():
     """"acc-2" tells nobody which mailbox they are about to disconnect."""
     s = _service([GMAIL_A, {"provider": "gmail", "account_ref": "rahul@nucleoanalytics.com",
-                            "connection_id": "ca_B",
+                            "connection_id": "ca_B", "status": "connected",
                             "config": {"primary_address": "rahul@nucleoanalytics.com",
                                        "addresses": ["rahul@nucleoanalytics.com"]}}])
     listed = s.get_provider_accounts("co-1", "gmail")
