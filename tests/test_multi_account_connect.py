@@ -1,0 +1,185 @@
+"""Connecting a second Gmail without breaking the first.
+
+The multi-account machinery has been here for a while and is complete: `account_ref` on the
+row, `get_accounts`, `get_account`, `find_by_address`, `set_primary`, and a unique index on
+(company_id, provider, account_ref). Nothing filled account_ref.
+
+So every connection of a provider landed on the same row. A founder connecting a second
+Gmail did not get a second account - they replaced the first one's `connection_id` while its
+`config.addresses` stayed put, which is worse than either outcome on its own:
+`find_by_address` went on answering with that row for an address the new connection cannot
+send as, and the reply left from the wrong mailbox. That is the precise failure the whole
+reply-identity step exists to prevent, arriving through a door nobody was watching.
+
+The fix is one value, and it has to be asked for rather than assumed: the account's own
+address, from the provider. Two things happen at this callback and they are indistinguishable
+without it - a founder RECONNECTING the Gmail they already had, and a founder ADDING another.
+Keyed on identity, the first updates its row and the second creates one.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.services.integration_service import IntegrationService
+
+
+class _Repo:
+    """The rows, as a dict keyed the way the real unique index keys them."""
+
+    def __init__(self, rows=()):
+        self.rows = {(r["provider"], r.get("account_ref") or ""): dict(r) for r in rows}
+
+    def get_accounts(self, company_id, provider):
+        return [r for (p, _), r in self.rows.items() if p == provider]
+
+    def get_account(self, company_id, provider, account_ref):
+        return self.rows.get((provider, account_ref or ""))
+
+    def get_by_company_and_provider(self, company_id, provider):
+        found = self.get_accounts(company_id, provider)
+        return next((r for r in found if r.get("is_primary")), found[0] if found else None)
+
+    def upsert(self, data):
+        key = (data["provider"], data.get("account_ref") or "")
+        self.rows[key] = {**self.rows.get(key, {}), **data}
+        return self.rows[key]
+
+
+def _service(rows=(), *, identity="", raises=False):
+    service = IntegrationService.__new__(IntegrationService)
+    service._repo = _Repo(rows)
+
+    def _identify(company_id, provider, account_id, backend):
+        if raises:
+            return IntegrationService._account_ref_for(
+                service, company_id, provider, account_id, backend)
+        return identity
+
+    service._account_ref_for = _identify           # type: ignore[assignment]
+    return service
+
+
+GMAIL_A = {"provider": "gmail", "account_ref": "rahul@gmail.com",
+           "connection_id": "ca_A", "is_primary": True,
+           "config": {"addresses": ["rahul@gmail.com"]}}
+
+
+def test_a_second_gmail_becomes_a_second_account():
+    """The whole point. Two rows, two connections, and the first one still works."""
+    s = _service([GMAIL_A], identity="rahul@nucleoanalytics.com")
+    s.save_integration("co-1", None, "gmail", "ca_B", backend="composio")
+
+    accounts = s._repo.get_accounts("co-1", "gmail")
+    assert len(accounts) == 2
+    assert {a["connection_id"] for a in accounts} == {"ca_A", "ca_B"}
+
+
+def test_the_first_accounts_addresses_are_left_alone():
+    """The damaging half of the old behaviour. Overwriting the row would leave
+    `config.addresses` naming an address the NEW connection cannot send as - and
+    find_by_address would keep handing it out."""
+    s = _service([GMAIL_A], identity="rahul@nucleoanalytics.com")
+    s.save_integration("co-1", None, "gmail", "ca_B", backend="composio")
+
+    first = s._repo.get_account("co-1", "gmail", "rahul@gmail.com")
+    assert first["connection_id"] == "ca_A"
+    assert first["config"]["addresses"] == ["rahul@gmail.com"]
+
+
+def test_reconnecting_the_same_account_updates_it_rather_than_duplicating():
+    """The other thing this callback means. Same address, same row - a founder fixing an
+    expired grant must not end up with two of the same mailbox."""
+    s = _service([GMAIL_A], identity="rahul@gmail.com")
+    s.save_integration("co-1", None, "gmail", "ca_NEW", backend="composio")
+
+    accounts = s._repo.get_accounts("co-1", "gmail")
+    assert len(accounts) == 1
+    assert accounts[0]["connection_id"] == "ca_NEW"
+
+
+def test_the_first_account_becomes_the_default_and_later_ones_do_not_take_it():
+    """Moving the default is a decision. Making it silently would re-point every existing
+    caller at a mailbox nobody chose."""
+    s = _service(identity="rahul@gmail.com")
+    s.save_integration("co-1", None, "gmail", "ca_A", backend="composio")
+    assert s._repo.get_account("co-1", "gmail", "rahul@gmail.com")["is_primary"] is True
+
+    s2 = _service([GMAIL_A], identity="rahul@nucleoanalytics.com")
+    s2.save_integration("co-1", None, "gmail", "ca_B", backend="composio")
+    second = s2._repo.get_account("co-1", "gmail", "rahul@nucleoanalytics.com")
+    assert not second.get("is_primary")
+
+
+def test_a_provider_that_cannot_be_asked_behaves_exactly_as_before(monkeypatch):
+    """Only Gmail can be identified today. Changing the behaviour of thirty other providers
+    on the strength of one is how a working integration breaks for reasons nobody connects
+    to this change."""
+    s = IntegrationService.__new__(IntegrationService)
+    s._repo = _Repo()
+    assert s._account_ref_for("co-1", "slack", "ca_X", "composio") == ""
+
+
+def test_an_unidentifiable_gmail_never_overwrites_a_different_one(monkeypatch):
+    """The dangerous fallback. If the identity call fails, "" would land on whatever row is
+    already there - which is the original bug. An extra row is a mess; a silently replaced
+    connection is a reply from the wrong mailbox."""
+    import app.integrations.registry as registry_mod
+
+    class _Broken:
+        async def execute(self, *a, **k):
+            raise RuntimeError("composio down")
+
+    monkeypatch.setattr(registry_mod, "get", lambda name: _Broken())
+
+    s = IntegrationService.__new__(IntegrationService)
+    s._repo = _Repo([GMAIL_A])
+    assert s._account_ref_for("co-1", "gmail", "ca_B", "composio") == "ca_B"
+
+
+def test_an_unidentifiable_first_gmail_is_still_allowed(monkeypatch):
+    """Nothing to overwrite, so nothing to protect - and refusing here would block a
+    founder from connecting at all because a profile call blipped."""
+    import app.integrations.registry as registry_mod
+
+    class _Broken:
+        async def execute(self, *a, **k):
+            raise RuntimeError("composio down")
+
+    monkeypatch.setattr(registry_mod, "get", lambda name: _Broken())
+
+    s = IntegrationService.__new__(IntegrationService)
+    s._repo = _Repo()
+    assert s._account_ref_for("co-1", "gmail", "ca_A", "composio") == ""
+
+
+# ── The send-as list has to follow the account it came from ─────────────────────
+
+def test_the_send_as_list_is_written_to_the_account_it_was_read_from(monkeypatch):
+    """Second Gmail, first Gmail's row. `find_by_address` would then answer with an account
+    that cannot send as that address, which is the failure one layer down from the one this
+    file is about."""
+    from app.services.reply_identity_service import ReplyIdentityService
+
+    monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
+        lambda company_id, account_ref=None: [("rahul@nucleoanalytics.com", True)]))
+    written: dict = {}
+
+    class _R:
+        def get_account(self, company_id, provider, account_ref):
+            return {"config": {}, "account_ref": account_ref}
+
+        def get_by_company_and_provider(self, *a):
+            return {"config": {"addresses": ["rahul@gmail.com"]}}
+
+        def merge_config(self, company_id, provider, patch, *, account_ref=None):
+            written.update({"patch": patch, "account_ref": account_ref})
+            return {}
+
+    import app.repositories.integration_repository as repo_mod
+    monkeypatch.setattr(repo_mod, "IntegrationRepository", _R)
+
+    ReplyIdentityService().refresh_addresses("co-1", account_ref="rahul@nucleoanalytics.com")
+    assert written["account_ref"] == "rahul@nucleoanalytics.com"
+    assert written["patch"]["addresses"] == ["rahul@nucleoanalytics.com"]
+    assert written["patch"]["primary_address"] == "rahul@nucleoanalytics.com"

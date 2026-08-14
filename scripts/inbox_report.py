@@ -37,6 +37,17 @@ _CATEGORIES = {
 }
 
 
+def in_primary(row: dict) -> bool:
+    """Gmail left it in the Primary tab - it sorted nothing away."""
+    ids = set(((row.get("raw") or {}).get("labelIds")) or [])
+    return not (set(_CATEGORIES) & ids)
+
+
+def bulk_headers(row: dict) -> bool:
+    """The sender put a mass-mail header on it."""
+    return bool(((row.get("raw") or {}).get("signals") or {}).get("bulk"))
+
+
 def bar(n: int, total: int, width: int = 28) -> str:
     filled = 0 if not total else round(width * n / total)
     return "#" * filled + "." * (width - filled)
@@ -87,6 +98,40 @@ def main() -> None:
           f"({100 * machine / len(rows):.0f}%) - the cheap tier's likely reach")
     print(f"Left for the model : {len(rows) - machine} "
           f"({100 * (len(rows) - machine) / len(rows):.0f}%)")
+
+    # The comparison the filter's design turns on. Gmail's tabs did well on one personal
+    # inbox and cannot be built on: tabs are often off on the Workspace accounts this
+    # feature is actually for, and then CATEGORY_* is simply absent. The bulk headers
+    # travel with the message, so they read the same on any mailbox anywhere.
+    with_bulk = sum(1 for r in rows if ((r.get("raw") or {}).get("signals") or {}).get("bulk"))
+    have_signals = sum(1 for r in rows if (r.get("raw") or {}).get("signals") is not None)
+    if have_signals:
+        print(f"\nWHAT THE SENDER ADMITTED ABOUT ITSELF  ({have_signals} row(s) carry headers)")
+        print(f"  bulk headers present {with_bulk:5}  {bar(with_bulk, have_signals)}"
+              f"  {100 * with_bulk / have_signals:.0f}%")
+        print(f"  none of them         {have_signals - with_bulk:5}  "
+              f"{bar(have_signals - with_bulk, have_signals)}"
+              f"  {100 * (have_signals - with_bulk) / have_signals:.0f}%")
+        header_counts: Counter = Counter()
+        for r in rows:
+            for h in ((r.get("raw") or {}).get("signals") or {}).get("bulk") or []:
+                header_counts[h] += 1
+        for h, n in header_counts.most_common():
+            print(f"     {h:26} {n}")
+        agree = sum(1 for r in rows
+                    if bulk_headers(r) and not in_primary(r))
+        disagree = sum(1 for r in rows if bulk_headers(r) != (not in_primary(r)))
+        print(f"\n  Both signals agree it is bulk : {agree:5}  "
+              f"({100 * agree / len(rows):.0f}%)  <- the only safe place to drop")
+        print(f"  They disagree                 : {disagree:5}  "
+              f"({100 * disagree / len(rows):.0f}%)  <- send these to the model")
+        print("\n  Do NOT drop on the headers alone. Measured here, the 8 they caught that\n"
+              "  Gmail kept in Primary included a Render alert about this product's own\n"
+              "  backend, a data-breach notice, and four login OTPs. Machine-sent is not\n"
+              "  the same question as unwanted, and the gap between them is where a deploy\n"
+              "  failure lives.")
+    else:
+        print("\n(no header signals recorded yet - rows predate them; re-run the backfill)")
 
     print("\nTOP SENDERS  (a repeat sender is a relationship, and free to check)")
     for addr, n in senders.most_common(12):

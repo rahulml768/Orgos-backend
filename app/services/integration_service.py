@@ -190,26 +190,96 @@ class IntegrationService:
         from app.utils.provider_utils import normalize_provider
         from app.integrations import registry
         canonical = normalize_provider(provider)
-        existing = self._repo.get_by_company_and_provider(company_id, canonical)
+        backend = backend or registry.default_backend()
+
+        # WHICH account this is, before anything is written.
+        #
+        # The row's key is (company_id, provider, account_ref) and this never filled the
+        # last part, so every connection of a given provider landed on the same row. A
+        # founder connecting a second Gmail did not get a second account: they overwrote
+        # the first one's connection_id while its `config.addresses` stayed behind, so
+        # `find_by_address` went on returning that row for an address the new connection
+        # cannot send as - and the reply left from the wrong mailbox, which is the exact
+        # failure the whole reply-identity step exists to prevent.
+        #
+        # The multi-account machinery was already here - account_ref, get_accounts,
+        # find_by_address, set_primary - waiting on this one value.
+        account_ref = self._account_ref_for(company_id, canonical, account_id, backend)
+        existing = (self._repo.get_account(company_id, canonical, account_ref)
+                    if account_ref else
+                    self._repo.get_by_company_and_provider(company_id, canonical))
         # Stamp which backend this connection was made through. Everything that later runs
         # an action reads this rather than the current default, so a workspace keeps
         # working where it was connected even after the default moves.
         config = {
             "pipedream_external_user_id": company_id,
-            registry.BACKEND_KEY: backend or registry.default_backend(),
+            registry.BACKEND_KEY: backend,
         }
         if existing and existing.get("config"):
             config = {**existing["config"], **config}
-        saved = self._repo.upsert({
+        record = {
             "company_id": company_id,
             "department_id": department_id,
             "provider": canonical,
             "status": "connected",
             "connection_id": account_id,
             "config": config,
-        })
+        }
+        if account_ref:
+            record["account_ref"] = account_ref
+            # The first account of a provider becomes the default. Later ones do not take
+            # it - moving the default is a decision, and making it silently would re-point
+            # every existing caller at a mailbox nobody chose.
+            if not self._repo.get_accounts(company_id, canonical):
+                record["is_primary"] = True
+        saved = self._repo.upsert(record)
         _forget_prompt_snapshot(company_id)
         return saved
+
+    def _account_ref_for(self, company_id: str, provider: str, account_id: str,
+                         backend: str) -> str:
+        """Which account this connection IS, asked of the provider rather than assumed.
+
+        The identity has to come from the account itself, because the two things that can
+        happen here are indistinguishable from the callback alone: a founder reconnecting
+        the Gmail they already had, and a founder adding a second one. Keyed on the
+        account's own address, the first updates its row and the second creates one - which
+        is what each of them means.
+
+        Returns "" when the provider offers no way to ask. That is today's behaviour for
+        every provider except Gmail, and changing it for all of them on the strength of one
+        is how a working integration breaks for reasons nobody connects to this change.
+        """
+        if provider != "gmail":
+            return ""
+        try:
+            import asyncio
+
+            from app.integrations import registry
+
+            result = asyncio.run(registry.get(backend).execute(
+                company_id, provider, "email.profile", {},
+                integration={"connection_id": account_id,
+                             "config": {registry.BACKEND_KEY: backend}},
+            ))
+            data = result.get("data") if isinstance(result.get("data"), dict) else {}
+            address = str(data.get("emailAddress") or "").strip().lower()
+        except Exception as e:
+            log.warning(f"could not identify the {provider} account: {e}")
+            address = ""
+
+        if address:
+            return address
+
+        # Could not ask. Falling back to "" would overwrite whatever is already there, so
+        # only do that when there is nothing to overwrite; otherwise key on the connection
+        # itself, which is at worst an extra row and at best not a silently broken one.
+        existing = self._repo.get_by_company_and_provider(company_id, provider)
+        if existing and existing.get("connection_id") not in (None, "", account_id):
+            log.warning(f"{provider}: could not identify the new account - keeping it "
+                        f"separate from the one already connected")
+            return account_id
+        return ""
 
     def disconnect_integration(self, company_id: str, provider: str) -> dict | None:
         from app.utils.provider_utils import normalize_provider
