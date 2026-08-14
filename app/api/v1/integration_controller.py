@@ -170,13 +170,44 @@ async def get_integrations(auth: dict = Depends(get_current_user_with_session)):
     return success(data=integrations)
 
 
-@router.delete("/{provider}")
-async def disconnect_integration(
+@router.get("/{provider}/accounts")
+async def get_provider_accounts(
     provider: str,
     auth: dict = Depends(get_current_user_with_session),
 ):
+    """Every account connected for this provider - what a screen showing two needs."""
     company_id = auth["session"]["active_company_id"]
-    result = container.integration.disconnect_integration(company_id, provider)
+    return success(data=container.integration.get_provider_accounts(company_id, provider))
+
+
+@router.put("/{provider}/primary")
+async def set_primary_account(
+    provider: str,
+    body: dict = Body(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    company_id = auth["session"]["active_company_id"]
+    account_ref = str(body.get("account_ref") or "")
+    moved = container.integration.set_primary_account(company_id, provider, account_ref)
+    log.info(f"Default {provider} account -> {account_ref} (company {company_id})")
+    return success(data={"account_ref": account_ref, "moved": moved},
+                   message="Default account updated")
+
+
+@router.delete("/{provider}")
+async def disconnect_integration(
+    provider: str,
+    account_ref: str | None = None,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Disconnect one account, or the whole provider when none is named.
+
+    `account_ref` is optional so every existing caller keeps its meaning - the screens that
+    predate multi-account say "disconnect Gmail" and mean all of it.
+    """
+    company_id = auth["session"]["active_company_id"]
+    result = container.integration.disconnect_integration(
+        company_id, provider, account_ref)
     if not result:
         return success(message="Integration not found or already disconnected")
     log.info(f"Integration disconnected: {provider} for company {company_id}")

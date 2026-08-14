@@ -281,12 +281,57 @@ class IntegrationService:
             return account_id
         return ""
 
-    def disconnect_integration(self, company_id: str, provider: str) -> dict | None:
+    def disconnect_integration(self, company_id: str, provider: str,
+                               account_ref: str | None = None) -> dict | None:
+        """Disconnect one account, or all of them when none is named.
+
+        The default stays "all", which is what every existing caller means - it came from a
+        screen that could only ever show one. Naming an account is what a screen that shows
+        two needs, and getting it wrong disconnects a mailbox the founder never touched.
+        """
         from app.utils.provider_utils import normalize_provider
         canonical = normalize_provider(provider)
-        result = self._repo.disconnect(company_id, canonical)
+        result = self._repo.disconnect(company_id, canonical, account_ref)
         _forget_prompt_snapshot(company_id)
         return result
+
+    def set_primary_account(self, company_id: str, provider: str,
+                            account_ref: str) -> bool:
+        """Move the default to another account.
+
+        Worth a deliberate action rather than a side effect of connecting: the default is
+        what every caller that did not name an account gets, so moving it silently would
+        re-point Alex's sending at a mailbox nobody chose.
+        """
+        from app.utils.provider_utils import normalize_provider
+        moved = self._repo.set_primary(company_id, normalize_provider(provider), account_ref)
+        _forget_prompt_snapshot(company_id)
+        return moved
+
+    def get_provider_accounts(self, company_id: str, provider: str) -> list[dict]:
+        """Every account connected for one provider, primary first, as a screen needs it.
+
+        Deliberately not the raw rows: `connection_id` is a credential handle and has no
+        business reaching a browser.
+        """
+        from app.utils.provider_utils import normalize_provider
+
+        out = []
+        for row in self._repo.get_accounts(company_id, normalize_provider(provider)):
+            config = row.get("config") or {}
+            out.append({
+                "account_ref": row.get("account_ref") or "",
+                # What to call it on screen. The address the account signs in as is the
+                # only label a founder recognises - "acc-2" tells them nothing about which
+                # mailbox they are about to disconnect.
+                "label": (row.get("account_label")
+                          or config.get("primary_address")
+                          or row.get("account_ref") or "Connected account"),
+                "addresses": config.get("addresses") or [],
+                "is_primary": bool(row.get("is_primary")),
+                "status": row.get("status"),
+            })
+        return out
 
     def save_action_permissions(
         self,

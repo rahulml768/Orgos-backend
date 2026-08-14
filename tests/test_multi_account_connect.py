@@ -153,6 +153,55 @@ def test_an_unidentifiable_first_gmail_is_still_allowed(monkeypatch):
     assert s._account_ref_for("co-1", "gmail", "ca_A", "composio") == ""
 
 
+# ── The surface a screen showing two accounts needs ─────────────────────────────
+
+def test_accounts_are_listed_by_the_address_a_founder_recognises():
+    """"acc-2" tells nobody which mailbox they are about to disconnect."""
+    s = _service([GMAIL_A, {"provider": "gmail", "account_ref": "rahul@nucleoanalytics.com",
+                            "connection_id": "ca_B",
+                            "config": {"primary_address": "rahul@nucleoanalytics.com",
+                                       "addresses": ["rahul@nucleoanalytics.com"]}}])
+    listed = s.get_provider_accounts("co-1", "gmail")
+    assert {a["label"] for a in listed} == {"rahul@gmail.com", "rahul@nucleoanalytics.com"}
+    assert [a for a in listed if a["is_primary"]][0]["label"] == "rahul@gmail.com"
+
+
+def test_the_connection_handle_never_reaches_a_browser():
+    """It is a credential. A screen needs to know which account, not how to use it."""
+    s = _service([GMAIL_A])
+    assert "connection_id" not in s.get_provider_accounts("co-1", "gmail")[0]
+
+
+def test_disconnecting_without_naming_an_account_still_means_all_of_them():
+    """Every caller written before a provider could have two accounts says "disconnect
+    Gmail" and means the provider. Changing that default would make old buttons do
+    something new and smaller than they say."""
+    import inspect
+
+    from app.services.integration_service import IntegrationService
+
+    src = inspect.getsource(IntegrationService.disconnect_integration)
+    assert "account_ref: str | None = None" in src
+
+
+def test_the_screen_disconnects_one_account_by_name():
+    """From a list showing two, the un-named call would take down a mailbox the founder
+    never touched."""
+    src = open("../Orgos-frontend/src/components/features/integrations/"
+               "ProviderAccounts.tsx", encoding="utf-8").read()
+    assert "disconnect(token, provider, account.account_ref)" in src
+
+
+def test_the_default_account_is_visible_on_screen():
+    """It answers for everything that did not ask by name - including the replies Alex
+    sends. A founder who cannot see which one it is cannot know where their mail goes
+    from."""
+    src = open("../Orgos-frontend/src/components/features/integrations/"
+               "ProviderAccounts.tsx", encoding="utf-8").read()
+    assert "is_primary" in src and "Default" in src
+    assert "Make default" in src
+
+
 # ── The send-as list has to follow the account it came from ─────────────────────
 
 def test_the_send_as_list_is_written_to_the_account_it_was_read_from(monkeypatch):
