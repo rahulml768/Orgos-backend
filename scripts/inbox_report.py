@@ -37,6 +37,21 @@ _CATEGORIES = {
 }
 
 
+def arrived_on(row: dict) -> str:
+    """The day the message actually arrived, not the day we stored it.
+
+    `received_at` is our write time, and a backfill writes a week of mail inside one
+    second - which read as "47 messages a day" for a mailbox that gets about thirty. That
+    number is the one the filter's cost is sized against, so getting it wrong by the width
+    of a backfill sizes it against a day that never happened.
+
+    Falls back to the write time, which is honest on the forward path: an email lands there
+    within seconds of being sent.
+    """
+    stamp = str((row.get("raw") or {}).get("messageTimestamp") or "")
+    return (stamp or str(row.get("received_at") or ""))[:10]
+
+
 def bar(n: int, total: int, width: int = 28) -> str:
     filled = 0 if not total else round(width * n / total)
     return "#" * filled + "." * (width - filled)
@@ -57,7 +72,7 @@ def main() -> None:
               "Reading is off until a workspace agrees - see gmail_inbox_sync.enable_for().")
         return
 
-    days = Counter(str(r.get("received_at") or "")[:10] for r in rows)
+    days = Counter(arrived_on(r) for r in rows)
     senders = Counter((r.get("original_from") or "?") for r in rows)
     labels: Counter = Counter()
     machine = 0

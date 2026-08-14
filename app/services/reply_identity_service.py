@@ -97,7 +97,29 @@ class ReplyIdentityService:
         # question: an fyi nobody is answering needs no address, and an email that was
         # never a forward has no customer mailbox to match.
         if not wanted or row.get("kind") != "request":
-            return self._save(email_id, {"identity_status": "n/a"})
+            fields = {"identity_status": "n/a"}
+            # And CLOSE the draft, rather than leaving draft_status null.
+            #
+            # The drafting sweep takes identity_status = 'resolved', so an 'n/a' row is
+            # never offered to it and never writes anything - which left draft_status null
+            # forever. Null there means "not looked at yet", so a forwarded email that
+            # reached kind = request and then quietly died read as still in flight, on a
+            # queue nothing was serving. That is the one failure this pipeline is built to
+            # not have: no error, no approval, and nobody told.
+            #
+            # 'skipped' is what migration 096 already defines for exactly this, so this is
+            # writing the state the design named rather than adding one.
+            #
+            # Only once kind is known. An untriaged row has kind null and would land here
+            # via the `!= "request"` arm - marking that skipped would kill an email before
+            # anyone had read it. The sweeps order this correctly (extract requires kind,
+            # identity requires extracted_from); this guards the direct callers.
+            if row.get("kind") and not row.get("draft_status"):
+                fields["draft_status"] = "skipped"
+                fields["draft_error"] = (
+                    "no customer address to reply to" if row.get("kind") == "request"
+                    else f"nothing is being asked ({row.get('kind')})")
+            return self._save(email_id, fields)
 
         account = self._account_for(company_id, wanted)
         if not account:
