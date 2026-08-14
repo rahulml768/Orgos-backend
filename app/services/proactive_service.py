@@ -498,6 +498,11 @@ class ProactiveService:
         # their whole morning briefing.
         comments = self._sweep_comments(company_id)
 
+        # Taken before the review composes anything, and used afterwards to mark exactly
+        # what this digest carried. Surfaced mail that arrives DURING the run is not in the
+        # list and must not be marked as told - it goes in tomorrow's.
+        inbox_cutoff = datetime.now(timezone.utc).isoformat()
+
         # The pass now reads the shelf of produced work and follows threads into it
         # (find_deliverable, recall_conversations) before it decides anything, so it
         # needs the same room the weekly review gets. With the default budget it spent
@@ -542,6 +547,10 @@ class ProactiveService:
         self._deliver(company_id, company, clean)
         # Marked only now, on the one outcome that actually reached the founder.
         self._mark_ran(company_id)
+        # Same rule, same reason: the surfaced mail this digest carried counts as told only
+        # once the digest has gone. Every path above returns before here, so a run that was
+        # truncated, empty or silent leaves those emails waiting for the next one.
+        self._mark_inbox_shown(company_id, inbox_cutoff)
         log.info(f"proactive[{company_id[:8]}]: posted digest ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}
 
@@ -657,6 +666,10 @@ class ProactiveService:
         """
         blocks = [b for b in (self._initiatives(company_id),
                               self._at_risk(company_id),
+                              # Ahead of the plan and the goals on purpose. Everything else
+                              # in this list is the company's own state, which will read the
+                              # same tomorrow; a person waiting on an answer will not.
+                              self._inbox(company_id),
                               self._plan_ladder(company_id),
                               self._horizon(company_id),
                               self._measured_goals(company_id),
@@ -1035,6 +1048,103 @@ class ProactiveService:
                          f"{site.get('performance_score')}/100, LCP {site.get('lcp')}, "
                          f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
+
+    #: How many surfaced emails one digest will carry. A cap, not a filter: the count of
+    #: what is left over is printed with them, because a truncated list that does not say
+    #: it was truncated is how the twelfth customer email of a busy day disappears.
+    INBOX_IN_DIGEST = 12
+
+    def _inbox(self, company_id: str) -> str:
+        """Customer mail the filter surfaced and the founder has not been told about.
+
+        THE LAST STEP OF THE MAILBOX PIPELINE, and the first one they can see. Everything
+        before this - the two-signal drop, the model judging what is left, the learned
+        per-sender rules - sorts a mailbox into three piles and then stops. `surface` meant
+        "a script would print this if anyone ran it", and nobody runs a script every
+        morning, so a correctly-sorted pile sat unread. This is what carries it.
+
+        DELIBERATELY NOT A TOOL the model may choose to call. Same reasoning as the horizon
+        block above: a pass whose job is to NOTICE something unprompted cannot depend on the
+        model remembering to go and look. A customer waiting three days for an answer is the
+        exact case where "it didn't think to check" is indistinguishable from the feature
+        not existing.
+
+        WHAT IS HANDED OVER IS THE FILTER'S OWN WORDS, NOT THE EMAIL. `attention_reason` was
+        written when the message was judged; re-reading the bodies here would be a second
+        opinion formed from the same prose, and two steps that each parse the same email
+        eventually disagree about it in front of the founder. The subject and the sender are
+        facts, the reason is already on the row, and that is the whole block.
+        """
+        from app.db.client import supabase
+
+        try:
+            rows = (supabase.table("inbound_emails")
+                    .select("id,subject,original_from,attention_reason,attention_at")
+                    .eq("company_id", company_id)
+                    .eq("source", "inbox").eq("attention", "surface")
+                    .is_("shown_at", "null")
+                    .order("attention_at").limit(self.INBOX_IN_DIGEST + 1)
+                    .execute().data or [])
+        except Exception as e:
+            # Before migration 101 `shown_at` does not exist, which is the normal state of a
+            # deployment that has not run it. Skipping the block is right: without the
+            # column there is no way to tell what has already been said, and a digest that
+            # repeats yesterday's list every morning teaches the founder to skim it.
+            log.debug(f"proactive: inbox block skipped ({e})")
+            return ""
+        if not rows:
+            return ""
+
+        extra = max(0, len(rows) - self.INBOX_IN_DIGEST)
+        lines = []
+        for r in rows[:self.INBOX_IN_DIGEST]:
+            who = (r.get("original_from") or "someone").strip()
+            subject = (r.get("subject") or "(no subject)").strip()[:90]
+            why = (r.get("attention_reason") or "").strip()
+            lines.append(f"- {who} - \"{subject}\"" + (f" - {why}" if why else ""))
+        if extra:
+            lines.append(f"- …and {extra} more waiting")
+
+        return (
+            "CUSTOMER MAIL WAITING ON THEM (read from their mailbox, not forwarded):\n"
+            + "\n".join(lines) + "\n"
+            # The model's instinct with a list of emails is to report on them as though it
+            # had handled them - "I've followed up with Priya" - and nothing here has sent
+            # anything. Saying so is cheaper than correcting it afterwards, and a founder
+            # who believes a reply went out is worse off than one who was never told.
+            "\nNothing has been replied to. These are messages the mailbox filter judged "
+            "worth their attention and nobody has answered yet, so they belong under what "
+            "needs THEM. Name the sender and what they want; do not invent what was said "
+            "back, do not claim to have handled any of it, and do not repeat the reason "
+            "verbatim if you can say it better in their own terms."
+        )
+
+    def _mark_inbox_shown(self, company_id: str, cutoff: str) -> None:
+        """Record that the surfaced mail in this digest actually reached them.
+
+        Called only after `_deliver` has returned, for the same reason `_mark_ran` is: a run
+        that dies between composing and sending must leave those emails waiting rather than
+        consuming them. Marked-but-never-sent is this feature's worst failure - the system
+        believes a customer email was delivered to the founder, so no future digest will
+        ever mention it, and nothing anywhere records that it happened.
+
+        `cutoff` is the moment the digest was composed. Anything judged after that was not
+        in the list and must not be marked - it goes in tomorrow's. The reverse case, a
+        message that slipped into the block a moment after the cutoff, is mentioned twice
+        and that is the harmless direction to be wrong in.
+        """
+        from app.db.client import supabase
+
+        try:
+            supabase.table("inbound_emails").update(
+                {"shown_at": datetime.now(timezone.utc).isoformat()}
+            ).eq("company_id", company_id).eq("source", "inbox").eq(
+                "attention", "surface").is_("shown_at", "null").lte(
+                "attention_at", cutoff).execute()
+        except Exception as e:
+            # Losing the mark repeats a digest entry tomorrow. Failing the digest over it
+            # would cost the founder the whole briefing, so this stays a warning.
+            log.warning(f"proactive: could not mark surfaced mail shown: {e}")
 
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",

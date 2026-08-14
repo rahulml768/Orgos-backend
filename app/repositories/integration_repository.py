@@ -126,8 +126,33 @@ class IntegrationRepository(BaseRepository):
         result = q.execute()
         return result.data[0] if result.data else None
 
-    def merge_config(self, company_id: str, provider: str, patch: dict) -> dict | None:
-        existing = self.get_by_company_and_provider(company_id, provider)
+    def delete_account(self, company_id: str, provider: str, account_ref: str) -> None:
+        """Remove one account row outright.
+
+        Only for a row that has been superseded - a connection saved under its id before
+        anyone had signed in, once the same connection is on file under the address it
+        turned out to be. Deleting rather than disconnecting because there is nothing to
+        disconnect: it is the same live connection, filed under a better name.
+        """
+        try:
+            (self._db.table(self._table).delete()
+             .eq("company_id", company_id).eq("provider", provider)
+             .eq("account_ref", account_ref or "").execute())
+        except Exception as e:
+            log.warning(f"could not remove the superseded {provider} row: {e}")
+
+    def merge_config(self, company_id: str, provider: str, patch: dict,
+                     *, account_ref: str | None = None) -> dict | None:
+        """Merge into one account's config.
+
+        `account_ref` names which. Without it this takes the primary, which was the only
+        possible behaviour when a provider had one row - and is wrong the moment it has
+        two: the send-as list of a second Gmail written onto the first one's row makes
+        `find_by_address` hand out an account that cannot send as that address.
+        """
+        existing = (self.get_account(company_id, provider, account_ref)
+                    if account_ref is not None
+                    else self.get_by_company_and_provider(company_id, provider))
         if existing:
             base = dict(existing.get("config") or {})
             if "action_permissions" in patch:
@@ -150,8 +175,11 @@ class IntegrationRepository(BaseRepository):
             "company_id": company_id,
             "provider": provider,
             # Config is merged onto the account it was read from, so a permission granted
-            # on info@ is not written onto rahul@'s row.
-            "account_ref": (existing or {}).get("account_ref") or "",
+            # on info@ is not written onto rahul@'s row. The caller's `account_ref` wins
+            # when it named one, because it may be writing to an account that has no row
+            # yet - a second Gmail whose send-as list is being recorded for the first time.
+            "account_ref": (account_ref if account_ref is not None
+                            else (existing or {}).get("account_ref") or ""),
             "status": status,
             "connection_id": connection_id,
             "config": config,

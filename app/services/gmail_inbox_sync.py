@@ -28,7 +28,6 @@ attachments, no bodies beyond what the list call returns.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from datetime import datetime, timezone
 
@@ -38,10 +37,21 @@ from app.services.inbound_email_service import store_message
 
 log = get_logger(__name__)
 
-#: Messages read in one pass. A cap rather than a page loop: this runs on the same tick as
-#: everything else, and a mailbox that has gone unread for a month must not turn one tick
-#: into a ten-minute job.
+#: Messages read in one steady-state pass. A cap rather than a page loop: this runs on the
+#: same tick as everything else, and a mailbox that has gone unread for a month must not
+#: turn one tick into a ten-minute job.
 PAGE_LIMIT = 50
+
+#: How many pages the first pass will walk. A week of mail does not fit in one response -
+#: see below - so the backfill pages through, and this bounds it.
+#:
+#: Found by the first real run, twice over. A 7-day backfill returned 47 messages against a
+#: cap of 50, which is not a measurement but the cap wearing a measurement's clothes: it
+#: answers "at least 50" to the one question this pass exists to ask. Raising the cap then
+#: returned 413 Payload Too Large, because each message carries its body and a hundred of
+#: them is more than the API will return at once. The limit was never the count - it is the
+#: size of the answer, and the fix for that is pages, not a bigger number.
+MAX_BACKFILL_PAGES = 10
 
 #: How far back the very first pass looks. Old mail is not actionable - nobody is waiting
 #: on an answer to something from March - and reading years of it costs real money to
@@ -130,37 +140,50 @@ class GmailInboxSync:
         The cursor arrives with the filter, when the volume is known and worth optimising.
         """
         days = int(state.get("backfill_days") or DEFAULT_BACKFILL_DAYS)
+        max_pages = MAX_BACKFILL_PAGES
         if state.get("backfill_done"):
             # Steady state: a short window, generously wider than the tick. Overlap is free
             # - the unique index turns a message seen twice into nothing - and a gap is not.
-            days = 1
+            # One page, because a day of mail fits in one and a tick should stay a tick.
+            days, max_pages = 1, 1
         label = (state.get("scope_label") or "").strip()
         query = f"newer_than:{days}d"
-        if label:
-            query += f' label:"{label}"'
-        else:
-            query += " in:inbox"
+        query += f' label:"{label}"' if label else " in:inbox"
 
-        try:
-            from app.services.integration_action_service import IntegrationActionService
+        out: list[dict] = []
+        page_token = ""
+        for _ in range(max_pages):
+            batch, page_token = self._one_page(company_id, state, query, page_token)
+            out.extend(batch)
+            if not page_token:
+                break
+        return out
 
-            result = asyncio.run(IntegrationActionService().execute(
-                company_id, self.PROVIDER, "email.find",
-                {"query": query, "max_results": PAGE_LIMIT},
-                account_ref=state.get("account_ref") or None,
-            ))
-        except Exception as e:
-            log.warning(f"gmail sync: fetch failed: {e}")
-            self._record_error(state, str(e))
-            return []
+    def _one_page(self, company_id: str, state: dict, query: str,
+                  page_token: str) -> tuple[list[dict], str]:
+        """One page of results, and the token for the next - empty when there is none."""
+        args: dict = {"query": query, "max_results": PAGE_LIMIT}
+        if page_token:
+            args["page_token"] = page_token
+        from app.core.async_bridge import run_async_safe
+        from app.services.integration_action_service import IntegrationActionService
+
+        result = run_async_safe(
+            IntegrationActionService().execute(
+                company_id, self.PROVIDER, "email.find", args,
+                account_ref=state.get("account_ref") or None),
+            default=None, label="mailbox fetch")
+        if result is None:
+            self._record_error(state, "could not reach the mailbox")
+            return [], ""
         if not result.get("success"):
             log.info(f"gmail sync: mailbox unavailable - {result.get('error')}")
             self._record_error(state, str(result.get("error"))[:300])
-            return []
+            return [], ""
 
-        data = result.get("data")
-        messages = (data or {}).get("messages") if isinstance(data, dict) else None
-        return [m for m in (messages or []) if isinstance(m, dict)]
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        messages = [m for m in (data.get("messages") or []) if isinstance(m, dict)]
+        return messages, str(data.get("nextPageToken") or "")
 
     # ── Storing ────────────────────────────────────────────────────────────────
 
@@ -181,28 +204,146 @@ class GmailInboxSync:
 
         stored = store_message(company_id, {
             "source": "inbox",
+            # When the customer sent it, not when we happened to read it. The column
+            # defaults to now(), which is right for a forward - it arrives as it is sent -
+            # and wrong for a backfill, where a week of mail all lands in one second.
+            #
+            # Found by the first real run: 47 messages read over a 7-day window reported as
+            # "47 a day", which is the exact number this pass exists to measure, off by
+            # seven. Everything ordered by received_at was wrong too, so the oldest waiting
+            # message was not the one the sweeps would reach first.
+            "received_at": self._sent_at(msg),
             "message_id": gmail_id,
             "rfc_message_id": self._rfc_id(payload),
             "thread_id": str(msg.get("threadId") or "") or None,
             "thread_lookedup": True,      # it came with the message; nothing to look up
             "subject": str(msg.get("subject") or "")[:500],
             "to_address": recipient or None,
-            # Whose mailbox this is, not who sent it. The column is named for the forward
-            # path, where they are the same person; here the workspace is the reason this
-            # is allowed, so the account is what belongs in it.
-            "forwarded_by": recipient or "",
+            # WHICH MAILBOX THIS WAS READ FROM - not the To header, which is
+            # `original_to` and can be anything a sender chose to type.
+            #
+            # They are the same value often enough to hide the difference, and different
+            # exactly when it matters: mail bcc'd to a shared mailbox, mail forwarded into
+            # it, a customer writing to an alias. With two mailboxes connected, "whose inbox
+            # is this from" is the first question of every comparison between them - and it
+            # cannot be recovered later from a row that never recorded it.
+            "forwarded_by": (state.get("account_ref") or recipient or ""),
             # Already known, so the extract step has nothing to do - and, more to the point,
             # nothing to get wrong.
             "original_from": sender or None,
             "original_to": recipient or None,
+            # Where the sender said an answer belongs, when that is not the sender. This is
+            # what separates a client's comment relayed by a project tool from genuinely
+            # unanswerable machine mail - the From header makes them identical.
+            "reply_to": self._reply_to(payload, sender),
             "original_subject": str(msg.get("subject") or "")[:500] or None,
             "extracted_from": "gmail",
             "raw": {"TextBody": str(msg.get("messageText") or "")[:100000],
                     "labelIds": msg.get("labelIds") or [],
                     "preview": msg.get("preview"),
-                    "messageTimestamp": msg.get("messageTimestamp")},
+                    "messageTimestamp": msg.get("messageTimestamp"),
+                    "signals": self._signals(msg, payload)},
         })
         return stored is not None
+
+    #: Headers a mass sender puts on its own mail. Standard, and set by the SENDER rather
+    #: than by the mailbox - which is the whole reason to prefer them.
+    #:
+    #: The first measurement pass leaned on Gmail's category labels, and they removed 90% of
+    #: one inbox for free. They are also the wrong foundation: categories come from Gmail's
+    #: tabs, tabs are frequently turned off on Workspace accounts, and a business mailbox is
+    #: exactly where this feature is meant to run. A filter whose cheap tier disappears on
+    #: the accounts that matter is not a cheap tier.
+    #:
+    #: These travel with the message instead, so they work the same on Gmail, Outlook, Zoho
+    #: or anything else - and, measured against this inbox, every bulk sender set at least
+    #: one of them: 265 of 296, the same 90% Gmail's tabs reached, without needing tabs.
+    #:
+    #: THEY ARE NOT A DROP LIST, AND THE MEASUREMENT IS WHY. Of the 8 messages these caught
+    #: that Gmail left in Primary, one was a Render alert saying this product's own backend
+    #: had exceeded its limits, one was a data-breach notice from Tally, and four were login
+    #: OTPs. All machine-sent, all carrying bulk headers because they leave through the same
+    #: infrastructure marketing does, and all things a chief of staff should surface rather
+    #: than bin. "No human wrote it" is true of every one of them and settles nothing.
+    #:
+    #: So this identifies MACHINE-SENT, which is a different question from UNWANTED, and the
+    #: gap between those two is where a deploy failure lives. What the numbers support is
+    #: dropping only where independent signals agree - Gmail's own categoriser puts
+    #: transactional mail in Primary, so tabs and headers agreeing on "bulk" was right in
+    #: all 257 cases here, and their disagreements are exactly the interesting ones.
+    BULK_HEADERS = ("list-unsubscribe", "list-id", "precedence", "auto-submitted",
+                    "feedback-id", "x-campaign-id", "x-mailer", "x-autoreply",
+                    "x-auto-response-suppress")
+
+    @classmethod
+    def _signals(cls, msg: dict, payload: dict) -> dict:
+        """The structural facts a filter may drop on, recorded at read time.
+
+        Kept because the filter cannot be designed without them and they cannot be
+        recovered later: re-reading a mailbox to find out what last week looked like is a
+        second pass over everything, and the headers are free while the message is in hand.
+
+        WHAT IS DELIBERATELY NOT HERE: anything about whether we know the sender. "Not in
+        their contacts" is the single most tempting signal and the most dangerous one - a
+        customer writing for the first time is an unknown sender by definition, so a rule
+        built on it drops precisely the person this whole feature exists to catch. Evidence
+        the sender supplied about itself may be dropped on. Absence of evidence may not.
+        """
+        headers = {str((h or {}).get("name") or "").lower(): str((h or {}).get("value") or "")
+                   for h in (payload or {}).get("headers") or []}
+        recipients = [a for a in _ADDR.findall(str(msg.get("to") or ""))]
+        return {
+            # Which ones, not just how many - a sender that only sets Feedback-ID is a
+            # different case from one that offers an unsubscribe link, and the difference
+            # matters when deciding how much each is worth trusting.
+            "bulk": [h for h in cls.BULK_HEADERS if h in headers],
+            # A message to one person reads differently from one to a list, whatever its
+            # headers say.
+            "to_count": len(recipients),
+            "has_reply_to": bool(headers.get("reply-to")),
+            # Was this sent to an address, or bcc'd to it? No To/Cc match is what a blast
+            # looks like from the inside.
+            "authenticated": "dkim=pass" in headers.get("authentication-results", "").lower(),
+        }
+
+    @staticmethod
+    def _sent_at(msg: dict) -> str | None:
+        """When Gmail says it arrived. None falls back to the column default (now), which
+        is the honest answer when the message carries no usable timestamp."""
+        raw = str(msg.get("messageTimestamp") or "").strip()
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            log.debug(f"gmail sync: unreadable timestamp {raw!r}")
+            return None
+        return parsed.astimezone(timezone.utc).isoformat()
+
+    @staticmethod
+    def _header(payload: dict, name: str) -> str:
+        """One header's value, by name, case-insensitively. Empty when absent."""
+        wanted = name.lower()
+        for header in (payload or {}).get("headers") or []:
+            if str((header or {}).get("name") or "").lower() == wanted:
+                return str(header.get("value") or "").strip()
+        return ""
+
+    @classmethod
+    def _reply_to(cls, payload: dict, sender: str) -> str | None:
+        """Where the sender said replies belong, when that is not the sender.
+
+        A project tool sends every notification from one shared address and sets this to a
+        per-person one that posts back into the thread. Without it, a client's comment looks
+        like unanswerable machine mail - measured here, that was 15 of the 18 surfaced
+        messages that appeared to be from a robot.
+
+        Returns None when it merely repeats the sender, so the column carries only the case
+        where the two differ. A copy of `original_from` in a second place is one more thing
+        that can drift out of step with it and nothing that could ever be read.
+        """
+        address = first_address(cls._header(payload, "reply-to"))
+        return address if address and address != (sender or "").lower() else None
 
     @staticmethod
     def _rfc_id(payload: dict) -> str | None:

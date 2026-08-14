@@ -130,14 +130,15 @@ def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
     from app.services.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
-        lambda company_id: [("rahul@zavorik.com", True), ("info@zavorik.com", False)]))
+        lambda company_id, account_ref=None: [("rahul@zavorik.com", True),
+                                              ("info@zavorik.com", False)]))
     saved: dict = {}
 
     class _Repo:
         def get_by_company_and_provider(self, *a):
             return {"config": {}}
 
-        def merge_config(self, company_id, provider, patch):
+        def merge_config(self, company_id, provider, patch, *, account_ref=None):
             saved.update(patch)
             return {}
 
@@ -155,14 +156,14 @@ def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
     from app.services.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
-        lambda company_id: [("rahul@zavorik.com", True)]))
+        lambda company_id, account_ref=None: [("rahul@zavorik.com", True)]))
     saved: dict = {}
 
     class _Repo:
         def get_by_company_and_provider(self, *a):
             return {"config": {"addresses": ["support@zavorik.com"]}}
 
-        def merge_config(self, company_id, provider, patch):
+        def merge_config(self, company_id, provider, patch, *, account_ref=None):
             saved.update(patch)
             return {}
 

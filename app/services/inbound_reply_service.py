@@ -379,17 +379,14 @@ class InboundReplyService:
 
     @staticmethod
     def _search_thread(company_id, message_id: str) -> str:
-        try:
-            import asyncio
+        from app.core.async_bridge import run_async_safe
+        from app.services.integration_action_service import IntegrationActionService
 
-            from app.services.integration_action_service import IntegrationActionService
-
-            result = asyncio.run(IntegrationActionService().execute(
+        result = run_async_safe(
+            IntegrationActionService().execute(
                 company_id, "gmail", "email.find",
-                {"query": f"rfc822msgid:{message_id}", "max_results": 1}))
-        except Exception as e:
-            log.warning(f"inbound reply: thread lookup failed: {e}")
-            return ""
+                {"query": f"rfc822msgid:{message_id}", "max_results": 1}),
+            default={}, label="thread lookup") or {}
         if not result.get("success"):
             return ""
         data = result.get("data")

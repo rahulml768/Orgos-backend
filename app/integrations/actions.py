@@ -58,6 +58,10 @@ CAPABILITIES: dict[str, dict[str, str]] = {
     # see ReplyIdentityService, whose own docstring recorded that the send-as list "is not
     # mapped as a capability" and that asking was the honest way round it. It is mapped now.
     "email.list_send_as":    {"composio": "GMAIL_LIST_SEND_AS"},
+    # Which account a connection actually IS. Asked at connect time, because the row's key
+    # is (company, provider, account_ref) and without an identity every Gmail a founder
+    # connects lands on the same row - the second one overwriting the first.
+    "email.profile":         {"composio": "GMAIL_GET_PROFILE"},
     "email.list_labels":     {"pipedream": "gmail-list-labels",      "composio": "GMAIL_LIST_LABELS"},
     "email.add_label":       {"pipedream": "gmail-add-label-to-email", "composio": "GMAIL_ADD_LABEL_TO_EMAIL"},
 

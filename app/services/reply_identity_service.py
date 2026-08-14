@@ -245,7 +245,8 @@ class ReplyIdentityService:
 
     # ── internals ──────────────────────────────────────────────────────────────
 
-    def refresh_addresses(self, company_id: str) -> list[str]:
+    def refresh_addresses(self, company_id: str, *,
+                          account_ref: str | None = None) -> list[str]:
         """Ask Gmail which addresses this account can actually send as.
 
         This is the answer the founder used to be asked for. Gmail has always known it -
@@ -262,7 +263,7 @@ class ReplyIdentityService:
         backend with no such capability, or a call that failed - and the caller falls back
         to asking, which is where this started.
         """
-        found = self._send_as_from_gmail(company_id)
+        found = self._send_as_from_gmail(company_id, account_ref=account_ref)
         if not found:
             return []
 
@@ -272,7 +273,10 @@ class ReplyIdentityService:
             from app.repositories.integration_repository import IntegrationRepository
 
             repo = IntegrationRepository()
-            existing = repo.get_by_company_and_provider(company_id, self.PROVIDER) or {}
+            existing = ((repo.get_account(company_id, self.PROVIDER, account_ref)
+                         if account_ref is not None
+                         else repo.get_by_company_and_provider(company_id, self.PROVIDER))
+                        or {})
             known = list((existing.get("config") or {}).get("addresses") or [])
             # Merged, not replaced. An address the founder named by hand is a fact Gmail's
             # list does not carry - a shared mailbox they forward from, say - and dropping
@@ -283,7 +287,7 @@ class ReplyIdentityService:
                 # Kept because the SEND has to know it: replying inside a thread cannot set
                 # a From address, so it is only safe when the address wanted IS the primary.
                 patch["primary_address"] = primary
-            repo.merge_config(company_id, self.PROVIDER, patch)
+            repo.merge_config(company_id, self.PROVIDER, patch, account_ref=account_ref)
         except Exception as e:
             log.warning(f"reply identity: could not record the send-as list: {e}")
             return []
@@ -292,18 +296,21 @@ class ReplyIdentityService:
         return addresses
 
     @staticmethod
-    def _send_as_from_gmail(company_id: str) -> list[tuple[str, bool]]:
+    def _send_as_from_gmail(company_id: str, *,
+                            account_ref: str | None = None) -> list[tuple[str, bool]]:
         """[(address, is_primary)] straight from Gmail, or [] if it could not be asked."""
-        try:
-            import asyncio
+        from app.core.async_bridge import run_async_safe
+        from app.services.integration_action_service import IntegrationActionService
 
-            from app.services.integration_action_service import IntegrationActionService
-
-            result = asyncio.run(IntegrationActionService().execute(
-                company_id, "gmail", "email.list_send_as", {}))
-        except Exception as e:
-            log.warning(f"reply identity: send-as lookup failed: {e}")
-            return []
+        # run_async_safe rather than asyncio.run: this is reachable from an async request
+        # handler (the accounts screen reconciling on load), where asyncio.run raises
+        # outright - and a raise here reads as "this account has no send-as addresses",
+        # which is how a working mailbox ends up unable to answer its own customers.
+        result = run_async_safe(
+            IntegrationActionService().execute(
+                company_id, "gmail", "email.list_send_as", {},
+                account_ref=account_ref or None),
+            default={}, label="send-as list") or {}
         if not result.get("success"):
             log.info(f"reply identity: send-as unavailable - {result.get('error')}")
             return []
