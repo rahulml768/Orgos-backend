@@ -126,6 +126,21 @@ class IntegrationRepository(BaseRepository):
         result = q.execute()
         return result.data[0] if result.data else None
 
+    def delete_account(self, company_id: str, provider: str, account_ref: str) -> None:
+        """Remove one account row outright.
+
+        Only for a row that has been superseded - a connection saved under its id before
+        anyone had signed in, once the same connection is on file under the address it
+        turned out to be. Deleting rather than disconnecting because there is nothing to
+        disconnect: it is the same live connection, filed under a better name.
+        """
+        try:
+            (self._db.table(self._table).delete()
+             .eq("company_id", company_id).eq("provider", provider)
+             .eq("account_ref", account_ref or "").execute())
+        except Exception as e:
+            log.warning(f"could not remove the superseded {provider} row: {e}")
+
     def merge_config(self, company_id: str, provider: str, patch: dict,
                      *, account_ref: str | None = None) -> dict | None:
         """Merge into one account's config.

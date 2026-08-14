@@ -308,6 +308,67 @@ class IntegrationService:
         _forget_prompt_snapshot(company_id)
         return moved
 
+    def reconcile_accounts(self, company_id: str, provider: str) -> dict:
+        """Finish connections that were saved before their OAuth had happened.
+
+        Composio's flow LEAVES the page: the browser goes to a hosted sign-in and comes
+        back later, by which time the function that started it is gone. So the row is
+        written before the redirect, on the only id available - and at that moment the
+        account is INITIALIZING. It cannot say which Google account it is, because nobody
+        has signed in yet.
+
+        Nothing ever came back to ask again, which is why five connections sat in
+        INITIALIZING against one row on file. For a single account that was invisible; the
+        row already existed and kept working. For a second account it is fatal - it is
+        stored under its connection id with no address and no send-as list, so
+        `find_by_address` cannot see it and Alex can never reply from that mailbox.
+
+        Run when the founder returns to the screen, which is exactly when the sign-in has
+        either happened or been abandoned.
+        """
+        from app.utils.provider_utils import normalize_provider
+        from app.integrations import registry
+
+        canonical = normalize_provider(provider)
+        fixed = 0
+        for row in self._repo.get_accounts(company_id, canonical):
+            account_ref = row.get("account_ref") or ""
+            # A ref that is a connection id is one this never managed to identify. A real
+            # one is the address the account signs in as.
+            if account_ref and "@" in account_ref:
+                continue
+            connection_id = row.get("connection_id")
+            if not connection_id:
+                continue
+            backend = registry.backend_for(row)
+            identified = self._account_ref_for(company_id, canonical, connection_id, backend)
+            if not identified or "@" not in identified:
+                continue                    # still not signed in - leave it for next time
+
+            self._repo.upsert({**{k: v for k, v in row.items()
+                                  if k in ("company_id", "provider", "department_id",
+                                           "status", "connection_id", "config")},
+                               "account_ref": identified})
+            # The old row is only removed once the identified one exists, so a failure
+            # halfway leaves a working connection rather than none.
+            if account_ref != identified:
+                self._repo.delete_account(company_id, canonical, account_ref)
+            fixed += 1
+            log.info(f"{canonical}: identified a connection as {identified}")
+
+            try:
+                from app.services.reply_identity_service import ReplyIdentityService
+
+                if canonical == "gmail":
+                    ReplyIdentityService().refresh_addresses(
+                        company_id, account_ref=identified)
+            except Exception as e:
+                log.warning(f"could not read the send-as list for {identified}: {e}")
+
+        if fixed:
+            _forget_prompt_snapshot(company_id)
+        return {"identified": fixed}
+
     def get_provider_accounts(self, company_id: str, provider: str) -> list[dict]:
         """Every account connected for one provider, primary first, as a screen needs it.
 

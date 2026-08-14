@@ -180,6 +180,21 @@ async def get_provider_accounts(
     return success(data=container.integration.get_provider_accounts(company_id, provider))
 
 
+@router.post("/{provider}/reconcile")
+async def reconcile_accounts(
+    provider: str,
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Identify connections whose OAuth finished after they were saved.
+
+    A POST because it writes, and a separate call because it belongs to a moment rather
+    than to a page: the founder has just come back from a hosted sign-in, which is the
+    only point at which an INITIALIZING connection can have become a real account.
+    """
+    company_id = auth["session"]["active_company_id"]
+    return success(data=container.integration.reconcile_accounts(company_id, provider))
+
+
 @router.put("/{provider}/primary")
 async def set_primary_account(
     provider: str,

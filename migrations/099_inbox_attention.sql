@@ -48,8 +48,7 @@ comment on column inbound_emails.attention_by is
   'Which tier decided: structural | model | learned | founder. Lets a wrong verdict be '
   'traced to the thing that produced it instead of to the system in general.';
 
--- The queue each tier reads, and the "what was held this week" view a founder needs in
--- order to catch what was wrongly quietened.
+
 create index if not exists inbound_emails_attention
   on inbound_emails (company_id, attention, received_at desc);
 
