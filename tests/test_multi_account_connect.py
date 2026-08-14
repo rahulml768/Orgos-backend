@@ -98,6 +98,35 @@ def test_reconnecting_the_same_account_updates_it_rather_than_duplicating():
     assert accounts[0]["connection_id"] == "ca_NEW"
 
 
+def test_a_second_account_is_written_as_not_default_explicitly():
+    """The bug that made "Add another" look like a dead button.
+
+    `is_primary` defaults to TRUE in the schema, so leaving it out of the record does not
+    mean "not the default" - it means "the default", and the partial unique index
+    permitting one primary per provider rejected the insert:
+
+        duplicate key value violates unique constraint
+        "integrations_one_primary_per_provider"
+
+    That surfaced as a 500 on save, and in the browser as "Could not start that
+    connection" - two layers below the button, so the button appeared to do nothing.
+    Omission and False are not the same value here, and the test has to check the value.
+    """
+    s = _service([GMAIL_A], identity="rahul@nucleoanalytics.com")
+    s.save_integration("co-1", None, "gmail", "ca_B", backend="composio")
+
+    second = s._repo.get_account("co-1", "gmail", "rahul@nucleoanalytics.com")
+    assert second["is_primary"] is False, "must be written, not left to the column default"
+
+
+def test_reconnecting_the_default_does_not_demote_it():
+    """The other side of always writing the value: a founder fixing an expired grant on
+    their main mailbox must not find the default has quietly moved to the other one."""
+    s = _service([GMAIL_A], identity="rahul@gmail.com")
+    s.save_integration("co-1", None, "gmail", "ca_NEW", backend="composio")
+    assert s._repo.get_account("co-1", "gmail", "rahul@gmail.com")["is_primary"] is True
+
+
 def test_the_first_account_becomes_the_default_and_later_ones_do_not_take_it():
     """Moving the default is a decision. Making it silently would re-point every existing
     caller at a mailbox nobody chose."""

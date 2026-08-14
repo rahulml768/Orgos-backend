@@ -227,11 +227,20 @@ class IntegrationService:
         }
         if account_ref:
             record["account_ref"] = account_ref
-            # The first account of a provider becomes the default. Later ones do not take
-            # it - moving the default is a decision, and making it silently would re-point
-            # every existing caller at a mailbox nobody chose.
-            if not self._repo.get_accounts(company_id, canonical):
-                record["is_primary"] = True
+            # ALWAYS written, never left out.
+            #
+            # The column defaults to true, so omitting it does not mean "not the default" -
+            # it means "the default", and the partial unique index permitting one primary
+            # per provider then rejects the insert. That surfaced as a 500 on save and, in
+            # the browser, as "Could not start that connection": Add another appeared to do
+            # nothing at all, because the failure was two layers below the button.
+            #
+            # Reconnecting keeps whatever the account already was; a genuinely new account
+            # is the default only when it is the first. Moving the default is a decision,
+            # and making it silently would re-point every existing caller at a mailbox
+            # nobody chose.
+            record["is_primary"] = (bool(existing.get("is_primary")) if existing
+                                    else not self._repo.get_accounts(company_id, canonical))
         saved = self._repo.upsert(record)
         _forget_prompt_snapshot(company_id)
         return saved
@@ -343,11 +352,31 @@ class IntegrationService:
             backend = registry.backend_for(row)
             identified = self._account_ref_for(company_id, canonical, connection_id, backend)
             if not identified or "@" not in identified:
-                continue                    # still not signed in - leave it for next time
+                # Still cannot say what it is. Either the founder has not signed in yet, or
+                # they never will - and a row saved before an OAuth that was abandoned is
+                # otherwise indistinguishable from a working account on the accounts screen:
+                # it says "connected" and names a connection id nobody recognises.
+                #
+                # Marked rather than deleted. It is a record of an attempt, and the founder
+                # seeing "expired" next to something they half-finished is more use than it
+                # silently disappearing.
+                if (row.get("status") or "") == "connected":
+                    self._repo.upsert({**{k: v for k, v in row.items()
+                                          if k in ("company_id", "provider", "account_ref",
+                                                   "department_id", "connection_id",
+                                                   "config")},
+                                       "is_primary": bool(row.get("is_primary")),
+                                       "status": "expired"})
+                    log.info(f"{canonical}: a connection was never completed - marked expired")
+                continue
 
+            # is_primary carried over deliberately: it defaults to true, so leaving it out
+            # would make every re-filed row a second default and the unique index would
+            # reject it - the same way it rejected the second account on save.
             self._repo.upsert({**{k: v for k, v in row.items()
                                   if k in ("company_id", "provider", "department_id",
                                            "status", "connection_id", "config")},
+                               "is_primary": bool(row.get("is_primary")),
                                "account_ref": identified})
             # The old row is only removed once the identified one exists, so a failure
             # halfway leaves a working connection rather than none.
