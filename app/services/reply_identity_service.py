@@ -277,17 +277,18 @@ class ReplyIdentityService:
     def _send_as_from_gmail(company_id: str, *,
                             account_ref: str | None = None) -> list[tuple[str, bool]]:
         """[(address, is_primary)] straight from Gmail, or [] if it could not be asked."""
-        try:
-            import asyncio
+        from app.core.async_bridge import run_async_safe
+        from app.services.integration_action_service import IntegrationActionService
 
-            from app.services.integration_action_service import IntegrationActionService
-
-            result = asyncio.run(IntegrationActionService().execute(
+        # run_async_safe rather than asyncio.run: this is reachable from an async request
+        # handler (the accounts screen reconciling on load), where asyncio.run raises
+        # outright - and a raise here reads as "this account has no send-as addresses",
+        # which is how a working mailbox ends up unable to answer its own customers.
+        result = run_async_safe(
+            IntegrationActionService().execute(
                 company_id, "gmail", "email.list_send_as", {},
-                account_ref=account_ref or None))
-        except Exception as e:
-            log.warning(f"reply identity: send-as lookup failed: {e}")
-            return []
+                account_ref=account_ref or None),
+            default={}, label="send-as list") or {}
         if not result.get("success"):
             log.info(f"reply identity: send-as unavailable - {result.get('error')}")
             return []

@@ -23,6 +23,76 @@ def verdict(**kw):
     return FILTER.classify(row(**kw))["attention"]
 
 
+def rule(verdict_="hold", by="model", sender="priya@northwind.co.uk"):
+    return {sender: {"id": "r-1", "sender": sender, "verdict": verdict_,
+                     "created_by": by, "reason": "because"}}
+
+
+# ── The learned tier ────────────────────────────────────────────────────────────
+#
+# Where the work actually goes. Measured on a real business mailbox: 81 of the 87 weekly
+# messages that survive the structural tier come from TWO addresses. Judging those again
+# every week is paying repeatedly for an answer somebody already gave.
+
+def test_a_learned_rule_settles_a_sender_without_a_model_call():
+    out = FILTER.classify(row(), rules=rule("hold"))
+    assert out["attention"] == "hold"
+    assert out["attention_by"] == "learned"
+
+
+def test_a_learned_rule_may_surface_as_well_as_hold():
+    """The asymmetry the architecture turns on. Learning that something MATTERS is safe -
+    a wrong surface costs one notification. Only learning to make things disappear is
+    dangerous, and that is what is forbidden."""
+    assert FILTER.classify(row(), rules=rule("surface"))["attention"] == "surface"
+
+
+def test_nothing_learned_can_ever_drop():
+    """The rule the whole design rests on, checked at the one place that could break it.
+
+    A wrong hold leaves the message readable, so the mistake can be found. A wrong drop is
+    invisible AND self-confirming - once something stops being shown it can never be
+    discovered to have mattered, so the error can never be proven wrong. A system that can
+    learn its way to drop goes blind while reporting success.
+    """
+    for bad in ("drop", "delete", "ignore", ""):
+        out = FILTER.classify(row(), rules=rule(bad))
+        assert out["attention"] != "drop"
+
+
+def test_the_founders_own_rule_beats_the_structural_drop():
+    """The Render case, made permanent. A deploy alert about your own backend carries the
+    same bulk headers marketing does, so the structural tier drops it - and a founder who
+    said "always show me this" must not be overruled by a header the sender happens to
+    set."""
+    out = FILTER.classify(
+        row(labels=["CATEGORY_UPDATES"], bulk=["list-unsubscribe"]),
+        rules=rule("surface", by="founder"))
+    assert out["attention"] == "surface"
+    assert out["attention_by"] == "founder"
+
+
+def test_a_model_rule_does_not_beat_the_structural_drop():
+    """The other half. Only a person's explicit instruction outranks the evidence; a rule
+    the model proposed has to live below it, because it is the one that might be wrong in
+    a way nobody has checked yet."""
+    out = FILTER.classify(
+        row(labels=["CATEGORY_UPDATES"], bulk=["list-unsubscribe"]),
+        rules=rule("surface", by="model"))
+    assert out["attention"] == "drop"
+
+
+def test_a_rule_for_a_different_sender_does_nothing():
+    assert FILTER.classify(row(), rules=rule(sender="someone-else@x.com"))["attention"] \
+        == "review"
+
+
+def test_an_applied_rule_is_reported_so_it_can_be_stamped():
+    """A rule nobody has used in months is one whose sender has gone quiet or whose reason
+    has gone stale, and both are worth seeing before trusting it."""
+    assert FILTER.classify(row(), rules=rule("hold"))["_rule_id"] == "r-1"
+
+
 # ── What may be dropped ─────────────────────────────────────────────────────────
 
 def test_both_signals_agreeing_is_a_drop():

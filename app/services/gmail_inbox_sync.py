@@ -28,7 +28,6 @@ attachments, no bodies beyond what the list call returns.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from datetime import datetime, timezone
 
@@ -166,16 +165,16 @@ class GmailInboxSync:
         args: dict = {"query": query, "max_results": PAGE_LIMIT}
         if page_token:
             args["page_token"] = page_token
-        try:
-            from app.services.integration_action_service import IntegrationActionService
+        from app.core.async_bridge import run_async_safe
+        from app.services.integration_action_service import IntegrationActionService
 
-            result = asyncio.run(IntegrationActionService().execute(
+        result = run_async_safe(
+            IntegrationActionService().execute(
                 company_id, self.PROVIDER, "email.find", args,
-                account_ref=state.get("account_ref") or None,
-            ))
-        except Exception as e:
-            log.warning(f"gmail sync: fetch failed: {e}")
-            self._record_error(state, str(e))
+                account_ref=state.get("account_ref") or None),
+            default=None, label="mailbox fetch")
+        if result is None:
+            self._record_error(state, "could not reach the mailbox")
             return [], ""
         if not result.get("success"):
             log.info(f"gmail sync: mailbox unavailable - {result.get('error')}")
@@ -220,10 +219,15 @@ class GmailInboxSync:
             "thread_lookedup": True,      # it came with the message; nothing to look up
             "subject": str(msg.get("subject") or "")[:500],
             "to_address": recipient or None,
-            # Whose mailbox this is, not who sent it. The column is named for the forward
-            # path, where they are the same person; here the workspace is the reason this
-            # is allowed, so the account is what belongs in it.
-            "forwarded_by": recipient or "",
+            # WHICH MAILBOX THIS WAS READ FROM - not the To header, which is
+            # `original_to` and can be anything a sender chose to type.
+            #
+            # They are the same value often enough to hide the difference, and different
+            # exactly when it matters: mail bcc'd to a shared mailbox, mail forwarded into
+            # it, a customer writing to an alias. With two mailboxes connected, "whose inbox
+            # is this from" is the first question of every comparison between them - and it
+            # cannot be recovered later from a row that never recorded it.
+            "forwarded_by": (state.get("account_ref") or recipient or ""),
             # Already known, so the extract step has nothing to do - and, more to the point,
             # nothing to get wrong.
             "original_from": sender or None,

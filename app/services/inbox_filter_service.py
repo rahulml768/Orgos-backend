@@ -47,19 +47,57 @@ CATEGORY_LABELS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL",
 #: How many rows one pass settles. Generous - this costs nothing but a read.
 SWEEP_LIMIT = 200
 
+#: What a learned rule is allowed to say, enforced here as well as in the schema.
+#:
+#: Not redundant. The database check constraint stops `drop` being STORED; this stops it
+#: being OBEYED, and the two protect against different things - a row written by a
+#: migration, by hand, by a future caller, or by a schema that gets relaxed by someone who
+#: does not know why it was tight. The one rule this whole design rests on should not
+#: depend on every future writer having read the comment.
+LEARNABLE = ("hold", "surface")
+
+
+def _learned(verdict: str) -> str:
+    """A rule's verdict, clamped. Anything unrecognised becomes `hold`: still visible,
+    still checkable, and never the one outcome that cannot be found again."""
+    v = str(verdict or "").strip().lower()
+    return v if v in LEARNABLE else "hold"
+
 
 class InboxFilter:
     """Settles what is certain, and hands everything else on rather than guessing."""
 
-    def classify(self, row: dict, *, own_addresses: set[str] | None = None) -> dict:
-        """One message: `drop` or `review`, and why.
+    def classify(self, row: dict, *, own_addresses: set[str] | None = None,
+                 rules: dict[str, dict] | None = None) -> dict:
+        """One message: `drop`, `hold`, `surface`, or `review` - and why.
 
-        Never returns `surface` or `hold`. Both of those are judgements about whether a
-        person cares, and nothing in this file knows that - claiming otherwise is how a
-        free tier quietly becomes the thing making the decisions.
+        Three tiers in one place, in the order their evidence deserves:
+
+            a founder's own rule   they said so. Beats everything, including structural -
+                                   if they want the Render alerts, headers do not get a
+                                   vote.
+            structural             two independent signals agreeing that a mass sender
+                                   sent this. The only tier that may DROP.
+            a learned rule         a decision already made about this sender. May hold or
+                                   surface, never drop.
+
+        `review` means none of them settled it, which is the model's job and nothing here
+        pretends otherwise.
         """
         raw = row.get("raw") or {}
         sender = str(row.get("original_from") or "").strip().lower()
+        rules = rules or {}
+
+        rule = rules.get(sender)
+        if rule and rule.get("created_by") == "founder":
+            # An explicit instruction outranks the evidence. Measured reason: transactional
+            # mail that matters - a Render alert about your own backend, a breach notice -
+            # carries the same bulk headers marketing does, so the structural tier would
+            # drop it. A founder who has said "always show me this" must not be overruled
+            # by a header the sender happens to set.
+            return self._verdict(_learned(rule.get("verdict") or "surface"),
+                                 rule.get("reason") or "you asked to always see this sender",
+                                 by="founder", rule_id=rule.get("id"))
 
         if sender and sender in (own_addresses or set()):
             # This account's own mail - a digest we sent, a note the founder wrote to
@@ -74,6 +112,16 @@ class InboxFilter:
         if by_category and bulk:
             return self._verdict(
                 "drop", f"bulk by both signals ({', '.join(bulk[:3])}, and Gmail sorted it)")
+
+        # Settled before, by a decision somebody can read and undo. This is where the work
+        # actually goes: on a real business mailbox 81 of the 87 weekly messages that get
+        # this far come from two addresses, and judging those again every week is paying
+        # repeatedly for an answer already given.
+        if rule:
+            return self._verdict(_learned(rule.get("verdict")),
+                                 rule.get("reason") or f"a rule for {sender}",
+                                 by="learned", rule_id=rule.get("id"))
+
         if bulk:
             # The Render/Tally/OTP case: machine-sent, and possibly the most important
             # thing in the inbox.
@@ -96,22 +144,39 @@ class InboxFilter:
             return {"dropped": 0, "review": 0}
 
         own: dict[str, set[str]] = {}
-        counts = {"dropped": 0, "review": 0}
+        rules: dict[str, dict] = {}
+        applied: list[str] = []
+        counts = {"dropped": 0, "review": 0, "held": 0, "surfaced": 0}
         for row in rows:
             company_id = row.get("company_id")
+            if company_id not in rules:
+                from app.repositories.inbox_rule_repository import InboxRuleRepository
+
+                # Once per workspace per pass, not once per message: fifty messages come
+                # from a handful of senders, and fifty round trips to learn the same three
+                # answers is how a free tier stops being free.
+                rules[company_id] = InboxRuleRepository().active_rules(company_id)
             if company_id not in own:
                 own[company_id] = self._own_addresses(company_id)
             try:
-                out = self.classify(row, own_addresses=own[company_id])
+                out = self.classify(row, own_addresses=own[company_id],
+                                    rules=rules[company_id])
             except Exception as e:
                 log.warning(f"inbox filter: {row.get('id')} raised: {e}")
                 continue
+            rule_id = out.pop("_rule_id", None)
+            if rule_id:
+                applied.append(rule_id)
             self._save(row.get("id"), out)
-            counts["dropped" if out["attention"] == "drop" else "review"] += 1
+            counts[{"drop": "dropped", "review": "review",
+                    "hold": "held", "surface": "surfaced"}[out["attention"]]] += 1
 
-        if counts["dropped"] or counts["review"]:
-            log.info(f"inbox filter: {counts['dropped']} dropped, "
-                     f"{counts['review']} for the model")
+        if applied:
+            from app.repositories.inbox_rule_repository import InboxRuleRepository
+
+            InboxRuleRepository().mark_applied(sorted(set(applied)))
+        if any(counts.values()):
+            log.info(f"inbox filter: {counts}")
         return counts
 
     @staticmethod
@@ -133,10 +198,17 @@ class InboxFilter:
         return {a for a in out if a}
 
     @staticmethod
-    def _verdict(attention: str, reason: str) -> dict:
-        return {"attention": attention, "attention_reason": reason,
-                "attention_by": "structural",
-                "attention_at": datetime.now(timezone.utc).isoformat()}
+    def _verdict(attention: str, reason: str, *, by: str = "structural",
+                 rule_id: str | None = None) -> dict:
+        out = {"attention": attention, "attention_reason": reason,
+               "attention_by": by,
+               "attention_at": datetime.now(timezone.utc).isoformat()}
+        if rule_id:
+            # Not stored on the email - carried back so the sweep can stamp the rule as
+            # used. A rule nobody has applied in months is one whose sender has gone quiet
+            # or whose reason has gone stale, and both are worth seeing before trusting it.
+            out["_rule_id"] = rule_id
+        return out
 
     @staticmethod
     def _save(email_id, fields: dict) -> None:
