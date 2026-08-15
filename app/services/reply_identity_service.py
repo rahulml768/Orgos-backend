@@ -178,11 +178,11 @@ class ReplyIdentityService:
 
     def _reresolve_waiting(self, company_id: str) -> int:
         try:
-            from app.services.inbound_triage_service import PIPELINE_SOURCE
+            from app.services.inbound_triage_service import admissible
 
-            rows = (supabase.table("inbound_emails").select("*")
-                    .eq("company_id", company_id).eq("identity_status", "ask")
-                    .eq("source", PIPELINE_SOURCE)
+            rows = (admissible(supabase.table("inbound_emails").select("*")
+                               .eq("company_id", company_id)
+                               .eq("identity_status", "ask"))
                     .execute().data or [])
         except Exception as e:
             log.warning(f"reply identity: could not list waiting emails: {e}")
@@ -218,11 +218,11 @@ class ReplyIdentityService:
 
     def sweep(self, limit: int = 25) -> dict:
         try:
-            from app.services.inbound_triage_service import PIPELINE_SOURCE
+            from app.services.inbound_triage_service import admissible
 
-            rows = (supabase.table("inbound_emails").select("*")
-                    .is_("identity_status", "null").not_.is_("extracted_from", "null")
-                    .eq("source", PIPELINE_SOURCE)
+            rows = (admissible(supabase.table("inbound_emails").select("*")
+                               .is_("identity_status", "null")
+                               .not_.is_("extracted_from", "null"))
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"reply identity sweep: could not list: {e}")

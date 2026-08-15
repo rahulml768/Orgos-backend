@@ -137,6 +137,15 @@ async def whatsapp_events(request: Request):
     if not _whatsapp.verify(headers, raw):
         return PlainTextResponse("invalid signature", status_code=401)
 
+    # A tapped Approve/Reject button arrives on this same webhook, unlike Slack where
+    # interactions have their own endpoint. Checked first: `parse` deliberately returns
+    # None for a tap, so asking the other way round would drop the decision silently.
+    from app.messaging.adapters.whatsapp import parse_interactivity
+    decision = parse_interactivity(raw)
+    if decision is not None:
+        _gateway.handle_whatsapp_decision(decision)
+        return PlainTextResponse("", status_code=200)
+
     msg = _whatsapp.parse(headers, raw)
     if msg is not None:
         _gateway.handle(msg)

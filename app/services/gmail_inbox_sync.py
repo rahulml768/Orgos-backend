@@ -71,6 +71,35 @@ def first_address(value: str) -> str:
     return m.group(0).lower() if m else ""
 
 
+def display_name(value: str) -> str:
+    """The name the sender put in front of their address, or "".
+
+    `"Yash Madaan (Basecamp)" <notifications@app.basecamp.com>` → `Yash Madaan (Basecamp)`.
+
+    This is what a person's card ends up being CALLED, so it is worth being strict about
+    what counts as one. Two things are refused rather than tidied:
+
+      An address wearing a display name - some clients write `<a@b.com> a@b.com` or repeat
+      the address as the label. Storing that as a name means a card called by its own key.
+
+      Anything derived from the address itself. The local part of a routing address
+      ("rachel-dn1aqt8x4xat") looks like a name and is a token a tool generated; a card
+      named from it is named by nobody.
+
+    Returns "" for both, and the caller falls back to the address - ugly, and true.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    # Everything before the first angle bracket is the label; with no brackets there is no
+    # label at all, just a bare address.
+    label = raw.split("<", 1)[0].strip() if "<" in raw else ""
+    label = label.strip().strip('"').strip("'").strip()
+    if not label or _ADDR.search(label):
+        return ""
+    return label[:120]
+
+
 class GmailInboxSync:
 
     PROVIDER = "gmail"
@@ -231,6 +260,9 @@ class GmailInboxSync:
             # Already known, so the extract step has nothing to do - and, more to the point,
             # nothing to get wrong.
             "original_from": sender or None,
+            # What to CALL them. Kept beside the address rather than instead of it: the
+            # address is the identity, the name is the label, and a card needs both.
+            "from_name": display_name(msg.get("sender") or "") or None,
             "original_to": recipient or None,
             # Where the sender said an answer belongs, when that is not the sender. This is
             # what separates a client's comment relayed by a project tool from genuinely

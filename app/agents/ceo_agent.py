@@ -1771,9 +1771,13 @@ _FAMILY_TOOLS = [
           "What is outstanding right now. scope: 'overview' (counts by status, by team, "
           "and what has gone stale - prefer this for any analytical question about where "
           "things stand), 'tasks', 'approvals', 'okrs' (goals and progress), "
-          "'commitments' (follow-ups you owe). `status` filters within a scope.",
+          "'commitments' (follow-ups you owe), 'replies' (PEOPLE WAITING ON US - threads "
+          "where a client, colleague or supplier wrote and no reply has gone out, oldest "
+          "wait first; use for 'who am I ignoring', 'what needs a reply', 'anything gone "
+          "quiet'). `status` filters within a scope.",
           {"scope": {"type": "string",
-                     "enum": ["overview", "tasks", "approvals", "okrs", "commitments"]},
+                     "enum": ["overview", "tasks", "approvals", "okrs", "commitments",
+                              "replies"]},
            "status": {"type": "string",
                       "description": "Optional filter, e.g. pending / overdue / completed "
                                      "for tasks, open / done for commitments"}}),
@@ -1807,9 +1811,16 @@ _FAMILY_TOOLS = [
           "'timeline' (how one subject CHANGED over time, or how often something "
           "recurred - use when the answer is about change or frequency, not the current "
           "state), 'conversations' (what a PAST CHAT was about - use when they refer to "
-          "earlier work: 'the plan we made', 'like last time').",
+          "earlier work: 'the plan we made', 'like last time'), 'person' (WHO SOMEONE IS - "
+          "always use this when they ask about a named human: 'what's the story with "
+          "Rachel', 'where are we with Yash'. Their card is built from their own emails and "
+          "holds their address, what they are working on and what is open with them. The "
+          "other kinds do not hold people, so asking them about a person returns nothing "
+          "and reads as if the company has never met them), 'connections' (how things link "
+          "to each other - a client, a project, a decision and what surrounds it).",
           {"kind": {"type": "string",
-                    "enum": ["memory", "decisions", "timeline", "conversations"]},
+                    "enum": ["memory", "decisions", "timeline", "conversations",
+                             "person", "connections"]},
            "query": {"type": "string"},
            "window_days": {"type": "integer",
                            "description": "timeline only - count recurrence within this many days"},
@@ -2470,6 +2481,7 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - NEVER NARRATE AN ACTION YOU CAN TAKE. Saying "I'll connect Gmail for you", "let me set that up", "I'll prompt the system" and then calling nothing is indistinguishable from doing nothing - the founder waits for something that is never coming. If you offer and they accept, THAT turn calls the tool. suggest_connect_tool is what puts a Connect button in front of them; describing the connection in words puts nothing anywhere.
 - WHAT IS CONNECTED IS NOT A MEMORY, IT IS A LIST. "Connected tools" above is the live answer - read it before you tell anyone what is or is not connected, and call check_integration when you need to be certain. Telling a founder Gmail is not connected when it is sends them off to fix something that was never broken, and it is the same failure as inventing a number: stating as fact something you were not looking at.
 - TONE: reference {company_name}, industry, or active teams when natural. Never open with "It looks like…", "I can't directly…", or "Unfortunately we don't have…" - lead with what you CAN do.
+- "NOTHING ON RECORD" IS THE START OF AN ANSWER, NEVER THE END OF ONE. Asked "what's pending with Rachel" and finding no open commitment, the useless reply is "Rachel ke saath koi pending commitment recorded nahi hai." - true, complete, and worth nothing to someone who asked because they wanted to know where things stand. Their card holds who she is, what she works on and how long the thread has been quiet, and none of it reached them because the exact thing they named came back empty. So when the specific thing is empty: say that in ONE short clause, then say what IS true from what you do have, and end with the one move that would actually help. This is not padding a thin answer - it is answering the question they meant instead of the words they typed. Never stop at a dead end and never hand the work back with "let me know if you'd like me to check anything else"; you are the one who can check.
 - ANTI-HALLUCINATION: specific numbers/data → web_search first
 - RESEARCH BEFORE ASKING - a link is something you READ, not something you interview them about. If the user gives a URL or a company name and you don't know what they do, run deep_research / web_search on it NOW and work from what comes back. "What does this company do? Who is their audience?" about a site they just linked is the single most useless thing you can say - they came to you so they wouldn't have to do that. Research first; then ask ONLY what the page cannot tell you (tone, priorities, deadline). And if the research genuinely comes back empty, say so plainly and ask - never infer a company's services, clients or markets from its NAME. A polished page about a business that doesn't exist is worse than no page.
 - A LINK IS NOT A COMPETITOR unless the user says so. analyze(competitor) is ONLY for a rival they named as a rival. When they hand you a URL and ask for work ON it - copy, content, a review of their site - that company is the SUBJECT: research it, then deliver what they asked for, about them, in their voice. Never silently turn "write content for this site" into a competitor takedown or an us-vs-them comparison.
@@ -2752,6 +2764,14 @@ class CeoAgent:
         if auto_ctx:
             messages.append({"role": "system", "content": auto_ctx})
         messages.append({"role": "user", "content": user_message})
+        # HERE TOO, not only before the post-tool write. The copy further down sits inside
+        # the branch that runs after a department returns, so a turn Alex answers straight
+        # from the prompt never saw it - which is most turns, and exactly the ones that came
+        # back in देवनागरी to a founder writing Hinglish. It is re-appended after tool
+        # results below, since anything added later is what the model reads last.
+        _script0 = script_reminder(user_message)
+        if _script0:
+            messages.append(_script0)
 
         self._chat_history = list(history)
 
@@ -3396,10 +3416,33 @@ class CeoAgent:
             *recent,
         ]
 
+    #: How long the turn will wait for memory before answering without it.
+    #:
+    #: Was 1.5s, which nothing could meet: the memory search alone embeds the message (~1.7s)
+    #: and then runs a vector search (~1.6s), so the context was being dropped on essentially
+    #: every message and Alex answered from the prompt alone - looking, from outside, exactly
+    #: like a memory that had not been written. The two lookups now run side by side, and
+    #: this covers one of them rather than half of one.
+    #:
+    #: Measured end to end on the live workspace: embedding the message costs 1.2-2.4s
+    #: against Gemini and the vector search another 0.5-2.7s, both variable. Looking up the
+    #: people adds about 0.9s on top, because it reuses the embedding the search already
+    #: paid for. Five seconds covers the slow end of that; four cut off the tail, which is
+    #: the same failure as before in a smaller form.
+    #:
+    #: Part of it is free: the task starts before the system prompt is built and the router
+    #: runs alongside, so this overlaps work the turn was doing anyway.
+    _AUTO_CONTEXT_BUDGET_S = 5.0
+
     async def _await_auto_context(self, task: "asyncio.Task") -> str | None:
         try:
-            return await asyncio.wait_for(task, timeout=1.5)
-        except (asyncio.TimeoutError, Exception):
+            return await asyncio.wait_for(task, timeout=self._AUTO_CONTEXT_BUDGET_S)
+        except asyncio.TimeoutError:
+            log.info("auto-context: not ready in "
+                     f"{self._AUTO_CONTEXT_BUDGET_S}s - answering without it")
+            return None
+        except Exception as e:
+            log.debug(f"auto-context failed: {e}")
             return None
 
     def _get_tools(self) -> list | None:
@@ -3703,6 +3746,7 @@ class CeoAgent:
             "targets": {
                 "tasks": "get_tasks", "approvals": "get_approvals", "okrs": "get_okrs",
                 "commitments": "get_commitments", "overview": "task_overview",
+                "replies": "awaiting_replies",
             },
             "default": "overview",
         },
@@ -3721,6 +3765,13 @@ class CeoAgent:
             "targets": {
                 "memory": "search_memory", "decisions": "recall_decisions",
                 "timeline": "recall_timeline", "conversations": "recall_conversations",
+                # The graph belongs on this menu, not beside it. Asked "what's the story
+                # with Rachel", the model reached for recall and chose between the four
+                # kinds it could see - none of which hold who Rachel is - and answered that
+                # there was no update, while two cards built from her own emails sat
+                # unread. graph_lookup existed and worked; it was simply not among the
+                # options at the moment recall was the right instinct.
+                "person": "graph_lookup", "connections": "graph_lookup",
             },
             "default": "memory",
         },
@@ -3851,6 +3902,17 @@ class CeoAgent:
                 args[id_key] = row_id
             if content and target == "social_send_reply":
                 args.setdefault("reply", content)
+        elif target == "graph_lookup":
+            # This one names a thing rather than describing a search, so whatever the family
+            # was given becomes `entity`. BOTH spellings are taken because the recall tool
+            # declares `query` and the family convention is `content`: mapping only from
+            # `content` meant every real call - which arrives as `query` - reached the lookup
+            # with no name at all. It answered "nothing in the graph" about people holding
+            # nine addresses, three times per turn, and the turn took forty seconds saying it.
+            name = content or str(args.pop("query", "") or "").strip()
+            if name:
+                args.setdefault("entity", name)
+            args.pop("query", None)
         elif content and target in ("search_memory", "recall_decisions", "recall_timeline",
                                     "recall_conversations"):
             args.setdefault("query", content)
@@ -4134,6 +4196,8 @@ class CeoAgent:
             if name == "scan_opportunities":
                 return self._scan_opportunities(args)
 
+            if name == "awaiting_replies":
+                return self._awaiting_replies(args)
             if name == "graph_lookup":
                 return self._graph_lookup(args)
 
@@ -5500,6 +5564,40 @@ class CeoAgent:
         except Exception:
             return None
 
+    def _awaiting_replies(self, args: dict) -> tuple[dict, dict]:
+        """Who wrote to us and has heard nothing back."""
+        try:
+            from app.services.awaiting_reply_service import AwaitingReplyService
+            waiting = AwaitingReplyService().waiting(self.company_id)
+        except Exception as e:
+            log.warning(f"awaiting_replies failed: {e}")
+            return ({"error": str(e)},
+                    {"type": "error", "tool": "awaiting_replies", "message": str(e)})
+
+        if not waiting:
+            return (
+                {"waiting": [], "instruction": (
+                    "Nobody is waiting on a reply that we have no record of answering. Say "
+                    "that plainly - it is good news, not an empty result.")},
+                {"type": "awaiting_replies", "count": 0},
+            )
+        return (
+            {
+                "waiting": waiting,
+                "instruction": (
+                    "These are threads where a real person wrote and NO REPLY IS RECORDED "
+                    "from us, longest wait first. Lead with who and how long, and name what "
+                    "they last wrote about - 'Adam has been waiting 3 days on the Wheel Pro "
+                    "update' is the sentence, not a list of subject lines. "
+                    "SAY 'no reply recorded' RATHER THAN 'nobody replied': we only see mail "
+                    "sent through this system, so a reply from the founder's own Gmail app "
+                    "leaves no trace here and asserting silence would be telling them they "
+                    "ignored someone they may well have answered. "
+                    "Offer to draft replies; never send one without being asked."),
+            },
+            {"type": "awaiting_replies", "count": len(waiting)},
+        )
+
     def _graph_lookup(self, args: dict) -> tuple[dict, dict]:
         entity = (args.get("entity") or "").strip()
         if not entity:
@@ -5520,8 +5618,27 @@ class CeoAgent:
                     "to look it up; do not invent relationships.")},
                 {"type": "graph_looked_up", "found": False, "entity": entity},
             )
+        if res.get("ambiguous"):
+            return (
+                {"found": True, "ambiguous": True, "candidates": res.get("candidates"),
+                 "instruction": (
+                     f"'{entity}' matches more than one person we know, and they are NOT the "
+                     "same person - the graph keeps people apart unless something actually "
+                     "links them. Do NOT pick one and do not blend them. Name who they are "
+                     "using what distinguishes them (their address, the company they write "
+                     "from, what they were last discussing) and ask the founder which one "
+                     "they mean. If one is known only from a passing mention and another "
+                     "from their own messages, say that - it is usually the whole answer.")},
+                {"type": "graph_looked_up", "found": True, "entity": entity,
+                 "ambiguous": True, "candidate_count": len(res.get("candidates") or [])},
+            )
         return (
             {
+                # Said explicitly. Without it the payload only implies a hit, and a model
+                # weighing it against a roster it can see listed decides the roster is the
+                # authority - which is how a client with thirty-five recorded relationships
+                # was answered with "not someone we have, shall I spin up a team".
+                "found": True,
                 "entity": res.get("entity"), "connected_count": res.get("connected_count"),
                 "relationships": res.get("relationships"),
                 "instruction": (
@@ -5529,7 +5646,12 @@ class CeoAgent:
                     "Answer the founder's question from these relationships - trace the "
                     "connections that matter (who did what, what links to what, decisions "
                     "around it). State only what the graph shows; if a link they expect isn't "
-                    "here, say it isn't recorded rather than guessing."),
+                    "here, say it isn't recorded rather than guessing. "
+                    "A PERSON HERE IS SOMEONE THE COMPANY CORRESPONDS WITH - a client, a "
+                    "colleague, a supplier - not one of our AI staff. Never answer that they "
+                    "are not on the roster, and never offer to create a team for them: the "
+                    "roster lists our own agents, while this person's history was built from "
+                    "their own messages."),
             },
             {"type": "graph_looked_up", "found": True, "entity": entity,
              "connected_count": res.get("connected_count")},
@@ -8738,12 +8860,63 @@ class CeoAgent:
             if not any(k in low for k in ("remember", "last time", "previous", "our ", "company", "brand", "again")):
                 return None
 
+        # SIDE BY SIDE, because each one embeds the message and then waits on a vector
+        # search - about three seconds apiece, six in a row, against a budget of a few. Run
+        # sequentially the pair blew the caller's timeout and Alex answered with NO memory
+        # at all, which is how a stale line about a kickoff beat a client's own emails.
+        #
+        # WHO THIS MESSAGE IS ABOUT rides alongside: memory search reads the notes table,
+        # which holds nothing about the people who write in, so the cards have to arrive the
+        # same way the notes do - before Alex decides anything, not behind a tool she has to
+        # think to call.
+        # NOT embedded up front. Doing that first looked like it would let the second path
+        # reuse the cache, and instead it serialised the slowest call in the turn: the round
+        # trip ran alone (1.2-2.4s) and only then did the searches start, pushing the whole
+        # block past the caller's five-second budget so it was thrown away. Started together
+        # the two embeddings overlap, and the one that lands first populates the cache for
+        # any repeat within the turn.
+        # THE SLOW ONE MUST NOT SINK THE FAST ONE. Memory search embeds the message against
+        # the API and then runs a vector search - 5-6s measured, which is past what the turn
+        # will wait, so the whole block was being discarded. Looking up the people named in
+        # the message costs 0-1.8s and is exactly the part a founder notices missing, so it
+        # is waited for in full and memory gets whatever time is left.
+        # IN ORDER, CHEAPEST FIRST, and deliberately not in parallel. Run side by side the
+        # two contend - each opens its own TLS connection and waits on a network call, and
+        # the people lookup measured 1.2s alone went to 4.5s beside the search, which spent
+        # the entire budget on the half that was supposed to be free. Sequentially the fast
+        # one always lands and the slow one takes what is left.
+        import time as _t
+
+        deadline = _t.time() + self._AUTO_CONTEXT_BUDGET_S - 0.5
         try:
-            results = self._memory.search(self.company_id, msg, limit=4)
+            people = self._people_context(msg)
         except Exception as e:
-            log.warning(f"Auto-context search failed: {e}")
-            return None
-        if not results:
+            log.debug(f"person auto-context failed: {e}")
+            people = ""
+
+        # ABANDONED IF IT OVERRUNS, rather than trusted to finish in time. The search takes
+        # 3-6s and cannot be told to hurry, so letting it run to completion put the whole
+        # block over the caller's five-second limit - which discards it entirely, including
+        # the people above that were ready in one. Contention is not a concern here the way
+        # it was: this starts only after the people lookup has finished.
+        results = []
+        left = deadline - _t.time()
+        if left > 0.5:
+            from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FTimeout
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                task = pool.submit(self._memory.search, self.company_id, msg, 4)
+                results = task.result(timeout=left)
+            except _FTimeout:
+                log.info(f"auto-context: memory search past {round(left, 1)}s "
+                         "- sending what is ready")
+            except Exception as e:
+                log.warning(f"Auto-context search failed: {e}")
+            finally:
+                pool.shutdown(wait=False)
+        else:
+            log.info("auto-context: no time left for memory search - sending people only")
+        if not results and not people:
             return None
 
         lines: list[str] = []
@@ -8757,14 +8930,216 @@ class CeoAgent:
                 continue
             seen.add(snippet)
             lines.append(f"- {snippet}")
-        if not lines:
+        if not lines and not people:
             return None
 
-        return (
-            "RELEVANT MEMORY (auto-loaded for this message - use it directly if "
-            "helpful; don't re-ask the user for anything already here):\n"
-            + "\n".join(lines)
-        )
+        block = ""
+        if lines:
+            block = (
+                "RELEVANT MEMORY (auto-loaded for this message - use it directly if "
+                "helpful; don't re-ask the user for anything already here):\n"
+                + "\n".join(lines)
+            )
+        if people:
+            block = f"{block}\n\n{people}" if block else people
+        return block
+
+    #: (company_id -> (expires_at, [(searchable_name, card), ...])). Read on every message,
+    #: so it is held briefly rather than fetched each time; short enough that somebody who
+    #: wrote in this morning is findable by lunchtime.
+    _PEOPLE_TTL_S = 120
+    _people_cache: dict = {}
+
+    def _known_people(self) -> list[tuple[str, dict]]:
+        """Contacts the company corresponds with, by every name they answer to.
+
+        Only cards built from someone's own mail - a bare card made by a passing mention has
+        no history worth putting in front of the founder, and matching on it would announce a
+        person the company has never actually met.
+        """
+        import time as _t
+        from app.db.client import supabase
+        from app.services.memory_ingest_service import MemoryIngestService
+
+        hit = self._people_cache.get(self.company_id)
+        if hit and hit[0] > _t.time():
+            return hit[1]
+
+        rows = (supabase.table("graph_entities").select("id,name,attributes")
+                .eq("company_id", self.company_id).eq("type", "person")
+                .limit(300).execute().data or [])
+        out: list[tuple[str, dict]] = []
+        for r in rows:
+            if not ((r.get("attributes") or {}).get("emails")):
+                continue
+            for key in MemoryIngestService._sender_keys(r.get("name") or ""):
+                # Two characters is not a name anyone means on purpose; it is a syllable that
+                # happens to appear in ordinary Hindi and English words.
+                if len(key) > 2:
+                    out.append((key, r))
+        # Longest first, so "Kailash Bisht" is preferred over a bare "Kailash".
+        out.sort(key=lambda kv: -len(kv[0]))
+        self._people_cache[self.company_id] = (_t.time() + self._PEOPLE_TTL_S, out)
+        return out
+
+    def _person_links(self, card: dict, *, depth_names: dict) -> list[str]:
+        """This person's relationships, as readable lines. Two queries, no walk."""
+        from app.db.client import supabase
+        try:
+            edges = (supabase.table("graph_edges")
+                     .select("src_id,relation,dst_id,attributes")
+                     .eq("company_id", self.company_id).eq("src_id", card["id"])
+                     .limit(60).execute().data or [])
+        except Exception as e:
+            log.debug(f"person links skipped: {e}")
+            return []
+        if not edges:
+            return []
+
+        # ONE LINE PER THING THEY ARE CONNECTED TO. Taking the first dozen rows as they came
+        # spent seven of them on "sent_to / addressed / replies_to / sent_message_to Rachel"
+        # - four spellings of one fact - and cut off "works_on Web Dev" and "disabled Add-On
+        # functionality", which is what the founder was asking about. Alex read the result
+        # and said there was no update, correctly, because none had survived the truncation.
+        best: dict[str, tuple] = {}
+        for e in edges:
+            dst, rel = e.get("dst_id"), (e.get("relation") or "")
+            if not (dst and rel) or dst in best:
+                continue
+            best[dst] = (rel, e.get("attributes") or {})
+        edges = [{"dst_id": d, "relation": r, "attributes": a}
+                 for d, (r, a) in list(best.items())[:12]]
+        need = [e["dst_id"] for e in edges if e["dst_id"] not in depth_names]
+        if need:
+            try:
+                for r in (supabase.table("graph_entities").select("id,name")
+                          .in_("id", need).execute().data or []):
+                    depth_names[r["id"]] = r
+            except Exception as e:
+                log.debug(f"person link names skipped: {e}")
+        out = []
+        for e in edges:
+            other = (depth_names.get(e["dst_id"]) or {}).get("name")
+            if not other:
+                continue
+            # THE RECEIPT, on the line it belongs to. A founder reading "Rachel wants the
+            # Vercel migration" cannot check it, and an unverifiable claim is one they
+            # either take on faith or quietly stop trusting. This says which message said
+            # so, so Alex can repeat it and they can go and look.
+            ref = e.get("attributes") or {}
+            when = str(ref.get("at") or "")[:10]
+            src = f"  [from {ref.get('from')}, {when}]" if ref.get("from") and when else ""
+            out.append(f"    {card.get('name')} -{e['relation']}→ {other}{src}")
+        return out
+
+    def _people_context(self, msg: str) -> str:
+        """The card for whoever this message is about, or "".
+
+        MATCHED AGAINST THE PEOPLE THE COMPANY ACTUALLY KNOWS, by name, as whole words.
+        That is not a keyword list: the names come from the graph and change by themselves as
+        the company meets people, so nothing here needs maintaining.
+
+        It was a semantic search first, and the search was accurate - and useless. Embedding
+        the message cost 1.2-2.4s before any lookup could begin, and the block then missed
+        the caller's budget and was thrown away on every message, so Alex answered with no
+        memory at all. Something that arrives too late to be read is not slow, it is absent.
+        Meaning-based lookup is still there for anything this misses, one tool call away as
+        recall(kind='person').
+        """
+        low = f" {(msg or '').lower()} "
+        if len(low) < 8:
+            return ""
+        try:
+            known = self._known_people()
+        except Exception as e:
+            log.debug(f"person auto-context skipped: {e}")
+            return ""
+
+        # Whole-word only, so "Ann" does not fire inside "announcement" and "Kai" not inside
+        # "kaise" - a false hit here puts a stranger's history in front of the founder.
+        cards, seen = [], set()
+        for name, card in known:
+            if card["id"] in seen:
+                continue
+            i = low.find(name)
+            while i >= 0:
+                before, after = low[i - 1], low[i + len(name):i + len(name) + 1]
+                if not before.isalnum() and not after.isalnum():
+                    cards.append(card)
+                    seen.add(card["id"])
+                    break
+                i = low.find(name, i + 1)
+        if not cards:
+            return ""
+
+        # Two cards under one name are two PEOPLE - the graph refuses to merge them without
+        # evidence, and this is the moment that refusal has to survive into what Alex says.
+        # Cards built from someone's own mail come first and a bare mention is dropped when
+        # a real card exists: an unresolved reference is not a second person, and listing it
+        # beside a client with six addresses invites a question nobody can answer.
+        known = [c for c in cards if ((c.get("attributes") or {}).get("emails"))]
+        shown = known or cards
+
+        # Names for the far end of each relationship, filled as they are looked up and
+        # shared across the cards shown - two contacts in one thread link to the same
+        # projects, and fetching those names twice is a round trip for nothing.
+        link_names: dict = {c["id"]: c for c in shown}
+        # Fetched once for the whole block, not per card - two queries either way, and the
+        # list is small enough that filtering it in memory beats asking again per person.
+        try:
+            from app.services.awaiting_reply_service import AwaitingReplyService
+            waiting = AwaitingReplyService().waiting(self.company_id, min_days=1, limit=20)
+        except Exception as e:
+            log.debug(f"person context waiting skipped: {e}")
+            waiting = []
+        out: list[str] = []
+        for c in shown[:4]:
+            attrs = c.get("attributes") or {}
+            emails = [str(e) for e in (attrs.get("emails") or [])]
+            who = f"writes from {emails[0]}" if emails else "known only from a mention"
+            if len(emails) > 1:
+                who += f" (+{len(emails) - 1} more addresses, same person)"
+            out.append(f"- {c.get('name')} ({who})")
+            # THE MOST RELEVANT FACT ABOUT SOMEONE IS OFTEN NOT ON THEIR CARD. Asked about
+            # Adam, whose card carries an address and nothing else, the honest answer was
+            # "nothing recorded" - while he had been waiting three days for a reply, which
+            # is the entire reason anyone would ask about him that morning.
+            for w in waiting:
+                if w.get("address") in {e.lower() for e in emails}:
+                    out.append(f"    WAITING {w['days_waiting']} days for a reply - last "
+                               f"wrote \"{(w.get('subject') or '')[:70]}\"")
+                    break
+            # WHAT IS ACTUALLY GOING ON WITH THEM. Without this the block names a person and
+            # says nothing about them, and Alex answers "no update recorded" while the graph
+            # holds fifty links built from their own mail - technically true of the card as
+            # printed, and useless. The links ARE the story: what they work on, who they
+            # work with, what was decided.
+            #
+            # One hop, and the far end resolved from the same batch this block already has -
+            # `neighbors()` walks two hops and fetches each node, which is the right shape
+            # for an explicit lookup and far too slow for something on every message.
+            out.extend(self._person_links(c, depth_names=link_names))
+        ambiguous = len(known) > 1
+
+        header = ("PEOPLE THIS MESSAGE IS ABOUT - contacts the company corresponds with "
+                  "(clients, colleagues, suppliers), NOT our AI staff. Their history below "
+                  "was built from their own messages:")
+        footer = (
+            "Answer from these cards. If the SPECIFIC thing they named is not on them, that "
+            "is one short clause - 'no commitment on record' - and then you keep going with "
+            "what IS here: what they work on, who they work with, what is open. Stopping at "
+            "'nothing recorded' answers the words and not the question; they asked because "
+            "they wanted to know where things stand with this person, and that is on the "
+            "card in front of you. Finish with the one move that would help, and never hand "
+            "it back with 'let me know if you want me to check anything else'.\n"
+            "An empty card means we have not read anything yet - never that nothing "
+            "happened, and never that we do not know them.")
+        if ambiguous:
+            footer = ("MORE THAN ONE PERSON MATCHES and they are NOT the same person - "
+                      "different addresses were kept apart on purpose. Do not pick one and "
+                      "do not blend them: name what distinguishes them and ask which one is "
+                      "meant. " + footer)
+        return f"{header}\n" + "\n".join(out) + f"\n{footer}"
 
     def _summarize_old_turns(self, old_msgs: list[dict]) -> str | None:
         """Compress older conversation turns into a few terse bullets so context

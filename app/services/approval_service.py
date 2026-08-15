@@ -104,6 +104,17 @@ class ApprovalService:
                            channel=SLACK_APPROVALS_CHANNEL)
             except Exception:
                 pass
+            # And the founder's phone, which is where they are when they are not at a
+            # desk. Independent of Slack rather than a fallback for it: the two reach
+            # different moments, and a workspace with no Slack should not therefore have
+            # no notification at all. Whichever button is tapped first decides it; the
+            # second one finds it already settled and says so.
+            try:
+                from app.services.whatsapp_service import post_approval_card as wa_card
+                wa_card(company_id, approval_id=row["id"], title=title,
+                        risk=risk_level, detail=self._approval_detail(type, payload))
+            except Exception:
+                pass
             try:
                 from app.services.audit_service import AuditService
                 AuditService().log(

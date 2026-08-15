@@ -46,6 +46,25 @@ APPROVAL_TYPE = "inbound_reply"
 #: lower than triage's: a backlog is worth clearing steadily, not in one long tick.
 SWEEP_LIMIT = 10
 
+
+def recipient(row: dict) -> str:
+    """The address this reply is actually sent to.
+
+    NOT always whoever sent the message, which is what this used to assume. A project tool
+    sends every notification from one shared address and puts a per-person routing address
+    in Reply-To; answering the From address there reaches a notification mailbox that goes
+    nowhere, while the person who asked keeps waiting. Measured on the connected mailbox,
+    15 of the surfaced messages were exactly that.
+
+    `reply_to` is only ever set when it DIFFERS from the sender (see the mailbox sync), so
+    this is not a preference between two spellings of one address - it is the sender's own
+    declaration, taken over an assumption, and falling back to the sender when they made
+    none. Which is also why the fallback is safe: null here means nothing was declared, not
+    that we failed to look.
+    """
+    return ((row.get("reply_to") or "").strip()
+            or (row.get("original_from") or "").strip())
+
 _SYSTEM = (
     "You write the reply a business owner sends to their own customer. It goes out from "
     "their address, in their name. Write as THEM, in the first person - 'I', not 'we have '"
@@ -64,7 +83,7 @@ _SYSTEM = (
     "back to the owner for something written on their own website is worse than useless: "
     "it makes the owner do the work AND makes the customer wait.\n\n"
 
-    "TWO THINGS YOU MAY NEVER DO.\n\n"
+    "THREE THINGS YOU MAY NEVER DO.\n\n"
 
     "1. Do not invent. If the facts do not answer it - a price, a date, a certification, "
     "support hours, whether you do X - you do not answer it. No estimates, no 'typically', "
@@ -76,7 +95,34 @@ _SYSTEM = (
     "do not say it will be ready. Whether you can do the work, hold the price, take the "
     "meeting, ship to their country - you do not say yes and you do not say no. Only the "
     "owner can commit their business, and a promise you made for them is one they learn "
-    "about when the customer holds them to it.\n\n"
+    "about when the customer holds them to it.\n"
+    "   GIVING PERMISSION IS AGREEING. 'Go ahead', 'that's fine', 'you can do that without "
+    "any issue' is a decision about the owner's own work, made by you, and it is acted on "
+    "immediately by someone who believes they were cleared. Saying yes to a meeting or an "
+    "invitation is the same act: the owner may have a reason not to be there.\n\n"
+
+    "3. YOU HAVE NOT LOOKED AT ANYTHING. Everything you know is in the facts above and in "
+    "the message itself. You have not opened their website, their project board, their "
+    "documents, their inbox or their screen - so you cannot report the state of any of it: "
+    "what a page currently shows, whether something is broken or already fixed, what a file "
+    "or a row contains, how far along a piece of work is, what someone else did.\n"
+    "   THIS IS THE HARDEST ONE TO CATCH, because a sentence describing the state of "
+    "something does not read like a claim - it reads like a colleague who checked. It is "
+    "invented all the same, and it is worse than an invented price: the person asking is "
+    "the one who CAN see it, so they will either act on an answer that is wrong or realise "
+    "the owner is guessing about their own work.\n"
+    "   Rule of thumb: if answering would have required looking, you cannot answer. Say "
+    "plainly that you are checking, name the specific thing, and put it in `unknowns`. That "
+    "is a true sentence and a useful one - a description of something you never saw is "
+    "neither.\n"
+    "   AND AN OBSERVATION IN THE THREAD BELONGS TO WHOEVER MADE IT. This is how the rule "
+    "above gets broken without anything being invented: the message itself often contains "
+    "someone describing what they can see, and repeating it back as YOUR observation turns "
+    "their sentence into a second, independent confirmation that does not exist. It is the "
+    "worst possible answer to the commonest question in a thread - 'this is what I see, do "
+    "you see something different?' - because agreement from a second pair of eyes is "
+    "exactly what they asked for and exactly what you cannot give. Read whose words they "
+    "are before you use them: theirs are context, not something you checked.\n\n"
 
     "WHAT TO WRITE WHEN YOU CANNOT ANSWER. Not an acknowledgement - those are the form "
     "letters above. Name the specific thing you are finding out, in their terms, and say "
@@ -184,12 +230,16 @@ class InboundReplyService:
         that nothing has written yet.
         """
         try:
-            from app.services.inbound_triage_service import PIPELINE_SOURCE
+            from app.services.inbound_triage_service import admissible
 
-            rows = (supabase.table("inbound_emails").select("*")
-                    .is_("draft_status", "null")
-                    .eq("kind", "request").eq("identity_status", "resolved")
-                    .eq("source", PIPELINE_SOURCE)
+            # `answer_by = 'reply'` as a positive requirement rather than "not elsewhere":
+            # rows written before migration 103 have it null, and excluding the negative
+            # would sweep every one of them into a draft on the first tick after deploy.
+            rows = (admissible(supabase.table("inbound_emails").select("*")
+                               .is_("draft_status", "null")
+                               .eq("kind", "request")
+                               .eq("answer_by", "reply")
+                               .eq("identity_status", "resolved"))
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"inbound reply sweep: could not list: {e}")
@@ -222,6 +272,12 @@ class InboundReplyService:
         if kind != "request":
             return (f"nothing is being asked ({kind or 'not triaged'})" if kind != "noise"
                     else "a bounce or auto-reply - there is nobody to answer")
+        if (row.get("answer_by") or "").strip().lower() != "reply":
+            # A real request whose answer is not a sentence: an alert wanting them to go and
+            # look, an invitation wanting an RSVP. Refused rather than delayed, and it stays
+            # in the digest saying what is wanted - the founder is told, nobody writes to a
+            # robot, and no email exists that looks like this was handled.
+            return "the answer to this is not an email - it stays on their list"
         status = (row.get("identity_status") or "").strip().lower()
         if status != "resolved":
             # Not 'skipped' forever in practice: when the founder answers the address
@@ -229,8 +285,8 @@ class InboundReplyService:
             # so here is what stops it reading as a dropped email.
             return (f"no settled address to reply from ({status or 'not looked at'}) - "
                     "waiting on the founder")
-        if not (row.get("original_from") or "").strip():
-            return "no customer address to reply to"
+        if not recipient(row):
+            return "no address to reply to"
         return None
 
     # ── The one model call ─────────────────────────────────────────────────────
@@ -252,6 +308,65 @@ class InboundReplyService:
             return None
         return _loads(raw)
 
+    def _history(self, row: dict) -> str:
+        """Who this person is and what is already open with them, or "".
+
+        THE REASON THE EARLY DRAFTS WERE REJECTED. With only an address, a subject line and
+        "what they want", there is nothing to say that the customer does not already know,
+        so the model wrote the only safe sentence available - "I'm checking on the status of
+        Wheelpro and will get back to you". Three of those went to the founder and all three
+        were rejected, correctly: a promise to look into it is what you send when you have
+        nothing, and the customer had been waiting days for exactly that.
+
+        Everything here comes from their own messages - the card built as their mail was
+        read, the links it accumulated, and the promises made on this thread. That makes it
+        usable under the no-invention rule rather than an exception to it: this is what we
+        have on record, not what we suppose.
+        """
+        company_id = row.get("company_id")
+        addr = (row.get("reply_to") or row.get("original_from") or "").strip().lower()
+        if not (company_id and addr):
+            return ""
+
+        lines: list[str] = []
+        try:
+            from app.repositories.graph_repository import GraphRepository
+            graph = GraphRepository()
+            card = graph.person_by_email(company_id, addr)
+            if card:
+                lines.append(f"WHO THEY ARE: {card.get('name')}")
+                ctx = graph.neighbors(company_id, card["id"], depth=1)
+                ents, seen = ctx["entities"], set()
+                for e in ctx["edges"][:14]:
+                    dst = ents.get(e["dst_id"], {}).get("name")
+                    if dst and dst not in seen:
+                        seen.add(dst)
+                        lines.append(f"  - {e['relation'].replace('_', ' ')} {dst}")
+        except Exception as e:
+            log.debug(f"reply history: graph lookup skipped: {e}")
+
+        try:
+            from app.repositories.commitment_repository import CommitmentRepository
+            tid = str(row.get("thread_id") or "")
+            owed = [c for c in (CommitmentRepository().get_open(company_id, limit=100) or [])
+                    if str(c.get("thread_id") or "") == tid][:6]
+            if owed:
+                lines.append("STILL OPEN ON THIS THREAD (promised, not yet closed):")
+                lines += [f"  - {str(c.get('description'))[:110]}" for c in owed]
+        except Exception as e:
+            log.debug(f"reply history: commitments skipped: {e}")
+
+        if not lines:
+            return ""
+        return (
+            "WHAT WE ALREADY KNOW ABOUT THEM (from their own emails - facts on record, not "
+            "assumptions):\n" + "\n".join(lines) + "\n"
+            "Use this to answer with something they do not already know. An open promise "
+            "above is the thing they are most likely chasing - address it directly rather "
+            "than offering to look into it. Anything NOT listed here is still unknown and "
+            "goes in `unknowns`; being specific is not permission to invent.\n\n"
+        )
+
     def _as_prompt(self, row: dict) -> str:
         raw = row.get("raw") or {}
         body = (raw.get("TextBody") or raw.get("StrippedTextReply")
@@ -260,6 +375,7 @@ class InboundReplyService:
         return (
             f"WHAT THIS COMPANY STATES ABOUT ITSELF:\n{facts or '(nothing on file)'}\n\n"
             f"----\n"
+            f"{self._history(row)}"
             f"THE CUSTOMER: {row.get('original_from') or 'unknown'}\n"
             f"THEY WROTE TO: {row.get('original_to') or 'unknown'}\n"
             f"SUBJECT: {row.get('original_subject') or row.get('subject') or '(none)'}\n"
@@ -314,7 +430,7 @@ class InboundReplyService:
         end is a person who wrote in: an approval that quietly expires is a customer who
         never heard back, and silence is the failure this whole channel exists to end.
         """
-        to = (row.get("original_from") or "").strip()
+        to = recipient(row)
         try:
             from app.services.approval_service import ApprovalService
 

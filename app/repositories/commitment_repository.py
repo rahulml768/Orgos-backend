@@ -48,7 +48,12 @@ class CommitmentRepository(BaseRepository):
         try:
             result = (
                 self._db.table(self._table)
-                .select("id, description, owner, due_date, status, created_at")
+                # thread_id included: a promise is made in one message and kept in a later
+                # one on the SAME conversation, so whatever reads this list to decide what
+                # has been settled needs to know which thread each promise belongs to.
+                # Left out, the caller silently matched nothing and every promise stayed
+                # open forever.
+                .select("id, description, owner, due_date, status, created_at, thread_id")
                 .eq("company_id", company_id)
                 .eq("status", "open")
                 .order("created_at", desc=True)

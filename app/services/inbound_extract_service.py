@@ -183,11 +183,15 @@ class InboundExtractService:
     def sweep(self, limit: int = 25) -> dict:
         """Anything triaged but not yet looked at, oldest first."""
         try:
-            from app.services.inbound_triage_service import PIPELINE_SOURCE
+            from app.services.inbound_triage_service import admissible
 
-            rows = (supabase.table("inbound_emails").select("*")
-                    .is_("extracted_from", "null").not_.is_("kind", "null")
-                    .eq("source", PIPELINE_SOURCE)
+            # Inbox mail never reaches here in practice: the sync writes
+            # `extracted_from = 'gmail'` on the way in, because Gmail hands over the headers
+            # structured and there is no forwarded block to parse. The filter stays anyway -
+            # this queue is "not extracted yet", and the day that stops being true for some
+            # inbox row, it must not become the one place the admission rule is missing.
+            rows = (admissible(supabase.table("inbound_emails").select("*")
+                               .is_("extracted_from", "null").not_.is_("kind", "null"))
                     .order("received_at").limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"inbound extract sweep: could not list: {e}")

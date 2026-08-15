@@ -70,6 +70,37 @@ _GRAPH = "https://graph.facebook.com"
 _TEXT_TYPES = {"text"}
 
 
+#: How a decision is written into a button id, and read back out of it.
+#:
+#: The id is the ONLY thing that survives a tap. Slack hands back a response_url that can be
+#: used to look the interaction up and rewrite it; Meta hands back exactly the string we
+#: sent and nothing else. So the id has to carry both halves - which decision, and what it
+#: was about - and the two functions live next to each other because a build and a parse
+#: that drift apart produce buttons that come back meaning nothing.
+_DECISION_SEP = "::"
+DECISIONS = ("approve", "reject")
+
+
+def button_id(decision: str, approval_id: str) -> str:
+    """The id to put on a button so the tap can be acted on when it returns."""
+    return f"{decision}{_DECISION_SEP}{approval_id}"
+
+
+def read_button_id(value: str) -> tuple[str, str]:
+    """(decision, approval_id) from a tapped button, or ("", "") if it is not one of ours.
+
+    Strict about the decision word: anything that is not approve or reject is refused rather
+    than passed along, because whatever is downstream of this turns a string into an action
+    on somebody's mail. An unrecognised id is a button from another feature, an older
+    format, or a person typing - none of which should decide an approval.
+    """
+    decision, _, approval_id = str(value or "").partition(_DECISION_SEP)
+    decision, approval_id = decision.strip().lower(), approval_id.strip()
+    if decision not in DECISIONS or not approval_id:
+        return "", ""
+    return decision, approval_id
+
+
 def _api(path: str) -> str:
     return f"{_GRAPH}/{WHATSAPP_API_VERSION}/{path}"
 
@@ -82,6 +113,73 @@ def normalise_phone(number: str) -> str:
     silently stops matching - so every phone crossing this boundary is normalised once.
     """
     return re.sub(r"\D", "", number or "")
+
+
+def _button_reply(message: dict) -> dict | None:
+    """The tapped button inside a message, if that is what this is.
+
+    Meta wraps two different things in `interactive`: `button_reply` (they tapped one of
+    ours) and `list_reply` (a picker we do not send). Only the first is ours, and matching on
+    `type == "interactive"` alone would claim the other one too.
+    """
+    if (message or {}).get("type") != "interactive":
+        return None
+    interactive = message.get("interactive") or {}
+    if interactive.get("type") != "button_reply":
+        return None
+    reply = interactive.get("button_reply") or {}
+    return reply if reply.get("id") else None
+
+
+def parse_interactivity(raw_body: bytes) -> dict | None:
+    """A tapped Approve/Reject button, in the shape the gateway already handles.
+
+    Named to match the Slack adapter's function of the same name, because it answers the
+    same question and the gateway should not have to care which platform a decision came
+    from. What differs is carried in the fields:
+
+      Slack sends a workspace id, and the workspace IS the authority - a click came from an
+      authenticated member of it. Here there is no workspace. The authority is the SENDER'S
+      PHONE, which is also how the gateway maps an ordinary WhatsApp message to a company,
+      so `sender` is the field that matters and the caller must resolve it the same way.
+
+      Slack sends a response_url that rewrites the card into its own outcome. Meta has no
+      equivalent - a sent message cannot be edited - so there is none here, and the outcome
+      has to arrive as a new message. Which also means the original card keeps its buttons
+      and can be tapped again; whatever acts on this has to expect a second tap.
+
+    Returns None for anything that is not one of our buttons, including a list picker, a
+    delivery receipt, or an id in a format we no longer send.
+    """
+    try:
+        payload = json.loads((raw_body or b"").decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if payload.get("object") != "whatsapp_business_account":
+        return None
+
+    value, message = WhatsAppAdapter._first_message_public(payload)
+    if not message:
+        return None
+    reply = _button_reply(message)
+    if not reply:
+        return None
+
+    decision, approval_id = read_button_id(reply.get("id") or "")
+    if not decision:
+        return None
+    sender = normalise_phone(message.get("from") or "")
+    if not sender:
+        return None
+
+    return {
+        "decision": decision,
+        "approval_id": approval_id,
+        "sender": sender,
+        "user_name": WhatsAppAdapter._contact_name(value, sender),
+        "message_id": message.get("id") or "",
+        "title": (reply.get("title") or "").strip(),
+    }
 
 
 class WhatsAppAdapter(PlatformAdapter):
@@ -138,6 +236,13 @@ class WhatsAppAdapter(PlatformAdapter):
         if not message:
             return None
 
+        # A tapped button is a DECISION, not a turn in a conversation, and it arrives on
+        # this same webhook. Returning None hands it to `parse_interactivity` instead of
+        # putting "Approve" in front of Alex as though someone had typed it - which would
+        # answer nothing and leave the approval still pending.
+        if _button_reply(message):
+            return None
+
         # Delivery receipts arrive on the same webhook as messages. Treating "your message
         # was read" as a person saying something is an instant infinite loop.
         if message.get("type") not in _TEXT_TYPES:
@@ -179,6 +284,11 @@ class WhatsAppAdapter(PlatformAdapter):
             send_file=convo.send_file,
             raw=payload,
         )
+
+    @staticmethod
+    def _first_message_public(payload: dict) -> tuple[dict, dict | None]:
+        """`_first_message` for callers outside the class - see `parse_interactivity`."""
+        return WhatsAppAdapter._first_message(payload)
 
     @staticmethod
     def _first_message(payload: dict) -> tuple[dict, dict | None]:
@@ -621,6 +731,66 @@ def send_text(to: str, message: str, *, reply_to: str = "") -> dict:
         if res.get("error"):
             break
     return first
+
+
+#: Meta's limits on an interactive button message. Enforced here rather than discovered at
+#: send time: the Graph API rejects the whole message for any one of them, and the rejection
+#: arrives as a generic 400 that reads like a broken integration rather than a title two
+#: characters too long.
+BUTTON_MAX = 3           # buttons per message
+BUTTON_TITLE_MAX = 20    # characters on the button face
+BUTTON_ID_MAX = 256      # characters in the id that comes back to us
+BODY_MAX = 1024          # characters of message body
+
+
+def send_buttons(to: str, message: str, buttons: list[tuple[str, str]], *,
+                 reply_to: str = "") -> dict:
+    """A message with tappable reply buttons - Meta's `interactive` type.
+
+    WHAT THIS IS FOR. An approval is the one thing that genuinely needs the person rather
+    than a conversation with them, and asking for it in prose ("reply YES to approve") puts
+    the work of composing an answer on someone who is on a phone. Slack solved this with
+    Block Kit; this is the same idea in the place the founder actually is.
+
+    `buttons` is [(id, title)]. The id comes back verbatim in the webhook when they tap, so
+    it is what carries the decision AND what it was about - there is no equivalent of
+    Slack's response_url to look anything up with afterwards.
+
+    NO SPLITTING, unlike `send_text`. A long body is truncated instead, because Meta allows
+    exactly one interactive message and a second chunk would arrive as a separate text with
+    no buttons on it - which reads as the question being asked twice and answered once.
+    Callers put the detail in a text message before this one.
+
+    Meta's 24-hour rule applies exactly as it does to text: outside it this is rejected and
+    the caller gets `{"error": ...}` rather than a false success.
+    """
+    number = normalise_phone(to)
+    body = (to_whatsapp(message) or "").strip()
+    if not (number and body and buttons):
+        return {}
+
+    rows = []
+    for bid, title in buttons[:BUTTON_MAX]:
+        bid, title = str(bid or "").strip(), str(title or "").strip()
+        if not (bid and title):
+            # A button with no id cannot be acted on when it comes back, and one with no
+            # title renders as a blank the founder is invited to tap. Neither is worth
+            # sending; dropping it beats failing the whole approval.
+            continue
+        rows.append({"type": "reply",
+                     "reply": {"id": bid[:BUTTON_ID_MAX], "title": title[:BUTTON_TITLE_MAX]}})
+    if not rows:
+        return {}
+
+    payload: dict = {
+        "messaging_product": "whatsapp", "to": number, "type": "interactive",
+        "interactive": {"type": "button",
+                        "body": {"text": body[:BODY_MAX]},
+                        "action": {"buttons": rows}},
+    }
+    if reply_to:
+        payload["context"] = {"message_id": reply_to}
+    return _call(f"{WHATSAPP_PHONE_NUMBER_ID}/messages", payload)
 
 
 def sent_message_id(response: dict) -> str:

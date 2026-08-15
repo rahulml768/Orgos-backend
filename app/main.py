@@ -121,6 +121,8 @@ async def _heartbeat_loop():
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox_judge_service",
                            "InboxJudge")
+    inbox_memory = _service("inbox memory", "app.services.inbox_memory_ingest",
+                            "InboxMemoryIngest")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -254,6 +256,18 @@ async def _heartbeat_loop():
                                  timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if any(judged.values()):
                 log.info(f"Inbox judge: {judged}")
+
+            # ── What the mail leaves behind ───────────────────────────────────
+            # Everything above handles one message and forgets it, so the fifteenth email
+            # from a client arrived with no more context than the first. This keeps a card
+            # per person - filed by ADDRESS, because a name has never identified anybody -
+            # so "what's the story with Rachel" has an answer. Placed after the judge on
+            # purpose: `attention` is what marks a message as correspondence, and this
+            # reads that verdict rather than guessing again.
+            mem = await _step("inbox memory", inbox_memory, "sweep",
+                              timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if mem.get("read"):
+                log.info(f"Inbox memory: {mem}")
 
             # ── Forwarded email: the backstop, not the main path ──────────────
             # Triage normally runs the moment the email lands, from the webhook. This

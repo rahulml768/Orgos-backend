@@ -70,6 +70,10 @@ class OnboardingService:
             "description": data.get("description"),
             "company_size": data.get("company_size"),
             "knowledge": data.get("knowledge"),
+            # From the browser at sign-up. Null when the client did not send one, and the
+            # clock then falls back to UTC - which is a working default and the wrong time
+            # of day for everyone outside it.
+            "timezone": data.get("timezone"),
             "onboarding_completed": False,
         })
 

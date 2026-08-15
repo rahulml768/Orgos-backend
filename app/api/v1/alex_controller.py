@@ -84,7 +84,18 @@ def inbox(limit: int = 30, auth: dict = Depends(get_current_user_with_session)):
     except Exception as e:
         log.debug(f"alex inbox: open questions unavailable: {e}")
 
-    return success(data={"waiting_on_you": waiting, "items": items})
+    # People waiting on US - the other direction from `waiting_on_you`, which is what Alex
+    # asked the founder. Best-effort like the rest: a workspace with no mailbox connected
+    # simply has none, and that must not cost it the briefings.
+    people: list = []
+    try:
+        from app.services.awaiting_reply_service import AwaitingReplyService
+        people = AwaitingReplyService().with_context(company_id)
+    except Exception as e:
+        log.debug(f"alex inbox: awaiting replies unavailable: {e}")
+
+    return success(data={"waiting_on_you": waiting, "people_waiting": people,
+                         "items": items})
 
 
 @router.post("/questions/{question_id}/answer")

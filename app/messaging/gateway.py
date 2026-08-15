@@ -126,6 +126,121 @@ class MessagingGateway:
         from app.messaging.links import resolve_company_id
         return resolve_company_id("slack", workspace_id) if workspace_id else None
 
+    # ── The same decision, arriving from a phone ──────────────────────────────
+
+    def handle_whatsapp_decision(self, data: dict) -> None:
+        """An Approve/Reject tap from WhatsApp. Backgrounded for the same reason Slack's
+        is: Meta retries anything that is not a fast 200, and executing an approved action
+        takes longer than that."""
+        threading.Thread(target=self._process_whatsapp_decision,
+                         args=(data,), daemon=True).start()
+
+    def _process_whatsapp_decision(self, data: dict) -> None:
+        """Decide an approval from a tapped button, having first established who tapped it.
+
+        THE AUTHORITY IS DIFFERENT FROM SLACK'S AND HAS TO BE. There, the click arrives from
+        an authenticated member of a workspace that is linked to one company, so the
+        workspace is the boundary. Here the only fact is a phone number, and our business
+        number is shared by every company on the deployment - so the PERSON is the identity,
+        exactly as `_company_for_whatsapp` already treats them.
+
+        BUT THE COMPANY IS NOT INFERRED, and that is the one place this is simpler than an
+        ordinary message. A chat message does not say which workspace it is about, so that
+        path has five fallbacks. An approval names its own company, so the question here is
+        narrower and answerable: is this approval inside a company this person owns? If it
+        is not, they may not decide it - no guessing, no most-recent-workspace.
+
+        ALREADY DECIDED IS ITS OWN ANSWER. A WhatsApp message cannot be edited, so the card
+        keeps its buttons after a tap and can be tapped again - by the same person wondering
+        if it worked, or by someone scrolling back a week later. `review_approval` is a no-op
+        on anything not pending, so nothing runs twice; what this adds is SAYING so, because
+        a second tap that answers nothing reads as the button being broken.
+        """
+        from app.messaging.adapters.whatsapp import send_text
+
+        sender = data.get("sender") or ""
+        who = data.get("user_name") or "you"
+        decision = data.get("decision")
+        approval_id = data.get("approval_id") or ""
+        status = "approved" if decision == "approve" else "rejected"
+
+        try:
+            owner = self._owner_for_number(sender)
+            if not owner:
+                # Same words the message path uses for an unrecognised number. A different
+                # sentence here would read as a different problem.
+                send_text(sender, "I don't recognise this number. Add it to your profile "
+                                  "in Zavorik AI and message me again.")
+                return
+
+            company, approval = self._approval_for_owner(owner, approval_id)
+            if not approval:
+                send_text(sender, "I can't find that approval on any of your workspaces - "
+                                  "it may have been removed. Open Zavorik AI → Approvals.")
+                return
+
+            current = (approval.get("status") or "").lower()
+            title = (approval.get("title") or "that request").strip()
+            if current != "pending":
+                send_text(sender, f"That one was already {current}.\n_{title}_")
+                return
+
+            from app.services.approval_service import ApprovalService
+            result = ApprovalService().review_approval(
+                approval_id, company, status,
+                feedback=f"via WhatsApp by {who}", reviewer_id=None, rbac=None,
+            )
+            send_text(sender, self._whatsapp_outcome(status, title, result))
+        except Exception as e:
+            log.error(f"whatsapp approval decision failed: {e}")
+            send_text(sender, "Something went wrong finishing that - open Zavorik AI → "
+                              "Approvals and it'll still be there.")
+
+    @staticmethod
+    def _approval_for_owner(owner_id: str, approval_id: str) -> tuple[str | None, dict | None]:
+        """(company_id, approval) if this approval sits in a company they own, else (None, None).
+
+        Looked up by walking their companies rather than by reading the approval and
+        trusting the company_id on it: the id came off a button, and an approval fetched by
+        id alone would let anyone holding one decide it. Asking each of their companies for
+        it means membership is proved by the lookup succeeding.
+        """
+        from app.repositories.approval_repository import ApprovalRepository
+        from app.repositories.company_repository import CompanyRepository
+
+        if not (owner_id and approval_id):
+            return None, None
+        try:
+            companies = CompanyRepository().get_by_owner(owner_id) or []
+        except Exception as e:
+            log.warning(f"whatsapp: company lookup failed: {e}")
+            return None, None
+        repo = ApprovalRepository()
+        for c in companies:
+            cid = str(c.get("id") or "")
+            if not cid:
+                continue
+            try:
+                found = repo.get_by_id(approval_id, cid)
+            except Exception:
+                continue
+            if found:
+                return cid, found
+        return None, None
+
+    @staticmethod
+    def _whatsapp_outcome(status: str, title: str, result: dict | None) -> str:
+        """What happened, as a new message - there is no card to rewrite."""
+        if status == "rejected":
+            return f"Rejected. Nothing was sent.\n_{title}_"
+        exec_result = (result or {}).get("execution_result") or {}
+        st = (exec_result.get("status") or "").replace("_", " ")
+        link = exec_result.get("link")
+        tail = f"\n{st}" if st else ""
+        if link:
+            tail += f" - {link}"
+        return f"Approved.\n_{title}_{tail}"
+
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _process(self, msg: InboundMessage, text: str) -> None:

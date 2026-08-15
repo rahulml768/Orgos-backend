@@ -6,11 +6,46 @@ Why 1536: the memories.embedding column is vector(1536) (migrations 006/013).
 gemini-embedding-001 supports Matryoshka output, so we request dimensions=1536
 to match the existing column without any schema change.
 """
+import threading
+from collections import OrderedDict
+
 import httpx
 from app.core.config import GEMINI_API_KEY
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+# ── Repeat lookups of the same string ────────────────────────────────────────
+#
+# ONE MESSAGE, EMBEDDED TWICE. A chat turn searches memory and looks for the people the
+# message is about, and each path embeds the same sentence before it can search - measured
+# at 1.75s a call, so the pair cost three and a half seconds of which half was a question
+# already answered. The turn's budget for memory is a few seconds in total, and it was being
+# spent asking the same thing twice.
+#
+# Keyed on the exact text, so nothing is ever answered with another string's vector. Small
+# and FIFO because the value is entirely in the seconds either side of one turn: a vector is
+# 1536 floats, and holding thousands to serve a hit rate that decays within a minute would
+# trade a real cost for an imagined one.
+_CACHE_MAX = 128
+_cache: "OrderedDict[str, list[float]]" = OrderedDict()
+_cache_lock = threading.Lock()
+
+
+def _cached(text: str) -> list[float] | None:
+    with _cache_lock:
+        vec = _cache.get(text)
+        if vec is not None:
+            _cache.move_to_end(text)
+        return vec
+
+
+def _remember(text: str, vec: list[float]) -> None:
+    with _cache_lock:
+        _cache[text] = vec
+        _cache.move_to_end(text)
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
 
 _EMBED_URL = "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
 EMBED_MODEL = "gemini-embedding-001"
@@ -38,6 +73,9 @@ def embed_text(text: str) -> list[float] | None:
     text = (text or "").strip()
     if not text:
         return None
+    hit = _cached(text)
+    if hit is not None:
+        return hit
 
     payload = {"model": EMBED_MODEL, "input": text[:8000], "dimensions": EMBED_DIM}
     url, headers = _request_target()
@@ -51,6 +89,7 @@ def embed_text(text: str) -> list[float] | None:
         vec = data["data"][0]["embedding"]
         if len(vec) != EMBED_DIM:
             log.warning(f"Embedding dim mismatch: got {len(vec)}, expected {EMBED_DIM}")
+        _remember(text, vec)
         return vec
     except Exception as e:
         log.error(f"Embedding request failed: {e}")

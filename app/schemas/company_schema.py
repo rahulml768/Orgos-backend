@@ -10,16 +10,49 @@ def _clean_tags(value: str | List[str] | None) -> List[str]:
     return [p.strip() for p in str(value).replace("\n", ",").split(",") if p.strip()]
 
 
+def _valid_zone(v):
+    """An IANA zone, or a refusal.
+
+    Checked at the boundary because nothing downstream can. `company_clock` resolves an
+    unknown zone by logging once and falling back to UTC - which is the right thing for it
+    to do and indistinguishable, from the founder's side, from never having set one: their
+    morning briefing keeps arriving in the afternoon and the settings screen keeps showing
+    the value they chose. A typo has to be refused where somebody is still looking at it.
+    """
+    if v is None:
+        return None
+    zone = str(v).strip()
+    if not zone:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        raise ValueError(f"'{zone}' is not an IANA timezone (e.g. Europe/Berlin, "
+                         f"America/New_York, Asia/Kolkata)")
+    return zone
+
+
 class CompanyProfileFields(BaseModel):
     website: Optional[str] = None
     industry: Optional[str] = None
     description: Optional[str] = None
     company_size: Optional[str] = None
     knowledge: Optional[str] = None
+    #: IANA zone for everything scheduled: the morning briefing, the proactive review, the
+    #: weekly roster. Null means nobody has said, and the fallback is UTC - which is why the
+    #: sign-up form sends the browser's own zone rather than leaving this for a settings
+    #: screen nobody visits. See migration 082.
+    timezone: Optional[str] = None
     target_audience: Optional[List[str]] = None
     target_markets: Optional[List[str]] = None
     competitors: Optional[List[str]] = None
     goals: Optional[List[str]] = None
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def check_timezone(cls, v):
+        return _valid_zone(v)
 
     @field_validator("target_audience", "target_markets", "competitors", "goals", mode="before")
     @classmethod
@@ -36,10 +69,26 @@ class CreateCompanyRequest(BaseModel):
     description: Optional[str] = None
     company_size: Optional[str] = None
     knowledge: Optional[str] = None
+    #: Sent by the sign-up form from the browser (`Intl.DateTimeFormat().resolvedOptions()
+    #: .timeZone`), because this is the one moment the answer is free and certain. Asked for
+    #: at creation rather than left to a settings screen: until it is set the company runs
+    #: on UTC, and a founder in Berlin or Sydney gets their MORNING briefing in the middle
+    #: of the afternoon or the middle of the night - working software, arriving at the wrong
+    #: end of the day, which for a morning briefing is the same as not working.
+    #:
+    #: The browser is authoritative about where someone is right now, which is why this is
+    #: not a guess in the way reading it off a company address would be - a registered
+    #: office is often a different country from the person running the company.
+    timezone: Optional[str] = None
     target_audience: Optional[List[str]] = None
     target_markets: Optional[List[str]] = None
     competitors: Optional[List[str]] = None
     goals: Optional[List[str]] = None
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def check_timezone(cls, v):
+        return _valid_zone(v)
 
     @field_validator("target_audience", "target_markets", "competitors", "goals", mode="before")
     @classmethod

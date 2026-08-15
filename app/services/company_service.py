@@ -38,6 +38,11 @@ class CompanyService:
             "description": company.get("description"),
             "company_size": company.get("company_size"),
             "knowledge": company.get("knowledge"),
+            # Returned as well as saved. Without it the settings screen loads an empty
+            # timezone over a company that has one, and the next save writes that emptiness
+            # back - a field that silently forgets what it was told is worse than one that
+            # was never offered.
+            "timezone": company.get("timezone"),
             "onboarding_completed": company.get("onboarding_completed"),
             "created_at": company.get("created_at"),
             "target_audience": cfg.get("target_audience") or [],
@@ -59,7 +64,11 @@ class CompanyService:
             raise NotFoundException("Company not found")
 
         company_update = {}
-        for k in ("name", "website", "industry", "description", "company_size", "knowledge"):
+        # `timezone` is in this list, not only in the sign-up payload: a founder who moves,
+        # or who signed up from an airport, has to be able to correct it - and until it is
+        # here the settings screen would accept the change and silently drop it.
+        for k in ("name", "website", "industry", "description", "company_size", "knowledge",
+                  "timezone"):
             if k in data and data[k] is not None:
                 company_update[k] = data[k]
 

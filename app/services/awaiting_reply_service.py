@@ -1,0 +1,175 @@
+"""
+Conversations where somebody is waiting on us.
+
+The inbox pipeline handles one message at a time - triage it, draft a reply, show it - and
+then lets go. Nothing looks at what happened next. So a client who wrote "any update on any
+of these items? just want to check in" is, eight days later, in exactly the same position,
+and nothing in the product knows.
+
+This is the cheapest useful signal the mailbox has and it needs no model: a thread whose most
+recent message came from THEM, with no reply recorded from us, is a thread someone is waiting
+on. Ordered by how long they have waited.
+
+WHAT MAKES IT USABLE IS WHO IT IGNORES. Run over the raw mailbox it returns 74 threads, of
+which most are an invoice, a breach notice and a marketing blast - none of them owed a reply.
+The filter is the contact cards: a card exists only for someone whose message a person
+actually wrote, so requiring a known contact reuses that judgement instead of making a second
+one that would drift from it.
+
+ONE HONEST LIMIT: it can only see replies that went out THROUGH US. A founder who answered
+from the Gmail app leaves no trace here, so this reports what we have no record of answering,
+never that nothing was answered - and the wording it hands Alex says exactly that.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class AwaitingReplyService:
+
+    def __init__(self):
+        from app.db.client import supabase
+        self._db = supabase
+
+    def waiting(self, company_id: str, *, min_days: int = 2, limit: int = 12) -> list[dict]:
+        """Threads a known contact is waiting on, longest wait first."""
+        contacts = self._contacts(company_id)
+        if not contacts:
+            return []
+
+        try:
+            rows = (self._db.table("inbound_emails")
+                    .select("thread_id,from_name,subject,received_at,sent_at,reply_to,"
+                            "original_from,attention,is_correspondence")
+                    .eq("company_id", company_id).neq("attention", "drop")
+                    .order("received_at", desc=True).limit(600).execute().data or [])
+        except Exception as e:
+            log.warning(f"awaiting-reply: could not read mail: {e}")
+            return []
+
+        now = datetime.now(timezone.utc)
+        newest: dict[str, dict] = {}
+        answered: set[str] = set()
+        for r in rows:
+            tid = str(r.get("thread_id") or "")
+            if not tid:
+                continue
+            # Rows arrive newest-first, so the first sighting of a thread is its latest
+            # message; every row is still scanned, because a reply sent on an EARLIER message
+            # settles the whole thread and would be missed by looking only at the newest.
+            newest.setdefault(tid, r)
+            if r.get("sent_at"):
+                answered.add(tid)
+
+        out = []
+        for tid, msg in newest.items():
+            if tid in answered:
+                continue
+            # The verdict recorded for THIS message, not for its sender. Required to be
+            # explicitly true: null means the ingest has not read it yet, and treating
+            # unknown as correspondence is how an unread backlog arrives as false alarms.
+            if msg.get("is_correspondence") is not True:
+                continue
+            who = (msg.get("reply_to") or msg.get("original_from") or "").strip().lower()
+            if who not in contacts:
+                continue
+            try:
+                when = datetime.fromisoformat(
+                    str(msg.get("received_at")).replace("Z", "+00:00"))
+            except Exception:
+                continue
+            days = (now - when).days
+            if days < min_days:
+                continue
+            out.append({
+                "thread_id": tid,
+                "who": contacts[who],
+                "address": who,
+                "subject": (msg.get("subject") or "").strip(),
+                "days_waiting": days,
+                "last_message_at": msg.get("received_at"),
+            })
+
+        out.sort(key=lambda r: -r["days_waiting"])
+        return out[:limit]
+
+    def with_context(self, company_id: str, *, min_days: int = 2,
+                     limit: int = 12) -> list[dict]:
+        """The same list, each entry carrying what we know about the person.
+
+        The wait is the reason to look; the context is what lets the founder act without
+        opening anything. A row saying "Adam Giriunas - 3 days" sends them to the mailbox to
+        find out who Adam is, which is the work this was supposed to remove - so the card
+        that was built from his own emails travels with it.
+        """
+        rows = self.waiting(company_id, min_days=min_days, limit=limit)
+        if not rows:
+            return []
+
+        try:
+            from app.repositories.graph_repository import GraphRepository
+            graph = GraphRepository()
+        except Exception as e:
+            log.debug(f"awaiting-reply: graph unavailable: {e}")
+            return rows
+
+        try:
+            from app.repositories.commitment_repository import CommitmentRepository
+            open_all = CommitmentRepository().get_open(company_id, limit=200) or []
+        except Exception as e:
+            log.debug(f"awaiting-reply: commitments unavailable: {e}")
+            open_all = []
+
+        for r in rows:
+            r["works_on"] = []
+            r["open_promises"] = [
+                str(c.get("description") or "")[:120] for c in open_all
+                if str(c.get("thread_id") or "") == r["thread_id"]][:4]
+            card = graph.person_by_email(company_id, r["address"])
+            if not card:
+                continue
+            r["emails"] = [str(e) for e in ((card.get("attributes") or {}).get("emails") or [])]
+            try:
+                ctx = graph.neighbors(company_id, card["id"], depth=1)
+                ents, seen = ctx["entities"], set()
+                for e in ctx["edges"]:
+                    dst = ents.get(e["dst_id"], {}).get("name")
+                    # One line per thing they are connected to: four spellings of "wrote to
+                    # Rachel" is one fact, and a card that spends its space on that has no
+                    # room left for the project they are actually working on.
+                    if dst and dst not in seen:
+                        seen.add(dst)
+                        r["works_on"].append(
+                            {"relation": e["relation"].replace("_", " "), "what": dst})
+                    if len(r["works_on"]) >= 6:
+                        break
+            except Exception as e:
+                log.debug(f"awaiting-reply: context for {r['address']} skipped: {e}")
+        return rows
+
+    def _contacts(self, company_id: str) -> dict[str, str]:
+        """address -> name, for people the company actually corresponds with.
+
+        Built from the graph rather than from the mailbox: a person card is only opened for
+        a message a human wrote, so this inherits that filter for free.
+        """
+        try:
+            rows = (self._db.table("graph_entities").select("name,attributes")
+                    .eq("company_id", company_id).eq("type", "person")
+                    .limit(300).execute().data or [])
+        except Exception as e:
+            log.warning(f"awaiting-reply: could not read contacts: {e}")
+            return {}
+        out: dict[str, str] = {}
+        for r in rows:
+            name = (r.get("name") or "").strip()
+            for a in ((r.get("attributes") or {}).get("emails") or []):
+                addr = str(a).strip().lower()
+                if addr:
+                    out[addr] = name
+        return out

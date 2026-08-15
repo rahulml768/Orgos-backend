@@ -65,7 +65,13 @@ def test_every_row_says_which_door_it_came_through():
     assert '"source": "inbox"' in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
 
 
-# ── Nothing acts on inbox mail yet ──────────────────────────────────────────────
+# ── What the pipeline may act on ────────────────────────────────────────────────
+#
+# This was "nothing from a mailbox, ever", and the reason was sound: every sweep selects on
+# "not done yet", and a mailbox is an endless supply of not-done-yet. What changed is not
+# the caution but where the choosing happens - the filter and judge now sort a mailbox into
+# drop / hold / surface first, and only `surface` carries a recorded claim that something is
+# being asked OF THE READER. On the measured mailbox that is 11 messages out of 444.
 
 @pytest.mark.parametrize("module,method", [
     ("app.services.inbound_triage_service", "InboundTriageService.sweep"),
@@ -73,35 +79,75 @@ def test_every_row_says_which_door_it_came_through():
     ("app.services.reply_identity_service", "ReplyIdentityService.sweep"),
     ("app.services.inbound_reply_service", "InboundReplyService.sweep"),
 ])
-def test_no_sweep_picks_up_inbox_mail(module, method):
-    """The one that costs money if it is wrong. Every sweep selects on "not done yet", and
-    a mailbox is an endless supply of not-done-yet - newsletters becoming model calls, and
-    some of them becoming drafted replies waiting on a founder."""
+def test_every_sweep_applies_the_admission_rule(module, method):
+    """The one that costs money if it is wrong. A sweep that forgets this reaches every
+    newsletter ever read - as a model call, and for some of them as a drafted reply waiting
+    on a founder's approval."""
     import importlib
     import inspect
 
     cls_name, fn_name = method.split(".")
     cls = getattr(importlib.import_module(module), cls_name)
     src = inspect.getsource(getattr(cls, fn_name))
-    assert "PIPELINE_SOURCE" in src, f"{method} would sweep the whole mailbox"
+    assert "admissible(" in src, f"{method} would sweep the whole mailbox"
 
 
-def test_one_answer_unblocking_others_also_stays_on_forwards():
+def test_one_answer_unblocking_others_obeys_the_same_rule():
     """The path that is easy to miss: answering the address question re-resolves everything
-    that was waiting, and "everything" must not quietly include the inbox."""
+    that was waiting, and "everything" must not quietly widen past the rule."""
     import inspect
 
     from app.services.reply_identity_service import ReplyIdentityService
 
-    assert "PIPELINE_SOURCE" in inspect.getsource(ReplyIdentityService._reresolve_waiting)
+    assert "admissible(" in inspect.getsource(
+        ReplyIdentityService._reresolve_waiting)
 
 
-def test_the_pipeline_source_is_named_once():
-    """Five queries, one constant. The day it widens it has to widen everywhere at once -
-    a pipeline half-pointed at the inbox is worse than either state."""
-    from app.services.inbound_triage_service import PIPELINE_SOURCE
+def test_held_and_dropped_mail_can_never_reach_the_pipeline():
+    """The line the whole `hold` tier rests on.
 
-    assert PIPELINE_SOURCE == "forward"
+    Holding is defended by one promise: nothing acts on held mail, so a wrong hold costs a
+    delay rather than a mistake. A draft raised from a held message breaks that promise in
+    the most visible way there is - an approval, in front of the founder, for a message the
+    system had decided not to show them. 'not dropped' is the tempting version of this rule
+    and it is the wrong one."""
+    from app.services.inbound_triage_service import _ADMISSIBLE
+
+    assert "attention.eq.surface" in _ADMISSIBLE
+    for forbidden in ("attention.eq.hold", "attention.eq.drop", "attention.eq.review",
+                      "attention.neq.drop", "attention.is.null"):
+        assert forbidden not in _ADMISSIBLE
+
+
+def test_a_merely_read_message_is_not_admissible():
+    """Reading is not judging. An inbox row that no pass has ruled on has `attention` null,
+    and it must reach nothing - otherwise the sync itself becomes the thing that decides
+    what gets answered."""
+    from app.services.inbound_triage_service import _ADMISSIBLE
+
+    assert "source.eq.inbox" in _ADMISSIBLE
+    # inbox is admitted only in the same clause that requires a surface verdict
+    assert "and(source.eq.inbox,attention.eq.surface)" in _ADMISSIBLE
+
+
+def test_forwarded_mail_still_needs_no_verdict():
+    """A forward is a human handing one message over. That IS the judgement, and requiring
+    an `attention` verdict on top of it would silently switch the forwarding flow off - it
+    never gets one, because the filter only runs on mail read from a mailbox."""
+    from app.services.inbound_triage_service import _ADMISSIBLE
+
+    assert _ADMISSIBLE.startswith("source.eq.forward,")
+
+
+def test_the_rule_is_named_once():
+    """Five queries, one rule. The day it changes it has to change everywhere at once - a
+    pipeline half-pointed at the inbox is worse than either state."""
+    import inspect
+
+    from app.services import inbound_triage_service as mod
+
+    assert callable(mod.admissible)
+    assert inspect.getsource(mod.admissible).count("_ADMISSIBLE") == 1
 
 
 # ── Consent ─────────────────────────────────────────────────────────────────────

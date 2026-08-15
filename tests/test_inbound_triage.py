@@ -133,17 +133,52 @@ def test_the_three_kinds_are_the_only_ones():
     assert KINDS == ("request", "fyi", "noise")
 
 
-def test_the_prompt_tells_the_model_that_forwarding_is_itself_the_signal():
-    """An inbox filter starts from "most of this is junk". This starts from "a person read
-    it and chose to forward it". If that framing is ever lost, Alex begins quietly dropping
-    exactly the things the founder deliberately handed her."""
+def test_the_prompt_tells_the_model_the_sorting_is_already_done():
+    """An inbox filter starts from "most of this is junk". This starts from the opposite:
+    something already decided this message was worth looking at. If that framing is ever
+    lost, Alex begins quietly dropping exactly the things that were handed to her.
+
+    Stated as a principle rather than as "the owner forwarded it", because there are now two
+    doors and only one of them involves a forward - mail read from the mailbox gets here by
+    having been judged, and telling the model it was forwarded would be a plain untruth."""
     from app.services.inbound_triage_service import _SYSTEM
 
     low = _SYSTEM.lower()
-    assert "already did that" in low or "already filtered" in low
+    assert "not filtering an inbox" in low
+    assert "starting point" in low
+    # Both doors named, so neither framing can be quietly dropped from the prompt.
+    assert "forwarded it themselves" in low
+    assert "in their mailbox" in low
     assert "not a judgement about importance" in low
     # Borderline must fall towards being seen, not towards disappearing.
     assert "choose fyi" in low
+
+
+def test_a_mailbox_message_is_never_described_as_forwarded():
+    """The row says which door it came through, and the prompt has to match it. Telling the
+    model an email was "forwarded by" its own recipient invites it to hunt for a note from
+    the owner at the top - a note nobody wrote - and read the customer's own first line as
+    an instruction from the founder."""
+    from app.services.inbound_triage_service import InboundTriageService
+
+    inbox = InboundTriageService._as_prompt({
+        "source": "inbox", "forwarded_by": "rahul@nucleoanalytics.com",
+        "original_from": "noah@heynoah.io", "subject": "calendar",
+        "attention_reason": "Noah asks Rahul to connect a calendar",
+        "raw": {"TextBody": "can you connect it?"},
+    })
+    assert "FORWARDED BY" not in inbox
+    assert "READ FROM THE MAILBOX OF" in inbox
+    assert "nobody wrote to you" in inbox
+    # What the earlier pass concluded travels with it, so triage is not re-deciding it.
+    assert "Noah asks Rahul to connect a calendar" in inbox
+
+    forwarded = InboundTriageService._as_prompt({
+        "source": "forward", "forwarded_by": "rahul@nucleoanalytics.com",
+        "subject": "Fwd: pricing", "raw": {"TextBody": "see below"},
+    })
+    assert "FORWARDED BY" in forwarded
+    assert "READ FROM THE MAILBOX OF" not in forwarded
 
 
 def test_the_prompt_forbids_inventing_a_date():

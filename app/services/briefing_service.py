@@ -78,7 +78,7 @@ class BriefingService:
             # so a channel cannot be missing from one kind of unprompted mail and present in
             # the other. save_in_app=False because the row above IS the in-app copy.
             try:
-                from app.services.digest_delivery import deliver
+                from app.services.digest_delivery import deliver, titled
 
                 # _gather's company lookup is best-effort and can come back empty; the
                 # fan-out needs an owner_id or it silently drops email AND WhatsApp.
@@ -86,8 +86,8 @@ class BriefingService:
                 co.setdefault("owner_id", user_id)
                 took = deliver(
                     company_id, co, content,
-                    header=":sunrise: *Your Zavorik AI morning briefing*\n\n",
-                    subject="Your Zavorik AI morning briefing",
+                    header=f":sunrise: *{titled(co, 'morning briefing')}*\n\n",
+                    subject=titled(co, "morning briefing"),
                     kind="daily", want_thread=True, save_in_app=False,
                     chat_title="Morning briefing",
                 )
@@ -184,8 +184,14 @@ class BriefingService:
         except Exception:
             departments = []
 
+        meetings = self._todays_meetings(company_id, company)
+
+        # A day with meetings in it is worth a briefing even when every task is clear -
+        # otherwise the one morning the founder most needs their schedule is the morning
+        # this decides there is nothing to say.
         has_content = bool(
-            overdue or commitments or pending_approvals or stale or open_tasks > 0,
+            overdue or commitments or pending_approvals or stale or open_tasks > 0
+            or meetings,
         )
         return {
             "overdue": overdue,
@@ -198,8 +204,43 @@ class BriefingService:
             "okrs": okrs,
             "questions": questions,
             "departments": departments,
+            "meetings": meetings,
             "has_content": has_content,
         }
+
+    def _todays_meetings(self, company_id: str, company: dict | None) -> list[dict]:
+        """What is on the calendar for the rest of the founder's day.
+
+        TODAY IS THEIR TODAY. Measured in the company's own timezone, not the server's: a
+        briefing that fires at 09:00 in Kolkata and reads a UTC day would start its window
+        at 05:30 local and end it at 05:29 the next morning - so the last meetings of the
+        evening would be filed under tomorrow and never mentioned.
+
+        FROM NOW, NOT FROM MIDNIGHT. A schedule that opens with two meetings that already
+        happened is a schedule the founder has to filter, and the briefing exists to save
+        exactly that work.
+
+        WHAT COUNTS AS A MEETING is `MeetingPrepService`'s test, reused rather than
+        rewritten - an all-day marker is not something you walk into, and an event whose
+        only attendee is the founder is focus time. Two definitions of "a meeting" in one
+        product is two answers to "what's on today", and the founder would meet both.
+        """
+        try:
+            from datetime import time
+
+            from app.services.company_clock import local_now
+            from app.services.meeting_prep_service import MeetingPrepService
+
+            now = local_now(company_id, company=company)
+            end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+            prep = MeetingPrepService()
+            owner = prep._owner_email(company or {})
+            rows = prep._meetings_between(company_id, now, end)
+            return [r for r in rows if prep._is_real_meeting(r, owner)][:8]
+        except Exception as e:
+            # A calendar that cannot be read must not cost the whole briefing.
+            log.warning(f"Briefing gather meetings failed: {e}")
+            return []
 
     #: The one-shot marker. Same shape the proactive pass uses for its daily marker - a
     #: dated row rather than a flag column, so no migration and no new table.
@@ -280,6 +321,78 @@ class BriefingService:
         llm_text = self._llm_briefing(structured) if data["has_content"] else None
         return llm_text or self._template_briefing(data)
 
+    @staticmethod
+    def _meeting_line(row: dict, company: dict) -> str:
+        """`14:30 - Pricing review - with rachel@bettercup.com.au`.
+
+        The TIME is the point, so it leads, and it is rendered in the company's zone - the
+        stored value is UTC and "meeting at 09:00" written to a founder in Kolkata about a
+        14:30 call is worse than not telling them at all.
+
+        WHO comes from the attendee list rather than the title. A calendar title is whatever
+        the organiser typed, and half of them say "Intro call" - which answers nothing on a
+        morning with three of them.
+        """
+        from app.services.company_clock import company_timezone
+
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        when = ""
+        try:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+
+            stamp = str(row.get("scheduled_at") or "")
+            if stamp:
+                dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                zone = company_timezone(company.get("id") or "", company=company)
+                if zone:
+                    dt = dt.astimezone(ZoneInfo(zone))
+                when = dt.strftime("%H:%M")
+        except Exception:
+            # A time we cannot read is left out rather than guessed - the title and the
+            # attendees still say what it is, and a wrong time sends someone to the wrong
+            # hour with complete confidence.
+            when = ""
+
+        title = str(row.get("title") or "Meeting").strip()[:70]
+        people = [a for a in (meta.get("attendees") or [])
+                  if str(a or "").strip()
+                  and str(a).strip().lower() not in BriefingService._our_addresses(company)]
+        with_who = f" - with {', '.join(people[:3])}" if people else ""
+        return f"{when + ' - ' if when else ''}{title}{with_who}"
+
+    @staticmethod
+    def _our_addresses(company: dict) -> set[str]:
+        """Every address that is US, so "with ..." names the other side only.
+
+        NOT just the owner's profile email, which is the assumption this replaces. Measured
+        on the connected workspace: the profile carries a personal gmail while every meeting
+        invites the work address on the company domain - so the founder was listed as an
+        attendee of their own meetings, and read "with rahul@..., rachel@..." about a call
+        they are obviously on.
+
+        `known_addresses` is the list the reply path already maintains for deciding which
+        address an email may be sent FROM, which makes it the same question asked once: what
+        does this company answer to. Falls back to the profile email when nothing is
+        connected yet.
+        """
+        found = set()
+        cid = str(company.get("id") or "")
+        if cid:
+            try:
+                from app.services.reply_identity_service import ReplyIdentityService
+                found = {a.lower() for a in ReplyIdentityService().known_addresses(cid) if a}
+            except Exception as e:
+                log.debug(f"briefing: known addresses lookup skipped: {e}")
+        try:
+            from app.services.meeting_prep_service import MeetingPrepService
+            owner = (MeetingPrepService()._owner_email(company) or "").strip().lower()
+            if owner:
+                found.add(owner)
+        except Exception:
+            pass
+        return found
+
     def _structured_summary(self, data: dict) -> str:
         parts: list[str] = []
 
@@ -308,6 +421,14 @@ class BriefingService:
                 )
                 line += f"\n  - {k.get('description')}{metric} - {k.get('progress', 0)}%"
             parts.append(line)
+
+        # The schedule ahead of the task list: a founder reading this at 09:00 can still
+        # move their morning, and cannot move a task that was already overdue yesterday.
+        if data.get("meetings"):
+            lines = [self._meeting_line(m, data.get("company") or {})
+                     for m in data["meetings"]]
+            parts.append("TODAY'S MEETINGS ({}):\n{}".format(
+                len(data["meetings"]), "\n".join(f"  - {l}" for l in lines if l)))
 
         if data["overdue"]:
             items = "; ".join(
@@ -354,8 +475,50 @@ class BriefingService:
         "customer, or a fact that is not there - if the state doesn't say it, you don't "
         "know it. If there is genuinely nothing urgent, say that plainly and point at the "
         "most useful thing to do with the open room; do not manufacture alarm.\n\n"
-        "Voice: warm, direct, senior. 4-6 short lines. Plain text - no headers, no "
-        "'Subject:', no sign-off, no emoji, no bullet symbols beyond a simple dash."
+        "WRITE IT IN LABELLED PARTS. This used to say 'no headers, 4-6 short lines', and "
+        "the model obeyed - which is how every briefing arrived as one paragraph. The "
+        "headings are not decoration: the founder's email builds its layout from them, the "
+        "subject line counts what needs them from them, and the app groups by them. A "
+        "briefing written as prose does not degrade to a plainer one, it degrades to a "
+        "FALSE one - measured, four in five went out titled 'nothing needs you' over a body "
+        "naming two waiting approvals.\n\n"
+        "EACH HEADING IS WRAPPED IN ASTERISKS, exactly like *Needs you* - on its own line, "
+        "nothing else on it. The asterisks are what the email and the app match on; a "
+        "heading written as plain text, or as 'Needs you -', is not read as a heading at "
+        "all and the whole briefing falls back to being one block. Then a dash in front of "
+        "each item under it.\n\n"
+        "Use only the parts you actually have something for, each on its own line, in this "
+        "order:\n"
+        "  *Today* - the schedule, if there is one. Times as given, who each meeting is "
+        "with. Nothing else belongs here.\n"
+        "  *Needs you* - things only THEY can do: a decision, an approval, a fact nobody "
+        "else has. Never your own work.\n"
+        "  *At risk* - what is quietly going wrong: a goal stalling, something overdue long "
+        "enough to be dead, a deadline that will not hold.\n"
+        "  *Next* - what YOU are doing about it. Every line has you or a specialist as its "
+        "subject.\n"
+        "Then one closing line, unlabelled, naming the single thing you would do first.\n"
+        "  IT CANNOT BE TELLING THEM SOMETHING. You are talking to them right now - this "
+        "briefing IS that. 'I'll send you the pending approvals', 'I'll message you the "
+        "list', 'I'll remind you later' all name a step that is already finished by the "
+        "time they read it, and they land as an assistant promising to do the one thing it "
+        "has just done. Name work: the draft you will write, the thing you will look up, "
+        "the person you will chase. If the honest answer is that everything waits on them, "
+        "say that instead - 'nothing moves until the competitor names land' is a true "
+        "closing line and a useful one.\n\n"
+        "Skip any part you have nothing real for. An empty heading is worse than no "
+        "heading - it teaches them the structure is decoration and the whole thing gets "
+        "skimmed from the third day on.\n\n"
+        "YOU ARE WRITING TO THEM, NOT ABOUT THEM. Address them as 'you'. A line telling "
+        "somebody else to contact the founder - 'send a quick Slack to the founder asking "
+        "for X' - is addressed to a colleague and delivered to its own subject.\n\n"
+        "PLAIN WORDS. Consultant vocabulary - go-to-market motion, linchpin, "
+        "differentiated narrative, acquisition targets, alignment - describes work without "
+        "saying anything about it. Name the actual thing: which page, which customer, which "
+        "number, what changed. If a sentence would survive being pasted into another "
+        "company's briefing unedited, it is telling this founder nothing.\n\n"
+        "Voice: warm, direct, senior. Short lines, one idea each - a dash in front of each "
+        "item under a heading. No 'Subject:', no sign-off, no emoji."
     )
 
     def _llm_briefing(self, structured: str) -> str | None:
@@ -374,7 +537,11 @@ class BriefingService:
                         f"Today's state:\n{structured}\n\nWrite the briefing."},
                 ],
                 temperature=0.4,
-                max_tokens=450,
+                # Raised with the labelled parts. At 450 a briefing that opens with a
+                # schedule and three headings runs out of budget mid-list, and a truncated
+                # digest ends without the part that says what needs the founder - which is
+                # the one part the subject line and the app both read.
+                max_tokens=900,
             )
             text = (resp.choices[0].message.content or "").strip()
             return text or None

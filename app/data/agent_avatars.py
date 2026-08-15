@@ -58,6 +58,28 @@ _BY_NORM: dict[str, str] = {_norm(k): v for k, v in _ROLE_SLUG.items()}
 _POOL: list[str] = sorted(set(_ROLE_SLUG.values()))
 
 
+def staff_first_names() -> set[str]:
+    """The first names our own AI staff answer to, lowercased.
+
+    Used to tell a mention of OUR Reese from a mention of somebody else's. The roster is the
+    reason this can be answered at all: our agents are DECLARED - they exist in this file
+    with a role and a department before anyone says their name - whereas a person in the
+    inbox is DISCOVERED, and the only thing known about them is what arrived in a message.
+
+    That two of our own already collide ("reese" is the SEO specialist and, as "hr-reese",
+    the interview specialist) is the point rather than an oversight: a first name has never
+    identified anybody, not even inside one company. It is a label to show, and the caller
+    must not treat a hit here as identity - only as a reason NOT to let an outside mention
+    write onto a colleague's card.
+    """
+    names = set()
+    for slug in _ROLE_SLUG.values():
+        # "hr-reese" and "sales-jordan" carry a department prefix; the human-facing name is
+        # the last segment, which is what a founder or a client would ever type.
+        names.add(slug.rsplit("-", 1)[-1].strip().lower())
+    return {n for n in names if n}
+
+
 def avatar_slug(role: str | None = None, name: str | None = None) -> str | None:
     """The portrait slug for an AI agent. Known role → its canonical face; otherwise a
     deterministic pick keyed on the agent's identity. None only when we have nothing to

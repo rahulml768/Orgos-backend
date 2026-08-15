@@ -113,6 +113,17 @@ _REVIEW_PROMPT = (
     "day.]\n\n"
     "The SIGNALS section below was gathered for you before this run - it is real data, "
     "already pulled, not something to re-fetch. Start from it.\n\n"
+    "A PERSON WAITING OUTRANKS EVERYTHING ELSE IN THIS REVIEW. PEOPLE WAITING ON A REPLY and "
+    "PROMISES MADE IN THE MAIL are the only signals here about somebody else's patience "
+    "running out; a goal, a document and a competitor's news will all read the same tomorrow, "
+    "and a client on day four will not. If either block has anything in it, it leads WHAT "
+    "NEEDS YOU - by name, by how long, and by what they were actually asking about. Writing "
+    "'no immediate input is required' while a client has been waiting four days is the "
+    "single worst thing this review can do: it tells the founder everything is handled, and "
+    "it is the reason they stop reading these.\n"
+    "You cannot send. Offer to draft, never claim a reply went out, and say 'no reply "
+    "recorded' rather than 'nobody replied' - mail answered outside this system leaves no "
+    "trace here.\n\n"
     "WHAT'S LANDING SOON is the part almost everything else misses. Each item there has a "
     "date that is close. For each one, ask the question nobody has asked yet: is this "
     "actually ready, and what would have to be true by then? If preparing for it needs work "
@@ -273,6 +284,31 @@ _REVIEW_PROMPT = (
     "it to this founder, about this week. A digest that arrives in identical wording every "
     "morning stops being read on the third day, however good the wording was.\n\n"
     "End with a SHORT digest, in your own voice, these labelled parts and nothing else.\n\n"
+
+    "THE LABELS ARE NOT OPTIONAL, and this is the instruction most often lost. A digest "
+    "written as flowing paragraphs - however well written - is unreadable in the place it "
+    "arrives: the founder's email builds its layout from these headings, the subject line "
+    "counts what needs them from these headings, and the app groups by them. Measured: four "
+    "of five recent digests came back as prose, and every one of them was mailed with the "
+    "subject 'nothing needs you' over a body that opened by naming two waiting approvals. "
+    "Prose does not degrade to a plainer digest; it degrades to a false one. Every part you "
+    "include starts with its own heading line, on its own line, even when the part holds a "
+    "single item.\n\n"
+
+    "YOU ARE WRITING TO THE FOUNDER, NOT ABOUT THEM. Address them directly, as 'you'. The "
+    "failure to watch for is a line that instructs somebody else to contact them - a digest "
+    "that ends 'send a quick Slack to the founder asking for the competitor URLs' is "
+    "addressed to a colleague and delivered to the person it is about, who now has to work "
+    "out that they are both the reader and the subject. If you need something from them, "
+    "ask them for it in the second person, under the heading for things that need them.\n\n"
+
+    "PLAIN WORDS, THEIR WORDS. Write the way one person tells another what happened. "
+    "Consultant vocabulary - go-to-market motion, differentiated narrative, acquisition "
+    "targets, leveraging, alignment - describes work without saying anything about it, and "
+    "reads as though it could have been written about any company. Say the actual thing: "
+    "which page, which customer, which number, what changed. If a sentence would survive "
+    "being pasted into another company's briefing unedited, it is not telling this founder "
+    "anything.\n\n"
     "*What happens next* AND *What needs you* ARE NOT THE SAME LIST. This is the failure that makes a digest "
     "read as filler: 'SEO audit ready?' under Next and 'confirmation on the SEO audit' under "
     "What needs you are one item printed twice, and a founder who sees two headings over the same "
@@ -664,12 +700,19 @@ class ProactiveService:
         judgement, so spending a tool round on it just buys fewer rounds for the thinking
         that actually needs them.
         """
-        blocks = [b for b in (self._initiatives(company_id),
-                              self._at_risk(company_id),
-                              # Ahead of the plan and the goals on purpose. Everything else
-                              # in this list is the company's own state, which will read the
-                              # same tomorrow; a person waiting on an answer will not.
+        blocks = [b for b in (
+                              # PEOPLE FIRST, ahead of the company's own state. Everything
+                              # below reads the same tomorrow - a goal, a plan, a competitor's
+                              # news, a file on the shelf. A client on day four does not, and
+                              # what a model reads first is what it writes about: placed
+                              # fourth, these were skipped in favour of researching our own
+                              # website, and the review told the founder "no immediate input
+                              # is required" while five people waited.
+                              self._waiting(company_id),
+                              self._owed(company_id),
                               self._inbox(company_id),
+                              self._initiatives(company_id),
+                              self._at_risk(company_id),
                               self._plan_ladder(company_id),
                               self._horizon(company_id),
                               self._measured_goals(company_id),
@@ -1119,6 +1162,87 @@ class ProactiveService:
             "verbatim if you can say it better in their own terms."
         )
 
+    def _waiting(self, company_id: str) -> str:
+        """People who wrote days ago and have had no reply.
+
+        NOT THE SAME AS THE BLOCK ABOVE, which carries mail the filter has just surfaced and
+        the founder has not yet been shown. This is the opposite end: messages they HAVE
+        seen, on threads that then went quiet. Nothing in the product looked at that, so a
+        client asking "any update on any of these items? just want to check in" sat for three
+        days and every part of the system considered its job done.
+
+        Ages rather than counts. "Adam has been waiting three days" is a sentence a founder
+        acts on; "4 open threads" is a number they scroll past.
+
+        DELIBERATELY NOT A TOOL, for the reason the inbox and horizon blocks are not: a pass
+        whose job is to notice what nobody asked about cannot depend on the model choosing to
+        go and look.
+        """
+        try:
+            from app.services.awaiting_reply_service import AwaitingReplyService
+            waiting = AwaitingReplyService().waiting(company_id, min_days=2, limit=6)
+        except Exception as e:
+            log.debug(f"proactive: waiting block skipped ({e})")
+            return ""
+        if not waiting:
+            return ""
+
+        lines = [f"- {w['who'] or w['address']} - {w['days_waiting']} days - "
+                 f"\"{(w['subject'] or '(no subject)')[:80]}\"" for w in waiting]
+        return (
+            "PEOPLE WAITING ON A REPLY (their message is the last word on the thread):\n"
+            + "\n".join(lines) + "\n"
+            # The distinction matters enough to spell out: this pass cannot send, and mail
+            # answered from the founder's own Gmail leaves no trace here. Telling someone
+            # they ignored a client they actually answered is worse than saying nothing.
+            "\nNo reply is RECORDED from us - which is not the same as nobody having "
+            "answered, since mail sent outside this system leaves no trace here. Raise the "
+            "longest waits under what needs THEM, say what the person was asking about, and "
+            "offer to draft. Never claim a reply went out."
+        )
+
+    def _owed(self, company_id: str) -> str:
+        """Promises made in the mail that nobody has closed.
+
+        Captured as the messages are read - "I'll recheck the checkboxes from my end",
+        "we'll do all of our testing" - and until now written down and never looked at
+        again. A promise nobody revisits is the same as a promise never recorded, except it
+        cost something to store.
+
+        OVERDUE FIRST, then undated. Most promises in real correspondence carry no date at
+        all, which is normal and does not make them less real - it makes them the ones that
+        quietly never happen.
+        """
+        try:
+            from app.repositories.commitment_repository import CommitmentRepository
+            rows = CommitmentRepository().get_open(company_id, limit=8) or []
+        except Exception as e:
+            log.debug(f"proactive: commitments block skipped ({e})")
+            return ""
+        if not rows:
+            return ""
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        dated = [r for r in rows if r.get("due_date")]
+        overdue = [r for r in dated if str(r["due_date"]) < today]
+        rest = [r for r in rows if r not in overdue]
+
+        lines = []
+        for r in overdue + rest:
+            due = r.get("due_date")
+            when = (" - OVERDUE, was due " + str(due)) if r in overdue else (
+                f" - due {due}" if due else "")
+            lines.append(f"- {str(r.get('description') or '').strip()[:110]}{when}")
+
+        return (
+            "PROMISES MADE IN THE MAIL, still open:\n" + "\n".join(lines) + "\n"
+            "\nThese were captured from what people actually wrote, so the wording is "
+            "theirs. Raise the overdue ones and anything that has clearly been overtaken by "
+            "events; do not treat an undated promise as late. If the thread shows it was "
+            "already done, say so rather than listing it again - chasing somebody for "
+            "finished work costs more trust than never having tracked it."
+        )
+
     def _mark_inbox_shown(self, company_id: str, cutoff: str) -> None:
         """Record that the surfaced mail in this digest actually reached them.
 
@@ -1147,8 +1271,8 @@ class ProactiveService:
             log.warning(f"proactive: could not mark surfaced mail shown: {e}")
 
     def _deliver(self, company_id: str, company: dict, digest: str,
-                 header: str = ":sunrise: *Zavorik AI - proactive check-in*\n\n",
-                 *, subject: str = "Zavorik AI - your proactive check-in",
+                 header: str | None = None,
+                 *, subject: str | None = None,
                  kind: str = "daily") -> None:
         # Slack, the in-app briefing and the founder's inbox - all three, each independent
         # of the others. Shared with the meeting passes so a second kind of unprompted
@@ -1160,8 +1284,14 @@ class ProactiveService:
         # under the generic "From Alex" eyebrow rather than "Weekly review", and worst of
         # all BriefingService.exists_today() counted it, so the Friday it landed was a
         # Friday the founder's actual morning briefing was silently skipped.
-        from app.services.digest_delivery import deliver
-        deliver(company_id, company, digest, header=header, subject=subject, kind=kind)
+        # The founder's own company on their own mail. Defaulted here rather than in the
+        # signature so it can be built from the company that is actually being delivered
+        # to - a default argument is evaluated once, at import, when no company exists yet.
+        from app.services.digest_delivery import deliver, titled
+        deliver(company_id, company, digest,
+                header=header or f":sunrise: *{titled(company, 'proactive check-in')}*\n\n",
+                subject=subject or titled(company, "your proactive check-in"),
+                kind=kind)
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 
@@ -1207,9 +1337,10 @@ class ProactiveService:
         clean = (digest or "").strip()
         if not clean:
             return {"posted": False, "did_nothing": True}
+        from app.services.digest_delivery import titled
         self._deliver(company_id, company, clean,
-                      header=":calendar_spiral: *Zavorik AI - Weekly Review*\n\n",
-                      subject="Zavorik AI - your Weekly Review",
+                      header=f":calendar_spiral: *{titled(company, 'weekly review')}*\n\n",
+                      subject=titled(company, "your weekly review"),
                       kind="weekly")
         log.info(f"weekly[{company_id[:8]}]: posted review ({len(actions)} tool calls)")
         return {"posted": True, "digest": clean}

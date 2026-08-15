@@ -29,6 +29,49 @@ _EYEBROWS = {
 }
 
 
+#: Hosts that only mean something on the machine the code is running on. A link to one of
+#: these in a founder's inbox is not a broken link they can report - it looks like a working
+#: one until they tap it.
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal")
+
+
+def reachable(url: str) -> bool:
+    """Whether a URL means anything to somebody who is not us.
+
+    Used before putting any link into mail that leaves this machine. `FRONTEND_URL` falls
+    back to localhost when it is not configured, which is correct for a developer and
+    invisible in a deployment that forgot to set it - the digest still sends, still looks
+    complete, and carries a link only its own server can open.
+    """
+    from urllib.parse import urlparse
+
+    try:
+        host = (urlparse((url or "").strip()).hostname or "").lower()
+    except Exception:
+        return False
+    return bool(host) and host not in _LOCAL_HOSTS and not host.endswith(".local")
+
+
+def brand(company: dict | None) -> str:
+    """Whose mail this is: the founder's own company, not the product that sent it.
+
+    Every unprompted digest used to open with this product's name, hardcoded in six places.
+    That is the right name for exactly one workspace - ours - and the wrong one for every
+    customer, whose founder opens their morning briefing to see a vendor's brand above their
+    own numbers. It reads as software talking about itself.
+
+    Returns "" when a company has no name recorded, and the callers then say what the mail
+    IS without claiming a name. An empty heading is honest; a placeholder is not.
+    """
+    return ((company or {}).get("name") or "").strip()
+
+
+def titled(company: dict | None, what: str) -> str:
+    """`"Northwind - morning briefing"`, or just `"Morning briefing"` when we have no name."""
+    name = brand(company)
+    return f"{name} - {what}" if name else what[:1].upper() + what[1:]
+
+
 def owner_email(owner_id: str) -> str:
     """The founder's address, or "" if there isn't one we can reach."""
     if not owner_id:
@@ -38,6 +81,25 @@ def owner_email(owner_id: str) -> str:
         return ((UserRepository().get_by_user_id(owner_id) or {}).get("email") or "").strip()
     except Exception as e:
         log.debug(f"owner email lookup skipped: {e}")
+        return ""
+
+
+def owner_phone(owner_id: str) -> str:
+    """The founder's WhatsApp number, or "" if their profile does not carry one.
+
+    Beside `owner_email` because it answers the same question for the other channel, and in
+    one place because two callers deriving a phone number from a profile is two chances to
+    disagree about which field it lives in - and the way that fails is silence, on the
+    channel chosen precisely for reaching someone away from a desk.
+    """
+    if not owner_id:
+        return ""
+    try:
+        from app.repositories.user_repository import UserRepository
+        return ((UserRepository().get_by_user_id(owner_id) or {})
+                .get("phone_number") or "").strip()
+    except Exception as e:
+        log.debug(f"owner phone lookup skipped: {e}")
         return ""
 
 
@@ -109,7 +171,15 @@ def deliver(
         try:
             from app.core.config import FRONTEND_URL
 
-            body = f"{body}\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
+            # A link that only resolves on the machine that sent it is worse than no link:
+            # it reaches a founder's phone, looks like the way in, and opens nothing.
+            # FRONTEND_URL defaults to localhost when unset, so an unconfigured deployment
+            # mails its own dev address out - measured, in a digest already delivered.
+            if reachable(FRONTEND_URL):
+                body = f"{body}\n\nContinue this: {FRONTEND_URL}/chat/{session_id}"
+            else:
+                log.warning(f"digest: FRONTEND_URL is {FRONTEND_URL!r} - no chat link "
+                            f"added. Set it to the real app URL.")
         except Exception as e:
             log.debug(f"digest chat link skipped: {e}")
 
@@ -157,11 +227,21 @@ def deliver(
                 # Callers run on a plain worker thread (the heartbeat's to_thread, or a
                 # background thread from the manual endpoint), so there is no loop here to
                 # collide with.
-                asyncio.run(send_digest_email(
+                # The RETURN VALUE, not the absence of an exception. `send_digest_email`
+                # catches SMTP failures itself and reports them by returning False, so a
+                # rejected login - bad credentials, an expired app password - came back
+                # here as a clean call and was recorded as delivered. Measured: a briefing
+                # logged `email: True` in the same second the SMTP server answered "535
+                # Username and Password not accepted".
+                #
+                # This dict is the only record of where a digest actually went. A channel
+                # that reports success it did not have is worse than one that fails loudly,
+                # because nobody goes looking.
+                ok = asyncio.run(send_digest_email(
                     email, subject, body, eyebrow=_EYEBROWS.get(kind, "From Alex")))
-                sent["email"] = True
+                sent["email"] = bool(ok)
             except Exception as e:
-                log.debug(f"digest owner email skipped: {e}")
+                log.warning(f"digest owner email failed: {e}")
 
         _to_whatsapp(owner, body, sent, kind)
 

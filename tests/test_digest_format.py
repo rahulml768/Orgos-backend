@@ -135,9 +135,14 @@ def test_a_report_only_digest_counts_nothing():
 
 
 def test_the_subject_line_answers_do_i_have_to_open_this():
-    base = "Zavorik AI - your proactive check-in"
+    base = "Northwind - your proactive check-in"
     assert d.subject_for(base, d.parse(DIGEST)).endswith("2 things need you")
-    assert d.subject_for(base, []).endswith("nothing needs you")
+    # A digest that HAS its shape and holds nothing for the founder. Written as a real
+    # quiet digest rather than as an empty list: an empty list is not a quiet morning, it
+    # is a digest whose headings never arrived, and those now say nothing about counts -
+    # see test_digest_unstructured.
+    quiet = d.parse("• *Did*\n- Updated a goal.\n")
+    assert d.subject_for(base, quiet).endswith("nothing needs you")
 
 
 def test_the_subject_reads_correctly_for_exactly_one():

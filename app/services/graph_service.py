@@ -100,7 +100,26 @@ class GraphService:
     # ── Lookup (graph → readable picture) ──────────────────────────────────────
 
     def lookup(self, company_id: str, query: str, *, depth: int = 2) -> dict:
-        node = self._graph.find_entity(company_id, query)
+        # A NAME CAN MEAN MORE THAN ONE PERSON, and the graph deliberately keeps them apart
+        # rather than merging on a name. Picking one silently here would spend that care at
+        # the exact moment it was meant to pay off: on the live graph "Rachel" is a client
+        # who writes in AND a bare card made from a passing mention, and answering with
+        # either alone tells the founder something false about the other.
+        people = self._graph.find_people(company_id, query)
+
+        # AMBIGUOUS MEANS TWO PEOPLE WE ACTUALLY KNOW, not two rows. A card with no address
+        # was made by somebody NAMING this person in passing; it is an unresolved reference,
+        # not a rival identity, and it holds nothing that could be confused with the other.
+        # Counting it made Alex ask "which Rachel?" between a client with six addresses and
+        # a bare row - a question with no useful answer, about a distinction the founder
+        # cannot see. Two cards that each carry addresses is the real case (one name, two
+        # working addresses, nothing linking them) and that question is worth asking.
+        known = [p for p in people if ((p.get("attributes") or {}).get("emails"))]
+        if len(known) > 1:
+            return {"found": True, "ambiguous": True, "query": query,
+                    "candidates": [self._who(p) for p in known]}
+        node = (known[0] if known else (people[0] if people else None)) \
+            or self._graph.find_entity(company_id, query)
         if not node:
             return {"found": False, "query": query}
         graph = self._graph.neighbors(company_id, node["id"], depth=depth)
@@ -118,3 +137,25 @@ class GraphService:
             "connected_count": len(ents) - 1,
             "relationships": rels[:60],
         }
+
+    def _who(self, person: dict) -> dict:
+        """One candidate, described by what actually distinguishes them from the others.
+
+        The addresses are the point: two cards named "Rachel" are indistinguishable until
+        the thing that separates them is shown, and it is what the founder recognises.
+        """
+        attrs = person.get("attributes") or {}
+        emails = [str(e) for e in (attrs.get("emails") or [])]
+        rels: list[str] = []
+        try:
+            graph = self._graph.neighbors(person["company_id"], person["id"], depth=1)
+            ents = graph["entities"]
+            for e in graph["edges"][:8]:
+                s = ents.get(e["src_id"], {}).get("name") or "?"
+                d = ents.get(e["dst_id"], {}).get("name") or "?"
+                rels.append(f"{s} -{e['relation']}→ {d}")
+        except Exception as ex:
+            log.debug(f"candidate context skipped: {ex}")
+        return {"name": person.get("name"), "emails": emails,
+                "known_by": "their own messages" if emails else "a passing mention",
+                "context": rels}

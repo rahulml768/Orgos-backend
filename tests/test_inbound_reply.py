@@ -20,6 +20,11 @@ COMPANY = "co-1"
 ROW = {
     "id": "e-1", "company_id": COMPANY,
     "kind": "request", "identity_status": "resolved",
+    # A customer asking for a price is answered by writing back - the case this whole file
+    # is about. Stated rather than assumed since migration 103: a request whose answer lives
+    # somewhere email cannot reach it (an RSVP, an alert to go and look) is refused here, and
+    # a fixture without this would be testing that refusal instead of the draft.
+    "answer_by": "reply",
     "original_from": "customer@acme.com", "original_to": "info@zavorik.com",
     "original_subject": "Pricing for 40 seats",
     "reply_from": "info@zavorik.com", "reply_account_ref": "acc-1",

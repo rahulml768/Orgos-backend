@@ -156,7 +156,31 @@ def action_count(sections: list[dict]) -> int:
     return total
 
 
+def is_unstructured(sections: list[dict]) -> bool:
+    """True when the digest came back as prose - no labelled parts to read.
+
+    The prompt asks for them and most days they arrive, but nothing enforces it, and a
+    digest written as three paragraphs parses into one untitled block. That is not a
+    formatting nicety: every count below is derived from the headings.
+    """
+    return not any((s.get("title") or "").strip() for s in sections)
+
+
 def subject_for(base: str, sections: list[dict]) -> str:
+    """The subject, which exists to answer "do I have to open this?" before it is opened.
+
+    THE UNSTRUCTURED CASE IS NOT ZERO. Measured on real deliveries: four of five daily
+    digests came back as prose with no headings, counted as zero actions, and went out
+    saying "nothing needs you" - over a body whose own first line was "two approvals are
+    waiting". The subject was not merely unhelpful, it was false, and it is the half a
+    founder reads on a phone without opening anything.
+
+    So "nothing needs you" is now only said when we actually looked and found nothing. When
+    the shape never arrived we say nothing about counts, because not knowing and knowing
+    there is nothing are different, and only one of them is safe to announce.
+    """
+    if is_unstructured(sections):
+        return base
     n = action_count(sections)
     if n <= 0:
         return f"{base} - nothing needs you"
