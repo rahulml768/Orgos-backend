@@ -26,6 +26,9 @@ _EYEBROWS = {
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",
     "campaign_alert": "Campaign alert",
+    # The one that arrives unprompted seconds after a mailbox is connected. Named so
+    # it does not open looking like the morning check-in it is not.
+    "mailbox_first_read": "What I found in your mailbox",
 }
 
 

@@ -8972,14 +8972,54 @@ class CeoAgent:
         for r in rows:
             if not ((r.get("attributes") or {}).get("emails")):
                 continue
-            for key in MemoryIngestService._sender_keys(r.get("name") or ""):
-                # Two characters is not a name anyone means on purpose; it is a syllable that
-                # happens to appear in ordinary Hindi and English words.
-                if len(key) > 2:
+            keys = set(MemoryIngestService._sender_keys(r.get("name") or ""))
+            # FIRST NAMES TOO, and only here. The identity path refuses to split a name,
+            # because a shorter name belongs to other people and merging on it is
+            # irreversible. This path only DISPLAYS a card, and people ask for each other by
+            # first name - "Monika ke saath kya chal raha hai" reached nothing while her
+            # meeting sat on a card filed under "Monika Rawat". If two contacts share a
+            # first name both are shown, which is the block's ordinary ambiguous case.
+            for key in list(keys):
+                first = key.split(" ", 1)[0].strip()
+                if len(first) > 3:
+                    keys.add(first)
+            for key in keys:
+                # Three characters is not a name anyone means on purpose; it is a syllable
+                # that happens to appear in ordinary Hindi and English words.
+                if len(key) > 3:
                     out.append((key, r))
         # Longest first, so "Kailash Bisht" is preferred over a bare "Kailash".
         out.sort(key=lambda kv: -len(kv[0]))
         self._people_cache[self.company_id] = (_t.time() + self._PEOPLE_TTL_S, out)
+        return out
+
+    def _person_meetings(self, card: dict, limit: int = 3) -> list[str]:
+        """When we last actually sat with them, newest first.
+
+        The links above are built from what people WROTE. A meeting is the other half of a
+        working relationship and reads differently to a founder: "you met her on the 12th"
+        settles a question that a list of emails only circles. Kept to the last few - the
+        point is recency, and a full attendance history is a different question.
+        """
+        from app.db.client import supabase
+        name = (card.get("name") or "").strip()
+        if not name:
+            return []
+        try:
+            rows = (supabase.table("temporal_observations")
+                    .select("detail,observed_at")
+                    .eq("company_id", self.company_id).eq("source", "calendar")
+                    .ilike("subject", name)
+                    .order("observed_at", desc=True).limit(limit).execute().data or [])
+        except Exception as e:
+            log.debug(f"person meetings skipped: {e}")
+            return []
+        out = []
+        for r in rows:
+            when = str(r.get("observed_at") or "")[:10]
+            detail = str(r.get("detail") or "").strip()
+            if detail:
+                out.append(f"    {detail}{f'  [{when}]' if when else ''}")
         return out
 
     def _person_links(self, card: dict, *, depth_names: dict) -> list[str]:
@@ -9119,6 +9159,7 @@ class CeoAgent:
             # `neighbors()` walks two hops and fetches each node, which is the right shape
             # for an explicit lookup and far too slow for something on every message.
             out.extend(self._person_links(c, depth_names=link_names))
+            out.extend(self._person_meetings(c))
         ambiguous = len(known) > 1
 
         header = ("PEOPLE THIS MESSAGE IS ABOUT - contacts the company corresponds with "
@@ -9133,7 +9174,15 @@ class CeoAgent:
             "card in front of you. Finish with the one move that would help, and never hand "
             "it back with 'let me know if you want me to check anything else'.\n"
             "An empty card means we have not read anything yet - never that nothing "
-            "happened, and never that we do not know them.")
+            "happened, and never that we do not know them.\n"
+            "SAY WHERE IT CAME FROM. Each line above ends with the message it was read out "
+            "of, as [from <sender>, <date>]. When you state one of these facts, carry that "
+            "with it - 'Rachel wants the Vercel migration (from her email, 12 Aug)'. It is "
+            "the difference between something they can check and something they have to "
+            "take your word for, and you are telling them about their own business, which "
+            "they know better than you do. Never invent or approximate one: a fact with no "
+            "[from ...] beside it is stated without a source, which is fine - inventing the "
+            "source is not.")
         if ambiguous:
             footer = ("MORE THAN ONE PERSON MATCHES and they are NOT the same person - "
                       "different addresses were kept apart on purpose. Do not pick one and "

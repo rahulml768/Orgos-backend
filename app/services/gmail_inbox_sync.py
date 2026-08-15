@@ -426,6 +426,16 @@ def enable_for(company_id: str, *, account_ref: str = "", days: int = DEFAULT_BA
         }, on_conflict="company_id,account_ref").execute()
         log.info(f"gmail sync enabled for {str(company_id)[:8]} "
                  f"({scope_label or 'inbox'}, {days}d)")
+        # Read it NOW, in the background, and say what was found. Waiting for the heartbeat
+        # meant the visible result of granting mailbox access was a toggle turning green -
+        # at the one moment the product can show that it already knows their work.
+        try:
+            from app.services.mailbox_first_read import run_async
+            run_async(company_id, account_ref=account_ref)
+        except Exception as e:
+            # Never at the cost of the consent itself: the flag is saved either way, and
+            # the sweep will pick the mailbox up on its own schedule.
+            log.warning(f"gmail sync: first read could not start: {e}")
         return (res.data or [None])[0]
     except Exception as e:
         log.warning(f"gmail sync: could not enable for {company_id}: {e}")

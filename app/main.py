@@ -123,6 +123,8 @@ async def _heartbeat_loop():
                            "InboxJudge")
     inbox_memory = _service("inbox memory", "app.services.inbox_memory_ingest",
                             "InboxMemoryIngest")
+    calendar_memory = _service("calendar memory", "app.services.calendar_memory_ingest",
+                               "CalendarMemoryIngest")
     approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
     meetings = _service("meeting prep", "app.services.meeting_prep_service",
                         "MeetingPrepService")
@@ -268,6 +270,13 @@ async def _heartbeat_loop():
                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if mem.get("read"):
                 log.info(f"Inbox memory: {mem}")
+
+            # Meetings, on the same principle and a fraction of the cost - no model call in
+            # this path at all, because who was in a room and for how long is something the
+            # calendar states rather than something to be judged.
+            cal = await _step("calendar memory", calendar_memory, "sweep") or {}
+            if cal.get("meetings"):
+                log.info(f"Calendar memory: {cal}")
 
             # ── Forwarded email: the backstop, not the main path ──────────────
             # Triage normally runs the moment the email lands, from the webhook. This

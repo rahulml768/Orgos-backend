@@ -80,9 +80,13 @@ async def google_calendar_authorize(auth: dict = Depends(get_current_user_with_s
         raise AppException(400, "NO_WORKSPACE", "No active workspace")
     svc = GoogleCalendarOAuthService()
     if not svc.configured():
+        # The names here are the ones `configured()` actually reads. They said
+        # GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET, which exist nowhere - so the one error
+        # message whose whole job is to say what is missing sent people to set two
+        # variables that would have changed nothing.
         raise AppException(400, "NOT_CONFIGURED",
                            "Google Calendar OAuth is not configured on the server "
-                           "(GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / "
+                           "(GOOGLE_CALENDAR_CLIENT_ID / GOOGLE_CALENDAR_CLIENT_SECRET / "
                            "GOOGLE_CALENDAR_REDIRECT_URI).")
     return success(data={"authorize_url": svc.authorize_url(company_id)})
 
