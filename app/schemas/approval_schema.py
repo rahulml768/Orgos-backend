@@ -2,6 +2,17 @@ from pydantic import BaseModel
 from typing import Optional
 
 
+class ReviseApprovalRequest(BaseModel):
+    """Change what is being approved without deciding it.
+
+    One of the two, not both. `body` is the founder's own text and is taken literally -
+    what they typed is what goes out. `instruction` is a change described in words ("say
+    Friday not Thursday") and is redrafted, which is what a phone can realistically send.
+    """
+    body: Optional[str] = None
+    instruction: Optional[str] = None
+
+
 class UpdateApprovalRequest(BaseModel):
     status: str  # 'approved' | 'rejected'
     feedback: Optional[str] = None

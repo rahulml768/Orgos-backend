@@ -93,6 +93,13 @@ class MessagingGateway:
                 replace_via_response_url(response_url,
                     ":warning: This workspace isn't linked to a Zavorik AI company.")
                 return
+            # Asked for, not decided. The card is deliberately NOT rewritten: it is still
+            # pending, and replacing it with "editing…" would remove the two buttons the
+            # reviewer needs the moment the new draft lands.
+            if decision == "edit":
+                self._ask_slack_edit(company_id, data)
+                return
+
             status = "approved" if decision == "approve" else "rejected"
             from app.services.approval_service import ApprovalService
             # No RBAC gate here: the click already came from an authenticated member of the
@@ -185,6 +192,19 @@ class MessagingGateway:
                 send_text(sender, f"That one was already {current}.\n_{title}_")
                 return
 
+            # EDIT IS NOT A DECISION, and this is the branch that keeps it from becoming
+            # one. It answers with a question and stops - the approval stays exactly as
+            # pending as it was, and what the founder types next is picked up by the
+            # message path and turned into a revision.
+            if decision == "edit":
+                self._remember_edit_intent(owner, company, approval_id)
+                send_text(sender,
+                          f"What should I change?\n_{title}_\n\n"
+                          "Reply with the change in your own words - \"say Friday not "
+                          "Thursday\", \"drop the last line\" - and I'll redraft it and "
+                          "send it back for approval. Nothing goes out until you approve.")
+                return
+
             from app.services.approval_service import ApprovalService
             result = ApprovalService().review_approval(
                 approval_id, company, status,
@@ -195,6 +215,82 @@ class MessagingGateway:
             log.error(f"whatsapp approval decision failed: {e}")
             send_text(sender, "Something went wrong finishing that - open Zavorik AI → "
                               "Approvals and it'll still be there.")
+
+    @staticmethod
+    def _ask_slack_edit(company_id: str, data: dict) -> None:
+        """Ask for the change in a thread under the card, and remember what it is about.
+
+        A THREAD, not a modal. Slack's modal would let them retype the whole email, which
+        sounds better and is the wrong trade here: it needs views.open, a view_submission
+        route and a second way for text to reach an approval, all to serve an edit that is
+        usually six words. A threaded reply reuses the path that already carries answers on
+        both platforms, so WhatsApp and Slack behave the same and there is one thing to fix
+        if it breaks.
+        """
+        try:
+            from app.messaging.adapters.slack import post_message_full
+            from app.repositories.open_question_repository import OpenQuestionRepository
+
+            channel = data.get("channel_id") or ""
+            ts = data.get("message_ts") or ""
+            approval_id = data.get("approval_id") or ""
+            if not (channel and ts and approval_id):
+                log.warning("slack edit: no thread to ask in - ignoring the tap")
+                return
+
+            post_message_full(
+                channel,
+                "What should I change? Reply in this thread in your own words - "
+                "_\"say Friday not Thursday\"_, _\"drop the last line\"_ - and I'll "
+                "redraft it and put it back here for approval. Nothing goes out until "
+                "you approve.",
+                thread_ts=ts)
+
+            repo = OpenQuestionRepository()
+            stale = repo.find_open_for_channel("slack", channel, "approval_edit")
+            if stale:
+                repo.answer(stale["id"], stale.get("company_id") or company_id,
+                            "(superseded - a newer edit was started)")
+            repo.ask(company_id, "What should I change?",
+                     subject_kind="approval_edit", subject_id=approval_id,
+                     subject_label="an approval",
+                     refs={"slack": {"channel_id": channel, "thread_id": ts}})
+        except Exception as e:
+            log.warning(f"slack edit request failed: {e}")
+
+    @staticmethod
+    def _remember_edit_intent(owner_id: str, company_id: str, approval_id: str) -> None:
+        """Record that the next thing this person types is a change to this approval.
+
+        Written to `open_questions` rather than held in memory, for the reason every other
+        state in this path is: the founder taps Edit, gets distracted, answers twenty minutes
+        later from a phone that reconnected to a different server. An in-process dict loses
+        that; a row does not.
+
+        A previous, unanswered edit request on the same approval is closed first. Otherwise
+        the unique key holds the old row, the new question is silently dropped, and the reply
+        lands on a request from an hour ago.
+        """
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+            from app.services.digest_delivery import owner_phone
+
+            phone = owner_phone(owner_id)
+            if not phone:
+                return
+            repo = OpenQuestionRepository()
+            stale = repo.find_open_for_channel("whatsapp", phone, "approval_edit")
+            if stale:
+                repo.answer(stale["id"], stale.get("company_id") or company_id,
+                            "(superseded - a newer edit was started)")
+            repo.ask(company_id, "What should I change?",
+                     subject_kind="approval_edit", subject_id=approval_id,
+                     subject_label="an approval",
+                     refs={"whatsapp": {"channel_id": phone}})
+        except Exception as e:
+            # Not fatal to the tap: the founder has already been asked. Worst case their
+            # reply is treated as an ordinary message and Alex answers it in chat.
+            log.warning(f"could not record the edit request: {e}")
 
     @staticmethod
     def _approval_for_owner(owner_id: str, approval_id: str) -> tuple[str | None, dict | None]:
@@ -315,8 +411,17 @@ class MessagingGateway:
         """
         try:
             from app.repositories.open_question_repository import OpenQuestionRepository
-            return OpenQuestionRepository().find_open_for_ref(
+            repo = OpenQuestionRepository()
+            found = repo.find_open_for_ref(
                 msg.platform.value, msg.channel_id, msg.thread_id)
+            if found:
+                return found
+            # Nothing threaded. One kind of question is still answerable: the edit we just
+            # asked for, because the founder tapped a button seconds ago and is now typing.
+            # Kept to that kind - see find_open_for_channel - so an untethered "yes" cannot
+            # land on some other question that happens to be open on this number.
+            return repo.find_open_for_channel(
+                msg.platform.value, msg.channel_id, "approval_edit")
         except Exception as e:
             # Fail closed. A lookup that errored is not permission to answer in a thread
             # we may have nothing to do with.

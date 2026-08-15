@@ -32,20 +32,36 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-#: What the buttons say. Two, not three: Meta allows three and the temptation is to add
-#: "Open in app", which is not a decision and would sit next to two that are - the one
-#: shaped like an escape hatch is the one that gets tapped.
+#: What the buttons say. Meta allows three, and the third was long left empty on purpose -
+#: "Open in app" is not a decision, and a button shaped like an escape hatch is the one that
+#: gets tapped.
+#:
+#: EDIT EARNS IT, because it is the answer to most drafts. Approve and Reject were the whole
+#: vocabulary, and almost nothing a founder wants to do with a reply is either: move a date,
+#: soften a line, cut a sentence they would never say. With two buttons all of that had to
+#: be spelled Reject - which threw the draft away and told us nothing. Seven of them here
+#: ended exactly that way.
 APPROVE_LABEL = "Approve"
 REJECT_LABEL = "Reject"
+EDIT_LABEL = "Edit"
 
 #: Body room. Meta's own limit is 1024 and the adapter truncates to it; this is smaller on
 #: purpose, because the body of an approval is read on a phone with two buttons under it and
 #: a wall of text pushes them off the screen. The detail lives in the app.
 BODY_ROOM = 700
 
+#: Except when the detail IS the decision. A reply draft is not a summary of something to
+#: approve - it is the words that will be sent to a customer, and approving text you can
+#: only see two thirds of is not approving it. Reported by the founder: a draft arrived cut
+#: off mid-sentence with two buttons under it. So these get Meta's full allowance, and when
+#: even that is not enough they are told plainly rather than handed an ellipsis.
+FULL_TEXT_TYPES = {"inbound_reply"}
+BODY_ROOM_FULL = 1000
+_CUT_NOTE = "\n\n[cut off here - open the app to read the rest before approving]"
+
 
 def post_approval_card(company_id: str, *, approval_id: str, title: str,
-                       risk: str = "", detail: str = "") -> bool:
+                       risk: str = "", detail: str = "", kind: str = "") -> bool:
     """Put an approval on the owner's phone with Approve/Reject buttons.
 
     Returns True only if Meta accepted it. False covers every ordinary reason it did not -
@@ -67,9 +83,12 @@ def post_approval_card(company_id: str, *, approval_id: str, title: str,
             return False
 
         res = send_buttons(
-            phone, _body(title, risk, detail),
+            phone, _body(title, risk, detail, kind),
+            # Edit last, so the two irreversible ones keep the positions the founder's
+            # thumb already knows.
             [(button_id("approve", approval_id), APPROVE_LABEL),
-             (button_id("reject", approval_id), REJECT_LABEL)],
+             (button_id("reject", approval_id), REJECT_LABEL),
+             (button_id("edit", approval_id), EDIT_LABEL)],
         )
         if sent_message_id(res):
             return True
@@ -97,7 +116,7 @@ def _owner_phone(company_id: str) -> str:
         return ""
 
 
-def _body(title: str, risk: str, detail: str) -> str:
+def _body(title: str, risk: str, detail: str, kind: str = "") -> str:
     """What they read before deciding.
 
     The title leads because it is the decision; risk is named only when it is high, since a
@@ -111,4 +130,12 @@ def _body(title: str, risk: str, detail: str) -> str:
     if (detail or "").strip():
         lines.append(detail.strip())
     body = "\n\n".join(lines)
-    return body if len(body) <= BODY_ROOM else body[:BODY_ROOM - 1].rstrip() + "…"
+    room = BODY_ROOM_FULL if kind in FULL_TEXT_TYPES else BODY_ROOM
+    if len(body) <= room:
+        return body
+    # An ellipsis reads as "trailed off", which is what a person does at the end of a
+    # thought, not what a machine does when it runs out of room. Said outright, because the
+    # cost of misreading it is a half-read message going to a customer.
+    if kind in FULL_TEXT_TYPES:
+        return body[:room - len(_CUT_NOTE) - 1].rstrip() + _CUT_NOTE
+    return body[:room - 1].rstrip() + "…"

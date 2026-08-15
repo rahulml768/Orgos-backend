@@ -45,7 +45,8 @@ class AwaitingReplyService:
         try:
             rows = (self._db.table("inbound_emails")
                     .select("thread_id,from_name,subject,received_at,sent_at,reply_to,"
-                            "original_from,attention,is_correspondence")
+                            "original_from,attention,is_correspondence,"
+                            "draft_status,draft_unknowns")
                     .eq("company_id", company_id).neq("attention", "drop")
                     .order("received_at", desc=True).limit(600).execute().data or [])
         except Exception as e:
@@ -93,6 +94,13 @@ class AwaitingReplyService:
                 "subject": (msg.get("subject") or "").strip(),
                 "days_waiting": days,
                 "last_message_at": msg.get("received_at"),
+                # WHY THIS ONE IS STILL SITTING THERE. Alex tried, found she could only
+                # write "I'm checking on that", and held it rather than sending the founder
+                # an approval for a sentence that answers nothing. Carrying the gap here is
+                # what turns a stalled thread into a request the founder can act on: they
+                # know the one fact that is missing, and nobody else does.
+                "needs_you": msg.get("draft_status") == "needs_you",
+                "missing": (msg.get("draft_unknowns") or "").strip() or None,
             })
 
         out.sort(key=lambda r: -r["days_waiting"])

@@ -13,6 +13,10 @@ from app.repositories.user_repository import UserRepository
 from app.services.rbac_service import RbacService
 from app.core.logger import get_logger
 
+#: The one approval type that can rewrite itself, because it owns a writer. Named here
+#: rather than imported so this module does not pull the reply service in at import time.
+APPROVAL_TYPE_INBOUND_REPLY = "inbound_reply"
+
 log = get_logger(__name__)
 
 
@@ -112,7 +116,10 @@ class ApprovalService:
             try:
                 from app.services.whatsapp_service import post_approval_card as wa_card
                 wa_card(company_id, approval_id=row["id"], title=title,
-                        risk=risk_level, detail=self._approval_detail(type, payload))
+                        risk=risk_level, detail=self._approval_detail(type, payload),
+                        # The type decides how much of the detail survives the trim:
+                        # a reply draft IS the decision and must arrive whole.
+                        kind=type)
             except Exception:
                 pass
             try:
@@ -257,6 +264,93 @@ class ApprovalService:
             except (TypeError, ValueError):
                 continue
         return None
+
+    def revise_approval(
+        self,
+        approval_id: str,
+        company_id: str,
+        *,
+        body: str | None = None,
+        instruction: str | None = None,
+        reviewer_id: str | None = None,
+    ) -> dict | None:
+        """Change what is being approved, instead of only saying yes or no to it.
+
+        APPROVE AND REJECT ARE NOT THE WHOLE ANSWER. Most of what a founder wants to do with
+        a draft is neither: move the date, soften a line, drop a sentence they would never
+        say. With two buttons the only way to express that is Reject - which throws the
+        draft away, tells the system nothing about what was wrong, and leaves them to write
+        it themselves. Measured here: seven rejections, all of them ending that way.
+
+        TWO WAYS IN, because the surfaces differ. In the app they edit the text and send it
+        back - `body` replaces what is there, no model involved, and what they typed is
+        exactly what will go out. From Slack or WhatsApp they type an instruction ("make it
+        shorter", "say Friday not Thursday") - `instruction` re-drafts, because nobody
+        rewrites an email on their phone.
+
+        STAYS PENDING EITHER WAY. A revision is not a decision, and a version they have not
+        read yet must not be one keystroke from a customer's inbox.
+        """
+        approval = self._approvals.get_by_id(approval_id, company_id)
+        if not approval:
+            return None
+        if (approval.get("status") or "").lower() != "pending":
+            log.info(f"revise: approval {str(approval_id)[:8]} is "
+                     f"{approval.get('status')}, not pending - refused")
+            return None
+
+        payload = dict(approval.get("payload") or {})
+        new_body = (body or "").strip()
+
+        if not new_body and (instruction or "").strip():
+            new_body = self._redraft(approval, payload, instruction.strip())
+            if not new_body:
+                return None
+        if not new_body:
+            return None
+
+        payload["body"] = new_body
+        # The founder's own words are no longer a draft with open questions attached: they
+        # wrote it, so the caveat that something was missing is theirs to have resolved.
+        if body:
+            payload.pop("unknowns", None)
+
+        updated = self._approvals.update_routing(approval_id, company_id, {
+            "payload": payload,
+            "revision_number": int(approval.get("revision_number") or 0) + 1,
+        })
+        if updated:
+            log.info(f"approval {str(approval_id)[:8]} revised to v"
+                     f"{updated.get('revision_number')} "
+                     f"({'edited' if body else 'redrafted from an instruction'})")
+        return updated
+
+    def _redraft(self, approval: dict, payload: dict, instruction: str) -> str:
+        """Rewrite the draft to follow one instruction, keeping everything else.
+
+        Runs through the same writer that produced it, so the rules it already follows -
+        no invented facts, the company's voice, the unknowns discipline - still apply. A
+        second, looser path here would be a way to say things the first path forbids.
+        """
+        if (approval.get("type") or "") != APPROVAL_TYPE_INBOUND_REPLY:
+            # Only the reply type knows how to rewrite itself. Anything else would need its
+            # own writer, and guessing at one would edit a payload nobody validated.
+            log.info(f"revise: no redraft path for type {approval.get('type')}")
+            return ""
+        try:
+            from app.db.client import supabase
+            from app.services.inbound_reply_service import InboundReplyService
+
+            rows = (supabase.table("inbound_emails").select("*")
+                    .eq("id", payload.get("email_id")).limit(1).execute().data or [])
+            if not rows:
+                return ""
+            written = InboundReplyService().rewrite(rows[0], payload.get("body") or "",
+                                                    instruction)
+            return (written or {}).get("body") or ""
+        except Exception as e:
+            log.warning(f"revise: redraft failed: {e}")
+            return ""
 
     def review_approval(
         self,

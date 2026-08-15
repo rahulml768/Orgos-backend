@@ -113,6 +113,33 @@ class OpenQuestionRepository(BaseRepository):
             log.warning(f"open question could not be reopened: {e}")
             return None
 
+    def find_open_for_channel(self, platform: str, channel_id: str,
+                              subject_kind: str) -> dict | None:
+        """The newest unanswered question of one kind asked in this channel, ignoring thread.
+
+        A LOOSER MATCH, AND ONLY WHERE THE THREAD CANNOT BE RELIED ON. `find_open_for_ref`
+        needs the message being replied to, which is right for a question that arrived among
+        others - the reply says which one it answers. It is wrong for the case where we just
+        asked and are waiting: on WhatsApp almost nobody long-presses to reply, they type,
+        and a typed answer carries no thread at all.
+
+        Narrowed by `subject_kind` for exactly that reason. Matching any open question on a
+        channel would let "yes" land on whichever one happened to be oldest; matching one
+        kind means the caller has already established what it is waiting for.
+        """
+        if not (platform and channel_id and subject_kind):
+            return None
+        try:
+            rows = (self._db.table(self._table).select("*")
+                    .is_("answered_at", "null")
+                    .eq("subject_kind", subject_kind)
+                    .contains("channel_ref", {platform: {"channel_id": channel_id}})
+                    .order("asked_at", desc=True).limit(1).execute()).data or []
+            return rows[0] if rows else None
+        except Exception as e:
+            log.warning(f"open question channel lookup failed: {e}")
+            return None
+
     def find_open_for_ref(self, platform: str, channel_id: str,
                           thread_id: str) -> dict | None:
         """Which unanswered question was asked right here, if any.

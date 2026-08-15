@@ -78,7 +78,12 @@ _TEXT_TYPES = {"text"}
 #: was about - and the two functions live next to each other because a build and a parse
 #: that drift apart produce buttons that come back meaning nothing.
 _DECISION_SEP = "::"
+#: "edit" sits alongside the two decisions because it arrives the same way - a tapped button
+#: whose id has to survive the round trip - but it is NOT one. It changes what is being
+#: approved and leaves the approval open, so everything downstream has to keep the two
+#: apart: a tap that edits must never fall through to a branch that decides.
 DECISIONS = ("approve", "reject")
+TAPS = ("approve", "reject", "edit")
 
 
 def button_id(decision: str, approval_id: str) -> str:
@@ -87,16 +92,16 @@ def button_id(decision: str, approval_id: str) -> str:
 
 
 def read_button_id(value: str) -> tuple[str, str]:
-    """(decision, approval_id) from a tapped button, or ("", "") if it is not one of ours.
+    """(tap, approval_id) from a tapped button, or ("", "") if it is not one of ours.
 
-    Strict about the decision word: anything that is not approve or reject is refused rather
-    than passed along, because whatever is downstream of this turns a string into an action
-    on somebody's mail. An unrecognised id is a button from another feature, an older
-    format, or a person typing - none of which should decide an approval.
+    Strict about the word: anything not in `TAPS` is refused rather than passed along,
+    because whatever is downstream of this turns a string into an action on somebody's mail.
+    An unrecognised id is a button from another feature, an older format, or a person typing
+    - none of which should touch an approval.
     """
     decision, _, approval_id = str(value or "").partition(_DECISION_SEP)
     decision, approval_id = decision.strip().lower(), approval_id.strip()
-    if decision not in DECISIONS or not approval_id:
+    if decision not in TAPS or not approval_id:
         return "", ""
     return decision, approval_id
 

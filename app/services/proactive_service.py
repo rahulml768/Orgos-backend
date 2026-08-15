@@ -1187,8 +1187,15 @@ class ProactiveService:
         if not waiting:
             return ""
 
-        lines = [f"- {w['who'] or w['address']} - {w['days_waiting']} days - "
-                 f"\"{(w['subject'] or '(no subject)')[:80]}\"" for w in waiting]
+        lines = []
+        for w in waiting:
+            line = (f"- {w['who'] or w['address']} - {w['days_waiting']} days - "
+                    f"\"{(w['subject'] or '(no subject)')[:80]}\"")
+            # Named, because it converts the item from "chase this" into a question the
+            # founder can answer in one line - and they are the only one who can.
+            if w.get("needs_you") and w.get("missing"):
+                line += f"\n    ONLY YOU CAN ANSWER: {w['missing'][:120]}"
+            lines.append(line)
         return (
             "PEOPLE WAITING ON A REPLY (their message is the last word on the thread):\n"
             + "\n".join(lines) + "\n"

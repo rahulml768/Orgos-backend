@@ -39,6 +39,8 @@ def route_answer(company_id: str, question: dict, answer: str) -> dict:
         out = _competitors(company_id, text)
     elif kind == "inbound_reply_address":
         out = _reply_address(company_id, text)
+    elif kind == "approval_edit":
+        out = _approval_edit(company_id, question, text)
     else:
         return {"routed": False, "reason": f"nothing listens for {kind!r}"}
 
@@ -85,6 +87,40 @@ def _competitors(company_id: str, answer: str) -> dict:
     except Exception as e:
         log.warning(f"answer routing failed for competitors: {e}")
         return {"routed": False, "reason": str(e)[:120]}
+
+
+def _approval_edit(company_id: str, question: dict, answer: str) -> dict:
+    """The change a founder typed after tapping Edit on an approval card.
+
+    Redrafts and leaves the approval PENDING. The reply they sent is an instruction, not a
+    decision, and a phone is the last place a version nobody has read should be one tap from
+    a customer's inbox - so the new draft goes back for approval like the first one did.
+
+    Their own words are quoted back with it. Redrafting is the one step here they cannot
+    see, and "here it is again" without saying what was changed asks them to diff two emails
+    on a phone.
+    """
+    approval_id = (question or {}).get("subject_id") or ""
+    if not approval_id:
+        return {"routed": False, "reason": "no approval on the question"}
+    try:
+        from app.services.approval_service import ApprovalService
+        updated = ApprovalService().revise_approval(
+            approval_id, company_id, instruction=answer)
+    except Exception as e:
+        log.warning(f"approval edit failed: {e}")
+        return {"routed": False, "reason": str(e)}
+
+    if not updated:
+        # Decided while they were typing, or nothing usable came back. Said plainly, because
+        # silence here reads as the edit having been applied.
+        return {"routed": False, "reason": "could not revise",
+                "reply": "I couldn't change that one - it may already have been decided. "
+                         "Open Zavorik AI → Approvals to check."}
+    body = ((updated.get("payload") or {}).get("body") or "").strip()
+    return {"routed": True, "revision": updated.get("revision_number"),
+            "reply": f"Updated - you asked me to: {answer.strip()[:120]}\n\n"
+                     f"{body[:700]}\n\nStill waiting on your approval."}
 
 
 def _reply_address(company_id: str, answer: str) -> dict:

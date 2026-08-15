@@ -448,6 +448,11 @@ def post_approval_card(channel: str, *, approval_id: str, title: str, risk: str 
              "text": {"type": "plain_text", "text": "Approve"}, "value": approval_id},
             {"type": "button", "style": "danger", "action_id": "reject",
              "text": {"type": "plain_text", "text": "Reject"}, "value": approval_id},
+            # Neither of the above. Most of what a reviewer wants to do with a draft is
+            # change one line in it, and with two buttons the only way to say that was
+            # Reject - which discards the draft and records nothing about what was wrong.
+            {"type": "button", "action_id": "edit",
+             "text": {"type": "plain_text", "text": "Edit"}, "value": approval_id},
         ],
     })
     body = {"channel": channel.lstrip("#"), "text": f"Approval needed: {title}",
@@ -472,9 +477,11 @@ def parse_interactivity(raw_body: bytes) -> dict | None:
     if not actions:
         return None
     action = actions[0]
-    decision = action.get("action_id")           # "approve" | "reject"
+    decision = action.get("action_id")           # "approve" | "reject" | "edit"
     approval_id = action.get("value") or ""
-    if decision not in ("approve", "reject") or not approval_id:
+    # "edit" is not a decision and must never reach the branch that decides one - see the
+    # gateway. It is allowed through here because it arrives by the same door.
+    if decision not in ("approve", "reject", "edit") or not approval_id:
         return None
     user = p.get("user") or {}
     return {
@@ -483,6 +490,12 @@ def parse_interactivity(raw_body: bytes) -> dict | None:
         "workspace_id": (p.get("team") or {}).get("id") or "",
         "user_name": user.get("name") or user.get("username") or "",
         "response_url": p.get("response_url") or "",
+        # Where the card is, so an edit can be asked for in a thread under it rather than
+        # as a new message somewhere else in the channel.
+        "channel_id": ((p.get("channel") or {}).get("id")
+                       or (p.get("container") or {}).get("channel_id") or ""),
+        "message_ts": ((p.get("message") or {}).get("ts")
+                       or (p.get("container") or {}).get("message_ts") or ""),
         "title": ((p.get("message") or {}).get("text") or "").replace("Approval needed: ", ""),
     }
 

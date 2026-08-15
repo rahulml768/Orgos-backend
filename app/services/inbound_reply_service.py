@@ -165,8 +165,15 @@ _SYSTEM = (
     "already begins with it.\n"
     "  body     - the reply itself, plain text, no signature block.\n"
     "  unknowns - one line naming what only the owner can answer, or empty if nothing. In "
-    "their terms ('whether we can be live by Friday'), not as an apology.\n\n"
-    'Return ONLY JSON: {"subject": str, "body": str, "unknowns": str}'
+    "their terms ('whether we can be live by Friday'), not as an apology.\n"
+    "  answers   - true if this reply actually TELLS THEM SOMETHING they did not already "
+    "know. False when everything you wrote amounts to acknowledging the message and "
+    "promising to come back - 'I'm checking on that and will let you know', 'I'm reviewing "
+    "it and will share feedback'. Those are true sentences and they are not answers: the "
+    "person has been waiting days for exactly that, and receiving it again costs more than "
+    "silence. Judge the BODY against what they asked, not against how polite it reads. If "
+    "the one thing they asked for sits in `unknowns`, this is false.\n\n"
+    'Return ONLY JSON: {"subject": str, "body": str, "unknowns": str, "answers": bool}'
 )
 
 
@@ -199,10 +206,38 @@ class InboundReplyService:
             self._record_failure(email_id, "reply model returned an empty body")
             return {"failed": "empty body"}
 
+        unknowns = str(written.get("unknowns") or "").strip() or None
+
+        # A DRAFT THAT ANSWERS NOTHING IS WORSE THAN NO DRAFT. Measured here: seven
+        # rejections, every one a holding line - "I'm checking on that and will let you
+        # know" - because the thing being asked about lives in somebody's head and not in
+        # the mailbox. Raising those as approvals spends the founder's attention twice: once
+        # reading it, once rejecting it, and the customer is no closer either way.
+        #
+        # So it is held instead, WITH the draft kept: the founder sees the person is waiting
+        # and what the missing fact is, adds the one line only they have, and sends. That is
+        # the same work they were going to do, minus the pretence that it was done for them.
+        if written.get("answers") is False:
+            self._save(email_id, {
+                "draft_subject": subject[:500],
+                "draft_body": body,
+                "draft_unknowns": unknowns,
+                "draft_status": "needs_you",
+                "draft_error": None,
+                # Cleared, because no approval is being raised for this one. A row that has
+                # been drafted before carries the id of THAT approval - already decided -
+                # and leaving it attached points the founder at a resolved card while the
+                # thread it belongs to is still open.
+                "approval_id": None,
+            })
+            log.info(f"inbound reply: nothing to tell {row.get('original_from')} yet - "
+                     f"held for the founder ({unknowns or 'no specific gap named'})")
+            return {"draft_status": "needs_you", "unknowns": unknowns}
+
         fields = {
             "draft_subject": subject[:500],
             "draft_body": body,
-            "draft_unknowns": (str(written.get("unknowns") or "").strip() or None),
+            "draft_unknowns": unknowns,
             "draft_status": "drafted",
             "draft_error": None,
         }
@@ -308,6 +343,97 @@ class InboundReplyService:
             return None
         return _loads(raw)
 
+    def rewrite(self, row: dict, current: str, instruction: str) -> dict | None:
+        """Redraft one reply to follow a change the founder asked for.
+
+        THE SAME WRITER, given the draft it already produced and one instruction. Not a
+        second, freer path: every rule the first pass follows - no invented facts, their
+        voice, the unknowns discipline - has to survive an edit, or "make it more confident"
+        becomes permission to assert something nobody knows.
+
+        The instruction wins on the point it names and nothing else. A founder asking for a
+        date change has not asked for a rewrite, and returning one makes them read the whole
+        thing again to find out what else moved.
+        """
+        current = (current or "").strip()
+        instruction = (instruction or "").strip()
+        if not (current and instruction):
+            return None
+
+        prompt = (
+            f"{self._as_prompt(row)}\n\n"
+            f"----\nTHE DRAFT AS IT STANDS:\n{current}\n\n"
+            f"WHAT THE OWNER WANTS CHANGED:\n{instruction}\n\n"
+            "Rewrite the body to do exactly that. Change what they asked about and leave "
+            "the rest as it is - same facts, same voice, same length unless the change "
+            "itself requires otherwise. If the instruction asks you to state something the "
+            "material above does not support, do NOT state it: write the closest honest "
+            "version and name the gap in `unknowns`, which is the one thing an edit may not "
+            "override."
+        )
+        try:
+            from app.agents.ceo_agent import _default_use_gemini, _llm_call
+            from app.services.content_critic import _loads
+
+            resp = _llm_call(
+                _default_use_gemini(),
+                messages=[{"role": "system", "content": _SYSTEM},
+                          {"role": "user", "content": prompt}],
+                temperature=0.3, max_tokens=1200,
+            )
+            return _loads((resp.choices[0].message.content or "").strip())
+        except Exception as e:
+            log.warning(f"inbound reply rewrite failed: {e}")
+            return None
+
+    def _corrections(self, company_id: str) -> str:
+        """What the founder said when they rejected a draft, or "".
+
+        THE FEEDBACK WAS ALREADY BEING COLLECTED AND THROWN AWAY. Eight rejections on file,
+        seven of them carrying the same sentence in the founder's own words - "draft asserted
+        things Alex could not know" - and nothing has ever read it back. The correction was
+        made once, cost them the time it takes to type, and bought nothing: the next draft
+        was written by something that had never heard it.
+
+        This is the clearest signal the product gets. A chat message has to be interpreted;
+        "rejected, because X" does not. Reusing it is also the cheapest way this improves at
+        all - no new capture, no new call, one field on a prompt that already runs.
+
+        DEDUPED AND CAPPED. The same objection repeated seven times is one lesson, and a
+        prompt listing it seven times teaches the model that repetition is the point.
+        """
+        try:
+            from app.db.client import supabase
+            rows = (supabase.table("approvals")
+                    .select("feedback,reviewed_at")
+                    .eq("company_id", company_id).eq("type", APPROVAL_TYPE)
+                    .eq("status", "rejected").not_.is_("feedback", "null")
+                    .order("reviewed_at", desc=True).limit(40).execute().data or [])
+        except Exception as e:
+            log.debug(f"reply corrections: lookup skipped: {e}")
+            return ""
+
+        seen, out = set(), []
+        for r in rows:
+            note = " ".join(str(r.get("feedback") or "").split())[:220]
+            key = note.lower()
+            if not note or key in seen:
+                continue
+            seen.add(key)
+            out.append(f"- {note}")
+            if len(out) >= 5:
+                break
+        if not out:
+            return ""
+        return (
+            "WHAT THE FOUNDER REJECTED BEFORE, in their words - these are corrections to "
+            "this exact job, not general advice:\n" + "\n".join(out) + "\n"
+            "Each one is a draft that was written, read, and refused. Do not repeat the "
+            "behaviour they describe. If following one would leave you with nothing to say, "
+            "that is the correct outcome: say the little you can stand behind and put the "
+            "rest in `unknowns` for them to fill.\n\n"
+        )
+
     def _history(self, row: dict) -> str:
         """Who this person is and what is already open with them, or "".
 
@@ -375,6 +501,10 @@ class InboundReplyService:
         return (
             f"WHAT THIS COMPANY STATES ABOUT ITSELF:\n{facts or '(nothing on file)'}\n\n"
             f"----\n"
+            # Corrections first, history second. What they refused governs how everything
+            # below may be used - a rule read after the material it constrains is a rule
+            # applied to whatever is left.
+            f"{self._corrections(row.get('company_id'))}"
             f"{self._history(row)}"
             f"THE CUSTOMER: {row.get('original_from') or 'unknown'}\n"
             f"THEY WROTE TO: {row.get('original_to') or 'unknown'}\n"
