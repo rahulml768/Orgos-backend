@@ -8944,11 +8944,43 @@ class CeoAgent:
             block = f"{block}\n\n{people}" if block else people
         return block
 
+    #: Entity types worth answering about besides people. Deliberately short: a founder asks
+    #: about the people and organisations they work with, and widening this to every noun in
+    #: the graph turns the auto-context into a dictionary lookup on ordinary words.
+    _SUBJECT_TYPES = ("company", "client", "competitor")
+
     #: (company_id -> (expires_at, [(searchable_name, card), ...])). Read on every message,
-    #: so it is held briefly rather than fetched each time; short enough that somebody who
-    #: wrote in this morning is findable by lunchtime.
-    _PEOPLE_TTL_S = 120
+    #: so it is held rather than fetched each time.
+    #:
+    #: TEN MINUTES, NOT TWO. Rebuilding it costs 2.4s - the names, plus one query per
+    #: direction to find which organisations are connected to anything - and at a two-minute
+    #: TTL an active founder paid that every few messages, on a path with five seconds for
+    #: everything including the memory search. Ten minutes of staleness costs nothing that
+    #: matters: the list changes when the ingest sweeps run, which is not more often than
+    #: that, and a contact who wrote in this morning is still findable before lunch.
+    _PEOPLE_TTL_S = 600
     _people_cache: dict = {}
+
+    def _linked_ids(self, ids: list[str]) -> set[str]:
+        """Which of these entities are connected to anything at all.
+
+        One query for the lot rather than one per row: this runs behind a cache, but the
+        first message after it expires would otherwise pay a round trip per company in the
+        graph.
+        """
+        if not ids:
+            return set()
+        from app.db.client import supabase
+        found: set[str] = set()
+        try:
+            for col in ("src_id", "dst_id"):
+                rows = (supabase.table("graph_edges").select(col)
+                        .eq("company_id", self.company_id)
+                        .in_(col, ids[:200]).limit(2000).execute().data or [])
+                found |= {r[col] for r in rows if r.get(col)}
+        except Exception as e:
+            log.debug(f"linked-entity lookup skipped: {e}")
+        return found
 
     def _known_people(self) -> list[tuple[str, dict]]:
         """Contacts the company corresponds with, by every name they answer to.
@@ -8965,14 +8997,37 @@ class CeoAgent:
         if hit and hit[0] > _t.time():
             return hit[1]
 
-        rows = (supabase.table("graph_entities").select("id,name,attributes")
-                .eq("company_id", self.company_id).eq("type", "person")
-                .limit(300).execute().data or [])
+        rows = (supabase.table("graph_entities").select("id,name,type,attributes")
+                .eq("company_id", self.company_id)
+                .in_("type", ["person", *self._SUBJECT_TYPES])
+                .limit(400).execute().data or [])
+        # Which of them are connected to anything. A company named once in passing has a
+        # row and no story; putting it in front of the founder announces knowledge we do
+        # not have. People are admitted on their addresses instead - see below - because a
+        # contact card is already evidence that they wrote to us.
+        linked = self._linked_ids([r["id"] for r in rows if (r.get("type") or "") != "person"])
+
         out: list[tuple[str, dict]] = []
         for r in rows:
-            if not ((r.get("attributes") or {}).get("emails")):
+            kind = (r.get("type") or "").lower()
+            if kind == "person":
+                if not ((r.get("attributes") or {}).get("emails")):
+                    continue
+            elif r["id"] not in linked:
+                # A NAME WITH NOTHING ATTACHED. Asked "who is the contact at Northgate
+                # Motors", the fact sat in the graph and Alex answered that she did not
+                # know - because only people were ever matched, and the company the
+                # question was about was not one. Companies and clients belong here too;
+                # bare mentions of them do not.
                 continue
             keys = set(MemoryIngestService._sender_keys(r.get("name") or ""))
+            if kind != "person":
+                # Only the full name for an organisation. "Northgate" alone is how a
+                # company gets confused with a road, a client and a competitor at once,
+                # and the first-name shortcut below is about how PEOPLE are addressed.
+                keys = {(r.get("name") or "").strip().lower()}
+                out.extend((k, r) for k in keys if len(k) > 3)
+                continue
             # FIRST NAMES TOO, and only here. The identity path refuses to split a name,
             # because a shorter name belongs to other people and merging on it is
             # irreversible. This path only DISPLAYS a card, and people ask for each other by
@@ -9136,7 +9191,13 @@ class CeoAgent:
         for c in shown[:4]:
             attrs = c.get("attributes") or {}
             emails = [str(e) for e in (attrs.get("emails") or [])]
-            who = f"writes from {emails[0]}" if emails else "known only from a mention"
+            # An organisation has no address to write from, and calling one "known only
+            # from a mention" describes a person who was named in passing - the opposite of
+            # a client with a history. Said as what it is instead.
+            if (c.get("type") or "") != "person":
+                who = "an organisation we work with"
+            else:
+                who = f"writes from {emails[0]}" if emails else "known only from a mention"
             if len(emails) > 1:
                 who += f" (+{len(emails) - 1} more addresses, same person)"
             out.append(f"- {c.get('name')} ({who})")
@@ -9159,12 +9220,16 @@ class CeoAgent:
             # `neighbors()` walks two hops and fetches each node, which is the right shape
             # for an explicit lookup and far too slow for something on every message.
             out.extend(self._person_links(c, depth_names=link_names))
-            out.extend(self._person_meetings(c))
+            if (c.get("type") or "") == "person":
+                # Meeting records are filed under a person's name - an organisation never
+                # matches one, so asking is a round trip guaranteed to return nothing on a
+                # path that has five seconds for everything.
+                out.extend(self._person_meetings(c))
         ambiguous = len(known) > 1
 
-        header = ("PEOPLE THIS MESSAGE IS ABOUT - contacts the company corresponds with "
-                  "(clients, colleagues, suppliers), NOT our AI staff. Their history below "
-                  "was built from their own messages:")
+        header = ("WHO AND WHAT THIS MESSAGE IS ABOUT - people the company corresponds with "
+                  "(clients, colleagues, suppliers) and the organisations behind them, NOT "
+                  "our own AI staff. Everything below was read out of their own messages:")
         footer = (
             "Answer from these cards. If the SPECIFIC thing they named is not on them, that "
             "is one short clause - 'no commitment on record' - and then you keep going with "

@@ -25,6 +25,15 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: The days on which a waiting thread is worth mentioning again.
+#:
+#: Tight at the start, where a reply still lands as a reply, and widening after - by three
+#: weeks the founder either cannot answer it or has decided not to, and a daily reminder
+#: about it only teaches them that this section is noise. An item marked `needs_you` is
+#: exempt: Alex tried to draft it, could not, and named the one fact only they have - that
+#: is a question, and a question that stops being asked stops being answered.
+_WAITING_STEPS = frozenset({2, 3, 5, 7, 10, 14, 21, 30, 45, 60})
+
 #: How many times a day a failing pass may be retried before it is left until tomorrow.
 #: The marker used to be written before the delivery checks, so a pass that produced nothing
 #: still counted as the day's run and never retried - seven of nine workspaces had a marker
@@ -1184,6 +1193,19 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"proactive: waiting block skipped ({e})")
             return ""
+
+        # NOT EVERY DAY, OR IT STOPS BEING READ. The block above this one carries a
+        # `shown_at` marker for exactly this reason - "a digest that repeats yesterday's
+        # list every morning teaches the founder to skim it" - and this one shipped without
+        # one, so the same five names would have arrived every morning with only the number
+        # moving. That is the shape of a notification people turn off.
+        #
+        # No marker is stored, because none is needed: the digest runs once a day, so a
+        # fixed set of day-counts IS the schedule. Days 2 and 3 are the nudge, then the
+        # gaps widen - a thread nobody has answered in three weeks does not need a daily
+        # reminder, it needs an occasional one that still lands.
+        waiting = [w for w in waiting if w.get("days_waiting") in _WAITING_STEPS
+                   or w.get("needs_you")]
         if not waiting:
             return ""
 

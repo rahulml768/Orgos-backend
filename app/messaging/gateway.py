@@ -481,7 +481,33 @@ class MessagingGateway:
         reply, actions = agent.run(
             company, history=history, user_message=self._frame(text, msg, question),
         )
+
+        # THE SAME TURN, REMEMBERED THE SAME WAY. The web chat feeds every finished turn to
+        # memory capture; this path calls the agent directly and did not, so the identical
+        # sentence was learned from when typed into the app and forgotten when sent from a
+        # phone. A founder who works mostly on Slack was teaching Alex nothing, and nothing
+        # about that was visible - the answers were fine, only the memory was empty.
+        #
+        # The RAW text is captured, not the framed version: the frame adds who is speaking
+        # and where, which is scaffolding for the model rather than something that happened.
+        self._capture(company["id"], text, reply or "")
         return reply or "Done.", (actions or [])
+
+    @staticmethod
+    def _capture(company_id: str, user_message: str, reply: str) -> None:
+        """Hand the turn to memory capture, off the reply path.
+
+        Reuses the web chat's own function rather than calling the ingest directly, so the
+        two doors cannot drift - the length floor, the source label and the threading are
+        decided in one place and apply wherever the founder happens to be typing.
+        """
+        try:
+            from app.services.chat_service import _capture_turn
+            _capture_turn(company_id, user_message, reply)
+        except Exception as e:
+            # Never at the cost of the reply: the founder already has their answer, and a
+            # capture that failed is a quiet loss, not a broken conversation.
+            log.debug(f"messaging: memory capture skipped: {e}")
 
     @staticmethod
     def _send_files(company: dict, msg: InboundMessage, actions: list[dict]) -> None:
