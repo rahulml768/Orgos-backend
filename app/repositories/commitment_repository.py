@@ -65,17 +65,36 @@ class CommitmentRepository(BaseRepository):
             log.warning(f"Commitment get_open failed: {e}")
             return []
 
-    def get_by_status(self, company_id: str, status: str, limit: int = 30) -> list:
+    def get_by_status(self, company_id: str, status: str, limit: int = 30,
+                      *, since: str | None = None, due_before: str | None = None) -> list:
+        """Commitments, optionally bounded in time.
+
+        TWO DIFFERENT DATES, because "today's action items" is two different questions and
+        answering the wrong one is useless in a way that is hard to notice:
+
+            since       when it was CAPTURED. "What came out of today" - the list somebody
+                        asks for at the end of a day of meetings.
+            due_before  when it is OWED. "What is due this week" - a different list, often
+                        with nothing in common.
+
+        Asked at 7pm for "everything from today", an unfiltered answer returns three weeks
+        of open items and reads as though nothing was listening.
+        """
         try:
-            result = (
+            query = (
                 self._db.table(self._table)
                 .select("id, description, owner, due_date, status, created_at, resolved_at")
                 .eq("company_id", company_id)
                 .eq("status", status)
-                .order("created_at", desc=True)
-                .limit(limit)
-                .execute()
             )
+            if since:
+                query = query.gte("created_at", since)
+            if due_before:
+                # Rows with no due date are excluded rather than assumed due: a commitment
+                # nobody put a date on is not overdue, and sweeping it into "due today"
+                # is how a real deadline gets lost in a list of things that had none.
+                query = query.not_.is_("due_date", "null").lte("due_date", due_before)
+            result = query.order("created_at", desc=True).limit(limit).execute()
             return result.data or []
         except Exception as e:
             log.warning(f"Commitment get_by_status failed: {e}")

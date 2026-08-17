@@ -201,6 +201,14 @@ class GoogleCalendarSyncService:
             "metadata": {
                 "attendees": [a.get("email") for a in (event.get("attendees") or [])
                               if a.get("email")][:25],
+                # WHETHER THEY ARE ACTUALLY COMING, which the list above cannot say. It was
+                # dropped, so an invitation somebody declined looked identical to one they
+                # accepted - the meeting stayed in the diary, nothing offered them another
+                # time, and the first anyone knew was an empty call. Google says
+                # needsAction | declined | tentative | accepted.
+                "attendee_status": {a["email"]: a.get("responseStatus") or "needsAction"
+                                    for a in (event.get("attendees") or [])
+                                    if a.get("email")},
                 "organizer": (event.get("organizer") or {}).get("email"),
                 "location": event.get("location"),
                 "all_day": bool((event.get("start") or {}).get("date")),
@@ -323,6 +331,118 @@ class GoogleCalendarSyncService:
                 client, {"Authorization": f"Bearer {token}"},
                 config.get("calendar_id") or "primary", row, when)
         return created
+
+    # ── When they are not free ───────────────────────────────────────────────
+
+    async def busy_windows(self, company_id: str, start: str, end: str) -> dict:
+        """Google's own answer to "when is this diary taken", for one window.
+
+        NOT read from our mirror, and the difference is the whole point. The mirror is
+        exactly as fresh as the last sync, so a meeting made in the Google UI ten minutes
+        ago is invisible to it - and that is precisely the meeting a double-booking lands
+        on top of. freeBusy is asked at the moment somebody is about to be offered a time.
+
+        It also answers for a calendar we cannot read the contents of. A founder whose
+        diary is mostly private events still gets their real busy blocks back, without
+        this ever seeing what any of them are.
+
+        Returns {"busy": [(start, end), ...]} or {"error", "code"} - never an empty list
+        on failure. "nothing is booked" and "could not ask" must not look the same to a
+        caller about to offer somebody a time, which is the mistake that sends out a clash
+        with our name on it.
+        """
+        token = await self._oauth.access_token(company_id)
+        if not token:
+            status = self._oauth.status(company_id)
+            if status.get("needs_reconnect") or status.get("connected"):
+                return {"error": "Google stopped honouring this connection - reconnect to "
+                                 "continue", "code": "NEEDS_RECONNECT"}
+            return {"error": "Google Calendar is not connected", "code": "NOT_CONNECTED"}
+
+        config = (self._integrations.get_by_company_and_provider(company_id, PROVIDER)
+                  or {}).get("config") or {}
+        calendar_id = config.get("calendar_id") or "primary"
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(
+                    f"{_API}/freeBusy",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"timeMin": start, "timeMax": end,
+                          "items": [{"id": calendar_id}]},
+                )
+        except Exception as e:
+            return {"error": f"could not reach Google: {e}", "code": "FREEBUSY_FAILED"}
+
+        if r.status_code != 200:
+            return {"error": f"{r.status_code}: {r.text[:160]}", "code": "FREEBUSY_FAILED"}
+
+        cal = ((r.json() or {}).get("calendars") or {}).get(calendar_id) or {}
+        if cal.get("errors"):
+            # Google answers 200 with a per-calendar error - a calendar the grant no longer
+            # covers, most often. Reported as a failure rather than as an empty diary.
+            reason = (cal["errors"][0] or {}).get("reason") or "unavailable"
+            return {"error": f"Google could not read '{calendar_id}': {reason}",
+                    "code": "FREEBUSY_FAILED"}
+
+        windows = []
+        for block in cal.get("busy") or []:
+            first, last = _parse(block.get("start")), _parse(block.get("end"))
+            if first and last:
+                windows.append((first, last))
+        return {"busy": windows}
+
+    def busy_windows_sync(self, company_id: str, start: str, end: str) -> dict:
+        """`busy_windows` from synchronous code, wherever that code is running.
+
+        The scheduling callers are sync and are reached both from a plain request and from
+        inside a streamed turn that already owns a loop - so neither `asyncio.run` alone
+        nor `await` alone is enough. Kept here, once, rather than at each call site.
+        """
+        import asyncio
+
+        coro = self.busy_windows(company_id, start, end)
+        try:
+            return asyncio.run(coro)
+        except RuntimeError:
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(asyncio.run, coro).result()
+
+    # ── Taking one back out ──────────────────────────────────────────────────
+
+    async def cancel_event(self, company_id: str, external_id: str, *,
+                           notify: bool = True) -> dict:
+        """Delete one event from Google, and tell the people who were coming.
+
+        `notify` is True by default and should almost never be False. Deleting a meeting
+        without `sendUpdates=all` removes it from the organiser's diary and leaves it
+        sitting in everybody else's - they turn up to a call nobody joins, which is worse
+        than the clash the cancellation was meant to fix.
+
+        A 404 or 410 is reported as success: the event is not there, which is the state
+        the caller wanted. Anything else is a real failure and says so, because a
+        cancellation believed to have happened is how somebody gets stood up.
+        """
+        token = await self._oauth.access_token(company_id)
+        if not token:
+            return {"error": "Google Calendar is not connected", "code": "NOT_CONNECTED"}
+        config = (self._integrations.get_by_company_and_provider(company_id, PROVIDER)
+                  or {}).get("config") or {}
+        calendar_id = config.get("calendar_id") or "primary"
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.delete(
+                    f"{_API}/calendars/{calendar_id}/events/{external_id}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    params={"sendUpdates": "all" if notify else "none"})
+        except Exception as e:
+            return {"error": f"could not reach Google: {e}", "code": "CANCEL_FAILED"}
+
+        if r.status_code in (200, 204, 404, 410):
+            return {"cancelled": True, "already_gone": r.status_code in (404, 410),
+                    "notified": notify}
+        return {"error": f"{r.status_code}: {r.text[:160]}", "code": "CANCEL_FAILED"}
 
     # ── Disconnect ───────────────────────────────────────────────────────────
 

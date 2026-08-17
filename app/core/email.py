@@ -346,6 +346,56 @@ async def send_candidate_advanced_email(
         to, applicant_name, role_title, company_name, candidate_id)
 
 
+async def send_interview_invite_email(
+    to: str, applicant_name: str, role_title: str, company_name: str,
+    *, booking_url: str, slots: list, timezone_label: str, expires_on: str,
+    note: str = "", candidate_id: str | None = None,
+) -> bool:
+    """The times, and the link to pick one.
+
+    Its own sender rather than a `_send_candidate_mail` variant because it carries data
+    the others do not - the slots and the link - and folding it in would mean every
+    candidate template growing fields that only one of them uses.
+
+    THE TIMES GO IN THE BODY, not only behind the link. A bare "click here to book" from a
+    company somebody applied to weeks ago reads like phishing, and it hides the one fact
+    they want: when.
+    """
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured - interview times were NOT sent to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    fields = {
+        "subject": f"Pick a time to talk - {role_title}",
+        "recipients": [to],
+        "template_body": {
+            "applicant_name": applicant_name, "role_title": role_title,
+            "company_name": company_name, "booking_url": booking_url,
+            "slots": list(slots or []), "timezone": timezone_label,
+            "expires_on": expires_on, "note": note,
+        },
+        "subtype": MessageType.html,
+    }
+    reply_to = candidate_reply_to(candidate_id)
+    if reply_to:
+        try:
+            message = MessageSchema(**fields, reply_to=[reply_to])
+        except Exception:
+            log.warning("fastapi-mail rejected reply_to - sending without it")
+            message = MessageSchema(**fields)
+    else:
+        message = MessageSchema(**fields)
+    try:
+        await mail.send_message(message, template_name="interview_invite.html")
+        log.info(f"Interview times sent to {to} ({len(slots or [])} slots)")
+        return True
+    except Exception as e:
+        log.error(f"Interview invite failed to {to}: {e}")
+        return False
+
+
 async def send_application_received_email(
     to: str, applicant_name: str, role_title: str, company_name: str,
 ) -> bool:

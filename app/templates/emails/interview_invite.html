@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Pick a time for your interview</title>
+  <style>
+    body { margin: 0; padding: 0; background: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .wrapper { max-width: 560px; margin: 40px auto; background: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+    .header { background: #0f0f0f; padding: 32px; text-align: center; }
+    .header h1 { color: #ffffff; font-size: 22px; margin: 0; letter-spacing: -0.5px; }
+    .body { padding: 40px 36px; }
+    .body h2 { font-size: 20px; color: #111; margin: 0 0 12px; }
+    .body p { color: #555; font-size: 15px; line-height: 1.6; margin: 0 0 24px; }
+    .slots { background: #f4f4f5; border-radius: 8px; padding: 16px 20px; margin-bottom: 12px; }
+    .slots p { margin: 0 0 6px; font-size: 15px; color: #333; font-weight: 600; }
+    .slots p:last-child { margin-bottom: 0; }
+    .zone { font-size: 13px; color: #777; margin: 0 0 28px; }
+    .cta { display: inline-block; background: #0f0f0f; color: #ffffff !important; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-size: 15px; font-weight: 600; }
+    .footer { padding: 24px 36px; border-top: 1px solid #f0f0f0; }
+    .footer p { color: #999; font-size: 13px; margin: 0; }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header"><h1>{{ company_name }}</h1></div>
+    <div class="body">
+      <h2>Hi {{ applicant_name }},</h2>
+      <p>
+        We would like to talk to you about the {{ role_title }} role. Here are the times
+        we have open — pick whichever suits and we will send the invitation.
+      </p>
+
+      {# The times are IN the email, not only behind the link. A bare "click here to
+         book" from a company somebody applied to weeks ago reads like phishing, and the
+         one thing they want to know - when - is the thing it hides. #}
+      <div class="slots">
+        {% for slot in slots %}<p>{{ slot }}</p>{% endfor %}
+      </div>
+      <p class="zone">All times {{ timezone }}.</p>
+
+      {% if note %}<p>{{ note }}</p>{% endif %}
+
+      <p><a class="cta" href="{{ booking_url }}">Choose a time</a></p>
+    </div>
+    <div class="footer">
+      <p>
+        {# Said plainly. An invitation that quietly expires leaves somebody believing they
+           are still in a process that moved on without them. #}
+        This link is good until {{ expires_on }}. If none of these work, just reply to
+        this email.
+      </p>
+    </div>
+  </div>
+</body>
+</html>

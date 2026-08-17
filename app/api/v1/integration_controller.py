@@ -184,6 +184,35 @@ async def get_provider_accounts(
     return success(data=container.integration.get_provider_accounts(company_id, provider))
 
 
+@router.put("/{provider}/scheduling-autosend")
+async def set_scheduling_autosend(
+    provider: str,
+    body: dict = Body(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Turn scheduling's send-without-asking on or off for one connected account.
+
+    Its own endpoint rather than a key inside `permissions`, because it is not an action
+    permission: it grants one narrow behaviour on one account, and folding it into the
+    allow/ask/never map would let a founder set the whole of `gmail-send-email` to Allow
+    while believing they had only agreed to scheduling.
+    """
+    company_id = auth["session"]["active_company_id"]
+    account_ref = (body.get("account_ref") or "").strip()
+    if not account_ref:
+        return success(data=None, message="Which account? This is granted per mailbox.")
+    saved = container.integration.set_scheduling_autosend(
+        company_id, provider, account_ref, bool(body.get("enabled")))
+    if not saved:
+        return success(data=None, message="That account isn't connected.")
+    state = "on" if body.get("enabled") else "off"
+    log.info(f"scheduling autosend {state} for {provider}/{account_ref} ({company_id})")
+    return success(data={"account_ref": account_ref,
+                         "scheduling_autosend": bool(body.get("enabled"))},
+                   message=f"Scheduling emails from {account_ref} now "
+                           f"{'send without asking' if body.get('enabled') else 'wait for you'}.")
+
+
 @router.post("/{provider}/reconcile")
 async def reconcile_accounts(
     provider: str,

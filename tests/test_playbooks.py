@@ -278,8 +278,9 @@ def test_a_pre_approved_action_is_sent_not_just_labelled(monkeypatch):
     agent.company_id = "c1"
     sent = {}
 
-    def fake_send(provider, action_name, props):
-        sent.update({"provider": provider, "action": action_name, "props": props})
+    def fake_send(provider, action_name, props, *, account_ref=None):
+        sent.update({"provider": provider, "action": action_name, "props": props,
+                     "account_ref": account_ref})
         return {"success": True, "link": "https://mail/x"}
 
     monkeypatch.setattr(agent, "_send_now", fake_send)
@@ -298,7 +299,7 @@ def test_a_failed_automatic_send_is_said_out_loud(monkeypatch):
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
     monkeypatch.setattr(agent, "_send_now",
-                        lambda *a: {"success": False, "error": "mailbox full"})
+                        lambda *a, **k: {"success": False, "error": "mailbox full"})
 
     result, action = agent._auto_send_result(
         "gmail", "gmail-send-email", "Send email", {"to": "d@x.com"}, why="Allow")
@@ -313,7 +314,7 @@ def test_an_automatic_send_says_why_it_needed_no_confirmation(monkeypatch):
     from app.agents.ceo_agent import CeoAgent
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
-    monkeypatch.setattr(agent, "_send_now", lambda *a: {"success": True})
+    monkeypatch.setattr(agent, "_send_now", lambda *a, **k: {"success": True})
 
     result, action = agent._auto_send_result(
         "gmail", "gmail-send-email", "x", {}, why="the “Meeting confirmation” playbook")

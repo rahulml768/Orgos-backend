@@ -29,6 +29,7 @@ KIND_LABELS = {
     "campaign_alert": "Campaign alert",
     "meeting_prep": "Meeting prep",
     "meeting_followup": "After meeting",
+    "scheduling": "Scheduling",
 }
 
 
@@ -56,6 +57,27 @@ def _question(row: dict) -> dict:
         # Where it was asked, so the UI can say "he asked on WhatsApp" rather than
         # implying the founder missed something in an app they never opened.
         "asked_on": sorted((row.get("channel_ref") or {}).keys()),
+    }
+
+
+def _scheduling(row: dict) -> dict:
+    """One meeting being arranged, as the founder needs to read it.
+
+    The offered times travel with it. Without them the card says "waiting on Ritu" and the
+    obvious next question - waiting on her to pick WHAT? - sends them to their sent mail,
+    which is the errand this page exists to remove.
+    """
+    return {
+        "id": row.get("id"),
+        "contact": row.get("contact_name") or row.get("contact_email"),
+        "address": row.get("contact_email"),
+        "purpose": row.get("purpose"),
+        "options": row.get("options") or [],
+        "timezone": row.get("timezone"),
+        "duration_minutes": row.get("duration_minutes"),
+        "round": row.get("round") or 1,
+        "expires_at": row.get("expires_at"),
+        "asked_at": row.get("updated_at") or row.get("created_at"),
     }
 
 
@@ -94,8 +116,22 @@ def inbox(limit: int = 30, auth: dict = Depends(get_current_user_with_session)):
     except Exception as e:
         log.debug(f"alex inbox: awaiting replies unavailable: {e}")
 
+    # Meetings Alex is mid-way through arranging. Belongs on this page rather than a
+    # screen of its own: it is the same question the rest of the page answers - who is
+    # waiting on whom - and an offer sitting unanswered for six days is exactly the kind
+    # of thing that is invisible until somebody goes looking for it.
+    scheduling: list = []
+    try:
+        from app.repositories.scheduling_request_repository import (
+            SchedulingRequestRepository,
+        )
+        scheduling = [_scheduling(r) for r in
+                      SchedulingRequestRepository().live(company_id, limit=10)]
+    except Exception as e:
+        log.debug(f"alex inbox: scheduling unavailable: {e}")
+
     return success(data={"waiting_on_you": waiting, "people_waiting": people,
-                         "items": items})
+                         "scheduling": scheduling, "items": items})
 
 
 @router.post("/questions/{question_id}/answer")

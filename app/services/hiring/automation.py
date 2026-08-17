@@ -133,7 +133,17 @@ def _offer_interview_times(ctx: ActionContext) -> dict:
     if result.get("error"):
         fallback = _request_interview_slots(ctx)
         return {**fallback, "auto": False, "reason": result["error"]}
-    return {"ran": True, "auto": True, "offered": result.get("offered"),
+    if not result.get("sent"):
+        # Times reserved, candidate not told. Reported as a task rather than as a
+        # success, because "offered" that nobody received is the state where a stage
+        # sits at `screened` and looks like scheduling is under way.
+        fallback = _request_interview_slots(ctx)
+        return {**fallback, "auto": False, "offered": result.get("offered"),
+                "path": result.get("path"),
+                "reason": "the times are reserved but the invitation did not send - "
+                          "send them the link"}
+    return {"ran": True, "auto": True, "sent": True,
+            "offered": result.get("offered"),
             "path": result.get("path"), "timezone": proposed.get("timezone")}
 
 

@@ -115,6 +115,12 @@ async def _heartbeat_loop():
     inbound_reply = _service("inbound reply",
                              "app.services.inbound_reply_service",
                              "InboundReplyService")
+    scheduling_replies = _service("scheduling replies",
+                                  "app.services.scheduling_reply_service",
+                                  "SchedulingReplyService")
+    chase = _service("chase-ups", "app.services.chase_service", "ChaseService")
+    declines = _service("declined invites", "app.services.declined_invite_service",
+                        "DeclinedInviteService")
     gmail_inbox = _service("gmail inbox", "app.services.gmail_inbox_sync",
                            "GmailInboxSync")
     inbox_filter = _service("inbox filter", "app.services.inbox_filter_service",
@@ -303,6 +309,31 @@ async def _heartbeat_loop():
                                   timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if drafted.get("drafted") or drafted.get("failed"):
                 log.info(f"Inbound reply sweep: {drafted}")
+
+            # ── Scheduling: the answers to times WE offered ──────────────────
+            # Right after the reply sweep, on the same tick the message arrived. This is
+            # the one pass that reads a reply against a question this product asked, so it
+            # deliberately does not go through triage: a two-word answer naming a day is
+            # exactly what triage is right to hold and we are right to act on.
+            sched = await _step("scheduling replies", scheduling_replies, "sweep") or {}
+            if any(v for k, v in sched.items() if k != "unread"):
+                log.info(f"Scheduling reply sweep: {sched}")
+
+            # ── Chase-ups: telling people they have not been forgotten ───────
+            # The service walks companies itself, the way meeting prep does - the
+            # permission it needs is per mailbox, so there is no useful workspace-wide
+            # version of this. Off everywhere until a founder names that mailbox.
+            ch = await _step("chase-ups", chase, "run_for_all_companies") or {}
+            if ch.get("drafted"):
+                log.info(f"Chase-ups: {ch}")
+
+            # ── Declined invitations: the clearest signal the calendar has ────
+            # Same ending as "I'm out Thursday" - a slot that is not happening and a
+            # person who still needs a time - so it reuses that loop, triggered by a
+            # fact Google states rather than anything anybody had to notice.
+            dec = await _step("declined invites", declines, "run_for_all_companies") or {}
+            if dec.get("reoffered") or dec.get("handed_back"):
+                log.info(f"Declined invites: {dec}")
 
             # ── Approval SLA: chase what is live, retire what is not - every tick ──
             # An approval was announced once, at creation, and then never mentioned again:

@@ -149,6 +149,17 @@ class InterviewInviteService:
         out = {"invite": row, "offered": len(row["options"]),
                "path": f"/interview/{row['token']}",
                "dropped_as_busy": [_iso(t) for t in taken]}
+
+        # AND SEND IT. Until now this returned a path and stopped: a booking link existed,
+        # the candidate had no way of knowing it, and the stage sat at `screened` looking
+        # like scheduling was under way. An invitation nobody receives is not an
+        # invitation - it is a row.
+        out["sent"] = self._email_invite(company_id, cand, row)
+        if not out["sent"]:
+            # Never reported as offered-and-waiting. The recruiter has to know the person
+            # was not actually asked, because otherwise nobody chases a silence that was
+            # never anybody's fault.
+            out["needs_sending"] = True
         if partial:
             # Said plainly rather than implied. A clean-looking diary we cannot actually
             # see is how a double booking gets sent out with our name on it.
@@ -157,33 +168,100 @@ class InterviewInviteService:
                                     "not visible to this check.")
         return out
 
-    def _filter_busy(self, company_id: str, times: list, duration: int):
-        """Drop times that clash with something already scheduled in this workspace."""
+    def _email_invite(self, company_id: str, cand: dict, row: dict) -> bool:
+        """Put the times and the link in front of the candidate. Never raises.
+
+        Returns whether it actually left. The invitation row survives a mail failure -
+        the times are still reserved and a person can resend - but the caller must not be
+        able to mistake "written" for "sent", which is the whole reason this returns a
+        bool rather than firing and forgetting.
+        """
+        to = ((cand.get("profile") or {}).get("email") or "").strip()
+        if not to:
+            log.info(f"interview invite {row['id']}: candidate has no email on record")
+            return False
+
+        from app.core.config import FRONTEND_URL
+        from app.services.digest_delivery import reachable
+
+        if not reachable(FRONTEND_URL):
+            # A booking link that only resolves on our own server is worse than none: it
+            # reaches the candidate, looks like the way in, and opens nothing.
+            log.warning(f"interview invite {row['id']}: FRONTEND_URL is {FRONTEND_URL!r} "
+                        f"- not sending a link nobody outside can open")
+            return False
+
+        zone = None
         try:
-            from app.services.calendar_service import CalendarService
+            from app.services.hiring.scheduling import HiringSchedulingService
 
-            window_from = min(times) - timedelta(hours=2)
-            window_to = max(times) + timedelta(hours=duration + 120)
-            booked = CalendarService().list_range(company_id, _iso(window_from),
-                                                  _iso(window_to)) or []
+            zone = HiringSchedulingService().get(company_id).get("timezone")
         except Exception as e:
-            log.warning(f"busy check unavailable: {e}")
-            return list(times), [], True
+            log.debug(f"interview invite: no recorded zone: {e}")
 
-        blocks = []
-        for item in booked:
-            at = _parse(item.get("scheduled_for"))
-            if at:
-                blocks.append(at)
+        company = ""
+        try:
+            from app.repositories.company_repository import CompanyRepository
 
-        free, taken = [], []
-        span = timedelta(minutes=duration)
-        for t in sorted(times):
-            if any(abs((t - b).total_seconds()) < span.total_seconds() for b in blocks):
-                taken.append(t)
-            else:
-                free.append(t)
-        return free, taken, True
+            company = (CompanyRepository().get_by_id(company_id) or {}).get("name") or ""
+        except Exception as e:
+            log.debug(f"interview invite: company name unavailable: {e}")
+
+        role = ""
+        try:
+            from app.repositories.requisition_repository import RequisitionRepository
+
+            role = (RequisitionRepository().get_by_id(row.get("requisition_id") or "")
+                    or {}).get("title") or ""
+        except Exception as e:
+            log.debug(f"interview invite: role title unavailable: {e}")
+
+        expires = _parse(row.get("expires_at"))
+        try:
+            from app.core.email import send_interview_invite_email
+
+            coro = send_interview_invite_email(
+                to, (cand.get("name") or "there").split()[0], role or "the role",
+                company or "the team",
+                booking_url=f"{FRONTEND_URL.rstrip('/')}/interview/{row['token']}",
+                slots=[self._local(t, zone) for t in (row.get("options") or [])],
+                timezone_label=zone or "UTC",
+                expires_on=self._local(row.get("expires_at"), zone) if expires else "soon",
+                note=row.get("note") or "", candidate_id=str(cand.get("id") or "") or None,
+            )
+            try:
+                return bool(asyncio.run(coro))
+            except RuntimeError:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    return bool(pool.submit(asyncio.run, coro).result())
+        except Exception as e:
+            log.warning(f"interview invite {row['id']}: mail failed: {e}")
+            return False
+
+    @staticmethod
+    def _local(value, zone: str | None) -> str:
+        """A time as the candidate reads it - in the company's zone, never the server's."""
+        from zoneinfo import ZoneInfo
+
+        when = _parse(value)
+        if not when:
+            return str(value)
+        try:
+            tz = ZoneInfo(zone) if zone else timezone.utc
+        except Exception:
+            tz = timezone.utc
+        return f"{when.astimezone(tz):%a %d %b, %I:%M %p}".replace(" 0", " ")
+
+    def _filter_busy(self, company_id: str, times: list, duration: int):
+        """Drop times that clash with something already booked.
+
+        The answer itself lives in `AvailabilityService` - one copy, because Alex now
+        needs the same one and two copies of "is this free" drift. This stays as the name
+        hiring calls it by.
+        """
+        from app.services.availability_service import AvailabilityService
+
+        return AvailabilityService().filter_busy(company_id, times, duration)
 
     # ── Choosing ─────────────────────────────────────────────────────────────
 

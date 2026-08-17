@@ -31,6 +31,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
+from app.services.meeting_audience import TEAM, classify
 
 log = get_logger(__name__)
 
@@ -234,11 +235,17 @@ class MeetingPrepService:
         when = _parse(row.get("scheduled_at"))
         stamp = when.strftime("%H:%M UTC") if when else "shortly"
         from app.services.digest_delivery import deliver
+        audience = self._audience(company, row)
         deliver(
             company_id, company, clean,
             header=f":memo: *Prep - {title} ({stamp})*\n\n",
             subject=f"Prep: {title} at {stamp}",
             kind="meeting_prep", subject_id=str(row.get("id") or "") or None,
+            # The prep is the MORE sensitive of the two. A follow-up asks what came of a
+            # meeting; a brief is everything we know about the person before it - their
+            # history, open threads, what they last asked for - and posting that about a
+            # client into a team channel is a worse breach than any summary.
+            broadcast=audience["audience"] == TEAM,
         )
         # Kept as memory too, so the brief is still there when Alex is asked about this
         # person next month - the prep is often the only written record of a relationship.
@@ -303,6 +310,7 @@ class MeetingPrepService:
         if not text:
             return False
         from app.services.digest_delivery import deliver
+        audience = self._audience(company, row)
         sent = deliver(
             company_id, company, text,
             header=f":arrows_counterclockwise: *After - {title}*\n\n",
@@ -310,9 +318,16 @@ class MeetingPrepService:
             kind="meeting_followup", subject_id=str(row.get("id") or "") or None,
             # This digest asks something, so it needs somewhere to be answered.
             want_thread=True,
+            # A meeting anybody outside the company was on never reaches Slack; the
+            # founder still gets it everywhere else. Applied to the QUESTION and not only
+            # to some future summary, because "what came out of your call with Acme?"
+            # already names the client in a channel the whole team reads.
+            broadcast=audience["audience"] == TEAM,
         )
         self._record_question(company_id, row, title, text, sent)
-        log.info(f"meeting follow-up[{company_id[:8]}]: nudged on '{title[:40]}'")
+        log.info(f"meeting follow-up[{company_id[:8]}]: nudged on '{title[:40]}'"
+                 + ("" if audience["audience"] == TEAM
+                    else f" (off Slack - {audience['why']})"))
         return True
 
     def _record_question(self, company_id: str, row: dict, title: str,
@@ -583,6 +598,17 @@ class MeetingPrepService:
         if mins < 0:
             return f"started {abs(mins)}m ago"
         return "starting now" if mins < 5 else f"in {mins}m"
+
+    def _audience(self, company: dict, row: dict) -> dict:
+        """Who may hear about this meeting, from who was on the invite.
+
+        Read fresh at each delivery rather than stored on the row: an attendee added the
+        morning of the meeting changes the answer, and a decision cached the day before
+        would post it anyway.
+        """
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        return classify(company, meta.get("attendees") or [],
+                        self._owner_email(company))
 
     def _owner_email(self, company: dict) -> str:
         from app.services.digest_delivery import owner_email

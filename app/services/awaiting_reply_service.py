@@ -45,7 +45,7 @@ class AwaitingReplyService:
         try:
             rows = (self._db.table("inbound_emails")
                     .select("thread_id,from_name,subject,received_at,sent_at,reply_to,"
-                            "original_from,attention,is_correspondence,"
+                            "original_from,original_to,attention,is_correspondence,"
                             "draft_status,draft_unknowns")
                     .eq("company_id", company_id).neq("attention", "drop")
                     .order("received_at", desc=True).limit(600).execute().data or [])
@@ -94,6 +94,11 @@ class AwaitingReplyService:
                 "subject": (msg.get("subject") or "").strip(),
                 "days_waiting": days,
                 "last_message_at": msg.get("received_at"),
+                # WHICH OF OUR ADDRESSES they wrote to. Carried because anything that
+                # answers them has to answer FROM it: a reply from a mailbox the person
+                # never wrote to reads as a stranger joining in, which is the whole
+                # reason ReplyIdentityService exists on the drafted-reply path.
+                "wrote_to": (msg.get("original_to") or "").strip().lower(),
                 # WHY THIS ONE IS STILL SITTING THERE. Alex tried, found she could only
                 # write "I'm checking on that", and held it rather than sending the founder
                 # an approval for a sentence that answers nothing. Carrying the gap here is

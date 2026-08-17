@@ -17,6 +17,10 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+
+class _SkipBroadcast(Exception):
+    """Not an error - the caller said this one is not for a shared channel."""
+
 #: What each kind of unprompted mail says it IS, above its own headline. Four different
 #: things land in the same inbox from the same sender, and without this they open
 #: identically - a founder who sees "Zavorik AI" four times a week learns to skip all four.
@@ -145,6 +149,7 @@ def deliver(
     want_thread: bool = False,
     chat_title: str | None = None,
     save_in_app: bool = True,
+    broadcast: bool = True,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
 
@@ -156,6 +161,12 @@ def deliver(
     keeping the ids Slack hands back - the ordinary notifier is fire-and-forget and cannot
     tell you where the message landed. Falls back to the ordinary path if the bot token
     isn't configured: a question delivered with no way to reply beats no question at all.
+
+    `broadcast=False` keeps it off SLACK and only off Slack, because Slack is the only
+    surface here that other people read. The chat thread, the in-app copy, the email and
+    the WhatsApp message all land with the founder alone and stay available - so a private
+    meeting is still summarised, still answerable, still on their dashboard. What it is
+    not is posted where their team can see it.
 
     Returns which channels took it - callers log this, because "delivered" and "delivered
     to nothing" look identical from the outside otherwise.
@@ -186,7 +197,14 @@ def deliver(
         except Exception as e:
             log.debug(f"digest chat link skipped: {e}")
 
+    # Guarded here rather than inside the try below. A path that picks a channel and then
+    # decides not to post is one refactor away from posting, and the generic `except`
+    # under it would swallow that mistake without a sound.
+    if not broadcast:
+        log.info(f"digest[{company_id[:8]}]: not for broadcast - Slack skipped")
     try:
+        if not broadcast:
+            raise _SkipBroadcast
         from app.core.config import SLACK_BRIEFING_CHANNEL
         channel = SLACK_BRIEFING_CHANNEL
         posted = False
@@ -203,6 +221,8 @@ def deliver(
             from app.services.slack_service import notify
             notify(company_id, header + body, channel=channel)
         sent["slack"] = True
+    except _SkipBroadcast:
+        pass
     except Exception as e:
         log.debug(f"digest slack deliver skipped: {e}")
 

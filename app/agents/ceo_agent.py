@@ -1499,7 +1499,24 @@ _HANDLER_TOOLS = [
     _tool("show_org_chart",       "Render the company's AI ORG CHART - the real team/agent hierarchy (company → departments → directors → specialists) as an interactive diagram in the chat. Use when the user asks to see their org structure, team layout, 'who's on my teams', 'show my AI organization / team chart'. Reads the real structure from the system - takes NO data args, never invent people.", {}),
     _tool("present_visually",     "Render data as a live visual in the chat (chart/table/KPI cards) instead of text. Use whenever the substance of your answer is numbers, a comparison, a breakdown, a trend or structured rows. viz_type: kpi_cards (headline metrics; data=[{label,value,delta?,hint?}]), table (records; columns=[...], rows=[[...]] ), bar (compare categories; data=[{label,value}]), pie (share of a whole; data=[{label,value}]), line (change over time; series=[{name,points:[{x,y}]}]). Two different things are being asked of you here, don't confuse them. THE BAN IS ON INVENTING THE FOUNDER'S FACTS: any figure about THIS company - revenue, customers, spend, performance, a competitor's pricing - must already be real (from a tool result, the user, or memory). If you don't have it, say so; never fill a chart with a plausible-looking number. THAT BAN IS NOT A BAN ON STRUCTURE: when the substance of your answer is a comparison across several dimensions, a set of options weighed against each other, or a concept with distinct parts - HTTP/1.1 vs HTTP/2, SEO vs paid ads, three pricing models - a table IS the clearest form of that answer, and rendering it is formatting what you know, not inventing data. Prose that walks through six dimensions one paragraph at a time is the worse answer. So: real figures only, but structure freely.", {"viz_type": {"type": "string", "enum": ["kpi_cards", "table", "bar", "pie", "line"]}, "title": {"type": "string"}, "subtitle": {"type": "string"}, "unit": {"type": "string", "description": "Optional unit for chart values, e.g. $ or %"}, "data": {"type": "array", "items": {}}, "columns": {"type": "array", "items": {"type": "string"}}, "rows": {"type": "array", "items": {}}, "series": {"type": "array", "items": {}}}, ["viz_type", "title"]),
     _tool("track_commitment",     "Record a follow-up/promise you make so it survives across sessions (your working memory). Call whenever you commit to do something later, leave something pending, or the user asks you to remember to follow up. owner: 'alex' if you'll do it, else the person/employee responsible. A commitment is an ACTION someone still owes - not a fact. Statements about how things are (who reports to whom, what a tool is used for, what was decided) are memory, not commitments: they are captured for you automatically, so do not log them here and do not reply as if a promise was made.", {"description": {"type": "string"}, "owner": {"type": "string"}, "due_date": {"type": "string", "description": "Optional YYYY-MM-DD"}}, ["description"]),
-    _tool("get_commitments",      "List your open follow-ups/commitments (working memory). Use when the user asks what's pending/outstanding, or to check before promising. Open commitments are also auto-loaded into your context each turn.", {"status": {"type": "string", "enum": ["open", "done", "cancelled"]}}),
+    _tool("get_commitments",
+          "List follow-ups/commitments (your working memory). Use when the user asks "
+          "what's pending or outstanding, what came out of today, or what's due. Open "
+          "ones are also auto-loaded into your context each turn.\n\n"
+          "TWO DIFFERENT DATES, and picking the wrong one answers a question they did "
+          "not ask:\n"
+          "  `since`      when it was CAPTURED. 'All the action items from today', 'what "
+          "came out of this week' - use this one, and it is the one they usually mean at "
+          "the end of a day.\n"
+          "  `due_before` when it is OWED. 'What's due today', 'anything due before "
+          "Friday'. Items with no due date are left out, because a commitment nobody "
+          "dated is not due.\n"
+          "Leave both out for everything outstanding.",
+          {"status": {"type": "string", "enum": ["open", "done", "cancelled"]},
+           "since": {"type": "string",
+                     "description": "ISO date or timestamp. Work it out from today's date "
+                                    "in your context - 'today' is today's date at 00:00."},
+           "due_before": {"type": "string", "description": "ISO date."}}),
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
     _tool("resolve_open_question", "Close a question YOU asked them once they've answered it. Get the id from the STILL WAITING ON THEM list in your context. Put what they actually told you in `answer` - in their words, not your summary of what it means. Call this the moment they answer, even partly and even in passing, so you never ask again for something they've already told you.", {"question_id": {"type": "string"}, "answer": {"type": "string"}}, ["question_id", "answer"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
@@ -1638,6 +1655,65 @@ _HANDLER_TOOLS = [
            "attendees": {"type": "array", "items": {"type": "string"},
                          "description": "Email addresses. Sends them a calendar invite."}},
           ["title", "starts_at"]),
+    _tool("propose_meeting",
+          "Start ARRANGING a meeting with someone outside the company - find times this "
+          "company is actually free, email that person the options, and hold the "
+          "conversation open until they answer. Use when the founder asks you to set "
+          "something up with a named person: 'coffee with Sarah next week', 'get me 30 "
+          "minutes with the Acme folks'. This EMAILS A REAL PERSON from the founder's "
+          "address, so say who you are writing to and what times you are offering, "
+          "whether or not it needs their confirmation first.\n\n"
+          "NOT for a meeting that is already agreed - if the time is known, that is "
+          "schedule_event, and calling this instead re-opens a settled question with the "
+          "other person. NOT for interview candidates either; hiring runs its own flow "
+          "with a booking link.\n\n"
+          "YOU DO NOT PICK THE TIMES. Leave `slots` out and real free ones are worked out "
+          "from the recorded working week and the connected calendar. Pass `slots` only "
+          "when the founder named specific times themselves - a time you chose is a time "
+          "nothing checked.",
+          {"contact_email": {"type": "string",
+                             "description": "Their address. If you only have a name, call "
+                                            "graph_lookup first - never guess an address, "
+                                            "and never construct one from a name."},
+           "contact_name": {"type": "string"},
+           "purpose": {"type": "string",
+                       "description": "In the founder's own words - 'coffee', 'intro call "
+                                      "about the pilot'. Goes in the email."},
+           "duration_minutes": {"type": "integer", "description": "Default 30."},
+           "earliest": {"type": "string",
+                        "description": "ISO date. 'next week' means don't offer this week."},
+           "latest": {"type": "string",
+                      "description": "ISO date, inclusive. Set it whenever the founder "
+                                     "named a bounded window - 'tomorrow' is earliest AND "
+                                     "latest the same day, 'this week' ends on Friday. "
+                                     "Without it, 'tomorrow' silently becomes 'tomorrow "
+                                     "onwards' and they get offered Wednesday too."},
+           "slots": {"type": "array", "items": {"type": "string"},
+                     "description": "ISO 8601. Only when the founder named the times."}},
+          ["contact_email", "purpose"]),
+    _tool("set_unavailable",
+          "The founder is AWAY on given days - clear what is booked and re-arrange the "
+          "meetings that had people in them. Use for 'I'm out Thursday and Friday', 'I'm "
+          "on leave next week', 'cancel everything Monday'.\n\n"
+          "ALWAYS CALL IT WITHOUT `confirm` FIRST. That returns a plan and changes "
+          "nothing. Read the plan back to them - how many meetings, who is affected - and "
+          "only call again with confirm=true once they have said yes to THAT list. This "
+          "cancels other people's meetings and emails them; it is the widest-reaching "
+          "thing you can do, and 'I'm out Thursday' is not consent to whatever happens to "
+          "be in the diary.\n\n"
+          "Meetings with attendees are cancelled (they are told) and new times are offered "
+          "to them. Blocks with nobody in them are just cleared.",
+          {"days": {"type": "array", "items": {"type": "string"},
+                    "description": "ISO dates, e.g. ['2026-08-20','2026-08-21']. Work "
+                                   "them out from today's date in your context - never "
+                                   "send a weekday name."},
+           "reason": {"type": "string",
+                      "description": "Optional, in their words - goes to nobody, kept for "
+                                     "your own summary."},
+           "confirm": {"type": "boolean",
+                       "description": "Only true after they approved the plan you showed "
+                                      "them."}},
+          ["days"]),
     _tool("calendar_connection",
           "Google Calendar for this workspace: whether it is connected, whose account, when "
           "it last synced, and - with action='sync' - reconcile it now, or action='disconnect' "
@@ -4136,6 +4212,12 @@ class CeoAgent:
             if name == "schedule_event":
                 return self._schedule_event(args)
 
+            if name == "propose_meeting":
+                return self._propose_meeting(args)
+
+            if name == "set_unavailable":
+                return self._set_unavailable(args)
+
             if name == "calendar_connection":
                 return self._calendar_connection(args)
 
@@ -4713,7 +4795,9 @@ class CeoAgent:
 
     def _get_commitments(self, args: dict) -> tuple[dict, dict]:
         status = args.get("status") or "open"
-        rows = self._commitments.get_by_status(self.company_id, status)
+        since, due_before = args.get("since"), args.get("due_before")
+        rows = self._commitments.get_by_status(
+            self.company_id, status, since=since, due_before=due_before)
         summary = [
             {
                 "id": r["id"],
@@ -4954,7 +5038,8 @@ class CeoAgent:
              "outcome": outcome},
         )
 
-    def _send_now(self, provider: str, action_name: str, props: dict) -> dict:
+    def _send_now(self, provider: str, action_name: str, props: dict,
+                  *, account_ref: str | None = None) -> dict:
         """Actually run a send that needs no confirmation.
 
         Server-side on purpose. The obvious alternative - emit an action and let the chat
@@ -4966,9 +5051,12 @@ class CeoAgent:
 
         from app.core.container import container
 
+        # `account_ref` names WHICH connected account acts. Omitted, the action service
+        # resolves whichever comes back first - fine for a workspace with one account, and
+        # a silent coin toss for one with two. A caller that knows the answer says it.
         coro = container.integration_action.execute(
             company_id=self.company_id, provider=provider,
-            action_name=action_name, props=props)
+            action_name=action_name, props=props, account_ref=account_ref)
         try:
             return _asyncio.run(coro)
         except RuntimeError:
@@ -4981,7 +5069,7 @@ class CeoAgent:
 
     def _auto_send_result(self, provider: str, action_name: str, label: str,
                           props: dict, *, playbook_id: str | None = None,
-                          why: str) -> tuple[dict, dict]:
+                          why: str, account_ref: str | None = None) -> tuple[dict, dict]:
         """Send without asking, and report what actually happened.
 
         Deliberately NOT recorded as evidence in approved_sends: this went out under a
@@ -4989,7 +5077,8 @@ class CeoAgent:
         bootstrap further automatic sends - the system approving of its own behaviour.
         """
         try:
-            result = self._send_now(provider, action_name, props)
+            result = self._send_now(provider, action_name, props,
+                                    account_ref=account_ref)
         except Exception as e:
             log.warning(f"auto-send failed [{action_name}]: {e}")
             return ({"success": False, "error": "That didn't send - try again."},
@@ -5015,7 +5104,13 @@ class CeoAgent:
                             "never looks like something happened behind their back."},
             {"type": "tool_action_sent", "provider": provider, "action_name": action_name,
              "action_label": label, "props": props, "playbook_id": playbook_id,
-             "auto": True, "why": why, "link": result.get("link")},
+             "auto": True, "why": why, "link": result.get("link"),
+             # Where it landed, when the provider says. A caller that will write again to
+             # the same person needs this: without it every later message opens its own
+             # thread, and a second email about a conversation already in progress reads
+             # as somebody who never saw the first one.
+             "thread_id": (result.get("data") or {}).get("threadId"),
+             "message_id": (result.get("data") or {}).get("id")},
         )
 
     def _use_playbook(self, args: dict) -> tuple[dict, dict]:
@@ -5119,6 +5214,328 @@ class CeoAgent:
              "auto_send": bool(row.get("auto_send"))},
             {"type": "playbook_saved", "playbook_id": row["id"], "name": row.get("name"),
              "auto_send": bool(row.get("auto_send"))},
+        )
+
+    def _set_unavailable(self, args: dict) -> tuple[dict, dict]:
+        """Days off: show what it would cost, then - only if asked twice - do it.
+
+        The two-call shape is the safety, and it is enforced here rather than trusted to
+        the prompt. This is the one tool that acts on everybody the founder was due to
+        see, so the plan has to be a thing they read and agreed to, not a step a model can
+        decide to skip on a confident turn.
+        """
+        days = [d for d in (args.get("days") or []) if isinstance(d, str) and d.strip()]
+        if not days:
+            return ({"error": "Which days? Give me real dates - I won't guess at a "
+                              "weekday."},
+                    {"type": "error", "tool": "set_unavailable"})
+
+        from app.services.unavailability_service import UnavailabilityService
+
+        svc = UnavailabilityService()
+        if not args.get("confirm"):
+            plan = svc.plan(self.company_id, days)
+            if plan.get("error") and plan.get("code") != "TOO_MANY":
+                return (plan, {"type": "error", "tool": "set_unavailable",
+                               "message": plan["error"]})
+            people = sorted({a for item in plan.get("affected", [])
+                             for a in item.get("attendees") or []})
+            return (
+                {**plan, "confirmed": False, "people": people,
+                 "instruction": (
+                     "NOTHING HAS HAPPENED YET. Read this back: how many meetings, which "
+                     "ones have people in them, and who those people are. Say that "
+                     "cancelling emails them and that new times will be offered. Then ask "
+                     "whether to go ahead - and only call this again with confirm=true "
+                     "after they say yes." if plan.get("affected") else
+                     "Nothing is booked on those days, so there is nothing to move. Say "
+                     "so and do not call this again.")},
+                {"type": "unavailability_plan", "days": plan.get("days"),
+                 "count": plan.get("count", 0)},
+            )
+
+        result = svc.apply(self.company_id, days, reason=args.get("reason"))
+        if result.get("error"):
+            return (result, {"type": "error", "tool": "set_unavailable",
+                             "message": result["error"]})
+        _invalidate_snapshot(self.company_id)
+        return (
+            {**result, "confirmed": True,
+             "instruction": (
+                 "Say exactly what happened to each group: what was cleared, who has been "
+                 "told and offered new times, and - if `failed` has anything in it - name "
+                 "those, because those meetings are still ON and the people still expect "
+                 "them.")},
+            {"type": "unavailability_applied", "days": result.get("days"),
+             "cleared": len(result.get("cleared") or []),
+             "reoffered": len(result.get("reoffered") or []),
+             "failed": len(result.get("failed") or [])},
+        )
+
+    def _propose_meeting(self, args: dict) -> tuple[dict, dict]:
+        """Offer somebody times, and remember having offered them.
+
+        The remembering is the part that is new. Every piece underneath already existed -
+        slots from the recorded working week, a busy check, an email through Gmail, an
+        event on the calendar - but each one ended the moment it ran. So a reply four days
+        later landed in a product with no memory of the question, and the founder was
+        handed an answer to something they never asked.
+
+        THE ORDER HERE IS THE SAFETY, and each step refuses rather than improvises:
+
+          1. a real address, never one built out of a name
+          2. no second offer to somebody already holding one
+          3. times from the recorded week - or a question, never a guess
+          4. the row FIRST, then the send. A message that goes out with nothing
+             remembering it was sent is the exact failure this whole thing exists to fix,
+             and it is unrecoverable: the reply has nothing to resolve against. A row with
+             no message, by contrast, is visible and closable.
+        """
+        email = (args.get("contact_email") or "").strip().lower()
+        purpose = (args.get("purpose") or "").strip()
+        if "@" not in email or "." not in email.split("@")[-1]:
+            return ({"error": "That is not an address I can write to. Look the person up "
+                              "with graph_lookup, or ask the founder for it - never "
+                              "assemble an address out of somebody's name.",
+                     "needs": "contact_email"},
+                    {"type": "error", "tool": "propose_meeting"})
+        if not purpose:
+            return ({"error": "purpose is required - it is what the email says this is for"},
+                    {"type": "error", "tool": "propose_meeting"})
+
+        try:
+            duration = int(args.get("duration_minutes") or 30)
+        except (TypeError, ValueError):
+            duration = 30
+
+        from app.repositories.scheduling_request_repository import (
+            MAX_ROUNDS, SchedulingRequestRepository,
+        )
+        requests = SchedulingRequestRepository()
+
+        existing = requests.open_for(self.company_id, email)
+        if existing:
+            # Two live offers to one person means whichever they answer is a coin toss the
+            # founder then has to honour. Report the one that exists instead.
+            return (
+                {"already_open": True, "status": existing.get("status"),
+                 "offered": existing.get("options") or [],
+                 "asked_on": existing.get("created_at"),
+                 "instruction": "They are ALREADY holding an offer from us and have not "
+                                "answered. Do not send another. Say what was offered and "
+                                "when, and ask whether to chase it or drop it."},
+                {"type": "scheduling_already_open", "contact": email,
+                 "request_id": existing.get("id")},
+            )
+
+        # ── The times ────────────────────────────────────────────────────────
+        named = [s for s in (args.get("slots") or []) if isinstance(s, str) and s.strip()]
+        from app.services.availability_service import AvailabilityService
+
+        avail = AvailabilityService()
+        if named:
+            # The founder named them, so they are not re-derived - but they are still
+            # checked. "Tuesday at four" said out loud is not a claim the diary is free.
+            free, taken, partial = avail.filter_busy(self.company_id, named, duration)
+            if not free:
+                return ({"error": "every one of those times is already booked here",
+                         "clashes": [str(t) for t in taken]},
+                        {"type": "error", "tool": "propose_meeting"})
+            slots = [t.isoformat() for t in free]
+            zone, checked = None, not partial
+        else:
+            found = avail.open_slots(self.company_id, duration_minutes=duration,
+                                     count=3, earliest=args.get("earliest"),
+                                     latest=args.get("latest"))
+            if found.get("error"):
+                # SCHEDULING_NOT_CONFIGURED is the one worth naming: it is not a failure,
+                # it is a thing nobody has told us, and it is fixed by one answer.
+                needs_hours = found.get("code") == "SCHEDULING_NOT_CONFIGURED"
+                return (
+                    {"error": found["error"], "code": found.get("code"),
+                     "needs_working_hours": needs_hours,
+                     "instruction": ("Nobody has recorded when this company works, so any "
+                                     "time offered would be a guess at their time zone. "
+                                     "Ask for their working days, hours and city - then "
+                                     "call this again. Do not offer times meanwhile."
+                                     if needs_hours else
+                                     "No time could be offered. Say which wall this hit.")},
+                    {"type": "error", "tool": "propose_meeting",
+                     "message": found["error"]},
+                )
+            slots = found["slots"]
+            zone, checked = found.get("timezone"), found.get("calendar_checked")
+
+        # ── The row, before the send ─────────────────────────────────────────
+        # Settled once, here, and carried on the row. Not re-resolved at each later send:
+        # a second message from a different address, mid-thread, reads as a stranger
+        # joining the conversation - the lesson `inbound_emails` already paid for.
+        sender = self._scheduling_sender()
+        row = requests.open(
+            self.company_id, contact_email=email, purpose=purpose, options=slots,
+            duration_minutes=duration, contact_name=args.get("contact_name"),
+            timezone_name=zone, created_by="alex",
+            account_ref=sender["account_ref"], reply_from=sender["address"],
+            window_from=args.get("earliest"), window_to=args.get("latest"),
+        )
+        if not row:
+            return ({"error": "Could not open that scheduling conversation - nothing has "
+                              "been sent."},
+                    {"type": "error", "tool": "propose_meeting"})
+
+        # ── The email ────────────────────────────────────────────────────────
+        subject, body = self._meeting_invite_text(args.get("contact_name"), purpose,
+                                                  slots, zone, duration)
+        props = {"to": email, "subject": subject, "body": body}
+        label = f"Email {email} about {purpose}"
+
+        # The scoped exemption. Checked BEFORE prepare_tool_action rather than inside it,
+        # because it must not widen: this permits a scheduling email and nothing else, and
+        # routing it through the generic path would make it indistinguishable from a
+        # blanket standing yes on gmail-send-email.
+        if sender["autosend"]:
+            result, action = self._auto_send_result(
+                "gmail", "gmail-send-email", label, props,
+                account_ref=sender["account_ref"],
+                why=f"Scheduling emails from {sender['address']} are set to send without "
+                    f"asking in Integrations")
+        else:
+            result, action = self._prepare_tool_action({
+                "provider": "gmail", "action_name": "gmail-send-email",
+                "action_label": label, "props": props,
+            })
+
+        sent = action.get("type") == "tool_action_sent"
+        if sent:
+            # The thread this opened, so the confirmation and any second round land inside
+            # the conversation rather than beside it.
+            requests.mark_sent(str(row["id"]), thread_id=action.get("thread_id"),
+                               message_id=action.get("message_id"))
+        elif action.get("type") == "error":
+            # Nothing left. The row would otherwise sit as an offer nobody received, and
+            # the reply matcher would hunt for answers to a question never asked.
+            requests.hand_back(str(row["id"]),
+                               f"the email could not be sent: {action.get('message')}")
+            return (result, action)
+
+        action["request_id"] = str(row["id"])
+        return (
+            {**result, "request_id": str(row["id"]), "contact": email,
+             "offered": slots, "timezone": zone, "calendar_checked": checked,
+             "expires_at": row.get("expires_at"), "max_rounds": MAX_ROUNDS,
+             "from": sender["address"],
+             "instruction": (
+                 ("This has been SENT and the conversation is now open - say who you wrote "
+                  "to, WHICH OF THEIR ADDRESSES it came from, and which times you offered."
+                  if sent else
+                  "This is WAITING ON THEM to approve before it goes - say so, name the "
+                  "address it would come from, and say which times it offers, so nothing "
+                  "looks already done.")
+                 + ("" if checked else " Their calendar could not be read, so say the "
+                    "times were taken from their recorded working hours and may clash "
+                    "with something you cannot see.")
+             )},
+            action,
+        )
+
+    def _scheduling_sender(self) -> dict:
+        """Which mailbox scheduling writes from, and whether it may write unasked.
+
+        Returns {account_ref, address, autosend}. Both answers come from ONE row, and that
+        is the design rather than a convenience: `scheduling_autosend` is set on a specific
+        connected account, so the switch that grants the permission also names the account
+        that holds it. A founder who turns it on for their personal Gmail has said which
+        mailbox may write to strangers on their behalf, and that is a more precise thing
+        than a workspace-wide yes.
+
+        With no flag set anywhere it falls back to the workspace primary and reports
+        autosend False - so nothing sends unasked, and the founder is still told which
+        address the draft would come from.
+
+        Refuses open on any error: an unreadable integrations row is not a founder saying
+        yes, and the cost of getting that wrong is an email they never approved going out
+        under their name.
+        """
+        blank = {"account_ref": None, "address": None, "autosend": False}
+        try:
+            from app.utils.action_permissions import (
+                is_action_blocked, is_scheduling_autosend,
+            )
+
+            accounts = self._integrations.get_accounts(self.company_id, "gmail")
+            usable = [a for a in accounts
+                      if (a.get("status") == "connected"
+                          # Blocked beats the exemption: an action switched to Never is
+                          # the founder saying no to the whole category, and a narrower
+                          # yes cannot overrule it.
+                          and not is_action_blocked(a, "gmail-send-email"))]
+            if not usable:
+                return blank
+
+            chosen = next((a for a in usable if is_scheduling_autosend(a)), None)
+            autosend = chosen is not None
+            if chosen is None:
+                chosen = usable[0]          # get_accounts returns primary first
+            config = chosen.get("config") or {}
+            return {"account_ref": chosen.get("account_ref"),
+                    "address": config.get("primary_address") or chosen.get("account_ref"),
+                    "autosend": autosend}
+        except Exception as e:
+            log.warning(f"scheduling sender could not be resolved: {e}")
+            return blank
+
+    def _scheduling_autosend(self) -> bool:
+        """Kept as the plain question, for callers that only need the permission."""
+        return bool(self._scheduling_sender()["autosend"])
+
+    @staticmethod
+    def _meeting_invite_text(name: str | None, purpose: str, slots: list,
+                             zone: str | None, duration: int,
+                             note: str | None = None) -> tuple[str, str]:
+        """The email itself. Plain, short, and it states the zone.
+
+        The zone is not decoration. "Tuesday at 4" between two cities is two different
+        meetings, and the one who guessed wrong finds out by being alone in a room.
+        """
+        from datetime import datetime as _dt
+        from datetime import timezone as _tz
+        from zoneinfo import ZoneInfo
+
+        try:
+            tz = ZoneInfo(zone) if zone else _tz.utc
+            label = zone or "UTC"
+        except Exception:
+            tz, label = _tz.utc, "UTC"
+
+        lines = []
+        for s in slots:
+            try:
+                when = _dt.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(tz)
+                lines.append(f"  - {when:%a %d %b, %I:%M %p}".replace(" 0", " "))
+            except (TypeError, ValueError):
+                continue
+
+        greeting = f"Hi {name.split()[0]}," if name else "Hi,"
+        times = "\n".join(lines)
+        # First letter up, the rest left alone. `.capitalize()` lowercases everything
+        # after it, so a purpose carrying a name - "Coffee with Ritu" - went out as
+        # "Coffee with ritu?" to the person whose name it is.
+        titled = (purpose[:1].upper() + purpose[1:]) if purpose else "A meeting"
+
+        # The note goes FIRST, above the times. Somebody whose meeting was just cancelled
+        # reads the opening line and decides from it whether this is an apology or a form;
+        # three times followed by an explanation is the wrong way round. And with a note
+        # present the ask changes to "instead", because "would any of these work for
+        # coffee" reads as though the cancellation never happened.
+        lead = f"{note.strip()}\n\n" if (note or "").strip() else ""
+        asking = ("Would any of these work instead?" if lead
+                  else f"Would any of these work for {purpose}?")
+        return (
+            f"{titled}?"[:200],
+            f"{greeting}\n\n{lead}"
+            f"{asking} It should take about {duration} minutes."
+            f"\n\n{times}\n\nAll times {label}. "
+            f"Just reply with whichever suits and I'll send an invite.\n\nThanks",
         )
 
     def _schedule_event(self, args: dict) -> tuple[dict, dict]:

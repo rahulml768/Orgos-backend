@@ -430,8 +430,32 @@ class IntegrationService:
                 "addresses": config.get("addresses") or [],
                 "is_primary": bool(row.get("is_primary")),
                 "status": row.get("status"),
+                # A permission this account holds that the actions list cannot express.
+                # It has to be HERE because the screen was otherwise wrong rather than
+                # incomplete: `gmail-send-email` renders as "Ask" while scheduling mail
+                # from this account goes out without asking, and a founder reading that
+                # screen forms a belief about their own outbox that is false.
+                "scheduling_autosend": bool(config.get("scheduling_autosend")),
             })
         return out
+
+    def set_scheduling_autosend(self, company_id: str, provider: str,
+                                account_ref: str, enabled: bool) -> dict | None:
+        """Turn the scheduling permission on or off for ONE account.
+
+        Per account rather than per workspace, because that is what it means: the founder
+        is naming which mailbox may write to strangers on their behalf. Writing it to the
+        provider generally would hand the same power to a work address they never
+        considered.
+        """
+        from app.utils.provider_utils import normalize_provider
+
+        canonical = normalize_provider(provider)
+        row = self._repo.get_account(company_id, canonical, account_ref)
+        if not row:
+            return None
+        config = {**(row.get("config") or {}), "scheduling_autosend": bool(enabled)}
+        return self._repo.update(row["id"], {"config": config})
 
     def save_action_permissions(
         self,

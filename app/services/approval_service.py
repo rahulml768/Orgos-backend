@@ -751,6 +751,8 @@ class ApprovalService:
                 return self._execute_outreach_email(payload)
             if type_ == "inbound_reply":
                 return self._execute_inbound_reply(payload)
+            if type_ == "chase_ack":
+                return self._execute_chase_ack(payload)
             if type_ == "outreach_sequence":
                 return self._execute_outreach_sequence(payload)
             if type_ == "blog_publish":
@@ -1438,6 +1440,57 @@ class ApprovalService:
                 log.warning(f"[outreach] lead status not updated: {e}")
         log.info(f"[outreach] sent to {to} via {provider}")
         return {"status": "sent", "to": to, "provider": provider,
+                "message": f"Sent to {to}."}
+
+    def _execute_chase_ack(self, payload: dict) -> dict:
+        """Send the acknowledgment the founder just approved.
+
+        Threaded when we know the conversation, because that is where it belongs: a
+        separate email apologising for a delay, unconnected to what they wrote, is a second
+        thing for them to work out.
+
+        THE ADDRESS IS NOT RE-DECIDED HERE, for the reason `_execute_inbound_reply` spells
+        out at length: the account was settled when the draft was raised and travels on the
+        payload, so what goes out comes from the mailbox they were shown.
+        """
+        company_id = payload.get("company_id")
+        to = (payload.get("to") or "").strip()
+        body = (payload.get("body") or "").strip()
+        if not company_id or not to or not body:
+            return {"status": "error", "message": "recipient and body are both required"}
+
+        thread_id = str(payload.get("thread_id") or "").strip()
+        if thread_id:
+            action, props = "email.reply_to_thread", {
+                "thread_id": thread_id, "recipient_email": to,
+                "message_body": body, "is_html": False}
+        else:
+            action, props = "gmail-send-email", {
+                "to": to, "subject": payload.get("subject") or "Following up",
+                "body": body}
+
+        try:
+            import asyncio
+
+            from app.services.integration_action_service import IntegrationActionService
+
+            result = asyncio.run(IntegrationActionService().execute(
+                company_id, "gmail", action, props,
+                account_ref=payload.get("reply_account_ref") or None))
+        except Exception as e:
+            log.error(f"[chase] send failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+        if not result.get("success"):
+            # Reported as not sent, never as sent. They approved it, so they will assume
+            # it went unless told otherwise - and nobody goes looking for a silent failure.
+            return {"status": "not_sent", "to": to, "error": result.get("error"),
+                    "needs_reconnect": result.get("needs_reconnect", False),
+                    "message": f"Approved, but it did not send: {result.get('error')}"}
+
+        log.info(f"[chase] acknowledged {to} from "
+                 f"{payload.get('reply_from') or 'the connected account'}")
+        return {"status": "sent", "to": to,
                 "message": f"Sent to {to}."}
 
     def _execute_inbound_reply(self, payload: dict) -> dict:
