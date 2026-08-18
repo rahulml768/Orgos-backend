@@ -111,11 +111,31 @@ class LearningService:
         if not fb and not title:
             return
 
+        # The record of what happened. Useful in a history, and it is NOT what should be
+        # read back as guidance - it names one recipient and quotes one subject line.
         lesson = (
             f"Rejected {type_} '{title}'"
             + (f": {fb}" if fb else "")
             + ". Revise future work to address this feedback."
         )[:_MAX_LESSON_CHARS]
+
+        # What the feedback actually TEACHES, which is a different sentence and usually
+        # no sentence at all. Ten of the log lines above were reaching the system prompt
+        # as though they were rules, on every turn: the model cannot follow "Rejected
+        # inbound_reply 'Reply to rushil.sehgal@...'" except by being odd about one
+        # person. A standing rule has to survive without naming anybody, or not exist.
+        rule = None
+        if fb:
+            try:
+                from app.services.rule_extraction import extract_rule
+
+                rule = extract_rule(fb, what=f"a {type_.replace('_', ' ')}")
+            except Exception as e:
+                log.warning(f"rule extraction skipped: {e}")
+        if rule:
+            self._preferences.add(company_id, rule, kind="preference",
+                                  source="approval_rejection")
+            log.info(f"learned a standing rule: {rule[:90]}")
 
         dept_id = department_id or approval.get("department_id")
 
@@ -262,9 +282,12 @@ class LearningService:
         department_id: str | None = None,
         agent_id: str | None = None,
     ) -> None:
-        self._preferences.add(
-            company_id, lesson, kind="learning", source=source,
-        )
+        # Deliberately NOT written to preferences. This text is the record of one
+        # rejection - it names the recipient and quotes the subject - and preferences are
+        # read into the system prompt on every turn, where a model can only act on it by
+        # being strange about one person. The generalisable half is extracted separately
+        # and stored as kind="preference"; see `capture_approval_rejection`.
+        #
         # Department-level: shared across the whole team, permanent.
         self._memory.save(
             company_id,

@@ -121,6 +121,10 @@ async def _heartbeat_loop():
     chase = _service("chase-ups", "app.services.chase_service", "ChaseService")
     declines = _service("declined invites", "app.services.declined_invite_service",
                         "DeclinedInviteService")
+    travel = _service("travel bookings", "app.services.travel_ingest_service",
+                      "TravelIngest")
+    reminders = _service("meeting reminders", "app.services.meeting_reminder_service",
+                         "MeetingReminderService")
     gmail_inbox = _service("gmail inbox", "app.services.gmail_inbox_sync",
                            "GmailInboxSync")
     inbox_filter = _service("inbox filter", "app.services.inbox_filter_service",
@@ -334,6 +338,21 @@ async def _heartbeat_loop():
             dec = await _step("declined invites", declines, "run_for_all_companies") or {}
             if dec.get("reoffered") or dec.get("handed_back"):
                 log.info(f"Declined invites: {dec}")
+
+            # ── Bookings out of the mailbox and into the diary ────────────────
+            # Nothing leaves here - it writes rows. The point is that everything which
+            # reads the diary, including what scheduling offers to strangers, stops
+            # being wrong about the days somebody is on a plane.
+            trv = await _step("travel bookings", travel, "run_for_all_companies") or {}
+            if trv.get("booked") or trv.get("rejected"):
+                log.info(f"Travel bookings: {trv}")
+
+            # ── Reminding the other person, the day before ────────────────────
+            # The founder already gets a brief two hours out. Nobody reminds the guest,
+            # who agreed to a time days ago and has not thought about it since.
+            rem = await _step("meeting reminders", reminders, "run_for_all_companies") or {}
+            if rem.get("reminded"):
+                log.info(f"Meeting reminders: {rem}")
 
             # ── Approval SLA: chase what is live, retire what is not - every tick ──
             # An approval was announced once, at creation, and then never mentioned again:
