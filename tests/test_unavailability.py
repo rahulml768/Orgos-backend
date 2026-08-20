@@ -377,3 +377,56 @@ def test_a_first_ask_carries_no_apology():
 
     assert "instead" not in body
     assert "work for coffee" in body
+
+
+# ── The third place a cancellation has to reach ──────────────────────────────
+#
+# Caught from a real briefing the morning after. The meeting was correctly removed from
+# Google and from the diary, and the `scheduling_requests` row was left saying `booked` at
+# 3:30 - so the next day's brief told the founder to confirm a coffee that had been
+# cancelled the day before. Two places cleaned out of three reads exactly like none.
+
+def test_cancelling_closes_the_conversation_that_booked_it(monkeypatch):
+    import app.repositories.scheduling_request_repository as req_mod
+
+    patched = []
+
+    class Repo:
+        def patch(self, rid, data):
+            patched.append((rid, data))
+            return {"id": rid}
+
+    monkeypatch.setattr(req_mod, "SchedulingRequestRepository", lambda: Repo())
+    UnavailabilityService._close_booking("co1", {
+        "metadata": {"scheduling_request_id": "sr7"}})
+
+    (rid, data), = patched
+    assert rid == "sr7"
+    assert data["status"] == "handed_back"
+    assert data["chosen_slot"] is None
+    assert "cancelled" in data["handed_back_why"]
+
+
+def test_a_meeting_nobody_arranged_has_no_row_to_close(monkeypatch):
+    import app.repositories.scheduling_request_repository as req_mod
+
+    class Repo:
+        def patch(self, rid, data):
+            raise AssertionError("nothing to close")
+
+    monkeypatch.setattr(req_mod, "SchedulingRequestRepository", lambda: Repo())
+    UnavailabilityService._close_booking("co1", {"metadata": {}})
+    UnavailabilityService._close_booking("co1", {})
+
+
+def test_the_cancel_path_closes_it(monkeypatch):
+    """Wired, not just available - the bug was that the link existed and nothing followed
+    it."""
+    import inspect
+
+    src = inspect.getsource(UnavailabilityService._cancel)
+    assert "_close_booking" in src
+
+    from app.services.declined_invite_service import DeclinedInviteService
+
+    assert "_close_booking" in inspect.getsource(DeclinedInviteService._cancel)

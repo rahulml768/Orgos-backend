@@ -183,9 +183,18 @@ class UnavailabilityService:
                 "failed": failed, "count": planned["count"]}
 
     def _cancel(self, company_id: str, item: dict, *, notify: bool) -> bool:
-        """Take it out of Google and out of here. True only if Google agreed."""
+        """Take it out of Google, out of the diary, AND out of the conversation that
+        booked it. True only if Google agreed.
+
+        That third place is the one this missed, and the way it showed up is worth
+        keeping: the meeting was correctly removed from Google and from the calendar, the
+        `scheduling_requests` row was left saying `booked` at 3:30, and the next morning's
+        briefing told the founder to confirm a coffee that had been cancelled the day
+        before. Two places cleaned out of three reads exactly like nothing was cleaned.
+        """
         import asyncio
 
+        self._close_booking(company_id, item)
         ok = True
         if item.get("external_id"):
             from app.services.google_calendar_sync_service import GoogleCalendarSyncService
@@ -214,6 +223,30 @@ class UnavailabilityService:
         except Exception as e:
             log.warning(f"unavailability: local row not removed for {item['title']}: {e}")
         return ok
+
+    @staticmethod
+    def _close_booking(company_id: str, item: dict) -> None:
+        """Mark the scheduling conversation that produced this meeting as no longer booked.
+
+        The link has been on the calendar row all along - `metadata.scheduling_request_id`
+        - and nothing followed it. Best effort: a meeting that is off is off whether or
+        not the row that arranged it can be updated, and the founder is told either way.
+        """
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        rid = str(meta.get("scheduling_request_id") or "").strip()
+        if not rid:
+            return
+        try:
+            from app.repositories.scheduling_request_repository import (
+                SchedulingRequestRepository,
+            )
+
+            SchedulingRequestRepository().patch(rid, {
+                "status": "handed_back", "chosen_slot": None,
+                "handed_back_why": "the meeting was cancelled after it was booked",
+            })
+        except Exception as e:
+            log.warning(f"unavailability: booking row {rid} not closed: {e}")
 
     def _reoffer(self, company_id: str, item: dict, days: list, reason: str | None) -> bool:
         """Open a fresh negotiation with whoever was coming, avoiding the days off.

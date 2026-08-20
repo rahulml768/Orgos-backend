@@ -1189,7 +1189,8 @@ class ProactiveService:
         """
         try:
             from app.services.awaiting_reply_service import AwaitingReplyService
-            waiting = AwaitingReplyService().waiting(company_id, min_days=2, limit=6)
+            everyone = AwaitingReplyService().waiting(company_id, min_days=2, limit=20)
+            waiting = everyone[:6]
         except Exception as e:
             log.debug(f"proactive: waiting block skipped ({e})")
             return ""
@@ -1219,8 +1220,22 @@ class ProactiveService:
                 line += f"\n    ONLY YOU CAN ANSWER: {w['missing'][:120]}"
             lines.append(line)
         return (
-            "PEOPLE WAITING ON A REPLY (their message is the last word on the thread):\n"
+            # THE TOTAL IS STATED HERE, beside the names it counts. Without it the model
+            # had a number from one place and had to find its examples somewhere else -
+            # and it did. A real briefing read "Seven open follow-ups (e.g., Rahul's
+            # invite, Ritu coffee, Vivek PPC role)" where not one of those three was among
+            # the seven: two were lifted out of held notifications sitting in memory - a
+            # calendar cancellation and a project-tool notice - and the third was the
+            # founder himself. A count and its examples have to arrive together, or they
+            # get assembled from whatever happens to be nearby.
+            f"PEOPLE WAITING ON A REPLY - {len(everyone)} in total"
+            + (f", the {len(waiting)} worth raising today are listed below"
+               if len(everyone) > len(waiting) else "")
+            + " (their message is the last word on the thread):\n"
             + "\n".join(lines) + "\n"
+            + f"\nIf you give a number, it is {len(everyone)}. Every NAME you use must "
+              f"come from the list above - never from anywhere else in this context, "
+              f"however much something there looks like a follow-up.\n"
             # The distinction matters enough to spell out: this pass cannot send, and mail
             # answered from the founder's own Gmail leaves no trace here. Telling someone
             # they ignored a client they actually answered is worse than saying nothing.

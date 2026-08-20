@@ -223,9 +223,17 @@ class DeclinedInviteService:
         return bool(row)
 
     def _cancel(self, company_id: str, row: dict) -> bool:
-        """Out of Google and out of here. `notify=False` - the one guest already knows."""
+        """Out of Google, out of the diary, and out of the row that booked it.
+
+        `notify=False` - the one guest already declined, so they know. The third place is
+        the same one the days-off path missed: a `scheduling_requests` row left saying
+        `booked` is what the next morning's briefing reads.
+        """
         import asyncio
 
+        from app.services.unavailability_service import UnavailabilityService
+
+        UnavailabilityService._close_booking(company_id, row)
         ok = True
         if row.get("external_id"):
             from app.services.google_calendar_sync_service import GoogleCalendarSyncService
