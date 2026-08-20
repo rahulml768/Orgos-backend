@@ -185,7 +185,7 @@ class _Prefs:
     def __init__(self, slots=None, error=None):
         self._slots, self._error = slots, error
 
-    def propose_slots(self, company_id, *, duration_minutes=45, count=None):
+    def propose_slots(self, company_id, *, duration_minutes=45, count=None, **kw):
         if self._error:
             return self._error
         return {"slots": [s.isoformat() for s in (self._slots or [])],

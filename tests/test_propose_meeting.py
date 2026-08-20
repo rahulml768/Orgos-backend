@@ -52,7 +52,7 @@ class _Avail:
         self._partial, self._busy = partial, set(busy or [])
 
     def open_slots(self, company_id, *, duration_minutes=30, count=3,
-                   earliest=None, latest=None):
+                   earliest=None, latest=None, **kw):
         if self._error:
             return self._error
         return {"slots": list(self._slots or []), "timezone": "Asia/Kolkata",
@@ -129,7 +129,7 @@ def test_somebody_already_holding_an_offer_is_not_sent_a_second(monkeypatch):
                                           "purpose": "coffee"})
 
     assert out["already_open"] is True
-    assert out["offered"] == [BASE.isoformat()]
+    assert out["previously_offered"] == [BASE.isoformat()]
     assert action["type"] == "scheduling_already_open"
     assert len(reqs.rows) == 1          # nothing new opened
     assert reqs.sent == []              # nothing sent

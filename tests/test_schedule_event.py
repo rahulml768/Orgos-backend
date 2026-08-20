@@ -18,8 +18,16 @@ Two things had to be true for Alex to close that loop, and neither was:
 
 import pytest
 
+from datetime import datetime, timedelta, timezone
+
 from app.agents.ceo_agent import TOOLS, CeoAgent, build_system_prompt
 from app.integrations import registry
+
+#: Relative, not written down. A hardcoded date is a test that passes until the day it
+#: quietly starts testing something else: this one aged past, so every call began hitting
+#: the "that time has already gone" guard instead of the branch it was written for.
+FUTURE = (datetime.now(timezone.utc) + timedelta(days=7)).replace(
+    hour=9, minute=30, second=0, microsecond=0).isoformat()
 
 
 def _tool(name):
@@ -69,7 +77,7 @@ def test_inviting_attendees_is_flagged_as_messaging_real_people():
 
 def test_a_missing_title_or_time_is_refused(monkeypatch):
     agent = CeoAgent.__new__(CeoAgent)
-    for args in ({"title": "Sync"}, {"starts_at": "2026-08-07T15:00:00+05:30"}, {}):
+    for args in ({"title": "Sync"}, {"starts_at": FUTURE}, {}):
         result, _ = agent._schedule_event(args)
         assert "error" in result
 
@@ -87,7 +95,7 @@ def test_a_disconnected_calendar_is_a_fixable_state_not_a_failure(monkeypatch):
     agent.company_id = "c1"
 
     result, _ = agent._schedule_event(
-        {"title": "Pricing call", "starts_at": "2026-08-07T15:00:00+05:30"})
+        {"title": "Pricing call", "starts_at": FUTURE})
     assert result["success"] is False
     assert result["needs_connect"] is True
 

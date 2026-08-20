@@ -217,7 +217,13 @@ class InboundReplyService:
         # So it is held instead, WITH the draft kept: the founder sees the person is waiting
         # and what the missing fact is, adds the one line only they have, and sends. That is
         # the same work they were going to do, minus the pretence that it was done for them.
-        if written.get("answers") is False:
+        # `is not True`, not `is False`. The strict identity check let a MISSING field
+        # through: `.get("answers")` is None when the model omits it, `None is False` is
+        # False, and the draft went out as an approval on the strength of a word nobody
+        # said. Fail-closed here costs a draft the founder finishes themselves; fail-open
+        # costs them reading and rejecting a holding line - which is the exact trade this
+        # branch was added for, and it was being lost to a missing key.
+        if written.get("answers") is not True:
             self._save(email_id, {
                 "draft_subject": subject[:500],
                 "draft_body": body,

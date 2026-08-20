@@ -9362,13 +9362,28 @@ class CeoAgent:
                 False, GROQ_MODEL, grok_fast=True,
                 messages=[
                     {"role": "system", "content": (
-                        "An AI assistant wrote the reply below without consulting any data "
-                        "source this turn. Decide whether the reply ASSERTS specific numbers "
-                        "as the user's own real-world facts (their actual revenue, spend, "
-                        "lead counts, metrics, prices already in effect) - that would need "
-                        "verification. Numbers that are proposals, budget allocations being "
-                        "suggested, estimates, projections, targets, ranges, examples or "
-                        "hypotheticals do NOT count.\n"
+                        # RETUNED for the model that serves this now. Groq retired the
+                        # llama this was written against, and the reasoning model that
+                        # replaced it read the long list of exclusions as the answer:
+                        # asked about "We hit $250,000 in revenue" - about as plain an
+                        # assertion as exists - it returned false, three times out of
+                        # three. A safety check that has quietly stopped firing is worse
+                        # than one that was never added, so the question is now asked as
+                        # a tense test with an example on each side.
+                        "An AI assistant wrote the reply below WITHOUT consulting any data "
+                        "source this turn, so any number in it about the business is "
+                        "unverified.\n\n"
+                        "Answer one question: does the reply STATE A NUMBER AS SOMETHING "
+                        "THAT IS ALREADY TRUE of this business - revenue earned, money "
+                        "spent, customers or leads they have, a price in effect, a metric "
+                        "they hit?\n\n"
+                        'true  - "We hit $250,000 in revenue", "Spend was $4k last month", '
+                        '"Conversion was 4.2%"\n'
+                        "false - numbers being PROPOSED or GUESSED: budget splits, "
+                        "estimates, projections, targets, ranges, examples, or figures in "
+                        "a plan that has not happened yet.\n\n"
+                        "The test is TENSE, not topic: already true = true, might become "
+                        "true = false.\n"
                         'Return ONLY JSON: {"asserts_user_facts": true|false}'
                     )},
                     {"role": "user", "content": reply[:3000]},

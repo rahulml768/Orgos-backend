@@ -42,6 +42,12 @@ log = get_logger(__name__)
 #: long tick; in practice this is a handful at most.
 SWEEP_LIMIT = 25
 
+#: The approval type for an offer the founder has to release. Raised only when
+#: `scheduling_autosend` is off - see `_raise_for_approval` for why it is a row rather
+#: than the chat action this used to produce. The executor is
+#: ApprovalService._execute_scheduling_offer.
+OFFER_APPROVAL_TYPE = "scheduling_offer"
+
 _SYSTEM = (
     "Somebody was offered a short list of times for a meeting and has replied. Decide "
     "which of four things their reply does, and nothing else.\n\n"
@@ -252,11 +258,61 @@ class SchedulingReplyService:
                 why=f"Scheduling emails from {req.get('reply_from') or sender['address']} "
                     f"are set to send without asking in Integrations")
         else:
-            _result, action = agent._prepare_tool_action({
-                "provider": "gmail", "action_name": action_name,
-                "action_label": label, "props": props,
-            })
+            action = self._raise_for_approval(req, subject, body, thread_id,
+                                              account_ref, sender)
         return action
+
+    def _raise_for_approval(self, req: dict, subject: str, body: str, thread_id: str,
+                            account_ref: str | None, sender: dict) -> dict:
+        """Hand it to a person - as a row, not as a chat action.
+
+        THIS IS WHERE IT USED TO DISAPPEAR. With the gate off, this branch called
+        `_prepare_tool_action`, which answers with a `tool_action_draft` envelope - and
+        that envelope is only ever rendered by the chat stream. Everything in this file
+        runs from a background sweep, where there is no chat turn to render into, so the
+        offer was written, the row was left `pending_send`, and nothing anywhere ever
+        showed it to anybody. The founder saw no card and heard nothing; the contact got
+        no second round; the conversation simply stopped.
+
+        It was invisible only because the gate happened to be ON. Turning off a permission
+        should make Alex ask, not make him go quiet.
+
+        An `approvals` row is the shape that survives having no chat: the dashboard reads
+        it, `_execute_scheduling_offer` sends it on approval, and it keeps the account
+        that was settled when the conversation opened.
+        """
+        try:
+            from app.services.approval_service import ApprovalService
+
+            approval = ApprovalService().request_approval(
+                req["company_id"],
+                title=f"Scheduling: {req.get('contact_name') or req['contact_email']}"
+                      f" - {subject}"[:120],
+                type=OFFER_APPROVAL_TYPE,
+                payload={
+                    "scheduling_request_id": str(req["id"]),
+                    "to": req["contact_email"],
+                    "subject": subject,
+                    "body": body,
+                    "thread_id": thread_id,
+                    "reply_account_ref": account_ref or "",
+                    "reply_from": req.get("reply_from") or sender.get("address") or "",
+                    "summary": f"About {req.get('purpose')}. Nothing has been sent - this "
+                               f"goes out only if you approve it.",
+                    "customer_wrote": req.get("purpose") or "",
+                },
+                risk_level="high",
+            )
+        except Exception as e:
+            log.warning(f"scheduling: could not raise an offer approval: {e}")
+            return {"type": "error", "message": str(e)[:160]}
+        if not approval:
+            return {"type": "error", "message": "approval not created"}
+        # Not "sent", and deliberately its own type: a caller that treats this as sent
+        # marks the row `offered` and the reply matcher starts hunting for answers to a
+        # question nobody has been asked yet.
+        return {"type": "tool_action_pending_approval",
+                "approval_id": str(approval.get("id") or "")}
 
     def _confirm_booking(self, req: dict, chosen: datetime, created: dict) -> bool:
         """Answer them in words, not only with a calendar invitation.

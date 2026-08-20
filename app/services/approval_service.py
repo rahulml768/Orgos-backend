@@ -753,6 +753,8 @@ class ApprovalService:
                 return self._execute_inbound_reply(payload)
             if type_ == "chase_ack":
                 return self._execute_chase_ack(payload)
+            if type_ == "scheduling_offer":
+                return self._execute_scheduling_offer(payload)
             if type_ == "outreach_sequence":
                 return self._execute_outreach_sequence(payload)
             if type_ == "blog_publish":
@@ -1441,6 +1443,30 @@ class ApprovalService:
         log.info(f"[outreach] sent to {to} via {provider}")
         return {"status": "sent", "to": to, "provider": provider,
                 "message": f"Sent to {to}."}
+
+    def _execute_scheduling_offer(self, payload: dict) -> dict:
+        """Release an offer the founder held back, and only then call it offered.
+
+        The row stays `pending_send` until this runs. That ordering is the point: a
+        conversation marked `offered` while its message sits in an approval queue has the
+        reply matcher hunting for answers to a question nobody has been asked.
+        """
+        result = self._execute_chase_ack(payload)          # same send, same threading
+        if result.get("status") != "sent":
+            return result
+        rid = str(payload.get("scheduling_request_id") or "").strip()
+        if rid:
+            try:
+                from app.repositories.scheduling_request_repository import (
+                    SchedulingRequestRepository,
+                )
+
+                SchedulingRequestRepository().mark_sent(rid)
+            except Exception as e:
+                # Sent but not recorded: the contact has it and we will not chase the row
+                # again for it. Logged loudly because the two sides now disagree.
+                log.error(f"[scheduling] offer sent but row {rid} not marked: {e}")
+        return result
 
     def _execute_chase_ack(self, payload: dict) -> dict:
         """Send the acknowledgment the founder just approved.

@@ -361,13 +361,18 @@ def test_a_written_offer_actually_goes_out(monkeypatch):
 
 
 def test_an_offer_waiting_on_approval_stays_unsent(monkeypatch):
-    """Correct, not broken - and it must not be recorded as offered."""
-    svc, reqs, told = _sender(monkeypatch, autosend=False,
-                              outcome={"type": "tool_action_draft"})
+    """Correct, not broken - and it must not be recorded as offered.
+
+    The shape changed: this used to be a `tool_action_draft`, which only the chat stream
+    renders, so from a sweep it was a card nobody ever saw. It is an approvals row now.
+    """
+    svc, raised = _gate_off(monkeypatch)
+    svc._requests = _Requests()
 
     assert svc._send_offer(_req()) is False
-    assert reqs.did("mark_sent") == []
-    assert reqs.did("hand_back") == []      # still live, waiting on the founder
+    assert svc._requests.did("mark_sent") == []
+    assert svc._requests.did("hand_back") == []      # still live, waiting on the founder
+    assert raised[0]["type"] == "scheduling_offer"
 
 
 def test_a_follow_up_that_could_not_send_is_handed_back(monkeypatch):
@@ -606,3 +611,79 @@ def test_a_confirmation_lands_in_the_offer_thread(monkeypatch):
     action_name, props = calls[0]
     assert action_name == "email.reply_to_thread"
     assert "http://meet" in props["message_body"]
+
+
+# ── With the gate off, it asks - it does not go quiet ────────────────────────
+#
+# This branch used to call `_prepare_tool_action`, whose `tool_action_draft` envelope is
+# rendered only by the chat stream. Everything in this file runs from a background sweep,
+# where there is no chat turn - so the offer was written, the row stayed `pending_send`,
+# and nothing showed it to anybody. It was invisible only because the gate happened to be
+# ON. Turning a permission off should make Alex ask, not make him disappear.
+
+def _gate_off(monkeypatch, raise_ok=True):
+    from app.agents.ceo_agent import CeoAgent
+    import app.repositories.integration_repository as int_mod
+    import app.services.approval_service as appr_mod
+
+    raised = []
+    monkeypatch.setattr(int_mod, "IntegrationRepository", lambda: object())
+    monkeypatch.setattr(CeoAgent, "_scheduling_sender",
+                        lambda self: {"account_ref": "me@x.com", "address": "me@x.com",
+                                      "autosend": False})
+    monkeypatch.setattr(CeoAgent, "_prepare_tool_action",
+                        lambda self, a: (_ for _ in ()).throw(
+                            AssertionError("chat action from a background sweep")))
+
+    class Approvals:
+        def request_approval(self, company_id, *, title, type, payload, **kw):
+            if not raise_ok:
+                return None
+            raised.append({"type": type, "payload": payload})
+            return {"id": "ap1"}
+
+    monkeypatch.setattr(appr_mod, "ApprovalService", Approvals)
+    svc = SchedulingReplyService(requests=_Requests(), avail=_Avail())
+    svc._tell_founder = lambda r, line: None
+    return svc, raised
+
+
+def test_a_held_offer_becomes_a_row_a_person_can_see(monkeypatch):
+    svc, raised = _gate_off(monkeypatch)
+    action = svc._send_email(_req(thread_id="th-1"), "Coffee?", "body")
+
+    assert action["type"] == "tool_action_pending_approval"
+    assert raised[0]["type"] == "scheduling_offer"
+    assert raised[0]["payload"]["thread_id"] == "th-1"
+
+
+def test_the_settled_account_travels_with_it(monkeypatch):
+    """What the founder approves has to be what goes out, including who it is from."""
+    svc, raised = _gate_off(monkeypatch)
+    svc._send_email(_req(reply_account_ref="work@ours.com",
+                         reply_from="work@ours.com"), "Coffee?", "body")
+
+    assert raised[0]["payload"]["reply_account_ref"] == "work@ours.com"
+
+
+def test_a_held_offer_is_not_reported_as_sent(monkeypatch):
+    """`offered` while the message sits in a queue has the reply matcher hunting for
+    answers to a question nobody has been asked."""
+    svc, raised = _gate_off(monkeypatch)
+    assert svc._send_offer(_req()) is False
+    assert svc._requests.did("mark_sent") == []
+
+
+def test_an_approval_that_could_not_be_raised_is_an_error(monkeypatch):
+    svc, _ = _gate_off(monkeypatch, raise_ok=False)
+    assert svc._send_email(_req(), "Coffee?", "body")["type"] == "error"
+
+
+def test_the_row_is_marked_sent_only_when_the_approval_executes():
+    import inspect
+
+    from app.services.approval_service import ApprovalService
+
+    src = inspect.getsource(ApprovalService._execute_scheduling_offer)
+    assert "mark_sent" in src
+    assert 'status") != "sent"' in src        # and never on a failed send

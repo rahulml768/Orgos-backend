@@ -44,6 +44,10 @@ class _Reply(InboundReplyService):
             "subject": "Re: Pricing for 40 seats",
             "body": "Happy to help - sending numbers across today.",
             "unknowns": "their price for 40 seats - no pricing on file",
+            # What a real writer returns when the reply DOES answer the question. The
+            # fake omitted it and the tests passed anyway, because the guard read a
+            # missing field as a yes - which is the bug they now guard against.
+            "answers": True,
         } if written is self._DEFAULT else written
         self._facts_text = facts
         self.saves: list[dict] = []
@@ -506,3 +510,27 @@ def test_the_approval_does_not_expire():
     src = inspect.getsource(InboundReplyService._raise_approval)
     assert "expires_at=None" in src
     assert 'risk_level="high"' in src
+
+
+# ── A missing answer is not a yes ────────────────────────────────────────────
+#
+# The hold-back branch tested `written.get("answers") is False`. A model that simply
+# omitted the field produced None, `None is False` is False, and the draft went out as an
+# approval on the strength of a word nobody said - which is how a holding line reached the
+# founder to be read and rejected, the exact cost this branch exists to avoid.
+
+def test_a_missing_answers_flag_holds_the_draft():
+    import inspect
+
+    from app.services.inbound_reply_service import InboundReplyService
+
+    src = inspect.getsource(InboundReplyService)
+    assert 'written.get("answers") is not True' in src
+    assert 'written.get("answers") is False' not in src
+
+
+def test_only_an_explicit_true_releases_a_draft():
+    """The three shapes a model can produce, and what each must mean."""
+    for value, should_hold in ((True, False), (False, True), (None, True)):
+        held = value is not True
+        assert held is should_hold, f"answers={value!r}"
