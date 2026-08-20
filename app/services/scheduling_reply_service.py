@@ -426,6 +426,34 @@ class SchedulingReplyService:
         useless. Google's invitation carries the time in full, so if the hour was read
         wrong they see it immediately - which is the same safeguard a person has.
         """
+        # THEIR AFTERNOON CAN BE YOUR MIDNIGHT. A client in Sydney or California answers
+        # with a time that is perfectly ordinary where they are, and the diary here is
+        # empty - so this took it, and the founder learned they had a 12:30am call after it
+        # was already in their calendar and confirmed to the other person.
+        #
+        # Outside the working week a meeting is still allowed - it is the founder's own
+        # time and refusing it means they arrange it by hand - but allowed is not the same
+        # as automatic. Only they can agree to their own night, so this holds and asks,
+        # with both clocks named, and nothing is confirmed to the contact meanwhile.
+        outside = self._outside_working_hours(req, wanted)
+        if outside:
+            # Held on `chosen_slot`, which is where a settled time already lives - paired
+            # with status `needs_founder` it reads exactly as what it is: the time everyone
+            # has agreed to except the one person whose evening it is.
+            self._requests.patch(str(req["id"]), {"status": "needs_founder",
+                                                  "chosen_slot": _iso(wanted)})
+            # ASKED AS A QUESTION, not said as a notice. "Say yes and I'll book it" with
+            # nothing listening for the yes is worse than not offering: the founder answers,
+            # believes it is handled, and the client is still waiting. This is the same row
+            # the Alex page, Slack and WhatsApp already answer through - see route_answer.
+            self._ask_founder(req, wanted, outside)
+            self._tell_founder(req, (
+                f"{req.get('contact_name') or req['contact_email']} asked for "
+                f"{outside} for {req.get('purpose')} (“{in_their_words}”). "
+                f"You are free then, but it is outside your working day - I have not "
+                f"confirmed anything. Reply yes and I will book it and answer them."))
+            return "needs_founder"
+
         created = self._put_in_diary(req, wanted)
         replied = self._confirm_booking(req, wanted, created)
         self._requests.patch(str(req["id"]), {"round": int(req.get("round") or 1) + 1})
@@ -435,6 +463,37 @@ class SchedulingReplyService:
             f"(“{in_their_words}”) — you were free, so I took it. "
             + self._what_reached_them(created, replied)))
         return "booked"
+
+    def _outside_working_hours(self, req: dict, wanted: datetime) -> str:
+        """"Fri 22 Aug, 12:30 AM your time (5:00 PM theirs)" when it falls outside the
+        working week, or "" when it does not.
+
+        Returns the SENTENCE rather than a boolean, because what makes this usable is both
+        clocks: the founder needs to see the hour they will actually be awake for, and the
+        hour the other person thinks they agreed to, side by side. One without the other is
+        how a midnight call gets accepted twice.
+        """
+        try:
+            from datetime import datetime as _dt
+            from app.services.hiring.scheduling import HiringSchedulingService
+            prefs = HiringSchedulingService().get(req["company_id"])
+            if not prefs.get("configured"):
+                return ""
+            start = _dt.strptime(prefs["work_start"], "%H:%M").time()
+            end = _dt.strptime(prefs["work_end"], "%H:%M").time()
+            days = prefs.get("work_days") or []
+        except Exception as e:
+            # Unknown hours are not a reason to block a booking the founder may want; the
+            # old behaviour (take it) is the safe default when we cannot tell.
+            log.debug(f"working-week lookup skipped: {e}")
+            return ""
+
+        local = wanted.astimezone(self._zone(req.get("timezone")))
+        inside = (local.weekday() in days
+                  and start <= local.time() < end)
+        if inside:
+            return ""
+        return self._local(wanted, req.get("timezone"))
 
     @staticmethod
     def _what_reached_them(created: dict, replied: bool) -> str:
@@ -621,7 +680,8 @@ class SchedulingReplyService:
             # roughly when suits, and the next thing after it is the closest we can get.
             near = self._availability().open_slots(
                 req["company_id"], duration_minutes=duration, count=3,
-                earliest=_iso(wanted), latest=req.get("window_to"))
+                earliest=_iso(wanted), latest=req.get("window_to"),
+                                            allow_outside_hours=True)
             if not near.get("error"):
                 self._requests.next_round(str(req["id"]), options=near["slots"],
                                           round_no=round_no)
@@ -640,7 +700,8 @@ class SchedulingReplyService:
         # this did until the window was kept on the row.
         found = self._availability().open_slots(
             req["company_id"], duration_minutes=duration, count=3,
-            earliest=req.get("window_from"), latest=req.get("window_to"))
+            earliest=req.get("window_from"), latest=req.get("window_to"),
+                                         allow_outside_hours=True)
         if found.get("error") and found.get("code") == "NO_SLOTS" and req.get("window_to"):
             # The window is used up - they countered on the last free day of it. Widening
             # is the founder's call, not ours, so this hands back rather than quietly
@@ -693,6 +754,87 @@ class SchedulingReplyService:
             return False
 
     # ── Telling the founder ──────────────────────────────────────────────────
+
+    def confirm_out_of_hours(self, company_id: str, request_id: str) -> dict:
+        """The founder said yes to a time outside their working day. Book it and answer them.
+
+        Reuses the ordinary booking path rather than repeating it - the contact gets the
+        same confirmation, the same calendar invitation and the same round increment they
+        would have got if the hour had been an ordinary one. The only thing that differed
+        was who had to agree first.
+        """
+        req = self._requests.get(request_id)
+        if not req or str(req.get("company_id")) != str(company_id):
+            return {"routed": False, "reason": "that request is not on this workspace"}
+        if (req.get("status") or "") != "needs_founder":
+            return {"routed": False, "reason": f"already {req.get('status')}",
+                    "reply": "That one has moved on since I asked - nothing to book."}
+        wanted = _parse(req.get("chosen_slot"))
+        if not wanted:
+            return {"routed": False, "reason": "the held time is no longer readable"}
+
+        # Between the question and the answer is a gap they did not choose, and a diary can
+        # fill inside it. Checked again rather than trusted.
+        free, _taken, _partial = self._availability().filter_busy(
+            company_id, [wanted], int(req.get("duration_minutes") or 30))
+        if not free:
+            self._requests.patch(request_id, {"status": "offered", "chosen_slot": None})
+            return {"routed": True,
+                    "reply": "Something else went into your diary at that time while I was "
+                             "waiting, so I have not booked it. Want me to offer them "
+                             "another slot?"}
+
+        created = self._put_in_diary(req, wanted)
+        replied = self._confirm_booking(req, wanted, created)
+        self._requests.patch(request_id, {"status": "booked",
+                                          "round": int(req.get("round") or 1) + 1})
+        return {"routed": True,
+                "reply": f"Booked {self._local(wanted, req.get('timezone'))} with "
+                         f"{req.get('contact_name') or req['contact_email']}. "
+                         + self._what_reached_them(created, replied)}
+
+    def decline_out_of_hours(self, company_id: str, request_id: str) -> dict:
+        """They said no. Do not book, and do not leave the other person waiting either.
+
+        The contact asked for a time and heard nothing back - which from their side is
+        indistinguishable from being ignored. So the request goes back to open and the
+        founder is offered the next step rather than the thread simply stopping.
+        """
+        req = self._requests.get(request_id)
+        if not req or str(req.get("company_id")) != str(company_id):
+            return {"routed": False, "reason": "that request is not on this workspace"}
+        self._requests.patch(request_id, {"status": "offered", "chosen_slot": None})
+        return {"routed": True,
+                "reply": f"Left it. {req.get('contact_name') or req['contact_email']} is "
+                         f"still waiting on an answer though - want me to offer them times "
+                         f"inside your working day instead?"}
+
+    def _ask_founder(self, req: dict, wanted: datetime, when_text: str) -> None:
+        """Record the question so an answer from anywhere reaches this request.
+
+        Without a row there is nothing for a reply to attach to, and the founder's "yes" -
+        typed into whichever of the four places the message reached them - lands as an
+        ordinary chat message that Alex answers politely and forgets.
+        """
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+            from app.services.digest_delivery import owner_phone
+            from app.repositories.company_repository import CompanyRepository
+
+            company = CompanyRepository().get_by_id(req["company_id"]) or {}
+            refs = {}
+            phone = owner_phone(company.get("owner_id") or "")
+            if phone:
+                refs["whatsapp"] = {"channel_id": phone}
+            OpenQuestionRepository().ask(
+                req["company_id"],
+                f"{req.get('contact_name') or req['contact_email']} asked for {when_text}, "
+                f"which is outside your working day. Book it?",
+                subject_kind="scheduling_confirm", subject_id=str(req["id"]),
+                subject_label=req.get("purpose") or "a meeting",
+                refs=refs or None)
+        except Exception as e:
+            log.warning(f"scheduling: could not record the confirmation question: {e}")
 
     def _tell_founder(self, req: dict, line: str) -> None:
         """Put it where Alex's own unprompted messages go. Best effort, never fatal.

@@ -24,7 +24,11 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_GROQ_MODEL = "llama-3.3-70b-versatile"
+#: Imported, not re-typed. This file used to hold its own copy of the model name, and when
+#: Groq retired that model the copy went on 404-ing after the shared constant was fixed -
+#: which is the whole argument against a second copy of a name that can expire.
+from app.agents.ceo_agent import GROQ_MODEL as _GROQ_MODEL
+
 _MAX_LESSON_CHARS = 480
 _MAX_OUTCOME_CHARS = 600
 

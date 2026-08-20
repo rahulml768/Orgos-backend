@@ -277,8 +277,11 @@ class InboxMemoryIngest:
                 raw = json.loads(raw or "{}")
             except Exception:
                 raw = {}
-        body = str(raw.get("TextBody") or raw.get("preview") or "")
-        body = " ".join(body.split())[:_MAX_BODY]
+        # THE WORDS, not the markup. Most mail here has no plain-text part, and reading
+        # the HTML body directly handed a doctype to the model that decides whether a
+        # person wrote this - see app/core/email_text.
+        from app.core.email_text import body_of
+        body = " ".join(body_of(raw).split())[:_MAX_BODY]
         subject = (row.get("subject") or "").strip()
         return f"Subject: {subject}\n\n{body}".strip()
 

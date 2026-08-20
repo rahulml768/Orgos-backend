@@ -495,8 +495,10 @@ class InboundReplyService:
 
     def _as_prompt(self, row: dict) -> str:
         raw = row.get("raw") or {}
-        body = (raw.get("TextBody") or raw.get("StrippedTextReply")
-                or raw.get("HtmlBody") or "")
+        # Words, not markup - see app/core/email_text. Falling through to HtmlBody
+        # handed the writer a doctype and asked it to reply to that.
+        from app.core.email_text import body_of
+        body = body_of(raw)
         facts = self._facts(row.get("company_id"))
         return (
             f"WHAT THIS COMPANY STATES ABOUT ITSELF:\n{facts or '(nothing on file)'}\n\n"

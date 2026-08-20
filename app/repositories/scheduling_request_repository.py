@@ -167,6 +167,16 @@ class SchedulingRequestRepository(BaseRepository):
 
     # ── Moving one along ─────────────────────────────────────────────────────
 
+    def get(self, request_id: str) -> dict | None:
+        """One request by id. Callers that act on it must still check the company."""
+        try:
+            rows = (self._db.table(self._table).select("*")
+                    .eq("id", request_id).limit(1).execute().data) or []
+            return rows[0] if rows else None
+        except Exception as e:
+            log.warning(f"scheduling request unreadable: {e}")
+            return None
+
     def patch(self, request_id: str, data: dict) -> dict | None:
         payload = {**data, "updated_at": _iso(_now())}
         try:

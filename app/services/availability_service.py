@@ -65,6 +65,17 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _time_of(when):
+    """The clock time from a timestamp, or None when it carries only a date.
+
+    Midnight is treated as "no time given": nobody asks for a meeting at 00:00, and reading
+    it as one turns "tomorrow" into a request for the small hours.
+    """
+    if not when or (when.hour == 0 and when.minute == 0):
+        return None
+    return when.time()
+
+
 class AvailabilityService:
 
     def __init__(self, prefs=None):
@@ -76,7 +87,8 @@ class AvailabilityService:
 
     def open_slots(self, company_id: str, *, duration_minutes: int = 30,
                    count: int = 3, earliest: str | None = None,
-                   latest: str | None = None) -> dict:
+                   latest: str | None = None,
+                   allow_outside_hours: bool = False) -> dict:
         """Real free times, or the reason there are none.
 
         Returns {slots, timezone, calendar_checked} or {error, code}. The error codes are
@@ -90,14 +102,42 @@ class AvailabilityService:
         `calendar_checked` is False when the diary could not be read. It travels with the
         slots rather than replacing them, because times from an unreadable diary are still
         the best available answer - they just must not be presented as certain.
+
+        AN INTERVIEW AND A MEETING ARE NOT THE SAME BOOKING. An interview belongs inside the
+        working week - a candidate asked to take a call at nine in the evening reads it as
+        what the company will be like to work for, and that is the offer being made before
+        anyone discusses one. A meeting is the founder's own time: an evening call with a
+        client in another timezone, coffee at eight on a Saturday, a partner who can only do
+        early - all ordinary, and refusing them means the founder does it by hand instead.
+
+        So `allow_outside_hours` is off by default, and the working week is always tried
+        FIRST regardless: the hours stay the preference, and going outside them is what
+        happens when the founder asked for something that does not fit inside.
         """
         wanted = max(1, int(count or 1))
         generate = min(MAX_GENERATED, wanted * OVERSAMPLE)
 
-        proposed = self._prefs.propose_slots(company_id, duration_minutes=duration_minutes,
-                                             count=generate)
-        if proposed.get("error"):
-            return proposed          # SCHEDULING_NOT_CONFIGURED / NO_SLOTS travel intact
+        # THE WINDOW GOES DOWN, not just across the results. Generation takes the opening
+        # slots of each working day, so filtering afterwards can only ever remove - and an
+        # afternoon request removed everything, on a diary that was completely free after
+        # lunch. Passing the times in makes the generator look where the caller is asking.
+        after, before = _parse(earliest), _parse(latest)
+        same_day = bool(after and before and after.date() == before.date())
+        proposed = self._prefs.propose_slots(
+            company_id, duration_minutes=duration_minutes, count=generate,
+            day_from=after.timetz().replace(tzinfo=None) if after and (after.hour or after.minute) else None,
+            day_to=before.timetz().replace(tzinfo=None) if before and (before.hour or before.minute) else None,
+            # One day means spreading across days has nothing to spread over; the variety
+            # the founder wants is inside that day.
+            per_day_override=generate if same_day else None)
+        # NOT_CONFIGURED travels intact - nobody has said when this company works, and no
+        # fallback can invent that. NO_SLOTS is different: it means nothing fits inside the
+        # working week, which for a general meeting is the exact case the fallback below
+        # exists for. Returning here skipped it, so "coffee at 8pm" came back as "no times"
+        # from a diary that was empty all evening.
+        if proposed.get("error") and not (
+                allow_outside_hours and proposed.get("code") == "NO_SLOTS"):
+            return proposed
 
         times = [t for t in (_parse(s) for s in proposed.get("slots") or []) if t]
 
@@ -105,7 +145,6 @@ class AvailabilityService:
         # different request and a wrong one: asked whether somebody is free tomorrow, the
         # email would offer them Wednesday and Thursday too. Both ends are dropped rather
         # than moved - moving one would invent a time nobody's working week said.
-        after, before = _parse(earliest), _parse(latest)
         if after:
             times = [t for t in times if t >= after]
         if before:
@@ -114,12 +153,34 @@ class AvailabilityService:
             if before.hour == 0 and before.minute == 0:
                 before += timedelta(days=1)
             times = [t for t in times if t < before]
-        if (after or before) and not times:
-            return {"error": "no working slots fall in that window inside the scheduling "
-                             "horizon", "code": "NO_SLOTS"}
+        free, partial = [], False
+        if times:
+            free, _taken, partial = self.filter_busy(company_id, times, duration_minutes)
 
-        free, _taken, partial = self.filter_busy(company_id, times, duration_minutes)
+        # OUTSIDE THE WORKING WEEK, and only now. The order is the policy: the working week
+        # is what gets offered, and this is reached by having found nothing inside it - not
+        # by preferring it. An interview never gets here, because its caller does not allow
+        # it; a founder's own evening call with another timezone does, because otherwise
+        # the answer is "no times available" about a diary that is completely free.
+        if not free and allow_outside_hours and (after or before):
+            wide = self._prefs.propose_slots(
+                company_id, duration_minutes=duration_minutes, count=generate,
+                day_from=_time_of(after), day_to=_time_of(before),
+                per_day_override=generate if same_day else None,
+                ignore_working_hours=True)
+            outside = [t for t in (_parse(x) for x in wide.get("slots") or []) if t]
+            if after:
+                outside = [t for t in outside if t >= after]
+            if before:
+                outside = [t for t in outside if t < before]
+            if outside:
+                free, _taken, partial = self.filter_busy(
+                    company_id, outside, duration_minutes)
+
         if not free:
+            if after or before:
+                return {"error": "nothing is free in that window inside the scheduling "
+                                 "horizon", "code": "NO_SLOTS"}
             return {"error": "every workable time in the horizon is already booked",
                     "code": "ALL_BUSY"}
 

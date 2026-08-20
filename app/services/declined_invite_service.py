@@ -180,7 +180,8 @@ class DeclinedInviteService:
 
         found = self._availability().open_slots(
             company_id, duration_minutes=duration, count=3,
-            earliest=_iso(when + timedelta(minutes=duration)) if when else None)
+            earliest=_iso(when + timedelta(minutes=duration)) if when else None,
+                                         allow_outside_hours=True)
         if found.get("error"):
             self._tell(company_id, row, (
                 f"{contact} declined {title}. I have taken it out of your diary and have "

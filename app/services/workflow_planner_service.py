@@ -24,7 +24,9 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_GROQ_MODEL = "llama-3.3-70b-versatile"
+#: One name, one place - see the note in ceo_agent. A model string copied into a service is
+#: a copy that keeps 404-ing long after the original was fixed.
+from app.agents.ceo_agent import GROQ_MODEL as _GROQ_MODEL
 
 _PLATFORM_PROVIDERS = {
     "linkedin": "linkedin",

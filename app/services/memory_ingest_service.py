@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
+from app.services.company_clock import local_now
 
 log = get_logger(__name__)
 
@@ -125,7 +126,7 @@ class MemoryIngestService:
         text = (text or "").strip()
         if len(text) < 40:
             return {}
-        parsed = self._extract(text)
+        parsed = self._extract(text, company_id=company_id)
         if not parsed:
             return {}
 
@@ -223,7 +224,7 @@ class MemoryIngestService:
                 "than leaving it open, because nobody looks at it again."
             )
 
-        parsed = self._extract(text, extra=extra)
+        parsed = self._extract(text, extra=extra, company_id=company_id)
         if parsed and open_items:
             self._settle(company_id, open_items, parsed.get("settled") or [])
         if not parsed or parsed.get("correspondence") is False:
@@ -470,7 +471,11 @@ class MemoryIngestService:
             return False
         try:
             from app.services.reply_identity_service import ReplyIdentityService
-            return addr in {a.lower() for a in ReplyIdentityService().known_addresses(company_id)}
+            # connected_only=False: revoking a token does not make the founder's own
+            # address a stranger's, and treating it as one files them in their own
+            # graph as an outsider.
+            return addr in {a.lower() for a in ReplyIdentityService().known_addresses(
+                company_id, connected_only=False)}
         except Exception as e:
             log.debug(f"ingest: own-address check skipped: {e}")
             return False
@@ -484,12 +489,36 @@ class MemoryIngestService:
         except Exception:
             return False
 
-    def _extract(self, text: str, *, extra: str = "") -> dict:
+    def _extract(self, text: str, *, extra: str = "", company_id: str | None = None) -> dict:
         from app.agents.ceo_agent import _llm_call, GROQ_MODEL
         # Today is part of the instruction, not the content - without it a relative date
         # ("next Tuesday", "in three weeks") can't be resolved and the event is lost.
-        today = datetime.now(timezone.utc).date().isoformat()
-        system = f"{_SYS}\n\nTODAY is {today}."
+        #
+        # THE WEEKDAY IS GIVEN, NOT LEFT TO BE WORKED OUT. A bare ISO date makes the model
+        # do calendar arithmetic before it can read "next Tuesday", and it quietly gets it
+        # wrong: measured on Thursday 20 Aug 2026, "next Tuesday" came back as the 24th - a
+        # Monday. Nothing downstream can catch that, because a plausible date is exactly
+        # what a wrong one looks like. Naming the day costs nothing and removes the step.
+        #
+        # In the company's own timezone, for the same reason a UTC clock put a 3am IST
+        # meeting on the wrong day: after 5:30pm IST, UTC is still yesterday.
+        now_local = local_now(company_id) if company_id else datetime.now(timezone.utc)
+        # THE CALENDAR IS SUPPLIED, NOT COMPUTED. Naming the weekday was not enough:
+        # told "TODAY is Thursday 20 August 2026", the model still answered the 27th for
+        # "next Tuesday" - it adds seven days rather than looking for a Tuesday. Relative
+        # dates are most of what arrives in mail ("this Friday", "in two weeks"), and a
+        # wrong one is indistinguishable from a right one downstream: it books, it
+        # reminds, and nobody finds out until the meeting is missed.
+        #
+        # So the next fortnight is listed with its dates and the model looks the answer up
+        # instead of deriving it. This is a table of facts, not worked examples - it
+        # teaches nothing about how to answer, it just removes the arithmetic.
+        _days = [f"{now_local + timedelta(days=n):%A %d %B %Y}" for n in range(15)]
+        _cal = ("TODAY is " + _days[0] + ".\nThe dates that follow it are:\n"
+                + "\n".join(_days[1:])
+                + "\nWhen a message names a weekday, the date you give MUST be the "
+                  "one listed against that weekday above. Check it before you answer.")
+        system = f"{_SYS}\n\n{_cal}"
         if extra:
             system = f"{system}\n\n{extra}"
         msgs = [{"role": "system", "content": system},

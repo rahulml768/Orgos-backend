@@ -196,18 +196,30 @@ class ReplyIdentityService:
                 log.warning(f"reply identity: re-resolve failed for {row.get('id')}: {e}")
         return freed
 
-    def known_addresses(self, company_id: str) -> list[str]:
-        """Every address a connected account already claims - what the question offers.
+    def known_addresses(self, company_id: str, *, connected_only: bool = True) -> list[str]:
+        """Addresses this company can send FROM - what the question offers.
 
         Naming the real options turns the question from something the founder has to
         compose into something they pick, and a question that is easy to answer is a
         question that gets answered.
+
+        CONNECTED ONLY, which is what this always claimed to be and was not: the repository
+        returns every row for the provider, disconnected ones included, so a mailbox the
+        founder had revoked was still offered as a place to send from - and the send fails
+        at the very end, after an approval, with a customer waiting.
+
+        `connected_only=False` answers the OTHER question - "is this address one of ours at
+        all" - which is a different thing and has to stay true after a disconnection. An
+        address does not stop being the founder's because a token was revoked, and treating
+        it as a stranger's would put them in their own graph as an outsider.
         """
         out: list[str] = []
         try:
             from app.repositories.integration_repository import IntegrationRepository
 
             for acc in IntegrationRepository().get_accounts(company_id, self.PROVIDER):
+                if connected_only and (acc.get("status") or "").lower() != "connected":
+                    continue
                 for a in (acc.get("config") or {}).get("addresses") or []:
                     a = str(a).strip().lower()
                     if a and a not in out:

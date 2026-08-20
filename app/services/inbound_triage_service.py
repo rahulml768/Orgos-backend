@@ -263,8 +263,11 @@ class InboundTriageService:
         it to hunt for an instruction nobody wrote.
         """
         raw = row.get("raw") or {}
-        body = (raw.get("TextBody") or raw.get("StrippedTextReply")
-                or raw.get("HtmlBody") or "")
+        # Words, not markup - see app/core/email_text. Most mail carries no plain-text
+        # part, and deciding what a message IS from its doctype is how a project tool's
+        # notification was read as somebody asking for something.
+        from app.core.email_text import body_of
+        body = body_of(raw)
         if (row.get("source") or "forward") == "inbox":
             arrival = (
                 f"READ FROM THE MAILBOX OF: {row.get('forwarded_by') or 'the owner'}\n"

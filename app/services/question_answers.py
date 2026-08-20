@@ -13,8 +13,7 @@ address to send from, the question closes, and the next customer email asks agai
 
 So the dispatch is here, and both call it. Same lesson as the content critic, which was
 written, tested, and wired into a path production never took: a handler on one route is a
-handler for the fraction of traffic that happens to use it.
-"""
+handler for the fraction of traffic that happens to use it.\n"""
 
 from __future__ import annotations
 
@@ -41,6 +40,8 @@ def route_answer(company_id: str, question: dict, answer: str) -> dict:
         out = _reply_address(company_id, text)
     elif kind == "approval_edit":
         out = _approval_edit(company_id, question, text)
+    elif kind == "scheduling_confirm":
+        out = _scheduling_confirm(company_id, question, text)
     else:
         return {"routed": False, "reason": f"nothing listens for {kind!r}"}
 
@@ -121,6 +122,96 @@ def _approval_edit(company_id: str, question: dict, answer: str) -> dict:
     return {"routed": True, "revision": updated.get("revision_number"),
             "reply": f"Updated - you asked me to: {answer.strip()[:120]}\n\n"
                      f"{body[:700]}\n\nStill waiting on your approval."}
+
+
+def _yes_no(answer: str) -> bool | None:
+    """True for agreement, False for refusal, None when it is neither.
+
+    None is a real answer and the important one: a reply that argues with the question
+    ("yes but make it 4pm") has not answered it, and a confirmation flow that rounds that
+    to yes books the thing they were pushing back on.
+    """
+    text = (answer or "").strip()
+    if not text:
+        return None
+    messages = [
+        {"role": "system",
+         "content": "Something was proposed. Did this reply ACCEPT it, REFUSE it, or "
+                    "neither? Any language, any phrasing, however brief.\n"
+                    "A refusal is still a refusal when it is one word long. Shortness is "
+                    "not ambiguity, and a reply telling you not to go ahead - or to "
+                    "abandon the thing proposed - has refused it, not changed its terms.\n"
+                    "NEITHER is only for a reply that leaves the proposal genuinely "
+                    "undecided: it asks something back, or it accepts something OTHER than "
+                    "what was proposed by changing its time, terms or scope - so agreeing "
+                    "on condition of a different time has not accepted this one.\n"
+                    "Answer with one word: YES, NO, or NEITHER."},
+        {"role": "user", "content": text[:400]},
+    ]
+    # TWO PROVIDERS, for the reason every other model call here has two: the fast one is on
+    # a free tier that runs out daily, and it has also started answering 404 for a model
+    # that worked this morning. A single-provider call turns "the founder said yes" into
+    # "unclear" for the rest of the day, and they get asked the same question until they
+    # give up on the feature.
+    from app.agents.ceo_agent import _llm_call, GROQ_MODEL
+
+    for attempt in (
+        lambda: _llm_call(False, model=GROQ_MODEL, messages=messages,
+                          temperature=0, max_tokens=6),
+        lambda: _llm_call(True, provider_override="cerebras", messages=messages,
+                          temperature=0, max_tokens=16),
+    ):
+        try:
+            said = (attempt().choices[0].message.content or "").strip().upper()
+            if said:
+                break
+        except Exception as e:
+            log.debug(f"yes/no attempt failed: {e}")
+    else:
+        # Unreadable is not agreement. Asking again costs a message; guessing yes costs the
+        # founder a meeting they never accepted.
+        log.warning("yes/no could not be read by any provider - treating as unclear")
+        return None
+    if said.startswith("YES"):
+        return True
+    if said.startswith("NO") and not said.startswith("NONE"):
+        return False
+    return None
+
+
+def _scheduling_confirm(company_id: str, question: dict, answer: str) -> dict:
+    """The founder's answer to "it is outside your working day - book it?".
+
+    Yes books it and replies to the contact; no drops it and offers them other times. The
+    question exists at all because the hour is theirs to give up - so silence is not taken
+    as consent, and an answer that is neither is asked again rather than guessed at.
+    """
+    request_id = (question or {}).get("subject_id") or ""
+    if not request_id:
+        return {"routed": False, "reason": "no scheduling request on the question"}
+
+    # ASKED, NOT PATTERN-MATCHED. A word list for "yes" is the one place this would quietly
+    # fail: "theek hai", "chalo kar do", "go for it", "fine by me" are all agreement and
+    # none of them contain the words a list would hold, while "no problem, book it" holds
+    # the word that would read as refusal. What is being decided is whether somebody agreed,
+    # which is a judgement about meaning.
+    verdict = _yes_no(answer)
+    if verdict is None:
+        # Neither, or both - "yes but move it later" is not an answer to this question, and
+        # booking on it would commit them to a time they were arguing with.
+        return {"routed": False, "reason": "unclear",
+                "reask": "Just to be sure - should I book that time outside your working "
+                         "day, yes or no?"}
+    yes = verdict
+
+    try:
+        from app.services.scheduling_reply_service import SchedulingReplyService
+        svc = SchedulingReplyService()
+        return (svc.confirm_out_of_hours(company_id, request_id) if yes
+                else svc.decline_out_of_hours(company_id, request_id))
+    except Exception as e:
+        log.warning(f"scheduling confirm failed: {e}")
+        return {"routed": False, "reason": str(e)}
 
 
 def _reply_address(company_id: str, answer: str) -> dict:
