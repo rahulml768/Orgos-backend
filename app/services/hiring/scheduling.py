@@ -122,7 +122,9 @@ class HiringSchedulingService:
     # ── Times that follow from it ────────────────────────────────────────────
 
     def propose_slots(self, company_id: str, *, duration_minutes: int = 45,
-                      count: int | None = None) -> dict:
+                      count: int | None = None,
+                      day_from=None, day_to=None, per_day_override: int | None = None,
+                      ignore_working_hours: bool = False) -> dict:
         """Candidate-offerable times, or the reason there are none.
 
         Returns {slots, timezone} or {error, code}. The error is the point: a caller that
@@ -153,7 +155,31 @@ class HiringSchedulingService:
         # Spread across days rather than filling the first morning: four options inside one
         # hour is one option with extra steps, and the candidate who cannot make that
         # morning is out of the process for a reason nobody intended.
-        per_day = max(1, wanted // max(1, min(prefs["horizon_days"], 5)))
+        # NARROWED TO A PART OF THE DAY, when the caller was given one. Without this the
+        # window could only ever be applied AFTER generation - and generation takes the
+        # first slots of each morning, so "coffee tomorrow afternoon" filtered every
+        # candidate away and came back as "no working slots", on a diary that was free all
+        # afternoon. The working day is the outer bound; this narrows inside it and never
+        # widens past it.
+        if ignore_working_hours:
+            # ONLY a general meeting reaches this - never an interview. The caller has
+            # already tried the working week and found nothing there, and the founder asked
+            # for a time that does not fit inside it: an evening call with another
+            # timezone, coffee before the office opens. Their own diary, their own call.
+            # The window they named becomes the day, and the working hours stop applying.
+            day_start = day_from or time(0, 0)
+            day_end = day_to or time(23, 59)
+        else:
+            if day_from and day_from > day_start:
+                day_start = day_from
+            if day_to and day_to < day_end:
+                day_end = day_to
+
+        # Spread across days rather than filling the first morning - unless the caller has
+        # already narrowed things to one day, where spreading has nothing to spread over
+        # and the only useful variety is within the window itself.
+        per_day = (per_day_override if per_day_override
+                   else max(1, wanted // max(1, min(prefs["horizon_days"], 5))))
 
         while cursor < horizon and len(slots) < wanted:
             if cursor.weekday() not in prefs["work_days"]:

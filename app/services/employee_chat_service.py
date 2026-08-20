@@ -26,8 +26,13 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_GROQ_MODEL = "llama-3.3-70b-versatile"
-_FAST_MODEL = "llama-3.1-8b-instant"
+#: One name, one place - see the note in ceo_agent. Both models this file used to name were
+#: retired by Groq, and every employee chat reply was 404-ing on a string nobody knew was here.
+from app.agents.ceo_agent import (
+    GROQ_MODEL as _GROQ_MODEL,
+    GROQ_FALLBACK_MODEL as _FAST_MODEL,
+)
+
 _STATUS_CACHE_TTL_SEC = 8
 _ACTIVE_RUN_STATUSES = frozenset({"running", "waiting_approval", "pending"})
 

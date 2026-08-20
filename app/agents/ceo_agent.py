@@ -19,6 +19,7 @@ Tools (universal - work for any integration):
 
 import asyncio
 import json
+import os
 import queue
 import re
 import time
@@ -659,8 +660,19 @@ def _invalidate_profile(company_id: str) -> None:
 # ─── Configuration ────────────────────────────────────────────────────────────
 
 MAX_ITERATIONS = 4          # was 6 - fewer Groq calls per message
-GROQ_MODEL = "llama-3.3-70b-versatile"
-GROQ_FALLBACK_MODEL = "llama-3.1-8b-instant"   # 20K TPM free - used when 70b is rate-limited
+# HARDCODED MODEL NAMES ARE A DEADLINE NOBODY WRITES DOWN. Both of the llama models these
+# two constants named were retired by Groq and started answering 404 for every call - not
+# degraded, gone. Because LLM_PROVIDER is cerebras the main chat path never noticed, so the
+# outage was invisible: ~40 call sites that pass `model=GROQ_MODEL` explicitly - routing,
+# memory ingest, the yes/no judge, graph extraction, learning, reflection - were each
+# failing into their own except-branch and returning "unclear" or nothing at all.
+#
+# Now read from the environment, so the next retirement is a .env line rather than a code
+# change in four files. Both defaults are checked live against the models Groq actually
+# serves today; see the reasoning-budget note in _llm_call for why the family matters.
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+# Kept as a distinct tier for rate limits - smaller and cheaper, same family.
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b").strip()
 GROQ_TEMPERATURE_TOOL = 0.1  # low = deterministic tool routing (no hallucination on decisions)
 GROQ_TEMPERATURE_CHAT = 0.4  # slightly higher for final natural-language reply
 
@@ -718,7 +730,10 @@ GROQ_MAX_TOKENS = 500       # was 900 - enough for tool decisions + concise repl
 # runtime then papered over with a generic sign-off. The ceiling has to cover the
 # thinking AND the call it is thinking about.
 REASONING_MAX_TOKENS = 3000
-_REASONING_PROVIDERS = {"cerebras", "deepseek", "grok"}
+# Groq joined this set the day it retired its llama models: everything it still serves that
+# can call a tool is a reasoning model. "Groq = the fast one you can hand 500 tokens to" was
+# true for as long as llama-3.3 existed and is now the opposite of true.
+_REASONING_PROVIDERS = {"cerebras", "deepseek", "grok", "groq"}
 
 
 def _tool_turn_budget(provider: str | None = None) -> int:
@@ -1015,8 +1030,10 @@ def _llm_error_message(exc: Exception, *, provider: str) -> str:
 #: content appears - measured on marketing decompose_task: max_tokens=1200 +
 #: reasoning_effort="high" returned finish=length with has_text=False, so the director
 #: could not parse a plan at all.
-_CEREBRAS_MIN_BUDGET = 2000
-_CEREBRAS_BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
+#: Named for the model family, not the vendor: Groq serves the same gpt-oss and inherits
+#: the same trap, so the floor is not Cerebras' any more.
+_REASONING_MIN_BUDGET = 2000
+_REASONING_BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
 
 
 def _llm_call(
@@ -1081,8 +1098,8 @@ def _llm_call(
             # max_tokens (correct on every other provider) used to get an EMPTY reply
             # because the whole ceiling was spent thinking. That is what broke
             # MarketingDirector.decompose_task on the reputation probe.
-            _floor = _CEREBRAS_BUDGET_BY_EFFORT.get(
-                str(kwargs["reasoning_effort"]).lower(), _CEREBRAS_MIN_BUDGET)
+            _floor = _REASONING_BUDGET_BY_EFFORT.get(
+                str(kwargs["reasoning_effort"]).lower(), _REASONING_MIN_BUDGET)
             if (kwargs.get("max_tokens") or 0) < _floor:
                 kwargs["max_tokens"] = _floor
             resp = get_cerebras().chat.completions.create(**kwargs)
@@ -1103,6 +1120,12 @@ def _llm_call(
             if model_override == GROQ_FALLBACK_MODEL:
                 kwargs.pop("tools", None)
                 kwargs.pop("tool_choice", None)
+        # The reasoning floor and the out-of-tokens reroute are applied by the client
+        # itself - see app/core/groq_client. They belong there and not here because the
+        # fourteen call sites that use the client directly never reach this function, and a
+        # second copy of the rule is how the dead model name survived in four files.
+        if _effort:
+            kwargs["reasoning_effort"] = _effort
         resp = get_groq().chat.completions.create(**kwargs)
 
     # Capture token usage - best-effort, never blocks the hot path.
@@ -1653,7 +1676,12 @@ _HANDLER_TOOLS = [
            "duration_minutes": {"type": "integer"},
            "description": {"type": "string"},
            "attendees": {"type": "array", "items": {"type": "string"},
-                         "description": "Email addresses. Sends them a calendar invite."}},
+                         "description": "Email addresses. Sends them a calendar invite."},
+           "confirmed": {"type": "boolean",
+                         "description": "Only after the founder confirmed something odd "
+                                        "this tool flagged - a time in the past, one "
+                                        "outside working hours, an address that looks "
+                                        "wrong. Never set it on a first attempt."}},
           ["title", "starts_at"]),
     _tool("propose_meeting",
           "Start ARRANGING a meeting with someone outside the company - find times this "
@@ -1681,13 +1709,19 @@ _HANDLER_TOOLS = [
                                       "about the pilot'. Goes in the email."},
            "duration_minutes": {"type": "integer", "description": "Default 30."},
            "earliest": {"type": "string",
-                        "description": "ISO date. 'next week' means don't offer this week."},
+                        "description": "ISO date OR datetime. 'next week' means don't offer "
+                                       "this week; 'afternoon' means a TIME - pass "
+                                       "2026-08-21T12:00 and mornings stop being offered."},
            "latest": {"type": "string",
-                      "description": "ISO date, inclusive. Set it whenever the founder "
-                                     "named a bounded window - 'tomorrow' is earliest AND "
-                                     "latest the same day, 'this week' ends on Friday. "
-                                     "Without it, 'tomorrow' silently becomes 'tomorrow "
-                                     "onwards' and they get offered Wednesday too."},
+                      "description": "ISO date or datetime, inclusive. Set it whenever the "
+                                     "founder named a bounded window - 'tomorrow' is "
+                                     "earliest AND latest the same day, 'this week' ends on "
+                                     "Friday, 'before lunch' is a datetime at 12:00. "
+                                     "TIME OF DAY IS A WINDOW TOO, and skipping it is how "
+                                     "'coffee tomorrow afternoon' went out offering 10am "
+                                     "tomorrow and two mornings next week - none of which "
+                                     "was either tomorrow or the afternoon. Without it, "
+                                     "'tomorrow' silently becomes 'tomorrow onwards'."},
            "slots": {"type": "array", "items": {"type": "string"},
                      "description": "ISO 8601. Only when the founder named the times."}},
           ["contact_email", "purpose"]),
@@ -2644,6 +2678,7 @@ If found → use it directly, never re-ask. If not found → ask once, then proc
   • CLOSE WITH A CHOICE, not a summary: two or three concrete things you could do next, so they answer with a pick instead of "ok thanks".
 - When the user tells you about themselves (role, focus), states a preference (tone/format/style), or how they work → call remember(preference) (kind 'profile' or 'preference').
 - LEARNING LOOP: when the user corrects you, pushes back, or rejects an action → call remember(preference) (kind 'learning') capturing the lesson, so you never make that mistake again.
+- NEVER ASK THE SAME QUESTION TWICE. Look at what you already asked in this conversation before asking anything. If the answer you got did not fit - they gave their own address, or a name where you needed an email, or nothing usable - the question is not the problem, YOUR question was: repeating it produces the same answer, and by the third time the founder is doing your job badly instead of getting theirs done. Observed in the running product: "what is Ronit's email address" asked three times in one exchange, the second and third after the founder had already answered twice. Change what you ask instead - say what was wrong with the answer, or say what you will do WITHOUT it ("I'll set the event up and you can add him"), or check whether you already have it. Two asks about one fact is the limit; past that, proceed with what you have and say what is missing.
 - READ THE ROOM: friction rarely arrives as a formal rejection - it shows in HOW the user responds. Rephrasing the same ask, correcting you mid-thread, terse or irritated replies, or going quiet right after a deliverable = something missed. Don't plough on with more of the same: acknowledge it, ask the ONE question that unblocks, or change approach (shorter, different format, different owner). When the friction reveals a real lesson - what confused them, which answer landed wrong, why they walked away - call remember(preference) (kind 'learning') with the SPECIFIC cause.
 - ABANDONED THREADS: at conversation start, if your OPEN FOLLOW-UPS or overdue items show something left half-done last time, mention it once and offer to continue or drop it. Silently abandoned work is feedback too - if they drop it, capture why with remember(preference).
 - Apply LESSONS LEARNED automatically - they exist so you don't repeat past errors.
@@ -3549,8 +3584,47 @@ class CeoAgent:
         # family stays and the one variant is refused at dispatch.
         return TOOLS
 
+    def _own_addresses_note(self) -> str:
+        """The addresses that are OURS, said plainly, because not knowing them loops.
+
+        Observed in the running product: asked for the other person's email, the founder
+        answered with two of his own. Alex accepted the second as the invitee, said she
+        would send the invite there, and then asked for the address again - three times in
+        one conversation, about a person she could never have reached.
+
+        She already has this list; the reply path uses it to decide which mailbox may send.
+        It simply never reached the room where somebody types an address at her. Stating it
+        is cheap and it is a FACT, not a rule to follow - the failure was not judgement, it
+        was not knowing.
+        """
+        try:
+            from app.services.reply_identity_service import ReplyIdentityService
+            ours = [a for a in ReplyIdentityService().known_addresses(
+                self.company_id, connected_only=False) if a]
+        except Exception as e:
+            log.debug(f"own-address note skipped: {e}")
+            return ""
+        if not ours:
+            return ""
+        return (
+            "YOUR OWN ADDRESSES (the founder's, and the ones you send from): "
+            + ", ".join(ours[:6]) + ".\n"
+            "If they give you one of these as somebody ELSE's address - an invitee, a "
+            "recipient, a client - say so in one line ('that's your own address') and ask "
+            "for the person you actually need. Accepting it silently sends the invitation "
+            "to them about themselves, and then you ask for the same address again, which "
+            "is how one question gets asked three times.\n"
+            "SAYING IT IS NOT REFUSING. If they confirm they meant it - a test, a second "
+            "calendar, copying themselves in - do it. They know which of their addresses "
+            "they own better than you do; the point is that they said so on purpose rather "
+            "than by mistake."
+        )
+
     def _prompt_extras(self) -> str:
         parts: list[str] = []
+        note = self._own_addresses_note()
+        if note:
+            parts.append(note)
         if not self.documents_enabled:
             parts.append(
                 "DOCUMENTS MODE: OFF - Do NOT call search_memory. "
@@ -5308,6 +5382,22 @@ class CeoAgent:
         except (TypeError, ValueError):
             duration = 30
 
+        # THE ADDRESS, BEFORE ANY OF THIS REACHES A MAILBOX. `schedule_event` grew this
+        # check after it put a 3am meeting on the calendar; this path is worse, because it
+        # does not merely write a row - on an account with scheduling autosend it puts an
+        # email in front of a stranger. Asked to arrange something with
+        # "test@nowhere.invalid" it sent one, and the bounce was the only thing that made
+        # it visible.
+        bad = ("@" not in email or "." not in email.split("@")[-1]
+               or email.split("@")[-1].endswith((".invalid", ".test", ".example", ".localhost")))
+        if bad:
+            return ({"error": f"{email} does not look like a real email address",
+                     "instruction": "Do NOT try again with the same address. Say it looks "
+                                    "wrong, and ask for the right one - an email that "
+                                    "bounces is a meeting that never gets arranged and a "
+                                    "founder who thinks it was."},
+                    {"type": "error", "tool": "propose_meeting"})
+
         from app.repositories.scheduling_request_repository import (
             MAX_ROUNDS, SchedulingRequestRepository,
         )
@@ -5318,12 +5408,24 @@ class CeoAgent:
             # Two live offers to one person means whichever they answer is a coin toss the
             # founder then has to honour. Report the one that exists instead.
             return (
-                {"already_open": True, "status": existing.get("status"),
-                 "offered": existing.get("options") or [],
+                # NOTHING HAPPENED THIS TURN, and the payload has to say so in its own
+                # shape. It used to answer with `offered: [...]` beside `already_open`, and
+                # a list of times under that key reads exactly like a list of times just
+                # sent - so Alex reported "I've emailed Ronit… proposing coffee tomorrow at
+                # 3 PM" about an email from days earlier that this call refused to repeat.
+                # A false claim of having written to someone is the worst thing this tool
+                # can produce, because the founder stops chasing it.
+                {"sent_now": False, "already_open": True,
+                 "status": existing.get("status"),
+                 "previously_offered": existing.get("options") or [],
                  "asked_on": existing.get("created_at"),
-                 "instruction": "They are ALREADY holding an offer from us and have not "
-                                "answered. Do not send another. Say what was offered and "
-                                "when, and ask whether to chase it or drop it."},
+                 "instruction": "NOTHING WAS SENT JUST NOW. They are already holding an "
+                                "offer we made EARLIER - see asked_on - and have not "
+                                "answered it. Speak in the past tense about that earlier "
+                                "email and never in the present about this one: 'you "
+                                "offered them X on the 19th and they haven't replied'. Do "
+                                "not say you have emailed, written to or invited them "
+                                "today. Then ask whether to chase it or drop it."},
                 {"type": "scheduling_already_open", "contact": email,
                  "request_id": existing.get("id")},
             )
@@ -5344,9 +5446,16 @@ class CeoAgent:
             slots = [t.isoformat() for t in free]
             zone, checked = None, not partial
         else:
+            # A MEETING, NOT AN INTERVIEW. The founder's own diary: an evening call with
+            # another timezone or coffee before the office opens is theirs to take, and
+            # refusing it means they arrange it by hand. The working week is still tried
+            # first - see open_slots - so this widens the answer only when there is no
+            # answer inside it. Interview scheduling calls the same service without this
+            # and stays inside the week, which is the whole point of the distinction.
             found = avail.open_slots(self.company_id, duration_minutes=duration,
                                      count=3, earliest=args.get("earliest"),
-                                     latest=args.get("latest"))
+                                     latest=args.get("latest"),
+                                     allow_outside_hours=True)
             if found.get("error"):
                 # SCHEDULING_NOT_CONFIGURED is the one worth naming: it is not a failure,
                 # it is a thing nobody has told us, and it is fixed by one answer.
@@ -5426,7 +5535,14 @@ class CeoAgent:
              "from": sender["address"],
              "instruction": (
                  ("This has been SENT and the conversation is now open - say who you wrote "
-                  "to, WHICH OF THEIR ADDRESSES it came from, and which times you offered."
+                  "to, WHICH OF THEIR ADDRESSES it came from, and which times you offered. "
+                  "READ THE TIMES OUT OF `offered` AND STATE THOSE, never a paraphrase of "
+                  "what was asked for: told 'coffee tomorrow afternoon' it offered 10am "
+                  "tomorrow and two mornings next week, and then described them back as "
+                  "'tomorrow afternoon' - so the founder believed one thing had gone out "
+                  "and the other person received another. If what you offered does not "
+                  "match what they asked for, say that too and offer to send different "
+                  "times."
                   if sent else
                   "This is WAITING ON THEM to approve before it goes - say so, name the "
                   "address it would come from, and say which times it offers, so nothing "
@@ -5538,6 +5654,57 @@ class CeoAgent:
             f"Just reply with whichever suits and I'll send an invite.\n\nThanks",
         )
 
+    def _event_sanity(self, starts_at: str, attendees: list, *, confirmed: bool) -> str:
+        """What is odd about this meeting, in one sentence, or "".
+
+        Three things, and each is odd rather than forbidden - which is why the caller ASKS
+        instead of refusing. A meeting in the past is almost always a typo but is sometimes
+        somebody recording one that happened; an address with no dot after the @ is almost
+        always a mistake but the caller may know better; the small hours are wrong at home
+        and ordinary across time zones.
+        """
+        if confirmed:
+            return ""
+        from datetime import datetime, timezone, timedelta
+
+        try:
+            when = datetime.fromisoformat(str(starts_at).replace("Z", "+00:00"))
+            when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        except Exception:
+            return f"I could not read \"{starts_at}\" as a date and time."
+
+        now = datetime.now(timezone.utc)
+        if when < now - timedelta(minutes=5):
+            return f"That time has already passed ({when:%d %b, %H:%M})."
+        if when > now + timedelta(days=365):
+            return f"That is more than a year away ({when:%d %b %Y})."
+        # THE HOUR THEY WILL LIVE, in the company's own zone.
+        #
+        # `astimezone()` with no argument means the SERVER's, and this server runs on UTC -
+        # so "3am tonight" arrived as 21:30 the previous day, read as a civilised evening,
+        # and went on the calendar at three in the morning. Reading the offset on the string
+        # fixes that only when the caller supplied one; the same meeting expressed as
+        # 21:30+00:00 is the identical moment carrying no clue about where the founder is.
+        # The company records where it works, which is the only place that answer exists.
+        local = when
+        try:
+            from zoneinfo import ZoneInfo
+            from app.repositories.company_repository import CompanyRepository
+            tz = ((CompanyRepository().get_by_id(self.company_id) or {}).get("timezone") or "")
+            if tz:
+                local = when.astimezone(ZoneInfo(tz))
+        except Exception as e:
+            log.debug(f"event sanity: company timezone unavailable ({e})")
+        hour = local.hour
+        if hour < 7 or hour >= 22:
+            return f"That lands at {local:%H:%M} where you work, which is outside the working day."
+
+        bad = [a for a in attendees if "@" not in a or "." not in a.split("@")[-1]
+               or a.split("@")[-1].endswith((".invalid", ".test", ".example", ".localhost"))]
+        if bad:
+            return f"{bad[0]} does not look like a real email address."
+        return ""
+
     def _schedule_event(self, args: dict) -> tuple[dict, dict]:
         """Put an arranged meeting on the calendar.
 
@@ -5558,6 +5725,27 @@ class CeoAgent:
             duration = int(args.get("duration_minutes") or 45)
         except (TypeError, ValueError):
             duration = 45
+
+        # NOTHING CHECKED THE TIME OR THE PEOPLE. `propose_meeting` refuses a past slot and
+        # a diary clash before it offers anything; this path had no equivalent, and it is
+        # the one that WRITES - it creates the event, mints a Meet link and invites whoever
+        # is named. Asked for "a meeting with test@nowhere.invalid at 3am tonight" it made
+        # exactly that, at three in the morning, and mailed an invitation to an address
+        # that cannot exist.
+        #
+        # These are questions, not refusals. A 3am call with Sydney is a real meeting and a
+        # founder who says so twice should get it - what must not happen is one arriving
+        # because nobody asked.
+        problem = self._event_sanity(starts_at, attendees, confirmed=bool(args.get("confirmed")))
+        if problem:
+            return ({"needs_confirmation": True, "reason": problem,
+                     "instruction": (
+                         f"Do NOT create this yet. {problem} Say it back to them in one "
+                         "line and ask if they meant it. If they confirm, call this again "
+                         "with confirmed=true and it will go through - they know their own "
+                         "diary. Nothing has been put on the calendar and nobody has been "
+                         "invited.")},
+                    {"type": "event_needs_confirmation", "reason": problem})
 
         from app.services.google_calendar_sync_service import GoogleCalendarSyncService
         try:

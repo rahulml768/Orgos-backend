@@ -163,8 +163,9 @@ def llm(messages: list, tools: list | None, temperature: float,
     isn't truncated mid-string."""
     kwargs = {"model": GROQ_MODEL, "messages": messages,
               "temperature": temperature, "max_tokens": max_tokens or GROQ_MAX_TOKENS}
-    # Only Cerebras' gpt-oss understands this; _llm_call drops it for every other
-    # provider, so a caller can ask for it unconditionally and fallbacks still work.
+    # Only gpt-oss understands this - on Cerebras and, since Groq retired its llama models,
+    # on Groq too. _llm_call drops it for every other provider, so a caller can ask for it
+    # unconditionally and fallbacks still work.
     if reasoning_effort:
         kwargs["reasoning_effort"] = reasoning_effort
     if tools:
