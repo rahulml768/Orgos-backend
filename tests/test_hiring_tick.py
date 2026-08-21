@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app.services.hiring_tick_service import MAX_ATTEMPTS, HiringTick
+from app.services.hiring.hiring_tick_service import MAX_ATTEMPTS, HiringTick
 
 
 def _tick(*, candidates, reqs=None, verdict=None, live=None):
@@ -327,7 +327,7 @@ def test_a_person_at_screened_is_never_auto_interviewed():
 def test_ats_must_miss_auto_rejects_without_llm(monkeypatch):
     """Hard checklist fail - no AI screen, candidate rejected with ATS notes."""
     monkeypatch.setattr(
-        "app.services.ats_skills_screen.llm_adjacent_covers",
+        "app.services.hiring.ats_skills_screen.llm_adjacent_covers",
         lambda *a, **k: {},
     )
     tick, cands, calls = _tick(
@@ -350,7 +350,7 @@ def test_ats_must_miss_auto_rejects_without_llm(monkeypatch):
 
 def test_ats_must_pass_still_runs_ai_screen(monkeypatch):
     monkeypatch.setattr(
-        "app.services.ats_skills_screen.llm_adjacent_covers",
+        "app.services.hiring.ats_skills_screen.llm_adjacent_covers",
         lambda *a, **k: {},
     )
     tick, cands, calls = _tick(

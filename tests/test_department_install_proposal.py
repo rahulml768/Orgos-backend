@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from app.agents.intent_router import IntentRouter
-from app.services.onboarding_service import match_core_department
+from app.services.company.onboarding_service import match_core_department
 
 
 def test_match_core_department_aliases():
@@ -16,7 +16,7 @@ def test_match_core_department_aliases():
 
 
 def test_proposal_for_marketing_is_install_and_run():
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "co-1"
@@ -27,7 +27,7 @@ def test_proposal_for_marketing_is_install_and_run():
         {"id": "tmpl-sales", "name": "Sales"},
     ]
 
-    with patch("app.services.onboarding_service.OnboardingService", return_value=fake_svc):
+    with patch("app.services.company.onboarding_service.OnboardingService", return_value=fake_svc):
         result, action = agent._agent_creation_proposal(
             "Marketing", "write a LinkedIn post about our launch")
 
@@ -40,7 +40,7 @@ def test_proposal_for_marketing_is_install_and_run():
 
 
 def test_proposal_for_unknown_team_stays_ephemeral_create():
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "co-1"
@@ -51,7 +51,7 @@ def test_proposal_for_unknown_team_stays_ephemeral_create():
         "summary": "handle legal work",
         "needs_execution": False,
     }
-    with patch("app.services.ephemeral_agent_service.EphemeralAgentService") as Eph:
+    with patch("app.services.company.ephemeral_agent_service.EphemeralAgentService") as Eph:
         Eph.return_value.preview_department.return_value = preview
         result, action = agent._agent_creation_proposal("Legal", "draft an NDA")
 

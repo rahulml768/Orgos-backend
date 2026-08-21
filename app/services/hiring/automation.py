@@ -76,7 +76,7 @@ def _task(ctx: ActionContext, title: str, description: str) -> dict:
     Deliberately a task and not a notification: a notification is read once and gone, and
     the thing being recorded here is that somebody owes the candidate something.
     """
-    from app.services.task_service import TaskService
+    from app.services.workflow.task_service import TaskService
 
     try:
         row = TaskService().create_task(ctx.company_id, {
@@ -112,7 +112,7 @@ def _offer_interview_times(ctx: ActionContext) -> dict:
     Candidate-facing, so it reaches here only after a human approved it.
     """
     from app.services.hiring.scheduling import HiringSchedulingService
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     interview = ctx.step.get("interview") or {}
     minutes = int(interview.get("duration_minutes") or 45)
@@ -169,7 +169,7 @@ def _request_interview_slots(ctx: ActionContext) -> dict:
 
 def _request_scorecards(ctx: ActionContext) -> dict:
     """Chase the write-ups the round is not complete without."""
-    from app.services.interview_service import InterviewService
+    from app.services.hiring.interview_service import InterviewService
 
     interview = ctx.step.get("interview") or {}
     wanted = int(interview.get("required_reviewers") or 0)
@@ -197,7 +197,7 @@ def _request_scorecards(ctx: ActionContext) -> dict:
 
 def _notify_candidate(ctx: ActionContext) -> dict:
     """Send the person what this stage owes them. Sends once; says so when it owes nothing."""
-    from app.services.candidate_notice_service import CandidateNoticeService
+    from app.services.hiring.candidate_notice_service import CandidateNoticeService
 
     try:
         return {"ran": True, **CandidateNoticeService().notify(
@@ -304,7 +304,7 @@ class HiringAutomation:
 
     def _gate(self, action: StepAction, ctx: ActionContext) -> dict:
         """Raise an approval instead of acting. The candidate hears from a person's decision."""
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
 
         approval = ApprovalService().request_approval(
             company_id=ctx.company_id,

@@ -145,7 +145,7 @@ class WorkflowHandoffRouter:
             f"Why you: {reason}\n\nWhat was produced (build on it, don't redo it):\n{digest}"
         )
 
-        from app.services.task_service import TaskService
+        from app.services.workflow.task_service import TaskService
         tasks = TaskService()
         task = tasks.create_task(company_id, {
             "title": f"[Handoff] {task_text[:180]}",
@@ -229,7 +229,7 @@ class WorkflowHandoffRouter:
     def _audit(company_id: str, action_type: str, summary: str, *,
                run: dict, target: dict, task: dict | None, payload: dict | None = None) -> None:
         try:
-            from app.services.audit_service import AuditService
+            from app.services.company.audit_service import AuditService
             AuditService().log(
                 company_id, action_type, summary,
                 actor_type="workflow", actor_name="HandoffRouter",

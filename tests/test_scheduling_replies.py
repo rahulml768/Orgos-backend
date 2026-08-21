@@ -15,7 +15,7 @@ somebody's diary. Two bounds carry the whole design:
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app.services.scheduling_reply_service import _SYSTEM, SchedulingReplyService
+from app.services.scheduling.scheduling_reply_service import _SYSTEM, SchedulingReplyService
 
 IST = ZoneInfo('Asia/Kolkata')
 BASE = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
@@ -85,8 +85,8 @@ def _req(**over):
 
 def _svc(monkeypatch, verdict, *, avail=None, calendar=None):
     """The service with the model's answer fixed and the outside world stubbed."""
-    import app.services.calendar_service as cal_mod
-    import app.services.google_calendar_sync_service as sync_mod
+    import app.services.scheduling.calendar_service as cal_mod
+    import app.services.scheduling.google_calendar_sync_service as sync_mod
 
     reqs = _Requests()
     svc = SchedulingReplyService(requests=reqs, avail=avail or _Avail())
@@ -274,7 +274,7 @@ def test_an_unrecognised_verdict_is_treated_as_unclear():
                 content = '{"verdict": "book_it_now", "index": 0}'
         choices = [choices0]
 
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     original = ceo._llm_call
     ceo._llm_call = lambda *a, **k: Resp
@@ -307,7 +307,7 @@ def test_the_reference_date_given_to_the_model_carries_the_year(monkeypatch):
                 content = '{"verdict": "unclear", "note": "x"}'
         choices = [c0]
 
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     original = ceo._llm_call
 
@@ -333,7 +333,7 @@ def test_the_reference_date_given_to_the_model_carries_the_year(monkeypatch):
 # status. The conversation dead-ended one round in while the founder believed it had not.
 
 def _sender(monkeypatch, *, autosend, outcome):
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     import app.repositories.integration_repository as int_mod
 
     reqs = _Requests()
@@ -556,7 +556,7 @@ def test_an_invite_sent_but_a_confirmation_pending_says_which(monkeypatch):
 # often Promotions, and an assistant whose replies go to Promotions is not an assistant.
 
 def _sending(monkeypatch, *, thread_id=None, result_thread="th-new"):
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     import app.repositories.integration_repository as int_mod
 
     calls = []
@@ -622,9 +622,9 @@ def test_a_confirmation_lands_in_the_offer_thread(monkeypatch):
 # ON. Turning a permission off should make Alex ask, not make him disappear.
 
 def _gate_off(monkeypatch, raise_ok=True):
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     import app.repositories.integration_repository as int_mod
-    import app.services.approval_service as appr_mod
+    import app.services.workflow.approval_service as appr_mod
 
     raised = []
     monkeypatch.setattr(int_mod, "IntegrationRepository", lambda: object())
@@ -682,7 +682,7 @@ def test_an_approval_that_could_not_be_raised_is_an_error(monkeypatch):
 def test_the_row_is_marked_sent_only_when_the_approval_executes():
     import inspect
 
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
 
     src = inspect.getsource(ApprovalService._execute_scheduling_offer)
     assert "mark_sent" in src

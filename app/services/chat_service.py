@@ -1,10 +1,10 @@
-from app.agents.ceo_agent import CeoAgent
+from app.agents.ceo.agent import CeoAgent
 from app.agents.reply_fallback import fallback_reply_from_actions
 import json
 import re
 from app.repositories.chat_repository import ChatSessionRepository, ChatMessageRepository
 from app.repositories.integration_repository import IntegrationRepository
-from app.services.workflow_service import WorkflowService
+from app.services.workflow.workflow_service import WorkflowService
 from app.utils.provider_utils import is_provider_connected, normalize_provider
 from app.db.client import supabase
 from app.core.logger import get_logger
@@ -63,7 +63,7 @@ def _process_spreadsheet_attachments(user_message: str) -> str:
     if "⟦SHEETDATA:" not in (user_message or ""):
         return user_message
     import base64
-    from app.services.spreadsheet_service import profile_bytes
+    from app.services.analytics.spreadsheet_service import profile_bytes
 
     def _repl(m: "re.Match") -> str:
         name = (m.group(1) or "spreadsheet").strip()
@@ -185,7 +185,7 @@ def _capture_turn(company_id: str, user_message: str, reply: str) -> None:
 
     def _work():
         try:
-            from app.services.memory_ingest_service import MemoryIngestService
+            from app.services.memory.memory_ingest_service import MemoryIngestService
             counts = MemoryIngestService().ingest(company_id, text, source="conversation")
             if counts and any(counts.values()):
                 log.info(f"memory capture: {counts}")
@@ -696,12 +696,12 @@ class ChatService:
         agent_message = _augment_user_message(user_message, history) if persist_user_message else user_message
 
         # Human track chip → open hire-details form (skip Alex→Harper LLM dump).
-        from app.services.hire_human_bootstrap import (
+        from app.services.hiring.hire_human_bootstrap import (
             bootstrap_human_hire,
             is_human_track_chip,
             reconstruct_human_hire_task,
         )
-        from app.services.hire_listing_draft import (
+        from app.services.hiring.hire_listing_draft import (
             apply_listing_edit,
             draft_job_listing,
             hire_listing_next_steps_action,
@@ -1004,7 +1004,7 @@ class ChatService:
         session_id: str | None = None,
     ) -> dict:
         """Save owner hire terms from the chat form, then continue the hire."""
-        from app.services.hiring_service import HiringService
+        from app.services.hiring.hiring_service import HiringService
 
         rid = (requisition_id or "").strip()
         if not rid:
@@ -1159,7 +1159,7 @@ class ChatService:
     ) -> dict:
         """Attach the owner's steps to this role, then let the job post proceed."""
         from app.services.hiring.process import HiringProcessService
-        from app.services.hiring_service import HiringService
+        from app.services.hiring.hiring_service import HiringService
 
         rid = (requisition_id or "").strip()
         if not rid:
@@ -1388,7 +1388,7 @@ class ChatService:
     def _feedback_lesson(self, content: str) -> str | None:
         """Name the specific defect in a reply the user just rejected."""
         try:
-            from app.agents.ceo_agent import _llm_call, _default_use_gemini
+            from app.agents.ceo.agent import _llm_call, _default_use_gemini
             resp = _llm_call(
                 _default_use_gemini(),
                 grok_fast=True,

@@ -90,57 +90,57 @@ async def _heartbeat_loop():
 
     # Built once, and independently - see _service. What is off is said here, at boot,
     # rather than as the same warning every thirty minutes forever.
-    news = _service("news", "app.services.news_service", "NewsService")
-    memory = _service("memory maintenance", "app.services.memory_maintenance",
+    news = _service("news", "app.services.social.news_service", "NewsService")
+    memory = _service("memory maintenance", "app.services.memory.memory_maintenance",
                       "MemoryMaintenance")
     guardian = _service("campaign guardian", "app.services.campaign_guardian",
                         "CampaignGuardian")
-    monitoring = _service("org monitoring", "app.services.monitoring_service",
+    monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
-    proactive = _service("proactive review", "app.services.proactive_service",
+    proactive = _service("proactive review", "app.services.company.proactive_service",
                          "ProactiveService")
-    recall = _service("conversation recall", "app.services.conversation_recall_service",
+    recall = _service("conversation recall", "app.services.memory.conversation_recall_service",
                       "ConversationRecallService")
-    hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    hiring = _service("hiring", "app.services.hiring.hiring_tick_service", "HiringTick")
     marketing = _service("marketing", "app.services.marketing_tick_service", "MarketingTick")
     inbound_triage = _service("inbound triage",
-                              "app.services.inbound_triage_service",
+                              "app.services.inbox.inbound_triage_service",
                               "InboundTriageService")
     inbound_extract = _service("inbound extract",
-                               "app.services.inbound_extract_service",
+                               "app.services.inbox.inbound_extract_service",
                                "InboundExtractService")
     reply_identity = _service("reply identity",
-                              "app.services.reply_identity_service",
+                              "app.services.inbox.reply_identity_service",
                               "ReplyIdentityService")
     inbound_reply = _service("inbound reply",
-                             "app.services.inbound_reply_service",
+                             "app.services.inbox.inbound_reply_service",
                              "InboundReplyService")
     scheduling_replies = _service("scheduling replies",
-                                  "app.services.scheduling_reply_service",
+                                  "app.services.scheduling.scheduling_reply_service",
                                   "SchedulingReplyService")
-    chase = _service("chase-ups", "app.services.chase_service", "ChaseService")
-    declines = _service("declined invites", "app.services.declined_invite_service",
+    chase = _service("chase-ups", "app.services.outreach.chase_service", "ChaseService")
+    declines = _service("declined invites", "app.services.scheduling.declined_invite_service",
                         "DeclinedInviteService")
     travel = _service("travel bookings", "app.services.travel_ingest_service",
                       "TravelIngest")
-    reminders = _service("meeting reminders", "app.services.meeting_reminder_service",
+    reminders = _service("meeting reminders", "app.services.scheduling.meeting_reminder_service",
                          "MeetingReminderService")
-    gmail_inbox = _service("gmail inbox", "app.services.gmail_inbox_sync",
+    gmail_inbox = _service("gmail inbox", "app.services.inbox.gmail_inbox_sync",
                            "GmailInboxSync")
-    inbox_filter = _service("inbox filter", "app.services.inbox_filter_service",
+    inbox_filter = _service("inbox filter", "app.services.inbox.inbox_filter_service",
                             "InboxFilter")
-    inbox_judge = _service("inbox judge", "app.services.inbox_judge_service",
+    inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
                            "InboxJudge")
-    inbox_memory = _service("inbox memory", "app.services.inbox_memory_ingest",
+    inbox_memory = _service("inbox memory", "app.services.inbox.inbox_memory_ingest",
                             "InboxMemoryIngest")
-    calendar_memory = _service("calendar memory", "app.services.calendar_memory_ingest",
+    calendar_memory = _service("calendar memory", "app.services.scheduling.calendar_memory_ingest",
                                "CalendarMemoryIngest")
-    approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
-    meetings = _service("meeting prep", "app.services.meeting_prep_service",
+    approval_sla = _service("approval SLA", "app.services.workflow.approval_sla_service", "ApprovalSLA")
+    meetings = _service("meeting prep", "app.services.scheduling.meeting_prep_service",
                         "MeetingPrepService")
-    replies = _service("candidate replies", "app.services.candidate_reply_service",
+    replies = _service("candidate replies", "app.services.hiring.candidate_reply_service",
                        "CandidateReplyService")
-    competitors = _service("competitor intake", "app.services.competitor_intake",
+    competitors = _service("competitor intake", "app.services.content.competitor_intake",
                            "CompetitorIntake")
     last_news_slot = -1
     last_maint_date = None

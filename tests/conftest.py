@@ -60,5 +60,5 @@ def company():
 def ceo():
     """A CeoAgent instance - construction doesn't hit the DB, so pure-logic
     methods (grounding, anomaly, verification routing) can be tested offline."""
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     return CeoAgent(TEST_COMPANY_ID)

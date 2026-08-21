@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-from app.services.approval_service import ApprovalService
-from app.services.google_ads_api_service import GoogleAdsApiService
+from app.services.workflow.approval_service import ApprovalService
+from app.services.analytics.google_ads_api_service import GoogleAdsApiService
 
 
 def test_budget_micros_monthly_split():
@@ -107,7 +107,7 @@ def test_execute_ads_campaign_routes_google(monkeypatch):
             return None
 
     monkeypatch.setattr(
-        "app.services.guardrail_service.GuardrailService",
+        "app.services.company.guardrail_service.GuardrailService",
         lambda: _G(),
     )
 

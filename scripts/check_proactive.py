@@ -51,7 +51,7 @@ def stage_capture(company_id: str, event: str, when: date) -> bool:
     """A date said in passing has to survive the turn. This is the link that was dead:
     the extractor existed but nothing ever called it."""
     _hdr(1, "CAPTURE - is a spoken date extracted and resolved?")
-    from app.services.memory_ingest_service import MemoryIngestService
+    from app.services.memory.memory_ingest_service import MemoryIngestService
 
     said = (f"Quick heads up - {event} is on {when.strftime('%B %d, %Y')}. "
             f"I still need to get everything ready before then, it's going to be tight.")
@@ -95,7 +95,7 @@ def stage_notice(company_id: str) -> bool:
     """The signal has to reach the model unasked. If it only arrives when the model
     thinks to go looking, it will mostly not arrive."""
     _hdr(3, "NOTICE - does the horizon scan hand it over unprompted?")
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
 
     signals = ProactiveService()._signals(company_id)
     print(signals.strip()[:1800])
@@ -108,7 +108,7 @@ def stage_notice(company_id: str) -> bool:
 
 def stage_act(company_id: str) -> bool:
     _hdr(4, "ACT - the unsupervised pass (LLM calls, may email the owner)")
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
 
     before = _deliverable_ids(company_id)
     result = ProactiveService().run_for_company(company_id, force=True)
@@ -137,7 +137,7 @@ def stage_act(company_id: str) -> bool:
 
 def _deliverable_ids(company_id: str) -> set:
     try:
-        from app.services.research_deliverable_service import ResearchDeliverableService
+        from app.services.analytics.research_deliverable_service import ResearchDeliverableService
         return {d["report_id"] for d in ResearchDeliverableService().list_recent(company_id, limit=50)}
     except Exception:
         return set()
@@ -154,7 +154,7 @@ def preflight(company_id: str) -> bool:
     print(f"  company: {company.get('name')}")
 
     try:
-        from app.services.guardrail_service import GuardrailService
+        from app.services.company.guardrail_service import GuardrailService
         if not GuardrailService().get_guardrails(company_id).get("monitoring_enabled", True):
             print(FAIL + "monitoring is switched off - the daily pass will skip this company.")
             return False

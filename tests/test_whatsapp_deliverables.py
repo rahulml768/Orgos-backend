@@ -12,7 +12,7 @@ the company is the one we resolved from the SENDER, never anything carried in th
 
 import pytest
 
-from app.services import deliverable_files
+from app.services.content import deliverable_files
 
 
 @pytest.fixture

@@ -13,8 +13,8 @@ import pytest
 
 import app.agents.marketing  # noqa: F401  - import the agents package first (circular import)
 from app.agents.marketing.schemas import parse_report
-from app.services.report_renderer import render_dossier_html
-from app.services.research_deliverable_service import ResearchDeliverableService
+from app.services.analytics.report_renderer import render_dossier_html
+from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 
 SVC = ResearchDeliverableService()
 
@@ -156,7 +156,7 @@ def test_markdown_export_carries_the_new_sections():
 def test_alerts_are_computed_by_diffing_the_previous_dossier(tmp_path, monkeypatch):
     """An alert is only worth the name if it is verifiably new, so it is diffed, never
     model-written - a model asked "what changed?" will happily invent a change."""
-    import app.services.research_deliverable_service as mod
+    import app.services.analytics.research_deliverable_service as mod
     monkeypatch.setattr(mod, "_STORAGE_ROOT", tmp_path)
     svc = mod.ResearchDeliverableService()
 
@@ -186,7 +186,7 @@ def test_alerts_are_computed_by_diffing_the_previous_dossier(tmp_path, monkeypat
 
 
 def test_first_dossier_on_a_competitor_has_no_alerts(tmp_path, monkeypatch):
-    import app.services.research_deliverable_service as mod
+    import app.services.analytics.research_deliverable_service as mod
     monkeypatch.setattr(mod, "_STORAGE_ROOT", tmp_path)
     report = _dossier(pricing_signals=[{"headline": "Starter is $29/mo"}])
     mod.ResearchDeliverableService().publish(
@@ -196,7 +196,7 @@ def test_first_dossier_on_a_competitor_has_no_alerts(tmp_path, monkeypatch):
 
 
 def test_a_different_competitor_is_not_diffed_against(tmp_path, monkeypatch):
-    import app.services.research_deliverable_service as mod
+    import app.services.analytics.research_deliverable_service as mod
     monkeypatch.setattr(mod, "_STORAGE_ROOT", tmp_path)
     svc = mod.ResearchDeliverableService()
     svc.publish("c1", department_id=None, agent_role="r", report_type="competitor_dossier",

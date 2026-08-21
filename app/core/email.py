@@ -221,7 +221,7 @@ async def send_digest_email(
         return False
     from fastapi_mail import MessageSchema, MessageType
 
-    from app.services import digest_format
+    from app.services.social import digest_format
 
     clean = (body or "").replace(":sunrise:", "").replace(":calendar_spiral:", "").strip()
     # The reply link is appended to the body for the plain channels; in HTML it belongs on

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services import digest_delivery as dd
+from app.services.social import digest_delivery as dd
 
 
 @pytest.fixture

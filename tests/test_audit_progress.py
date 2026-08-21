@@ -1,6 +1,6 @@
 """What the score becomes if you act, and what changed since you last acted."""
 
-from app.services.seo_report_builder import diff_audits, build_seo_audit_bundle
+from app.services.seo.seo_report_builder import diff_audits, build_seo_audit_bundle
 
 
 def _facts(**over):
@@ -57,7 +57,7 @@ def _preview(**over):
 
 def test_the_preview_shape_actually_carries_findings():
     """The guard on the mistake above: if this stops finding titles, the diff is dead."""
-    from app.services.seo_report_builder import diff_audits as _d
+    from app.services.seo.seo_report_builder import diff_audits as _d
 
     before, after = _preview(), _preview(img_with_alt=4)
     assert _d(before, after) or _d(after, before), "no difference detected between two real audits"
@@ -98,7 +98,7 @@ def test_the_first_audit_of_a_site_claims_no_history():
 
 
 def test_nothing_is_rendered_when_there_is_nothing_to_report():
-    from app.services.seo_report_html import _since_last_block, _projection_block
+    from app.services.seo.seo_report_html import _since_last_block, _projection_block
 
     assert _since_last_block({}) == ""
     assert _projection_block({}) == ""
@@ -125,7 +125,7 @@ def test_only_measured_findings_are_compared_across_runs():
 def test_a_moved_number_is_one_finding_not_two():
     """"Lighthouse performance score 71/100" leaving and "...75/100" arriving read as a fix
     and a regression in the same breath, when the score had simply improved."""
-    from app.services.seo_report_builder import diff_audits as _d
+    from app.services.seo.seo_report_builder import diff_audits as _d
 
     before = {"issues": [{"title": "Thin content detected on 4 crawled pages",
                           "measured": True}], "categories": []}

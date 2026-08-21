@@ -12,7 +12,7 @@ from app.db.client import supabase
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.okr_repository import OkrRepository
 from app.repositories.commitment_repository import CommitmentRepository
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 
 pytestmark = pytest.mark.integration
 

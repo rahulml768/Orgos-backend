@@ -198,7 +198,7 @@ class ApplicationIntake(HiringModule):
         if isinstance(profile.get("parsed"), dict) and profile["parsed"].get("version"):
             return step_result("resume_parsed", ok=True, attempts=attempts)
         try:
-            from app.services.resume_parser import parse_resume
+            from app.services.hiring.resume_parser import parse_resume
 
             parsed = parse_resume(text)
             if not parsed:
@@ -225,7 +225,7 @@ class ApplicationIntake(HiringModule):
                 str(v or "").strip() for v in answers.values()):
             return step_result("demographics_recorded", ok=False, skipped=True)
         try:
-            from app.services.candidate_privacy_service import record_demographics
+            from app.services.hiring.candidate_privacy_service import record_demographics
 
             stored = record_demographics(company_id, candidate_id, answers)
             if not stored:

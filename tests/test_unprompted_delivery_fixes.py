@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.proactive_service import ProactiveService, _MAX_ATTEMPTS_PER_DAY
+from app.services.company.proactive_service import ProactiveService, _MAX_ATTEMPTS_PER_DAY
 from app.services.team_report_service import TeamReportService
 
 
@@ -39,7 +39,7 @@ def test_the_weekly_review_is_delivered_as_weekly(monkeypatch):
     monkeypatch.setattr(svc, "_companies", type("C", (), {
         "find_one": staticmethod(lambda **kw: {"id": "co1", "owner_id": "o1"})})())
 
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: seen.update(kw) or {})
 
     svc.run_weekly_for_company("co1")
@@ -53,7 +53,7 @@ def test_the_daily_check_in_is_still_daily(monkeypatch):
     """The kind is now explicit on both paths, so neither can drift into the other."""
     seen = {}
     svc = ProactiveService()
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: seen.update(kw) or {})
 
     svc._deliver("co1", {"owner_id": "o1"}, "the digest")
@@ -75,7 +75,7 @@ def test_a_pass_that_reached_nobody_does_not_burn_the_day(monkeypatch, digest, a
     delivered = []
 
     # Stubbed so a test can never post a real digest to a real founder.
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: delivered.append(kw) or {})
 
     monkeypatch.setattr(svc, "_already_ran_today", lambda cid: False)
@@ -171,7 +171,7 @@ def test_the_roster_marker_reads_back_what_it_wrote(monkeypatch):
 
 def test_the_morning_briefing_goes_through_the_shared_fan_out(monkeypatch):
     """Slack-only meant a workspace with no Slack link got it nowhere, silently."""
-    from app.services.briefing_service import BriefingService
+    from app.services.company.briefing_service import BriefingService
 
     seen = {}
     svc = BriefingService()
@@ -184,7 +184,7 @@ def test_the_morning_briefing_goes_through_the_shared_fan_out(monkeypatch):
     monkeypatch.setattr(svc, "_briefings", type("B", (), {
         "save": staticmethod(lambda **kw: {"id": "b1"})})())
 
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: seen.update(kw) or {"slack": True})
 
     assert svc.generate("co1", "o1")

@@ -63,7 +63,7 @@ def promote_ephemeral_session(
 ):
     """Make all ephemeral agents/depts in a session permanent."""
     company_id = auth["session"]["active_company_id"]
-    from app.services.ephemeral_agent_service import EphemeralAgentService
+    from app.services.company.ephemeral_agent_service import EphemeralAgentService
     count = EphemeralAgentService().promote_session(company_id, session_id)
     return success(data={"promoted": count}, message="Team saved permanently")
 
@@ -75,7 +75,7 @@ def discard_ephemeral_session(
 ):
     """Delete all ephemeral agents/depts from a session."""
     company_id = auth["session"]["active_company_id"]
-    from app.services.ephemeral_agent_service import EphemeralAgentService
+    from app.services.company.ephemeral_agent_service import EphemeralAgentService
     count = EphemeralAgentService().discard_session(company_id, session_id)
     return success(data={"discarded": count}, message="Team removed")
 

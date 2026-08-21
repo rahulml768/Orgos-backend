@@ -116,7 +116,7 @@ def test_execute_handoff_creates_task_and_runs_director():
     task_svc = MagicMock()
     task_svc.create_task.return_value = {"id": "task-1"}
 
-    with patch("app.services.task_service.TaskService", return_value=task_svc), \
+    with patch("app.services.workflow.task_service.TaskService", return_value=task_svc), \
          patch("app.agents.registry.agent_for", return_value=fake_agent), \
          patch.object(WorkflowHandoffRouter, "_audit"), \
          patch.object(WorkflowHandoffRouter, "_notify_chat"):

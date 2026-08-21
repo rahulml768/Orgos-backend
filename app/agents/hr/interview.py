@@ -86,7 +86,7 @@ class InterviewSpecialist(HRSpecialist):
         cid = (args.get("candidate_id") or "").strip()
         if not cid:
             return ({"error": "candidate_id required"}, {"type": "error", "tool": name})
-        from app.services.interview_service import InterviewService
+        from app.services.hiring.interview_service import InterviewService
         svc = InterviewService()
         me = self.node.get("name") or "Interviewer"
 

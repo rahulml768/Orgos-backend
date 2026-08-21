@@ -18,7 +18,7 @@ the asset is checked against the caller's own workspace before any of that happe
 
 import pytest
 
-from app.services import social_media_upload as upload
+from app.services.content import social_media_upload as upload
 
 
 class FakeBucket:
@@ -44,7 +44,7 @@ def staged(tmp_path, monkeypatch):
     import app.db.client as db
     monkeypatch.setattr(db.supabase.storage, "from_", lambda name: FakeBucket(store))
 
-    import app.services.asset_generation_service as ags
+    import app.services.content.asset_generation_service as ags
 
     class FakeAssets:
         def get_asset(self, asset_id):
@@ -135,7 +135,7 @@ def test_other_platforms_still_allow_text_only(monkeypatch):
     q = _quinn(monkeypatch)
     captured: dict = {}
 
-    import app.services.approval_service as aps
+    import app.services.workflow.approval_service as aps
 
     class FakeApprovals:
         def request_approval(self, **kw):
@@ -153,7 +153,7 @@ def test_the_approval_carries_the_image_not_a_note_about_one(monkeypatch):
     q = _quinn(monkeypatch)
     captured: dict = {}
 
-    import app.services.approval_service as aps
+    import app.services.workflow.approval_service as aps
 
     class FakeApprovals:
         def request_approval(self, **kw):

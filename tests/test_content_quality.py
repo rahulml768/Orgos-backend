@@ -1,8 +1,8 @@
 """Content quality gate - AI-likeness heuristic, meaning guard, and the polish
 loop. Pure/mocked: no network, no LLM, no cost."""
 
-import app.services.content_quality as cq
-from app.services.content_quality import ContentQuality, ai_likeness
+import app.services.content.content_quality as cq
+from app.services.content.content_quality import ContentQuality, ai_likeness
 
 AI_TEXT = (
     "In today's fast-paced world, it is important to note that businesses must leverage robust "

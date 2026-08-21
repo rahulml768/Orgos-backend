@@ -429,7 +429,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         posts = []
         try:
-            from app.services.calendar_service import CalendarService
+            from app.services.scheduling.calendar_service import CalendarService
             posts = CalendarService().list_range(self.company_id, start, end, content_type="post")
         except Exception as e:
             log.warning(f"social_report calendar read failed: {e}")
@@ -506,7 +506,7 @@ class SocialMediaManager(ContentBaseAgent):
         the comments and he reached for the one-post crisis tool instead of the thing that
         actually answers the community.
         """
-        from app.services.social_comments_service import PLATFORMS, SocialCommentsService
+        from app.services.social.social_comments_service import PLATFORMS, SocialCommentsService
 
         wanted = tuple(p.strip().lower() for p in (args.get("platforms") or []) if str(p).strip())
         out = SocialCommentsService(self.company_id).sweep(
@@ -531,7 +531,7 @@ class SocialMediaManager(ContentBaseAgent):
 
     def _check_mentions(self, args: dict):
         """Where we were tagged in somebody else's post."""
-        from app.services.social_comments_service import SocialCommentsService
+        from app.services.social.social_comments_service import SocialCommentsService
 
         wanted = tuple(p.strip().lower() for p in (args.get("platforms") or []) if str(p).strip())
         out = SocialCommentsService(self.company_id).sweep_mentions(
@@ -560,7 +560,7 @@ class SocialMediaManager(ContentBaseAgent):
         mx = min(int(args.get("max") or 50), 100)
 
         import asyncio, json as _json
-        from app.services.integration_action_service import IntegrationActionService
+        from app.services.integrations.integration_action_service import IntegrationActionService
         try:
             res = asyncio.run(IntegrationActionService().execute(
                 self.company_id, "linkedin", "linkedin-retrieve-comments-shares",
@@ -611,7 +611,7 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("reply_on_linkedin", "LinkedIn isn't connected.")
         # Never posts here - queues an approval the human confirms. The actual create-comment
         # call runs only when the approval is approved, so nothing goes live unreviewed.
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Reply to LinkedIn comment {urn[-12:]}",
@@ -1008,7 +1008,7 @@ class SocialMediaManager(ContentBaseAgent):
         # were ones the model supplied, which is to say none.
         measured: list[str] = []
         try:
-            from app.services.social_comments_service import SocialCommentsService
+            from app.services.social.social_comments_service import SocialCommentsService
 
             svc = SocialCommentsService(self.company_id)
             for plat in ("instagram", "facebook"):
@@ -1088,7 +1088,7 @@ class SocialMediaManager(ContentBaseAgent):
         image_url = ""
         asset_id = (args.get("asset_id") or "").strip()
         if asset_id:
-            from app.services.social_media_upload import publishable_url
+            from app.services.content.social_media_upload import publishable_url
             staged = publishable_url(self.company_id, asset_id)
             if not staged.get("ok"):
                 return self._err("schedule_social_post",
@@ -1106,7 +1106,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         calendar_row = None
         try:
-            from app.services.calendar_service import CalendarService
+            from app.services.scheduling.calendar_service import CalendarService
             from datetime import datetime, timedelta, timezone
             if scheduled == "asap":
                 sched_iso = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
@@ -1130,7 +1130,7 @@ class SocialMediaManager(ContentBaseAgent):
         except Exception as e:
             log.warning(f"calendar item for schedule_social_post failed: {e}")
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Publish {platform} post{f': {campaign}' if campaign else ''}",
@@ -1157,7 +1157,7 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("schedule_social_post", "could not create approval")
         if calendar_row and approval.get("id"):
             try:
-                from app.services.calendar_service import CalendarService
+                from app.services.scheduling.calendar_service import CalendarService
                 CalendarService().update_item(
                     self.company_id, calendar_row["id"],
                     {"approval_id": approval["id"], "metadata": {
@@ -1208,8 +1208,8 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("submit_campaign_for_approval", "posts array required")
 
         from datetime import datetime, timedelta, timezone
-        from app.services.calendar_service import CalendarService
-        from app.services.social_media_upload import publishable_url
+        from app.services.scheduling.calendar_service import CalendarService
+        from app.services.content.social_media_upload import publishable_url
 
         cal = CalendarService()
         packed: list[dict] = []
@@ -1305,7 +1305,7 @@ class SocialMediaManager(ContentBaseAgent):
                 f"no posts could be packed.{detail}".rstrip("."),
             )
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Approve all: {campaign} ({len(packed)} posts)",

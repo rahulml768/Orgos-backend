@@ -19,8 +19,8 @@ async def main(create: bool) -> int:
         GOOGLE_ADS_DEVELOPER_TOKEN, GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_API_VERSION,
     )
     from app.db.client import supabase
-    from app.services.google_ads_api_service import GoogleAdsApiService
-    from app.services.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+    from app.services.analytics.google_ads_oauth_service import GoogleAdsOAuthService
     from app.utils.provider_utils import is_provider_connected
     from app.repositories.integration_repository import IntegrationRepository
 

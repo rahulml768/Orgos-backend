@@ -1,6 +1,6 @@
 """Human RBAC and invitation routing tests."""
 
-from app.services.rbac_service import RbacService
+from app.services.company.rbac_service import RbacService
 
 
 def test_dept_authority_permissions_subset():

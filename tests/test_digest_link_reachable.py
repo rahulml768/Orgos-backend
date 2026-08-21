@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.digest_delivery import reachable
+from app.services.social.digest_delivery import reachable
 
 
 @pytest.mark.parametrize("url", [
@@ -51,7 +51,7 @@ def test_the_check_runs_before_the_link_is_appended():
     the body the link is already inside it."""
     import inspect
 
-    from app.services import digest_delivery
+    from app.services.social import digest_delivery
 
     src = inspect.getsource(digest_delivery.deliver)
     assert "reachable(FRONTEND_URL)" in src
@@ -63,7 +63,7 @@ def test_a_refused_link_is_loud_rather_than_silent():
     mailing linkless digests forever with nothing saying why."""
     import inspect
 
-    from app.services import digest_delivery
+    from app.services.social import digest_delivery
 
     src = inspect.getsource(digest_delivery.deliver)
     assert "log.warning" in src

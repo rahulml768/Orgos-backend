@@ -12,7 +12,7 @@ the document names a different person AND carries their contact details.
 
 import pytest
 
-from app.services.resume_identity import extract_contacts, verify_identity
+from app.services.hiring.resume_identity import extract_contacts, verify_identity
 
 
 def _check(name="Ritu Mittal", email="ritu.mittal@gmail.com", text="", **kw):

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -577,7 +577,7 @@ class AccountExecutive(ContentBaseAgent):
 
         import asyncio
 
-        from app.services.integration_action_service import IntegrationActionService
+        from app.services.integrations.integration_action_service import IntegrationActionService
 
         minutes = int(args.get("duration_minutes") or 30)
         try:

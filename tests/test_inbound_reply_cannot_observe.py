@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbound_reply_service import _SYSTEM
+from app.services.inbox.inbound_reply_service import _SYSTEM
 
 LOW = _SYSTEM.lower()
 

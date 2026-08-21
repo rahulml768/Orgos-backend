@@ -24,6 +24,7 @@ through ceo_agent._llm_call.
 from groq import Groq, AsyncGroq
 from app.core.config import GROQ_API_KEY
 from app.core.logger import get_logger
+import re
 import time
 
 log = get_logger(__name__)
@@ -34,7 +35,20 @@ _MIN_BUDGET = 2000
 _BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
 
 #: What Groq last said it had left this minute, read from its own rate-limit headers.
-_TPM = {"remaining": None, "reset_at": 0.0}
+_TPM = {"remaining": None, "reset_at": 0.0, "blocked_until": 0.0}
+
+
+#: "5.527s", "1m12s", "35m40.992s" - Groq states waits in this shape in headers and in
+#: rate-limit messages alike. Parsed with a regex rather than a character walk: the walk
+#: version tripped over the full stop that ends a sentence ("...try again in 35m40.992s.")
+#: and raised inside the error handler, turning a handled rate limit into a crash.
+_DUR_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([hms])")
+
+
+def _seconds(text: str) -> float:
+    """Total seconds in a duration string. 0.0 when there is nothing to read."""
+    mult = {"h": 3600.0, "m": 60.0, "s": 1.0}
+    return sum(float(n) * mult[u] for n, u in _DUR_RE.findall(str(text or "")))
 
 
 def _note_headroom(headers) -> None:
@@ -44,22 +58,16 @@ def _note_headroom(headers) -> None:
         if left is None:
             return
         _TPM["remaining"] = int(float(left))
-        # Reset arrives as "5.527s" or "1m12s"; a coarse parse is enough, because all it
-        # decides is when to trust Groq again.
-        secs, num = 0.0, ""
-        for ch in str(headers.get("x-ratelimit-reset-tokens") or ""):
-            if ch.isdigit() or ch == ".":
-                num += ch
-            elif num:
-                secs += float(num) * (60 if ch == "m" else 1)
-                num = ""
+        secs = _seconds(headers.get("x-ratelimit-reset-tokens"))
         _TPM["reset_at"] = time.time() + min(max(secs, 1.0), 60.0)
     except Exception:
         pass
 
 
 def has_headroom() -> bool:
-    """False when Groq would queue the next call rather than answer it."""
+    """False when Groq would queue or refuse the next call rather than answer it."""
+    if time.time() < _TPM.get("blocked_until", 0.0):
+        return False                             # refused outright - see note_refusal
     left = _TPM.get("remaining")
     if left is None:
         return True                              # nothing measured yet - let it try
@@ -68,9 +76,30 @@ def has_headroom() -> bool:
     return left >= _MIN_BUDGET
 
 
+def note_refusal(exc: Exception) -> None:
+    """Remember a rate-limit REFUSAL, which the per-minute headers do not predict.
+
+    The free tier has a daily ceiling as well as a per-minute one, and the daily one gives
+    no warning: the headers still report tokens remaining this minute right up until the
+    call comes back 429 for the rest of the day. Every caller then pays a failed round trip
+    before its own fallback runs, on every call, for hours.
+
+    Groq states when it will free up ("try again in 35m40.992s"), so that is used rather
+    than guessed at - and capped, because a caller should retry Groq eventually even if the
+    message ever changes shape.
+    """
+    text = str(exc)
+    if "rate_limit" not in text and "429" not in text:
+        return
+    secs = _seconds(text.split("try again in")[-1][:40]) if "try again in" in text else 0.0
+    _TPM["blocked_until"] = time.time() + min(max(secs, 60.0), 3600.0)
+    log.warning(f"groq refused (rate limit) - standing aside for "
+                f"{int(_TPM['blocked_until'] - time.time())}s")
+
+
 def _prepare(kwargs: dict) -> dict:
     """Give a reasoning model room to think, without changing what the caller asked for."""
-    from app.agents.ceo_agent import GROQ_MODEL          # lazy: ceo_agent imports us
+    from app.agents.ceo.agent import GROQ_MODEL          # lazy: ceo_agent imports us
     kwargs.setdefault("model", GROQ_MODEL)
     # Guarded on the family, not applied unconditionally: a non-reasoning model rejects
     # reasoning_effort outright, and someone will point GROQ_MODEL back at one.
@@ -89,7 +118,7 @@ def _stand_in(kwargs: dict):
     gpt-oss-120b on Cerebras, so the caller cannot tell and does not need to.
     """
     try:
-        from app.agents.ceo_agent import _llm_call, LLM_PROVIDER, _REASONING_PROVIDERS
+        from app.agents.ceo.agent import _llm_call, LLM_PROVIDER, _REASONING_PROVIDERS
         if LLM_PROVIDER == "groq" or LLM_PROVIDER not in _REASONING_PROVIDERS:
             return None                          # no comparable stand-in configured
         kwargs.pop("model", None)
@@ -110,7 +139,14 @@ class _Completions:
             resp = _stand_in(dict(kwargs))
             if resp is not None:
                 return resp                      # else fall through and let Groq queue
-        raw = self._inner.with_raw_response.create(**kwargs)
+        try:
+            raw = self._inner.with_raw_response.create(**kwargs)
+        except Exception as e:
+            note_refusal(e)
+            resp = _stand_in(dict(kwargs))
+            if resp is not None:
+                return resp
+            raise
         _note_headroom(raw.headers)
         return raw.parse()
 

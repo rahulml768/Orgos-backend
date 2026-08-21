@@ -26,8 +26,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from app.core.config import AI_DETECTOR_API_KEY, AI_DETECTOR_PROVIDER  # noqa: E402
-from app.services.ai_detector import _PROVIDERS, detect_ai_score, detector_enabled  # noqa: E402
-from app.services.content_quality import AI_TARGET, ai_likeness  # noqa: E402
+from app.services.content.ai_detector import _PROVIDERS, detect_ai_score, detector_enabled  # noqa: E402
+from app.services.content.content_quality import AI_TARGET, ai_likeness  # noqa: E402
 
 
 def main() -> int:

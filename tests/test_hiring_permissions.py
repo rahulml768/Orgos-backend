@@ -20,7 +20,7 @@ import pytest
 import app.api.v1.hiring_controller as hc
 from app.core.exceptions import ForbiddenException
 from app.core.dependencies import require_permission
-from app.services.rbac_service import RbacService
+from app.services.company.rbac_service import RbacService
 
 #: The only endpoints a stranger may reach. Adding to this list is a security decision.
 PUBLIC = {

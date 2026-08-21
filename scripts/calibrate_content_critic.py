@@ -406,7 +406,7 @@ def _run(title: str, items: list[tuple[str, str, str]], *,
     verdict flips on two samples. Taking a per-sample median across repeats is the cheap fix;
     it costs `repeat` LLM calls per sample, which is why it is opt-in rather than the default.
     """
-    from app.services.content_critic import PUBLISH_FLOOR, ContentCritic
+    from app.services.content.content_critic import PUBLISH_FLOOR, ContentCritic
 
     critic = ContentCritic()
     print(f"\n{'=' * 78}\n  {title}  (n={len(items)}"
@@ -484,7 +484,7 @@ def main() -> int:
                         "nondeterministic and one run's min/max is partly its mood")
     a = p.parse_args()
 
-    from app.services.content_critic import PUBLISH_FLOOR, WEIGHTS
+    from app.services.content.content_critic import PUBLISH_FLOOR, WEIGHTS
 
     dims = not a.no_dimensions
     real_items = _real_drafts(a.limit)

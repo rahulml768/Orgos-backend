@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 from app.core.dependencies import get_current_user_with_session
 from app.core.logger import get_logger
-from app.services import deliverable_files
+from app.services.content import deliverable_files
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/deliverables", tags=["deliverables"])

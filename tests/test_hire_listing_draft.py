@@ -1,6 +1,6 @@
 """Hire-terms continue drafts a listing without the full multi-agent SSE."""
 
-from app.services.hire_listing_draft import (
+from app.services.hiring.hire_listing_draft import (
     draft_job_listing,
     is_hire_terms_continue,
     _pick_requisition,
@@ -35,7 +35,7 @@ def test_draft_uses_only_owner_terms(monkeypatch):
         },
     }
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._pick_requisition",
+        "app.services.hiring.hire_listing_draft._pick_requisition",
         lambda company_id, message: req,
     )
 
@@ -64,7 +64,7 @@ def test_draft_uses_only_owner_terms(monkeypatch):
 
 def test_draft_without_req_explains_gap(monkeypatch):
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._pick_requisition",
+        "app.services.hiring.hire_listing_draft._pick_requisition",
         lambda *a, **k: None,
     )
     reply, action = draft_job_listing("co1", "Hiring terms confirmed for SEO")
@@ -73,7 +73,7 @@ def test_draft_without_req_explains_gap(monkeypatch):
 
 
 def test_listing_edit_instruction_detected():
-    from app.services.hire_listing_draft import is_hire_listing_edit_instruction
+    from app.services.hiring.hire_listing_draft import is_hire_listing_edit_instruction
 
     history = [
         {"role": "assistant", "content": (
@@ -87,7 +87,7 @@ def test_listing_edit_instruction_detected():
 
 
 def test_apply_listing_edit_keeps_locked_terms(monkeypatch):
-    from app.services.hire_listing_draft import apply_listing_edit
+    from app.services.hiring.hire_listing_draft import apply_listing_edit
 
     req = {
         "id": "req1",
@@ -107,7 +107,7 @@ def test_apply_listing_edit_keeps_locked_terms(monkeypatch):
         },
     }
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._pick_requisition",
+        "app.services.hiring.hire_listing_draft._pick_requisition",
         lambda *a, **k: req,
     )
     persisted = {}
@@ -127,7 +127,7 @@ def test_apply_listing_edit_keeps_locked_terms(monkeypatch):
                 persisted["patch"] = patch
                 return {**req, **patch}
 
-    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakeHS)
+    monkeypatch.setattr("app.services.hiring.hire_listing_draft.HiringService", FakeHS)
 
     class FakeResp:
         class message:
@@ -151,7 +151,7 @@ def test_apply_listing_edit_keeps_locked_terms(monkeypatch):
 
 
 def test_publish_without_linkedin_emits_connect(monkeypatch):
-    from app.services.hire_listing_draft import start_sourcing_grounded
+    from app.services.hiring.hire_listing_draft import start_sourcing_grounded
 
     req = {
         "id": "req1",
@@ -168,15 +168,15 @@ def test_publish_without_linkedin_emits_connect(monkeypatch):
         },
     }
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._pick_requisition",
+        "app.services.hiring.hire_listing_draft._pick_requisition",
         lambda *a, **k: req,
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._connected_providers",
+        "app.services.hiring.hire_listing_draft._connected_providers",
         lambda *_: [],
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._linkedin_connected",
+        "app.services.hiring.hire_listing_draft._linkedin_connected",
         lambda *_: False,
     )
 
@@ -196,10 +196,10 @@ def test_publish_without_linkedin_emits_connect(monkeypatch):
         def missing_human_terms(r):
             return []
 
-    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakeHS)
+    monkeypatch.setattr("app.services.hiring.hire_listing_draft.HiringService", FakeHS)
 
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._careers_publish_meta",
+        "app.services.hiring.hire_listing_draft._careers_publish_meta",
         lambda *_: {
             "company_slug": "acme",
             "job_slug": "seo-analyst",
@@ -208,7 +208,7 @@ def test_publish_without_linkedin_emits_connect(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._verify_public_job",
+        "app.services.hiring.hire_listing_draft._verify_public_job",
         lambda *_: True,
     )
 

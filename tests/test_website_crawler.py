@@ -1,5 +1,5 @@
 """Pure-logic tests for the website crawler (no network)."""
-from app.services.website_crawler import WebsiteCrawler
+from app.services.seo.website_crawler import WebsiteCrawler
 
 wc = WebsiteCrawler()
 

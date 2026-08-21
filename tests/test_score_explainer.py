@@ -10,7 +10,7 @@ comes back as unknown rather than as a plausible default.
 
 import pytest
 
-from app.services.score_explainer import (
+from app.services.hiring.score_explainer import (
     compact_score_reason, explain_ats, explain_score, explain_screen,
 )
 

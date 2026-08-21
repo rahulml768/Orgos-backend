@@ -1,4 +1,4 @@
-from app.services.ads_metrics_parser import normalize_metrics
+from app.services.analytics.ads_metrics_parser import normalize_metrics
 
 
 def test_normalize_meta_style():

@@ -13,7 +13,7 @@ why a candidate never replied.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.interview_invite_service import InterviewInviteService
+from app.services.hiring.interview_invite_service import InterviewInviteService
 
 BASE = datetime(2026, 9, 1, 4, 30, tzinfo=timezone.utc)     # 10:00 IST
 

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.approval_service import ApprovalService
-from app.services.approval_sla_service import PUBLISH_TYPES, ttl_hours_for
+from app.services.workflow.approval_service import ApprovalService
+from app.services.workflow.approval_sla_service import PUBLISH_TYPES, ttl_hours_for
 from app.services.marketing_tick_service import MarketingTick
 
 NOW = datetime.now(timezone.utc)
@@ -80,10 +80,10 @@ def test_n_posts_pack_into_one_approval(monkeypatch):
         def update_item(self, company_id, item_id, data):
             return {"id": item_id}
 
-    import app.services.calendar_service as cal_mod
+    import app.services.scheduling.calendar_service as cal_mod
     monkeypatch.setattr(cal_mod, "CalendarService", FakeCal)
 
-    import app.services.approval_service as asvc
+    import app.services.workflow.approval_service as asvc
     monkeypatch.setattr(
         asvc.ApprovalService, "request_approval",
         lambda self, **kw: asked.append(kw) or {"id": "ap-campaign"},
@@ -128,7 +128,7 @@ def test_edited_posts_win_on_social_campaign_execute(monkeypatch):
         def create_item(self, company_id, data):
             return {"id": "created"}
 
-    import app.services.calendar_service as cal_mod
+    import app.services.scheduling.calendar_service as cal_mod
     monkeypatch.setattr(cal_mod, "CalendarService", FakeCal)
 
     future = _iso(48)
@@ -203,7 +203,7 @@ def test_review_merges_edited_posts_before_execute(monkeypatch):
             "status": "scheduled", "message": "ok"},
     )
     # Avoid Slack / audit noise from the review path.
-    monkeypatch.setattr("app.services.audit_service.AuditService", lambda: type("A", (), {
+    monkeypatch.setattr("app.services.company.audit_service.AuditService", lambda: type("A", (), {
         "log": staticmethod(lambda *a, **k: None)})())
 
     edited = [{
@@ -251,7 +251,7 @@ def test_campaign_approved_due_item_is_not_skipped_for_approval_id():
 
 def test_campaign_approved_bypasses_auto_publish_off(monkeypatch):
     import app.agents.marketing.content_base as cb
-    import app.services.content_critic as cc
+    import app.services.content.content_critic as cc
 
     monkeypatch.setattr(cb, "unsourced_claims", lambda *a, **kw: [])
     monkeypatch.setattr(cb, "fabricated_proof", lambda *a, **kw: [])
@@ -273,7 +273,7 @@ def test_campaign_approved_hold_does_not_raise_another_approval(monkeypatch):
     """Quality hold on a batch-approved slot must not create a daily re-ask."""
     asked = []
     svc = _tick([], ["linkedin"], published_platforms=("linkedin",))
-    import app.services.approval_service as asvc
+    import app.services.workflow.approval_service as asvc
     monkeypatch.setattr(
         asvc.ApprovalService, "request_approval",
         lambda self, *a, **kw: asked.append((a, kw)) or {"id": "ap-new"},
@@ -294,7 +294,7 @@ def test_campaign_approved_hold_does_not_raise_another_approval(monkeypatch):
 
 
 def test_publish_due_skips_reapproval_for_campaign_items(monkeypatch):
-    import app.services.content_critic as cc
+    import app.services.content.content_critic as cc
     monkeypatch.setattr(
         cc.ContentCritic, "review",
         lambda self, *a, **kw: cc.Critique(
@@ -316,7 +316,7 @@ def test_publish_due_skips_reapproval_for_campaign_items(monkeypatch):
     svc = _tick(rows, ["linkedin"], published_platforms=("linkedin",))
     svc._auto_publish_allowed = lambda cid: False
     svc._sources = lambda cid, company=None: "Zavorik builds workflows."
-    import app.services.approval_service as asvc
+    import app.services.workflow.approval_service as asvc
     monkeypatch.setattr(
         asvc.ApprovalService, "request_approval",
         lambda self, *a, **kw: asked.append(1) or {"id": "nope"},

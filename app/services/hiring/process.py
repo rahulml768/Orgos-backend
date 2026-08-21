@@ -675,7 +675,7 @@ class HiringProcessService(HiringModule):
         if need <= 0 or not company_id or not cand.get("id"):
             return 0
         try:
-            from app.services.interview_service import InterviewService
+            from app.services.hiring.interview_service import InterviewService
 
             filed = InterviewService().count_feedback(
                 company_id, cand["id"], round_name=step.get("key") or step.get("name"))

@@ -1,8 +1,8 @@
 """Feature 3 - AI-assisted task completion routes through a CEO review gate;
 a fully human-done task still resumes the workflow directly."""
 
-import app.services.task_service as task_service_module
-from app.services.task_service import TaskService
+import app.services.workflow.task_service as task_service_module
+from app.services.workflow.task_service import TaskService
 
 
 class _FakeTaskRepo:
@@ -37,10 +37,10 @@ def test_ai_assisted_completion_creates_ceo_review_not_direct_resume(monkeypatch
             return {"id": "appr-1"}
 
     monkeypatch.setattr(
-        "app.services.workflow_service.WorkflowService", _FakeWorkflowService,
+        "app.services.workflow.workflow_service.WorkflowService", _FakeWorkflowService,
     )
     monkeypatch.setattr(
-        "app.services.approval_service.ApprovalService", _FakeApprovalService,
+        "app.services.workflow.approval_service.ApprovalService", _FakeApprovalService,
     )
 
     task = {
@@ -72,10 +72,10 @@ def test_fully_human_completion_resumes_directly(monkeypatch):
             return {"id": "appr-1"}
 
     monkeypatch.setattr(
-        "app.services.workflow_service.WorkflowService", _FakeWorkflowService,
+        "app.services.workflow.workflow_service.WorkflowService", _FakeWorkflowService,
     )
     monkeypatch.setattr(
-        "app.services.approval_service.ApprovalService", _FakeApprovalService,
+        "app.services.workflow.approval_service.ApprovalService", _FakeApprovalService,
     )
 
     task = {

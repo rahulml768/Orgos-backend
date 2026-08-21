@@ -1,6 +1,6 @@
 """Files from a fan-out delegation all reach the founder, each carrying only its own identity."""
 
-from app.agents.ceo_agent import _harvest_artifacts
+from app.agents.ceo.agent import _harvest_artifacts
 
 
 def _manifest(title, names, rid, **extra):

@@ -502,7 +502,7 @@ class EmailMarketingManager(ContentBaseAgent):
         send_at = args.get("send_at") or "TBD"
         esp = (args.get("esp") or "mailchimp").strip().lower()
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Schedule email: {name} → {segment}",

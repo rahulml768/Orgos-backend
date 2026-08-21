@@ -94,7 +94,7 @@ def test_a_thread_with_nothing_in_it_is_empty_not_an_error():
 # ── The notice service puts what it sends on the thread ──────────────────────
 
 def test_every_notice_is_threaded(monkeypatch):
-    from app.services.candidate_notice_service import CandidateNoticeService
+    from app.services.hiring.candidate_notice_service import CandidateNoticeService
 
     threaded = []
 

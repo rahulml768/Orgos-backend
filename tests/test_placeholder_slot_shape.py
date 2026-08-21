@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.ceo_agent import CeoAgent
+from app.agents.ceo.agent import CeoAgent
 
 SLOT = CeoAgent._SLOT_RE
 

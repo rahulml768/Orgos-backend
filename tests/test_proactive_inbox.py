@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.proactive_service import ProactiveService
+from app.services.company.proactive_service import ProactiveService
 
 
 class FakeTable:

@@ -221,8 +221,8 @@ class TravelIngest:
     # ── Reading ──────────────────────────────────────────────────────────────
 
     def _read(self, batch: list) -> dict | None:
-        from app.agents.ceo_agent import _default_use_gemini, _llm_call
-        from app.services.content_critic import _loads
+        from app.agents.ceo.agent import _default_use_gemini, _llm_call
+        from app.services.content.content_critic import _loads
 
         parts = []
         for row in batch:
@@ -290,7 +290,7 @@ class TravelIngest:
             ends = starts + timedelta(minutes=default_minutes)
 
         try:
-            from app.services.calendar_service import CalendarService
+            from app.services.scheduling.calendar_service import CalendarService
 
             created = CalendarService().create_item(company_id, {
                 "title": str(item.get("title") or "Booking")[:200],

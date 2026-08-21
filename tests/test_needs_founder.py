@@ -17,7 +17,7 @@ import re
 
 import pytest
 
-from app.agents.ceo_agent import CeoAgent, NEEDS_FOUNDER
+from app.agents.ceo.agent import CeoAgent, NEEDS_FOUNDER
 
 
 # ── Telling the two kinds of question apart ──────────────────────────────────

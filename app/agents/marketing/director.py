@@ -13,7 +13,7 @@ import json
 import re
 
 from app.agents.base import EmployeeAgent, tool, llm, _consolidate_by_role, GROQ_TEMPERATURE_CHAT
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -672,52 +672,20 @@ class MarketingDirector(EmployeeAgent):
                 {"type": "campaign_planned", "objective": objective, "agent": self.ROLE})
 
     def _launch_ads_campaign(self, args: dict):
-        from app.utils.money import parse_usd
-        platform = (args.get("platform") or "").strip().lower()
-        objective = (args.get("objective") or "").strip()
-        budget = parse_usd(args.get("budget"))
-        if not platform or not objective or budget is None:
-            return ({"error": "platform, objective and budget are required "
-                              "(budget like 500 or $500)"},
-                    {"type": "error", "tool": "launch_ads_campaign"})
-        payload = {
-            "platform": platform,
-            "objective": objective,
-            "audience": args.get("audience"),
-            "budget": budget,
-            "budget_currency": "USD",
-            "targeting": args.get("targeting"),
-            "creative_angle": args.get("creative_angle"),
-            "landing_url": args.get("landing_url") or args.get("final_url"),
-            "keywords": args.get("keywords"),
-            "headlines": args.get("headlines"),
-            "descriptions": args.get("descriptions"),
-            "requested_by": self.node.get("name"),
-        }
-        if not payload.get("landing_url"):
-            try:
-                co = self._agents.get_company(self.company_id) or {}
-                payload["landing_url"] = co.get("website")
-            except Exception:
-                pass
-        approval = ApprovalService().request_approval(
-            company_id=self.company_id,
-            title=f"Launch {platform} ads: {objective} (${budget:g})",
-            type="ads_campaign",
-            payload=payload,
+        """Delegates to the shared implementation - the channel specialists queue the same
+        approval from their own turn, and two copies of a money-spending path is one copy
+        too many. See app/services/ads_launch."""
+        from app.services.ads_launch import launch_ads_campaign
+        website = None
+        try:
+            website = (self._agents.get_company(self.company_id) or {}).get("website")
+        except Exception:
+            pass
+        return launch_ads_campaign(
+            company_id=self.company_id, args=args,
             department_id=self.node.get("department_id"),
-            risk_level="high",
-            created_by=self.node.get("name"),
-        )
-        if not approval:
-            return ({"success": False, "error": "could not create approval request"},
-                    {"type": "error", "tool": "launch_ads_campaign"})
-        return (
-            {"success": True, "status": "pending_approval", "approval_id": approval["id"],
-             "message": f"Campaign queued - needs human approval before it spends ${budget:g} on {platform}."},
-            {"type": "approval_requested", "approval_id": approval["id"],
-             "title": approval.get("title"), "risk": "high", "agent": self.ROLE},
-        )
+            created_by=self.node.get("name"), role=self.ROLE,
+            company_website=website)
 
     @staticmethod
     def _repair_urls_in_subtasks(task: str, sub_tasks: list[dict]) -> list[dict]:
@@ -1148,7 +1116,7 @@ class MarketingDirector(EmployeeAgent):
         ga_state = "not connected"   # not connected | no data | live
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             svc = AnalyticsReportsService()
             ga = asyncio.run(svc.ga4_report(self.company_id, days=days, dimensions=["sessionDefaultChannelGroup"]))
             rows = ((ga.get("data") or {}).get("rows") or []) if ga.get("connected") else []
@@ -1322,7 +1290,7 @@ class MarketingDirector(EmployeeAgent):
         except Exception:
             pass
         try:
-            from app.services.integration_service import IntegrationService
+            from app.services.integrations.integration_service import IntegrationService
             connected = IntegrationService().list_connected(self.company_id) if hasattr(IntegrationService(), "list_connected") else []
             if connected:
                 parts.append("Connected platforms: " + ", ".join(str(c) for c in connected[:12]))
@@ -1456,7 +1424,7 @@ class MarketingDirector(EmployeeAgent):
         """Directors have no file service of their own; publish through a specialist's
         deliverable writer if available, else skip silently - the data is in the reply."""
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             ResearchDeliverableService().write_table(
                 self.company_id, agent_role=self.ROLE, department_id=self._dept_id,
                 title=title, headers=headers, rows=rows)

@@ -1,6 +1,6 @@
 """A site we could not reach is not a site with a bad score."""
 
-from app.services import seo_audit_service as mod
+from app.services.seo import seo_audit_service as mod
 
 
 def _svc(monkeypatch, page_result):
@@ -50,7 +50,7 @@ def test_a_near_miss_of_a_site_we_know_is_offered(monkeypatch, tmp_path):
     (root / "sidecar.json").write_text(
         json.dumps({"kind": "seo_audit", "url": "https://nucleoanalytics.com"}),
         encoding="utf-8")
-    monkeypatch.setattr("app.services.research_deliverable_service._STORAGE_ROOT", tmp_path)
+    monkeypatch.setattr("app.services.analytics.research_deliverable_service._STORAGE_ROOT", tmp_path)
 
     class _Agent(SeoSpecialist):
         def __init__(self): self.company_id = company

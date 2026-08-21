@@ -1,6 +1,6 @@
 """Pure-logic tests for the news pipeline."""
 from datetime import datetime, timezone, timedelta
-from app.services.news_service import NewsService, _clean
+from app.services.social.news_service import NewsService, _clean
 
 
 # ── dedupe ──

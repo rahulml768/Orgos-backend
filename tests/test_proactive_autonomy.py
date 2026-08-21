@@ -15,8 +15,8 @@ this file is about that, because it is the part that would fail silently.
 import pytest
 
 from app.agents.base import EmployeeAgent
-from app.agents.ceo_agent import CeoAgent
-from app.services.proactive_service import MAX_DELEGATIONS_PER_RUN, SAFE_TOOLS
+from app.agents.ceo.agent import CeoAgent
+from app.services.company.proactive_service import MAX_DELEGATIONS_PER_RUN, SAFE_TOOLS
 
 
 def _agent(restricted: bool) -> EmployeeAgent:
@@ -77,7 +77,14 @@ def test_the_restriction_survives_a_second_hop():
 
 def test_alex_marks_a_delegated_agent_restricted_only_when_he_is():
     import inspect
-    src = inspect.getsource(CeoAgent)
+
+    from app.agents.ceo.delegation import DelegationMixin
+
+    # Both delegate paths must mark the sub-agent restricted. They moved into the
+    # delegation mixin when CeoAgent was split, so read the class that now holds them -
+    # inspect.getsource(CeoAgent) shows only what is still defined on CeoAgent itself,
+    # not what it inherits, which is why this silently found zero.
+    src = inspect.getsource(DelegationMixin)
     assert src.count(
         '_restricted = getattr(self, "_tools_override", None) is not None') == 2
 
@@ -166,7 +173,7 @@ def test_a_standalone_task_now_gets_chased():
     `workflow_run_id is not null` - and a task Alex creates carries none. So the review's
     own tasks were the one kind nobody was ever reminded about."""
     import inspect
-    from app.services.monitoring_service import MonitoringService
+    from app.services.company.monitoring_service import MonitoringService
     src = inspect.getsource(MonitoringService._remind_overdue_human_tasks)
 
     assert "get_open_assigned_tasks" in src
@@ -177,19 +184,19 @@ def test_auto_cover_stays_workflow_only():
     """Reminding someone is reversible. An AI silently finishing their task is a bigger
     step, and belongs to a blocked run rather than to every loose to-do."""
     import inspect
-    from app.services.monitoring_service import MonitoringService
+    from app.services.company.monitoring_service import MonitoringService
     src = inspect.getsource(MonitoringService._cover_stalled_human_tasks)
     assert "get_open_workflow_tasks" in src
 
 
 def test_the_prompt_says_a_task_nobody_asked_for_is_worse_than_none():
-    from app.services.proactive_service import _REVIEW_PROMPT
+    from app.services.company.proactive_service import _REVIEW_PROMPT
     assert "worse than no task" in _REVIEW_PROMPT
     assert "Proposing costs them a glance" in _REVIEW_PROMPT
 
 
 def test_the_prompt_says_delegate_the_draft_never_the_delivery():
-    from app.services.proactive_service import _REVIEW_PROMPT
+    from app.services.company.proactive_service import _REVIEW_PROMPT
     assert "delegate the DRAFT, never the delivery" in _REVIEW_PROMPT
     # Case-insensitive: the sentence gets reworded and re-emphasised as the prompt is
     # tuned, and pinning its capitalisation makes a passing test fail on a rewrite that

@@ -16,7 +16,7 @@ import inspect
 
 import pytest
 
-from app.services.digest_delivery import brand, titled
+from app.services.social.digest_delivery import brand, titled
 
 CO = {"id": "co-1", "name": "Northwind Trading"}
 
@@ -48,9 +48,9 @@ def test_whitespace_around_a_name_does_not_reach_the_heading():
 # ── Nothing hardcodes a brand any more ──────────────────────────────────────────
 
 @pytest.mark.parametrize("module,attr", [
-    ("app.services.proactive_service", "ProactiveService._deliver"),
-    ("app.services.proactive_service", "ProactiveService.run_weekly_for_company"),
-    ("app.services.briefing_service", None),
+    ("app.services.company.proactive_service", "ProactiveService._deliver"),
+    ("app.services.company.proactive_service", "ProactiveService.run_weekly_for_company"),
+    ("app.services.company.briefing_service", None),
 ])
 def test_no_product_name_is_written_into_the_digest_headers(module, attr):
     """The check that stops this coming back. Six literals across three files is what made
@@ -72,7 +72,7 @@ def test_no_product_name_is_written_into_the_digest_headers(module, attr):
 
 def test_the_daily_header_is_built_from_the_company():
     src = inspect.getsource(
-        __import__("app.services.proactive_service", fromlist=["x"]).ProactiveService._deliver)
+        __import__("app.services.company.proactive_service", fromlist=["x"]).ProactiveService._deliver)
     assert "titled(company," in src
 
 
@@ -80,7 +80,7 @@ def test_the_default_is_not_evaluated_at_import_time():
     """A default argument is evaluated once, when the module loads - before any company
     exists. Building the header there would bake in whichever company happened to be first,
     or more likely none at all."""
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
 
     sig = inspect.signature(ProactiveService._deliver)
     assert sig.parameters["header"].default is None
@@ -90,6 +90,6 @@ def test_the_default_is_not_evaluated_at_import_time():
 def test_an_explicit_header_still_wins():
     """The weekly review passes its own, and the meeting passes carry theirs."""
     src = inspect.getsource(
-        __import__("app.services.proactive_service", fromlist=["x"]).ProactiveService._deliver)
+        __import__("app.services.company.proactive_service", fromlist=["x"]).ProactiveService._deliver)
     assert "header or " in src
     assert "subject or " in src

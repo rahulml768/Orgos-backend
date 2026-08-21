@@ -9,7 +9,7 @@ not interchangeable: when it was captured, and when it is owed. "What came out o
 and "what is due today" often have nothing in common.
 """
 
-from app.agents.ceo_agent import CeoAgent, _HANDLER_TOOLS
+from app.agents.ceo.agent import CeoAgent, _HANDLER_TOOLS
 
 
 class _Repo:

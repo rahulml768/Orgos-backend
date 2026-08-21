@@ -386,7 +386,7 @@ def toolkit(provider: str, backend: str) -> str:
         return known
     if backend == "pipedream":
         try:
-            from app.services.integration_action_service import PROVIDER_APP_PROP
+            from app.services.integrations.integration_action_service import PROVIDER_APP_PROP
             return PROVIDER_APP_PROP.get(provider, provider)
         except Exception:
             return provider
@@ -408,7 +408,7 @@ def known_providers() -> set[str]:
     except Exception as e:
         log.debug(f"catalog unavailable for known_providers: {e}")
     try:
-        from app.services.integration_action_service import PROVIDER_APP_PROP
+        from app.services.integrations.integration_action_service import PROVIDER_APP_PROP
         ids |= set(PROVIDER_APP_PROP)
     except Exception as e:
         log.debug(f"pipedream prop table unavailable for known_providers: {e}")

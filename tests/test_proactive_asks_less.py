@@ -31,7 +31,7 @@ import re
 
 import pytest
 
-from app.services.proactive_service import (
+from app.services.company.proactive_service import (
     MAX_DELEGATIONS_PER_RUN, SAFE_TOOLS, _REVIEW_PROMPT,
 )
 
@@ -321,7 +321,7 @@ def test_the_size_is_never_invented():
 def test_the_renamed_sections_still_render_in_their_own_tone(heading, tone):
     """The rename happened after the renderers were built. Exact matching would have made
     every section grey the moment the prompt was tuned - and nothing would have failed."""
-    from app.services import digest_format
+    from app.services.social import digest_format
     assert digest_format._tone(heading) == tone
 
 
@@ -329,7 +329,7 @@ def test_digests_written_before_the_rename_still_render():
     """`daily_briefings` holds months of rows using the old headings, and the inbox shows
     them. A rename that quietly greyed out the archive would be a silent regression in the
     one place a founder goes to look back."""
-    from app.services import digest_format
+    from app.services.social import digest_format
     for old, tone in (("Did", "done"), ("Needs you", "action"),
                       ("Next", "plan"), ("Assumed", "caveat")):
         assert digest_format._tone(old) == tone
@@ -351,5 +351,5 @@ def test_a_reworded_heading_keeps_its_tone(heading, tone):
     """These headings have already moved once. Exact matching would answer each future
     rewrite by silently dropping the section to grey - nothing fails, the founder just
     gets a duller page and nobody finds out why."""
-    from app.services import digest_format
+    from app.services.social import digest_format
     assert digest_format._tone(heading) == tone

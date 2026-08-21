@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.services import digest_format as d
-from app.services.briefing_service import BriefingService
+from app.services.social import digest_format as d
+from app.services.company.briefing_service import BriefingService
 
 SYSTEM = BriefingService._BRIEFING_SYSTEM
 LOW = SYSTEM.lower()

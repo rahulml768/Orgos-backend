@@ -33,9 +33,9 @@ def test_a_kind_nobody_listens_for_is_not_an_error():
 
 
 @pytest.mark.parametrize("kind,service,method", [
-    ("competitors", "app.services.competitor_intake.CompetitorIntake", "record_from_answer"),
+    ("competitors", "app.services.content.competitor_intake.CompetitorIntake", "record_from_answer"),
     ("inbound_reply_address",
-     "app.services.reply_identity_service.ReplyIdentityService", "record_from_answer"),
+     "app.services.inbox.reply_identity_service.ReplyIdentityService", "record_from_answer"),
 ])
 def test_each_kind_reaches_the_thing_that_asked(kind, service, method, monkeypatch):
     seen = {}
@@ -56,7 +56,7 @@ def test_each_kind_reaches_the_thing_that_asked(kind, service, method, monkeypat
 def test_a_handler_that_raises_never_breaks_answering(monkeypatch):
     """The question is already closed by the time this runs. A failing handler must not
     turn a recorded answer into an error the founder sees."""
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     def _boom(self, *a, **k):
         raise RuntimeError("db down")
@@ -96,7 +96,7 @@ def test_yes_is_not_an_address_and_the_question_comes_back(answer, questions, mo
     has no "still open" predicate and the answered row holds the key forever. Silent, and
     permanent: every later customer email to that mailbox waits on nobody.
     """
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_remember",
                         lambda self, *a, **k: pytest.fail("nothing may be recorded"))
@@ -113,7 +113,7 @@ def test_yes_is_not_an_address_and_the_question_comes_back(answer, questions, mo
 def test_the_re_ask_says_what_was_missing(questions, monkeypatch):
     """Re-asking the identical sentence that just produced "haan" produces "haan" again -
     and now it reads as not having been listened to."""
-    from app.services import reply_identity_service as rid
+    from app.services.inbox import reply_identity_service as rid
 
     monkeypatch.setattr(rid.ReplyIdentityService, "_remember", lambda self, *a, **k: True)
     route_answer("co-1", {"id": "q-1", "subject_kind": "inbound_reply_address"}, "haan")
@@ -124,7 +124,7 @@ def test_the_re_ask_says_what_was_missing(questions, monkeypatch):
 
 
 def test_an_answer_that_names_an_address_is_not_re_asked(questions, monkeypatch):
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_remember", lambda self, *a, **k: True)
     monkeypatch.setattr(ReplyIdentityService, "_reresolve_waiting", lambda self, cid: 2)
@@ -147,7 +147,7 @@ def test_naming_no_competitors_is_a_real_answer_and_is_not_re_asked(questions):
 def test_a_question_with_no_id_is_not_re_asked(questions, monkeypatch):
     """Tests and older callers pass a bare {"subject_kind": ...}. Nothing to reopen, and
     guessing an id would clear somebody else's question."""
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_remember", lambda self, *a, **k: True)
     route_answer("co-1", {"subject_kind": "inbound_reply_address"}, "haan")
@@ -166,7 +166,7 @@ def test_the_alex_page_routes_the_answer():
 def test_answering_in_chat_routes_the_answer():
     import inspect
 
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     assert "route_answer" in inspect.getsource(CeoAgent._resolve_open_question)
 

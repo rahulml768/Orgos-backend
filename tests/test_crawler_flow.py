@@ -1,8 +1,8 @@
 """Website crawler crawl() flow - mocks HTTP and text extraction, so the
 multi-page discovery + assembly + thin-detection logic is tested without network."""
 import httpx
-import app.services.website_crawler as wcm
-from app.services.website_crawler import WebsiteCrawler
+import app.services.seo.website_crawler as wcm
+from app.services.seo.website_crawler import WebsiteCrawler
 
 HOME = """<html><body>
   <a href="/about">About</a>

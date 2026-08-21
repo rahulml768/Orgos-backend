@@ -1,8 +1,8 @@
 """PageSpeed service - parsing of the Google PSI response into Core Web Vitals.
 Mocked HTTP: no network, no key, no cost."""
 
-import app.services.pagespeed_service as psm
-from app.services.pagespeed_service import PageSpeedService, _normalize_url
+import app.services.seo.pagespeed_service as psm
+from app.services.seo.pagespeed_service import PageSpeedService, _normalize_url
 
 _PSI_RESPONSE = {
     "lighthouseResult": {

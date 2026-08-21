@@ -9,7 +9,7 @@ this class only adds capabilities and judgement framing.
 """
 
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)

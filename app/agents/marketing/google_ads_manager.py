@@ -5,6 +5,9 @@ from __future__ import annotations
 from app.agents.base import tool
 from app.agents.marketing.ads_channel_base import AdsChannelAgent
 from app.core.logger import get_logger
+# Shared with the platform service - these tools are sync, the API client is async,
+# and the agent loop may or may not already be inside a loop when it calls them.
+from app.services.analytics.ads_platform_service import _run_async
 
 log = get_logger(__name__)
 
@@ -15,26 +18,105 @@ class GoogleAdsManager(AdsChannelAgent):
     PLATFORM_LABEL = "Google Ads"
 
     def _capability_families(self) -> dict:
-        """Group the 8 Google Ads tools by the JOB - build a new campaign before spend, or
+        """Group the Google Ads tools by the JOB - build a new campaign before spend, or
         optimise a running account from real data - open the family the task needs and keep
         the rest one open_toolkit call away."""
         return {
             "BUILD": (
                 "designing a new campaign before any spend - the campaign/ad-group "
                 "structure, the paid-search keyword plan, and the responsive search ads",
-                ("build_google_campaign_structure", "keyword_plan", "draft_rsa_ads"),
+                # launch_ads_campaign closes this family. A capability the scoper never
+                # opens is a capability the agent does not have: it comes from the base,
+                # belongs to no family, and was therefore filtered out of every turn -
+                # so the plan came back as documents and the campaign was never queued.
+                ("build_google_campaign_structure", "keyword_plan", "draft_rsa_ads",
+                 "launch_ads_campaign", "enable_campaign"),
             ),
             "OPTIMIZE": (
                 "improving a running account from real data - pull live metrics, audit "
                 "search terms and account health, propose bid changes, and score "
                 "landing-page fit against keyword intent",
                 ("pull_google_insights", "search_terms_audit", "audit_google_account",
-                 "propose_google_bid_adjust", "landing_page_fit"),
+                 "propose_google_bid_adjust", "landing_page_fit", "list_campaigns",
+                 "set_campaign_budget", "add_negative_keywords", "add_keywords",
+                 "set_keyword_bid", "pause_keywords"),
             ),
         }
 
     def _extra_tools(self) -> list:
-        return [
+        # super() carries launch_ads_campaign - see AdsChannelAgent for why the
+        # specialist, not only the director, has to be able to finish the job.
+        return super()._extra_tools() + [
+            tool(
+                "list_campaigns",
+                "What is ACTUALLY in the Google Ads account right now: every campaign with "
+                "its status, type and daily budget. Read-only. Use whenever the founder asks "
+                "what they have running, or before advising on an account you have not "
+                "looked at - a paused campaign with a budget is invisible in spend figures "
+                "and is usually the thing worth telling them about.",
+                {}, [],
+            ),
+            tool(
+                "enable_campaign",
+                "Turn a PAUSED campaign on. THIS STARTS SPENDING REAL MONEY at its daily "
+                "budget, so only call it when the founder has asked for that campaign by "
+                "name - never to 'finish setting things up', and never on your own "
+                "initiative. Campaigns are created paused deliberately; this is the step "
+                "that makes one live. If more than one paused campaign matches the name it "
+                "refuses and asks which, rather than guessing with their money.",
+                {"campaign": {"type": "string",
+                              "description": "The campaign name, as the founder said it"}},
+                ["campaign"],
+            ),
+            tool(
+                "set_campaign_budget",
+                "Change what a campaign spends per day. CHANGES REAL SPEND - only when the "
+                "founder named the campaign and the number. Reports the old figure beside "
+                "the new one, because the size of the change is the point.",
+                {"campaign": {"type": "string"}, "daily_budget": {"type": "string"}},
+                ["campaign", "daily_budget"],
+            ),
+            tool(
+                "add_negative_keywords",
+                "Stop a campaign matching queries it should not. The one post-launch change "
+                "that only REDUCES spend, so it is the first thing to reach for after a "
+                "search-terms audit finds money going somewhere useless. Added at campaign "
+                "level as PHRASE negatives, so they also block queries containing them.",
+                {"campaign": {"type": "string"},
+                 "terms": {"type": "array", "items": {"type": "string"},
+                           "description": "The queries to block - real ones, from the audit"}},
+                ["campaign", "terms"],
+            ),
+            tool(
+                "add_keywords",
+                "Add keywords to a live campaign's ad group. This WIDENS what it matches, "
+                "so it can only increase spend - name them explicitly, never a guess at "
+                "what might work. Refuses if the campaign has more than one ad group rather "
+                "than picking, since keywords in the wrong group compete with the wrong ads.",
+                {"campaign": {"type": "string"},
+                 "keywords": {"type": "array", "items": {"type": "string"}},
+                 "match_type": {"type": "string", "enum": ["EXACT", "PHRASE", "BROAD"]}},
+                ["campaign", "keywords"],
+            ),
+            tool(
+                "set_keyword_bid",
+                "Set what ONE keyword pays per click - the apply half of "
+                "propose_google_bid_adjust. CHANGES REAL SPEND. Name the keyword and the "
+                "bid exactly; reports the old figure beside the new one.",
+                {"campaign": {"type": "string"}, "keyword": {"type": "string"},
+                 "bid": {"type": "string", "description": "Max CPC, e.g. 1.50"}},
+                ["campaign", "keyword", "bid"],
+            ),
+            tool(
+                "pause_keywords",
+                "Stop bidding on keywords that are losing money, WITHOUT deleting them - "
+                "their history survives and they can be turned back on. Use after a "
+                "search-terms audit or a bid review names the ones not paying for "
+                "themselves. Reports any that were already off rather than staying silent.",
+                {"campaign": {"type": "string"},
+                 "keywords": {"type": "array", "items": {"type": "string"}}},
+                ["campaign", "keywords"],
+            ),
             tool(
                 "pull_google_insights",
                 "Pull LIVE Google Ads metrics: spend, conversions, CPA, ROAS, CTR, clicks, "
@@ -128,7 +210,112 @@ class GoogleAdsManager(AdsChannelAgent):
             ),
         ]
 
+    # ── the account as it actually is ─────────────────────────────────────────
+    #
+    # Both of these go straight to the Google Ads API rather than to a model. That is the
+    # whole point: what campaigns exist and whether one is running are FACTS about the
+    # founder's account, and a plausible answer to either is worse than no answer.
+
+    def _list_campaigns(self) -> tuple[dict, dict]:
+        blocked = self._require_connected()
+        if blocked:
+            return blocked
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+        out = _run_async(GoogleAdsApiService().list_campaigns(self.company_id))
+        if not out.get("success"):
+            return ({"error": out.get("error")},
+                    {"type": "error", "tool": "list_campaigns",
+                     "message": str(out.get("error"))[:200]})
+        return (out, {"type": "campaigns_listed", "platform": self.PLATFORM,
+                      "total": out.get("total"), "enabled": out.get("enabled")})
+
+    #: The three post-launch changes, and what each one does to spend. Held together
+    #: because they share one shape - name the campaign, refuse ambiguity, report what
+    #: actually changed - and differ only in direction.
+    _CHANGES = {
+        "set_campaign_budget":   ("budget_changed",   ("campaign", "daily_budget")),
+        "add_negative_keywords": ("negatives_added",  ("campaign", "terms")),
+        "add_keywords":          ("keywords_added",   ("campaign", "keywords", "match_type")),
+        "set_keyword_bid":       ("bid_changed",      ("campaign", "keyword", "bid")),
+        "pause_keywords":        ("keywords_paused",  ("campaign", "keywords")),
+    }
+
+    def _account_change(self, name: str, args: dict) -> tuple[dict, dict]:
+        """Apply a change to a campaign that already exists.
+
+        These were the gap that made the whole channel read-only after launch: the account
+        could be built and measured, and then not touched. A recommendation the founder has
+        to go and apply by hand is half a job - and the half that is missing is the one
+        that costs them money while they get to it.
+        """
+        blocked = self._require_connected()
+        if blocked:
+            return blocked
+        action, fields = self._CHANGES[name]
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        svc = GoogleAdsApiService()
+        kwargs = {k: args.get(k) for k in fields if args.get(k) is not None}
+        if not kwargs.get("campaign"):
+            return ({"error": "name the campaign - I will not change one by guessing"},
+                    {"type": "error", "tool": name, "message": "no campaign named"})
+        call = {"set_campaign_budget": svc.set_campaign_budget,
+                "add_negative_keywords": svc.add_negative_keywords,
+                "add_keywords": svc.add_keywords,
+                "set_keyword_bid": svc.set_keyword_bid,
+                "pause_keywords": svc.pause_keywords}[name]
+        out = _run_async(call(self.company_id, **kwargs))
+
+        if not out.get("success"):
+            if out.get("ambiguous"):
+                return ({**out, "instruction": "Change NOTHING. List what matched and ask "
+                                               "which they meant."},
+                        {"type": "needs_clarification",
+                         "question": out.get("error")})
+            return ({"error": out.get("error")},
+                    {"type": "error", "tool": name, "message": str(out.get("error"))[:200]})
+        return (out, {"type": action, "platform": self.PLATFORM,
+                      "campaign": out.get("campaign")})
+
+    def _enable_campaign(self, args: dict) -> tuple[dict, dict]:
+        blocked = self._require_connected()
+        if blocked:
+            return blocked
+        name = (args.get("campaign") or "").strip()
+        if not name:
+            return ({"error": "name the campaign - I will not enable one by guessing"},
+                    {"type": "error", "tool": "enable_campaign", "message": "no campaign named"})
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+        out = _run_async(GoogleAdsApiService().enable_campaign(self.company_id, name))
+        if not out.get("success"):
+            # Ambiguity comes back as a question to put to the founder, not an error to
+            # apologise for - two campaigns matching one name is something only they can
+            # settle, and settling it wrongly spends their money on the wrong thing.
+            if out.get("ambiguous"):
+                return ({**out, "instruction":
+                         "Do NOT enable anything. List the matches with their daily budgets "
+                         "and ask which one they meant."},
+                        {"type": "needs_clarification",
+                         "question": f"Which campaign did you mean? {len(out.get('matches') or [])} "
+                                     f"paused ones match '{name}'."})
+            return ({"error": out.get("error")},
+                    {"type": "error", "tool": "enable_campaign",
+                     "message": str(out.get("error"))[:200]})
+        return (out, {"type": "campaign_enabled", "platform": self.PLATFORM,
+                      "campaign": out.get("campaign"),
+                      "daily_budget": out.get("daily_budget")})
+
     def _execute_extra(self, name: str, args: dict):
+        shared = super()._execute_extra(name, args)
+        if shared is not None:
+            return shared
+        if name == "list_campaigns":
+            return self._list_campaigns()
+        if name in ("set_campaign_budget", "add_negative_keywords", "add_keywords",
+                    "set_keyword_bid", "pause_keywords"):
+            return self._account_change(name, args)
+        if name == "enable_campaign":
+            return self._enable_campaign(args)
         if name == "pull_google_insights":
             return self._pull_platform_insights(args, tool_name="google_insights_pulled")
         if name == "build_google_campaign_structure":
@@ -260,6 +447,24 @@ class GoogleAdsManager(AdsChannelAgent):
         if not campaign:
             return self._err("search_terms_audit", "campaign required")
         terms = args.get("search_terms") or []
+        # ASK THE ACCOUNT BEFORE ASKING THE FOUNDER. The refusal below - no terms, so no
+        # numbers - was the right answer to having no data, and it quietly became the
+        # normal outcome: the data was in the account the whole time and nothing fetched
+        # it, so a founder with API access was pasting search terms out of the Google Ads
+        # UI to get an audit of an account we can read directly.
+        if not terms:
+            try:
+                from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+                pulled = _run_async(GoogleAdsApiService().search_terms(
+                    self.company_id, campaign_name=campaign))
+                if pulled.get("success") and pulled.get("terms"):
+                    # Real figures travel WITH each term, so the audit reasons over cost
+                    # instead of guessing which query was expensive.
+                    terms = [f"{t['term']} — {t['clicks']} clicks, ${t['cost']}, "
+                             f"{t['conversions']} conv" for t in pulled["terms"]]
+                    log.info(f"search_terms_audit: pulled {len(terms)} real terms for '{campaign}'")
+            except Exception as e:
+                log.warning(f"search-term pull failed, auditing without figures: {e}")
         # Auditing terms nobody has seen means inventing both the queries AND their
         # clicks and cost - a fabricated spend report. With no real terms, this becomes
         # an honest pre-launch negatives plan instead, with no numeric columns at all.

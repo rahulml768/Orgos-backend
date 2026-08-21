@@ -1,5 +1,5 @@
 """Pure-logic tests for Alex's safety/quality machinery + small calculators."""
-from app.agents.ceo_agent import CeoAgent
+from app.agents.ceo.agent import CeoAgent
 from app.repositories.okr_repository import _progress
 from app.core.tavily_client import format_results
 

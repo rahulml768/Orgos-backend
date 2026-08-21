@@ -18,7 +18,7 @@ page about a business that doesn't exist.
 
 import pytest
 
-from app.agents.ceo_agent import _first_url, _url_research_nudge
+from app.agents.ceo.agent import _first_url, _url_research_nudge
 
 
 @pytest.mark.parametrize("text,expected", [

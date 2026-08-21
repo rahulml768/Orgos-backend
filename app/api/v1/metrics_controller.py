@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from typing import Optional
 from app.core.dependencies import get_current_user_with_session, require_full_access_ctx
 from app.core.response import success, error
-from app.services.metrics_service import MetricsService
+from app.services.company.metrics_service import MetricsService
 
 router = APIRouter(prefix="/metrics", tags=["metrics"])
 

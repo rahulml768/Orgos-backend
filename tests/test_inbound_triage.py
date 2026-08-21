@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbound_triage_service import KINDS, InboundTriageService
+from app.services.inbox.inbound_triage_service import KINDS, InboundTriageService
 
 ROW = {
     "id": "e-1",
@@ -50,7 +50,7 @@ class _Triage(InboundTriageService):
 
 def _patch_save(monkeypatch, service):
     """Capture the update instead of writing to Supabase."""
-    import app.services.inbound_triage_service as mod
+    import app.services.inbox.inbound_triage_service as mod
 
     class _Tbl:
         def update(self, fields):
@@ -141,7 +141,7 @@ def test_the_prompt_tells_the_model_the_sorting_is_already_done():
     Stated as a principle rather than as "the owner forwarded it", because there are now two
     doors and only one of them involves a forward - mail read from the mailbox gets here by
     having been judged, and telling the model it was forwarded would be a plain untruth."""
-    from app.services.inbound_triage_service import _SYSTEM
+    from app.services.inbox.inbound_triage_service import _SYSTEM
 
     low = _SYSTEM.lower()
     assert "not filtering an inbox" in low
@@ -159,7 +159,7 @@ def test_a_mailbox_message_is_never_described_as_forwarded():
     model an email was "forwarded by" its own recipient invites it to hunt for a note from
     the owner at the top - a note nobody wrote - and read the customer's own first line as
     an instruction from the founder."""
-    from app.services.inbound_triage_service import InboundTriageService
+    from app.services.inbox.inbound_triage_service import InboundTriageService
 
     inbox = InboundTriageService._as_prompt({
         "source": "inbox", "forwarded_by": "rahul@nucleoanalytics.com",
@@ -182,7 +182,7 @@ def test_a_mailbox_message_is_never_described_as_forwarded():
 
 
 def test_the_prompt_forbids_inventing_a_date():
-    from app.services.inbound_triage_service import _SYSTEM
+    from app.services.inbox.inbound_triage_service import _SYSTEM
 
     assert "do not turn it into a date" in _SYSTEM.lower()
 
@@ -190,7 +190,7 @@ def test_the_prompt_forbids_inventing_a_date():
 def test_the_founders_own_note_is_treated_as_an_instruction():
     """The line a founder types above a forward ("can you reply to this?") is the clearest
     statement of what they want, and it is not part of the customer's email."""
-    from app.services.inbound_triage_service import _SYSTEM
+    from app.services.inbox.inbound_triage_service import _SYSTEM
 
     assert "note" in _SYSTEM.lower() and "instruction" in _SYSTEM.lower()
 
@@ -200,7 +200,7 @@ def test_the_founders_own_note_is_treated_as_an_instruction():
 def test_an_already_triaged_email_is_not_judged_again(monkeypatch):
     """Postmark retries, and the immediate trigger and the sweep can both reach the same
     row. None of that should cost a second model call."""
-    import app.services.inbound_triage_service as mod
+    import app.services.inbox.inbound_triage_service as mod
 
     s = _Triage({"kind": "request", "asks_for": "x", "deadline": ""})
 

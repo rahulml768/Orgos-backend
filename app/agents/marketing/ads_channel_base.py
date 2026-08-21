@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
+from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS, tool
 from app.repositories.campaign_repository import CampaignRepository
-from app.services.ads_platform_service import AdsPlatformService
-from app.services.research_deliverable_service import ResearchDeliverableService
+from app.services.analytics.ads_platform_service import AdsPlatformService
+from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -38,6 +38,69 @@ class AdsChannelAgent(EmployeeAgent):
         self._campaigns = CampaignRepository()
         self._artifacts: list[dict] = []
         self._targets_cache: dict[str, list[dict]] = {}
+
+    # ── Finishing the job ─────────────────────────────────────────────────────
+    #
+    # This used to be the director's tool alone, and the whole feature dead-ended on it.
+    # Alex routes an ads request to the channel specialist - correctly, it is exactly their
+    # craft - and the specialist would research the account, build the campaign structure,
+    # write the keyword plan, draft the RSA, and then STOP, because the one call that turns
+    # a plan into an approval was not in their hands. Measured live: a request naming
+    # budget, landing page, geo and objective produced six deliverables and zero approvals.
+    # To the founder that is indistinguishable from the agent ignoring what they asked for.
+    #
+    # The first attempt at a fix was a routing rule telling the router to send paid work to
+    # the director instead. It did not hold: the router prompt is 24,000 characters, the
+    # instruction was verified present in the live prompt, and the model still picked the
+    # specialist every time. The same lesson as the script reminder elsewhere in this
+    # codebase - one more paragraph in a very long prompt does not decide anything.
+    #
+    # So the capability moved to where the work already is, instead of trying to steer the
+    # work to the capability. NOTHING about the risk gate changes: this queues a high-risk
+    # approval, it does not spend. A human still approves, and the campaign is still created
+    # PAUSED when they do.
+
+    def _extra_tools(self) -> list:
+        return [
+            tool("launch_ads_campaign",
+                 "Queue a paid campaign for the founder's approval. This does NOT spend and "
+                 "does NOT go live - it creates a high-risk approval the human must accept "
+                 "first. Call it once the plan is ready (budget, objective, landing page, "
+                 "and for search: keywords, headlines, descriptions). Pass your OWN drafted "
+                 "copy and keywords - never leave them empty for something else to invent.",
+                 {"platform": {"type": "string"},
+                  "objective": {"type": "string"},
+                  "budget": {"type": "string", "description": "Budget amount as text"},
+                  "audience": {"type": "string"},
+                  "targeting": {"type": "string"},
+                  "creative_angle": {"type": "string"},
+                  "landing_url": {"type": "string"},
+                  "keywords": {"type": "array", "items": {"type": "string"}},
+                  "headlines": {"type": "array", "items": {"type": "string"}},
+                  "descriptions": {"type": "array", "items": {"type": "string"}}},
+                 ["objective", "budget"]),
+        ]
+
+    def _execute_extra(self, name: str, args: dict):
+        """Subclasses call super() first, so the shared launch works on every platform."""
+        if name == "launch_ads_campaign":
+            from app.services.ads_launch import launch_ads_campaign
+            args = dict(args)
+            # The specialist knows their own platform better than the model naming it does.
+            args.setdefault("platform", self.PLATFORM)
+            if not (args.get("platform") or "").strip():
+                args["platform"] = self.PLATFORM
+            website = None
+            try:
+                website = (self._agents.get_company(self.company_id) or {}).get("website")
+            except Exception:
+                pass
+            return launch_ads_campaign(
+                company_id=self.company_id, args=args,
+                department_id=self.node.get("department_id"),
+                created_by=self.node.get("name"), role=self.ROLE,
+                company_website=website)
+        return None
 
     def run(self, task: str, context: str = "") -> dict:
         result = super().run(task, context)
@@ -114,10 +177,17 @@ class AdsChannelAgent(EmployeeAgent):
         return (
             f"You are the {self.PLATFORM_LABEL} specialist - platform execution ONLY.\n"
             f"{status_line}\n"
-            "DO NOT: launch campaigns, pause live spend, set guardrails, allocate cross-channel "
-            "budget, or write 30-day plans (Parker / Taylor own that).\n"
+            "DO NOT: touch money that is already moving - pausing live spend, setting "
+            "guardrails, allocating cross-channel budget or writing 30-day plans are Parker "
+            "and Taylor's, not yours.\n"
             "DO: structure, targeting/keywords, creatives/copy, live platform insights, "
-            "account audits, placement/bid proposals (recommendations only - Parker approves spend).\n"
+            "account audits, placement/bid proposals.\n"
+            "FINISH WHAT YOU START. When the founder asked for a campaign and your plan is "
+            "ready, call launch_ads_campaign - with YOUR keywords and YOUR ad copy, never "
+            "empty fields. That queues it for the founder to approve: it spends nothing and "
+            "goes live only if they say yes. Stopping at the documents leaves them holding a "
+            "folder where they asked for a campaign, with nothing saying the last step was "
+            "missing. Planning is not the deliverable when a campaign was the ask.\n"
             "MEMORY: ALWAYS recall before starting work - build on past learnings, don't repeat. "
             "save_learning after every deliverable with the key takeaway.\n"
             "Deliverables must include exported files (CSV/xlsx), not chat-only advice."

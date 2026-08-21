@@ -1,5 +1,5 @@
 """Pure-logic tests for contextual search (no DB/network)."""
-from app.services.contextual_search import ContextualSearch, _age_to_range
+from app.services.memory.contextual_search import ContextualSearch, _age_to_range
 
 
 cs = ContextualSearch()

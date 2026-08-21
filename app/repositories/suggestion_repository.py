@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.db.base_repository import BaseRepository
 from app.core.logger import get_logger
-from app.services import playbook_text
+from app.services.workflow import playbook_text
 
 log = get_logger(__name__)
 

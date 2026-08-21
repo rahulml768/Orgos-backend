@@ -9,7 +9,7 @@ from app.agents import intent_router as ir
 
 
 def test_get_brand_strategy_returns_on_file_profile():
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "co-1"
@@ -36,7 +36,7 @@ def test_get_brand_strategy_returns_on_file_profile():
         {"content": "Brand profile\n" + __import__("json").dumps(profile)},
     ]
 
-    with patch("app.services.onboarding_service.OnboardingService._ensure_brand_strategy") as ens:
+    with patch("app.services.company.onboarding_service.OnboardingService._ensure_brand_strategy") as ens:
         result, action = agent._get_brand_strategy({})
 
     ens.assert_not_called()
@@ -47,7 +47,7 @@ def test_get_brand_strategy_returns_on_file_profile():
 
 
 def test_get_brand_strategy_generates_when_missing():
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "co-1"
@@ -62,7 +62,7 @@ def test_get_brand_strategy_generates_when_missing():
     ]
 
     with patch(
-        "app.services.onboarding_service.OnboardingService._ensure_brand_strategy",
+        "app.services.company.onboarding_service.OnboardingService._ensure_brand_strategy",
         return_value={"ok": True, "skipped": False},
     ) as ens:
         result, action = agent._get_brand_strategy({})

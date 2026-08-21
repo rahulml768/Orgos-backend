@@ -13,13 +13,13 @@ import re
 import uuid
 import time
 from typing import Callable
-from app.agents.ceo_agent import (
+from app.agents.ceo.agent import (
     _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
     _fallback_primary_provider, NEEDS_FOUNDER,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
 from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
-from app.services.contextual_search import ContextualSearch
+from app.services.memory.contextual_search import ContextualSearch
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.news_repository import NewsRepository
@@ -1918,7 +1918,7 @@ class EmployeeAgent:
                 {"type": "learning_saved", "scope": scope, "agent": self.node.get("role")})
 
     def _request_approval(self, args: dict) -> tuple[dict, dict]:
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         title = (args.get("title") or "").strip()
         summary = (args.get("summary") or "").strip()
         if not title:
@@ -2130,7 +2130,7 @@ class EmployeeAgent:
                 platform = "image"
         prompt = concept + (f". Include text: '{text_overlay}'" if text_overlay else "")
         try:
-            from app.services.asset_generation_service import AssetGenerationService
+            from app.services.content.asset_generation_service import AssetGenerationService
             result = AssetGenerationService().generate_image(
                 self.company_id,
                 prompt=prompt,
@@ -2216,7 +2216,7 @@ class EmployeeAgent:
         # Connected → discover the right action dynamically (from what the app
         # actually exposes) and run it, returning any link it produced.
         try:
-            from app.services.integration_discovery_service import IntegrationDiscoveryService
+            from app.services.integrations.integration_discovery_service import IntegrationDiscoveryService
             out = IntegrationDiscoveryService().run_for_goal(
                 self.company_id, provider, goal, context=getattr(self, "_task", "")
             )
@@ -2471,7 +2471,7 @@ class EmployeeAgent:
 
         learning_block = ""
         try:
-            from app.services.learning_service import LearningService
+            from app.services.memory.learning_service import LearningService
             learning_block = LearningService().get_agent_context(
                 self.company_id, self._dept_id, query=task,
                 agent_id=self._agent_id,
@@ -2768,7 +2768,7 @@ class EmployeeAgent:
         if not is_seo and not spec.get("sections"):
             return None
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             svc = getattr(self, "_files", None) or ResearchDeliverableService()
             manifest = svc.write_report(
                 self.company_id,
@@ -2798,7 +2798,7 @@ class EmployeeAgent:
         if not spec or not spec.get("headline"):
             return None
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             svc = getattr(self, "_files", None) or ResearchDeliverableService()
             manifest = svc.write_landing_page(
                 self.company_id,

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.services.hiring_analytics_service import HiringAnalyticsService
+from app.services.hiring.hiring_analytics_service import HiringAnalyticsService
 
 def _iso(days_ago: float) -> str:
     """Relative to the real clock, because the service measures idle time against it -

@@ -232,7 +232,7 @@ class MarketingAnalyst(ContentBaseAgent):
         # Traffic from GA4 if connected.
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             ga = asyncio.run(AnalyticsReportsService().ga4_report(self.company_id, days=days))
             if ga.get("connected") and (ga.get("data") or {}).get("rows"):
                 kpis["traffic"] = (ga["data"].get("totals") or {})
@@ -271,7 +271,7 @@ class MarketingAnalyst(ContentBaseAgent):
     def _trend_analysis(self, args: dict):
         metric = (args.get("metric") or "").strip()
         try:
-            from app.services.forecast_service import parse_kpi_entries, analyze_kpi_trends
+            from app.services.analytics.forecast_service import parse_kpi_entries, analyze_kpi_trends
             entries = [e["content"] for e in self._memory.get_by_type(self.company_id, "kpi", limit=200)]
         except Exception as e:
             log.warning(f"trend read failed: {e}")

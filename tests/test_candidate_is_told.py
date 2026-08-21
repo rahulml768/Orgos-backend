@@ -9,7 +9,7 @@ than one nobody reached, because now the silence is a choice.
 
 import pytest
 
-from app.services.candidate_notice_service import (
+from app.services.hiring.candidate_notice_service import (
     ADVANCED, REJECTED, CandidateNoticeService)
 
 

@@ -8,7 +8,7 @@ import re
 
 from app.repositories.discussion_repository import DiscussionRepository
 from app.repositories.agent_repository import AgentRepository
-from app.services import integration_gate as ig
+from app.services.integrations import integration_gate as ig
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -256,7 +256,7 @@ class DiscussionService:
         """Factual team snapshot from DB - no free-form LLM in discussions."""
         try:
             from app.repositories.task_repository import TaskRepository
-            from app.services.workflow_service import WorkflowService
+            from app.services.workflow.workflow_service import WorkflowService
 
             pending = TaskRepository().count_pending(company_id)
             runs = WorkflowService().list_runs(company_id, limit=20)

@@ -111,7 +111,7 @@ def inbox(limit: int = 30, auth: dict = Depends(get_current_user_with_session)):
     # simply has none, and that must not cost it the briefings.
     people: list = []
     try:
-        from app.services.awaiting_reply_service import AwaitingReplyService
+        from app.services.inbox.awaiting_reply_service import AwaitingReplyService
         people = AwaitingReplyService().with_context(company_id)
     except Exception as e:
         log.debug(f"alex inbox: awaiting replies unavailable: {e}")
@@ -155,7 +155,7 @@ def answer_question(question_id: str, body: AnswerQuestionRequest,
                              "message": "That question is already closed."})
 
     try:
-        from app.agents.ceo_agent import _invalidate_snapshot
+        from app.agents.ceo.agent import _invalidate_snapshot
         _invalidate_snapshot(company_id)
     except Exception as e:
         log.debug(f"alex answer: snapshot not invalidated: {e}")
@@ -183,7 +183,7 @@ def _capture(company_id: str, question: dict, answer: str) -> None:
         log.warning(f"alex answer: routing failed: {e}")
 
     try:
-        from app.agents.ceo_agent import CeoAgent
+        from app.agents.ceo.agent import CeoAgent
         from app.repositories.company_repository import CompanyRepository
         company = CompanyRepository().get_by_id(company_id)
         if not company:

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.ceo_agent import CeoAgent, TOOLS, _FAMILY_MEMBERS, _HANDLER_TOOLS
+from app.agents.ceo.agent import CeoAgent, TOOLS, _FAMILY_MEMBERS, _HANDLER_TOOLS
 
 OFFERED = {t["function"]["name"] for t in TOOLS}
 

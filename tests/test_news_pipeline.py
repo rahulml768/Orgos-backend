@@ -4,8 +4,8 @@ zero network / zero DB / zero cost."""
 import httpx
 from datetime import datetime, timezone
 from email.utils import format_datetime
-import app.services.news_service as nsm
-from app.services.news_service import NewsService
+import app.services.social.news_service as nsm
+from app.services.social.news_service import NewsService
 
 # Use "now" so the recency boost is deterministic regardless of when the test runs.
 _NOW_RFC = format_datetime(datetime.now(timezone.utc))

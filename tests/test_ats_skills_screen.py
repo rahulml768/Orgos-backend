@@ -1,6 +1,6 @@
 """ATS skills checklist: per-role must/nice matching, never a static domain list."""
 
-from app.services.ats_skills_screen import (
+from app.services.hiring.ats_skills_screen import (
     ats_reject_notes,
     ats_verdict,
     match_skills,
@@ -115,7 +115,7 @@ def test_all_must_partial_nice_passes():
 
 
 def test_llm_adjacent_covers_related_stack(monkeypatch):
-    from app.services import ats_skills_screen as mod
+    from app.services.hiring import ats_skills_screen as mod
 
     def fake_cover(evidence, missed, *, role_title=""):
         assert missed == ["Server-side JavaScript"]
@@ -146,7 +146,7 @@ def test_parse_screening_skills_from_llm_json():
 
 
 def test_flexible_policy_passes_at_80_percent():
-    from app.services.ats_skills_screen import resolve_ats_policy
+    from app.services.hiring.ats_skills_screen import resolve_ats_policy
     # 4 musts, 3 matched → 75% fails at 80; 4/5 = 80% passes
     out = ats_verdict(
         "Python SQL Redis experience building APIs.",
@@ -170,7 +170,7 @@ def test_flexible_policy_passes_at_80_percent():
 
 
 def test_resolve_ats_policy_from_company_and_role():
-    from app.services.ats_skills_screen import resolve_ats_policy
+    from app.services.hiring.ats_skills_screen import resolve_ats_policy
     company = resolve_ats_policy(None, {"ats_strict": False, "ats_minimum_must_match": 80})
     assert company == {"strict": False, "minimum_must_match": 80.0}
     role_wins = resolve_ats_policy(

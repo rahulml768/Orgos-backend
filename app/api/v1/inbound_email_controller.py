@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import POSTMARK_INBOUND_USER, POSTMARK_INBOUND_SECRET
 from app.core.logger import get_logger
-from app.services.inbound_email_service import (
+from app.services.inbox.inbound_email_service import (
     InboundEmail, InboundEmailService, Rejected,
 )
 
@@ -131,7 +131,7 @@ async def postmark_inbound(request: Request, background: BackgroundTasks,
 
 def _triage_now(email_id: str) -> None:
     try:
-        from app.services.inbound_triage_service import InboundTriageService
+        from app.services.inbox.inbound_triage_service import InboundTriageService
 
         InboundTriageService().triage_one(email_id)
 
@@ -139,14 +139,14 @@ def _triage_now(email_id: str) -> None:
         # earns its keep for something that will be replied to, and triage is what says
         # so. Both run in the same background task so a forwarded email is fully
         # understood by the time the founder next looks, rather than in two visible steps.
-        from app.services.inbound_extract_service import InboundExtractService
+        from app.services.inbox.inbound_extract_service import InboundExtractService
 
         InboundExtractService().sweep(limit=3)
 
         # And settle which address a reply would come from, while the founder is still
         # here. If it needs asking, asking NOW is what makes the answer cheap - half an
         # hour later they have moved on and the question arrives without its context.
-        from app.services.reply_identity_service import ReplyIdentityService
+        from app.services.inbox.reply_identity_service import ReplyIdentityService
 
         ReplyIdentityService().sweep(limit=3)
 
@@ -154,7 +154,7 @@ def _triage_now(email_id: str) -> None:
         # on them rather than an email waiting on Alex. It does not send - only their
         # approval does that. Anything still waiting on the address question is skipped
         # here and drafted when they answer it.
-        from app.services.inbound_reply_service import InboundReplyService
+        from app.services.inbox.inbound_reply_service import InboundReplyService
 
         InboundReplyService().sweep(limit=3)
     except Exception as e:

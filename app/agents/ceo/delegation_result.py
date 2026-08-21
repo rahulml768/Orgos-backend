@@ -1,0 +1,558 @@
+"""Reading a finished delegation - what came back, and what Alex should say about it.
+
+Every function here takes the dict a department or specialist returned and answers ONE
+question about it: did anything real get built, which files came out, which platforms still
+need connecting, and what instruction Alex should be handed so she describes it honestly.
+
+They belong together because they share a single hazard. A run that produced NOTHING looks,
+from the outside, exactly like one that produced something: the specialist writes a
+confident paragraph either way. Almost every rule in this file exists because that
+similarity once cost something real - a case study invented around a client who does not
+exist, a "draft ready" for a deliverable that was never written, WordPress offered to
+publish a spreadsheet. Judging the outcome from the RESULT rather than from the prose is
+what they all have in common, and it is why they are pure functions with no agent state.
+"""
+
+from __future__ import annotations
+
+import re
+
+from app.utils.provider_utils import normalize_provider
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+def _harvest_assets(agent_result: dict) -> list[dict]:
+    """Collect generated image assets from a department run (incl. nested delegations)."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add_asset(a: dict) -> None:
+        aid = a.get("asset_id") or a.get("id")
+        if not aid or aid in seen:
+            return
+        seen.add(aid)
+        out.append({
+            "asset_id": aid,
+            "platform": a.get("platform", "image"),
+            "prompt": (a.get("prompt") or "")[:120],
+            "url": a.get("url") or f"/api/v1/assets/{aid}/file",
+        })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            for a in d.get("assets") or []:
+                add_asset(a)
+            walk_delegations(d.get("delegations"))
+
+    for a in agent_result.get("assets") or []:
+        add_asset(a)
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+#: Formats that hold prose someone could publish as a post or a page. Everything else a
+#: run produces - a spreadsheet of recommendations, a rendered audit, a data export - is
+#: something the founder acts on, not something a publishing platform can take.
+_PUBLISHABLE_FORMATS = {"markdown", "md", "doc", "docx", "txt", "text"}
+
+#: Platforms that publish prose drafts. Offering these next to an SEO xlsx/html is a lie.
+_PUBLISH_CONNECT_PROVIDERS = frozenset({
+    "wordpress", "webflow", "ghost", "medium", "substack",
+})
+
+
+def _has_publishable_draft(artifacts: list[dict]) -> bool:
+    """Did this turn produce content a publishing platform could actually take?"""
+    for a in artifacts or []:
+        fmt = str(a.get("format") or "").lower()
+        if fmt not in _PUBLISHABLE_FORMATS:
+            continue
+        # SEO reports / audits sometimes ship as .md outlines — still not a blog draft.
+        name = str(a.get("name") or a.get("title") or "").lower()
+        variant = str(a.get("report_variant") or "").lower()
+        if variant.startswith("seo_") or (
+            "seo" in name and ("audit" in name or "deep" in name or "executive" in name)
+        ):
+            continue
+        return True
+    return False
+
+
+def _filter_publish_connect_suggestions(
+    suggestions: list[dict], artifacts: list[dict],
+) -> list[dict]:
+    """Drop WordPress/etc. connect offers unless a real prose draft exists."""
+    if _has_publishable_draft(artifacts):
+        return list(suggestions or [])
+    out = []
+    for cs in suggestions or []:
+        prov = normalize_provider(cs.get("provider") or "")
+        if prov in _PUBLISH_CONNECT_PROVIDERS:
+            continue
+        reason = (cs.get("reason") or "").lower()
+        if "publish" in reason and ("draft" in reason or "wordpress" in reason):
+            continue
+        out.append(cs)
+    return out
+
+
+def _is_seo_audit_handoff(result: dict, artifacts: list[dict]) -> bool:
+    """True when this turn produced an SEO executive/deep-dive report."""
+    for a in artifacts or []:
+        variant = str(a.get("report_variant") or "").lower()
+        if variant.startswith("seo_") or a.get("seo_preview") or a.get("deep_dive_available"):
+            return True
+        name = str(a.get("name") or a.get("title") or "").lower()
+        if "seo" in name and ("audit" in name or "executive" in name or "deep" in name):
+            return True
+    for act in (result.get("actions") or []):
+        if act.get("type") in ("site_audit", "seo_audit_deep_dive"):
+            return True
+        if str(act.get("report_variant") or "").startswith("seo_"):
+            return True
+    return False
+
+
+def _harvest_artifacts(agent_result: dict) -> list[dict]:
+    """Collect downloadable deliverable files (blog .md, CSV/xlsx tables) from a
+    department/specialist run, incl. nested delegations. Builds download URLs the
+    frontend can link to."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    # filename -> index in `out`. A file's name is a slug of its title, so when several
+    # agents in one run export the same thing (the writer drafts it, the manager
+    # re-exports it, the director wraps it) the report_ids differ but the file is the
+    # same deliverable. Keying on report_id showed the founder six identical chips to
+    # pick between; keying on the name shows one, and the last writer wins because
+    # later in the walk means further down the delegation chain - closer to final.
+    by_name: dict[str, int] = {}
+
+    def add_manifest(m: dict) -> None:
+        report_id = m.get("report_id")
+        if not report_id:
+            return
+        title = m.get("title")
+        report_type = m.get("report_type")
+        for f in m.get("files") or []:
+            name = f.get("name")
+            if not name:
+                continue
+            entry = {
+                "report_id": report_id,
+                "name": name,
+                "title": title,
+                "report_type": report_type,
+                "format": f.get("format") or name.rsplit(".", 1)[-1],
+                "size_bytes": f.get("size_bytes"),
+                "url": f"/api/v1/deliverables/{report_id}/{name}",
+            }
+            if m.get("report_variant"):
+                entry["report_variant"] = m.get("report_variant")
+            if m.get("seo_preview"):
+                entry["seo_preview"] = m.get("seo_preview")
+            if m.get("deep_dive_available") is not None:
+                entry["deep_dive_available"] = m.get("deep_dive_available")
+            if name in by_name:
+                out[by_name[name]] = entry
+            else:
+                by_name[name] = len(out)
+                out.append(entry)
+
+    def add_presentation(p: dict) -> None:
+        link = p.get("link")
+        if not link or link in seen:
+            return
+        seen.add(link)
+        rid = p.get("resource_id") or "slides"
+        title = p.get("title") or "Presentation"
+        out.append({
+            "report_id": rid,
+            "name": title,
+            "title": title,
+            "report_type": "presentation",
+            "format": "slides",
+            "url": link,
+            "external": True,
+            "resource_id": p.get("resource_id"),
+        })
+
+    def add_from_actions(actions: list | None) -> None:
+        for a in actions or []:
+            if a.get("type") != "external_action_done":
+                continue
+            add_presentation({
+                "link": a.get("link"),
+                "resource_id": a.get("resource_id"),
+                "title": a.get("title"),
+            })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            for m in d.get("artifacts") or []:
+                add_manifest(m)
+            for p in d.get("presentations") or []:
+                add_presentation(p)
+            add_from_actions(d.get("actions"))
+            walk_delegations(d.get("delegations"))
+
+    for m in agent_result.get("artifacts") or []:
+        add_manifest(m)
+    for p in agent_result.get("presentations") or []:
+        add_presentation(p)
+    add_from_actions(agent_result.get("actions"))
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+def _harvest_hire_terms_intake(agent_result: dict) -> dict | None:
+    """Pull the chat hire-terms form out of a specialist/director run."""
+    for a in (agent_result.get("actions") or []):
+        if isinstance(a, dict) and a.get("type") == "hire_terms_intake":
+            return a
+    nested = agent_result.get("hire_terms_intake")
+    if isinstance(nested, dict) and nested.get("type") == "hire_terms_intake":
+        return nested
+    return None
+
+
+# Form open / listing draft / sourcing — HR already produced the UI + copy.
+# Phase-2 Alex must not rewrite these into invented field tables or US salary JDs.
+_HIRE_UI_TERMINAL = frozenset({
+    "hire_terms_intake", "job_post_drafted", "sourcing_started", "job_post_ready",
+})
+
+
+def _is_hire_ui_terminal(actions: list) -> bool:
+    return any(
+        isinstance(a, dict) and a.get("type") in _HIRE_UI_TERMINAL
+        for a in (actions or [])
+    )
+
+
+def _hire_terminal_deliverable(result: dict | None, actions: list) -> str:
+    deliverable = ""
+    if isinstance(result, dict):
+        deliverable = (result.get("deliverable") or result.get("output") or "").strip()
+    if not deliverable:
+        for a in actions or []:
+            if isinstance(a, dict) and a.get("type") == "department_delegated":
+                deliverable = (a.get("deliverable") or "").strip()
+                if deliverable:
+                    break
+    if deliverable:
+        return deliverable
+    if any(
+        isinstance(a, dict) and a.get("type") == "hire_terms_intake"
+        for a in (actions or [])
+    ):
+        return (
+            "Human track locked. Fill the hiring-details form below "
+            "(location + compensation required) — we won't invent either."
+        )
+    return "Done — see the hire steps below."
+
+
+def _harvest_hire_pipeline_actions(agent_result: dict) -> list[dict]:
+    """Surface job_post_drafted / next_steps / sourcing from HR so chat shows buttons."""
+    want = {
+        "job_post_drafted", "next_steps", "sourcing_started", "job_post_ready",
+        "hire_terms_intake",
+    }
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(a: dict | None) -> None:
+        if not isinstance(a, dict):
+            return
+        t = a.get("type")
+        if t not in want:
+            return
+        key = f"{t}:{a.get('requisition') or a.get('requisition_id') or ''}:{a.get('options')}"
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(a)
+
+    def walk(actions: list | None, delegations: list | None) -> None:
+        for a in actions or []:
+            add(a if isinstance(a, dict) else None)
+        for d in delegations or []:
+            if not isinstance(d, dict):
+                continue
+            walk(d.get("actions"), d.get("delegations"))
+
+    walk(agent_result.get("actions"), agent_result.get("delegations"))
+    return out
+
+
+def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:
+    """Collect connect_tool_suggestion actions from a department agent run (incl. nested delegations)."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add_from(actions: list | None) -> None:
+        for a in actions or []:
+            if a.get("type") != "connect_tool_suggestion":
+                continue
+            p = normalize_provider(a.get("provider") or "")
+            if not p or p in seen:
+                continue
+            seen.add(p)
+            out.append({
+                "type": "connect_tool_suggestion",
+                "provider": p,
+                "reason": a.get("reason") or f"To use {p.replace('_', ' ')}",
+            })
+
+    def walk_delegations(delegations: list | None) -> None:
+        for d in delegations or []:
+            add_from(d.get("actions"))
+            walk_delegations(d.get("delegations"))
+
+    add_from(agent_result.get("actions"))
+    walk_delegations(agent_result.get("delegations"))
+    return out
+
+
+def _has_real_deliverable(
+    result: dict,
+    artifacts: list,
+    generated_assets: list,
+) -> bool:
+    """True when the specialist produced content/files, not just a connect prompt."""
+    if artifacts or generated_assets:
+        return True
+    output = (result.get("output") or "").strip()
+    if len(output) < 100:
+        return False
+    low = output.lower()
+    connect_only_markers = (
+        "not connected", "tap connect", "connect button", "needs_connect",
+        "need google slides", "connect google slides", "please connect",
+    )
+    if any(m in low for m in connect_only_markers) and len(output) < 500:
+        return False
+    return True
+
+
+def _deliverable_filename(task: str) -> str:
+    """A tidy .md filename from the task text, for the Slack file attachment. Strips the
+    '[Marketing]' tag and punctuation so the download reads like 'nca-homepage-copy.md'
+    rather than a raw task string."""
+    import re
+    base = re.sub(r"^\[[^\]]+\]\s*", "", task or "").strip().lower()
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-")
+    slug = "-".join(base.split("-")[:6]) or "deliverable"
+    return f"{slug}.md"
+
+
+def _slack_work_update(
+    who: str,
+    task: str,
+    result: dict,
+    artifacts: list,
+    generated_assets: list,
+) -> str:
+    """Compose the proactive Slack post for a finished piece of work.
+
+    The old version said only "<who> finished <task>" + filenames - true, but it makes the
+    org look like a task tracker. The point of posting into the channel is to show the work
+    itself, so this leads with a real preview of what the specialist produced. It stays a
+    preview, not the whole deliverable: the channel is a heads-up, and the full text/files
+    live in the app.
+    """
+    header = f":white_check_mark: *{who}* finished - _{task[:140]}_"
+
+    output = (result.get("output") or "").strip()
+    preview = ""
+    if output:
+        # A few lines is enough to prove real work without dumping a 1000-word article into
+        # the channel. Cut on a sentence/line boundary near the limit so it doesn't end
+        # mid-word.
+        snippet = output[:500]
+        cut = max(snippet.rfind(". "), snippet.rfind("\n"))
+        if cut > 200:
+            snippet = snippet[: cut + 1]
+        preview = f"\n\n{snippet.strip()}"
+        if len(output) > len(snippet):
+            preview += " …"
+
+    extras = []
+    files = [a.get("name", "") for a in (artifacts or []) if a.get("name")]
+    if files:
+        extras.append(f":page_facing_up: {', '.join(files[:3])}")
+    if generated_assets:
+        n = len(generated_assets)
+        extras.append(f":frame_with_picture: {n} image{'s' if n != 1 else ''}")
+    tail = ("\n\n" + "  ·  ".join(extras)) if extras else ""
+
+    return header + preview + tail
+
+
+def _tool_refused_anywhere(result: dict) -> bool:
+    """Did the tool that was meant to build the thing fail or refuse, at any depth?
+
+    A specialist that lacks the facts refuses and says what it needs, and that refusal
+    reads as a long, confident paragraph - so judging "was anything built" by the length of
+    the prose counted it as a deliverable. The tool's own error action is the honest
+    signal, and it has to be looked for through the delegation chain because the specialist
+    sits two levels below the reply.
+    """
+    def walk(node: dict) -> bool:
+        if any((a or {}).get("type") == "error" for a in (node.get("actions") or [])):
+            return True
+        return any(walk(d) for d in (node.get("delegations") or []) if isinstance(d, dict))
+
+    return walk(result or {})
+
+
+def _delegation_user_instruction(
+    *,
+    result: dict,
+    connect_suggestions: list,
+    artifacts: list,
+    generated_assets: list,
+    specialist_name: str,
+    dept_name: str,
+) -> str:
+    """What Alex should tell the user after a department/specialist run."""
+    providers = [
+        (cs.get("provider") or "").replace("_", " ")
+        for cs in connect_suggestions if cs.get("provider")
+    ]
+    prov_label = ", ".join(providers) or "the required tool"
+
+    if connect_suggestions and not _has_real_deliverable(result, artifacts, generated_assets):
+        who = specialist_name or "Our specialist"
+        return (
+            "NOTHING WAS BUILT YET - do not present this as a finished or drafted artefact. "
+            f"{who} at {dept_name} is ready but {prov_label} must be connected first. "
+            "Tell the user in 2-3 short sentences: (1) what specifically gets created once "
+            "connected - describe the actual artefact this request calls for, in the form "
+            "they would receive it, never a generic 'content'; (2) that the Connect button "
+            "below is the only thing standing in the way, and the work resumes on its own "
+            "afterwards. No intake questions, and no wording that implies the thing already "
+            "exists."
+        )
+
+    result_actions = result.get("actions") or []
+    if any(a.get("type") == "needs_clarification" for a in result_actions):
+        return (
+            "Nothing was created yet - the specialist needs one detail first. "
+            "Ask the user the question from the deliverable in a friendly tone. "
+            "Do NOT say anyone is working on it or ask if it's ready to publish."
+        )
+
+    # The specialist ran and published nothing. Asked for a case study with no client, no
+    # numbers and no permission to invent them, the writer correctly refused and listed
+    # what it needed - and this reply then wrote the case study anyway: a named client, a
+    # website, a twelve-month results table, and a testimonial signed by a VP of Sales who
+    # does not exist, all presented as "the draft Blake produced". The specialist's refusal
+    # is the deliverable in that case. Whether the parent may author one is settled by
+    # whether anything was actually built, which is a fact about the run, not a judgement
+    # about the wording.
+    if not artifacts and not generated_assets and _tool_refused_anywhere(result):
+        who = specialist_name or "The specialist"
+        return (
+            "NOTHING WAS PRODUCED - no file, no draft, nothing. Do NOT write the deliverable "
+            "yourself, and do not present anything as a draft, an example or a starting "
+            f"point. Relay what {who} actually said, in their words: if they asked for "
+            "details, put those questions to the user plainly and stop there. Never invent a "
+            "client name, a metric, a date or a quote to fill the gap - a fabricated "
+            "testimonial or results table is worse than no case study, because the founder "
+            "may send it to a real customer."
+        )
+
+    output_low = (result.get("output") or "").lower()
+    if any(f in output_low for f in (
+        "unable to generate", "encountered an error", "could not generate",
+        "generation failed", "image generation tool",
+    )):
+        return (
+            "Generation failed - tell the user honestly in 1-2 sentences. "
+            "Ask what the image should show if that wasn't clear, or offer to retry. "
+            "Do NOT ask if it's 'ready to publish'."
+        )
+
+    # SEO audits already render as Open Report cards — Alex must hand off, not re-author.
+    if _is_seo_audit_handoff(result, artifacts):
+        who = specialist_name or "Reese"
+        return (
+            f"SEO AUDIT HANDOFF ONLY. {who} already produced the report file(s) — they appear "
+            "as Open Report chips below. Do NOT rewrite, expand, or re-author the audit in chat. "
+            "Do NOT invent scores, rankings, traffic numbers, GSC metrics, markets, or issues "
+            "that are not in the tool result / seo_preview. Write a SHORT CoS hand-off: "
+            "(1) one friendly line naming who did it, (2) overall score + critical/warning "
+            "counts ONLY if present in the tool output, (3) at most 2–3 takeaways copied from "
+            "real findings in the result, (4) if deep_dive_available, ask whether they want "
+            "the Deep Dive — nothing else. Never offer WordPress/publish for an audit."
+        )
+
+    instruction = (
+        "Reply like a sharp human colleague, not a form. Open with a short natural hand-off "
+        "line - write it fresh for this moment rather than reaching for a stock opener, and "
+        "let it carry whatever the moment actually contains: if the user had to correct or "
+        "redirect you to get here, own that in the same breath instead of presenting the "
+        "second attempt as if it were the first. SHOW THE FULL DELIVERABLE: do NOT "
+        "summarize or paraphrase, copy the content VERBATIM. "
+        "\n\nWORK CARRIES THE NAME OF WHOEVER DID IT. "
+        f"{specialist_name or 'A specialist'} in {dept_name or 'the team'} produced what "
+        "you are about to show, so name them where you hand it over, in whatever phrasing "
+        "is natural to the moment; when several people contributed, say who did which "
+        "part. The founder needs to know who to send changes back to, and a department "
+        "whose work always arrives in your voice looks like scenery. The same rule points "
+        "the other way and you apply it just as plainly: whatever you did yourself in this "
+        "turn is yours, and you say it as yours. "
+        "\n\nYOU ARE THE LAST SET OF EYES, NOT A DELIVERY PIPE. You just read this work "
+        "before the founder does - so react to it like an operator who is accountable for "
+        "it, not a courier who is handing over an envelope. Read the deliverable against "
+        "what the user actually asked for, what you know about this company, and the "
+        "quality bar you'd defend in a board meeting. Then give your own read on it "
+        "in a line or two, placed wherever it lands best (before the content if the "
+        "framing matters, after it if the content should speak first). Your read is "
+        "honest, not performative: if it is genuinely strong, say so plainly and say "
+        "what makes it strong - manufactured criticism is worse than none. If something "
+        "is off, name the specific thing and what you'd do about it: a claim or number "
+        "that isn't grounded in memory or a tool result and must not go out unverified, "
+        "an assumption about the audience or product that contradicts what you know, a "
+        "weak or missing part, or a place where the ask itself was answered too "
+        "literally. When you can fix it yourself in the reply, fix it and say what you "
+        "changed and why. When it needs the specialist to go again, say that and offer "
+        "to send it back. Never invent a flaw to look diligent, and never wave through "
+        "work you would not put your own name on. "
+        "\n\nAfter showing it, close with ONE short line that (a) offers changes AND "
+        "(b) suggests the most sensible NEXT STEP for THIS specific deliverable. "
+        "Derive that step from what the work is actually FOR: ask what a person would "
+        "do with this artefact once it exists, and offer that. A document meant to guide "
+        "other work leads somewhere different from a document meant to go public - never "
+        "default to publishing something that was never going to be published. "
+        "The work is already DONE - never describe it in the future tense or as something "
+        "someone is about to start. Show it."
+    )
+    if connect_suggestions:
+        instruction += (
+            " NOTE: The following platforms need connecting before publishing: "
+            f"{', '.join(providers)}. Mention this AFTER showing the content."
+        )
+    return instruction
+
+
+def _delegation_outcome(
+    result: dict,
+    connect_suggestions: list,
+    artifacts: list,
+    generated_assets: list,
+) -> str:
+    if connect_suggestions and not _has_real_deliverable(result, artifacts, generated_assets):
+        return "awaiting_connection"
+    return "delivered"
+
+
+def _invalidate_profile(company_id: str) -> None:
+    """Drop the cached search profile after Alex changes it (set_search_profile / website analysis)."""
+    try:
+        from app.services.memory.contextual_search import invalidate_profile
+        invalidate_profile(company_id)
+    except Exception:
+        pass

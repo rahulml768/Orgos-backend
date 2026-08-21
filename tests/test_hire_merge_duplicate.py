@@ -1,7 +1,7 @@
 """Same role + location + seniority → bump headcount, not a second careers slug."""
 
 from app.services.hiring import CareersService, RequisitionService
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 def test_role_match_key_normalizes_marketing_suffix():

@@ -1,6 +1,6 @@
 """When the specialist built nothing, the reply must not build it instead."""
 
-from app.agents.ceo_agent import _delegation_user_instruction, _tool_refused_anywhere
+from app.agents.ceo.agent import _delegation_user_instruction, _tool_refused_anywhere
 
 
 def _refusal_run():
@@ -47,7 +47,7 @@ def test_the_reply_is_told_not_to_write_the_deliverable_itself():
 def test_a_long_confident_refusal_is_not_mistaken_for_output():
     """Judging by prose length counted the refusal as a deliverable, which is why the
     reply believed it had something to present."""
-    from app.agents.ceo_agent import _has_real_deliverable
+    from app.agents.ceo.agent import _has_real_deliverable
 
     run = _refusal_run()
     assert _has_real_deliverable(run, [], [])          # length alone says yes

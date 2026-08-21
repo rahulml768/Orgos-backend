@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services import whatsapp_service as wa_svc
+from app.services.social import whatsapp_service as wa_svc
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ def test_approvals_go_to_whatsapp_as_well_as_slack():
     should not therefore have no notification at all."""
     import inspect
 
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
 
     src = inspect.getsource(ApprovalService.request_approval)
     assert "whatsapp_service import post_approval_card" in src

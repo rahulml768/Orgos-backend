@@ -27,7 +27,7 @@ async def google_ads_authorize(auth: dict = Depends(get_current_user_with_sessio
     """Start Google Ads consent. Google Ads is the one provider we authorise ourselves:
     its developer token is rejected unless the OAuth client sits in the same Cloud
     project, which rules out Pipedream's client."""
-    from app.services.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.services.analytics.google_ads_oauth_service import GoogleAdsOAuthService
     company_id = auth["session"]["active_company_id"]
     if not company_id:
         raise AppException(400, "NO_WORKSPACE", "No active workspace")
@@ -43,7 +43,7 @@ async def google_ads_authorize(auth: dict = Depends(get_current_user_with_sessio
 async def google_ads_callback(code: str = "", state: str = "", error: str = ""):
     """Google redirects here after consent. `state` carries the company id."""
     from fastapi.responses import HTMLResponse
-    from app.services.google_ads_oauth_service import GoogleAdsOAuthService
+    from app.services.analytics.google_ads_oauth_service import GoogleAdsOAuthService
     from app.core.config import FRONTEND_URL
 
     def page(title: str, detail: str) -> HTMLResponse:
@@ -74,7 +74,7 @@ async def google_calendar_authorize(auth: dict = Depends(get_current_user_with_s
     event is created with conferenceData in the same request - a prebuilt connector that
     does not expose that field cannot produce one at all.
     """
-    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    from app.services.scheduling.google_calendar_oauth_service import GoogleCalendarOAuthService
     company_id = auth["session"]["active_company_id"]
     if not company_id:
         raise AppException(400, "NO_WORKSPACE", "No active workspace")
@@ -95,7 +95,7 @@ async def google_calendar_authorize(auth: dict = Depends(get_current_user_with_s
 async def google_calendar_callback(code: str = "", state: str = "", error: str = ""):
     """Google redirects here after consent. `state` carries the company id."""
     from fastapi.responses import HTMLResponse
-    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    from app.services.scheduling.google_calendar_oauth_service import GoogleCalendarOAuthService
     from app.core.config import FRONTEND_URL
 
     def page(title: str, detail: str) -> HTMLResponse:

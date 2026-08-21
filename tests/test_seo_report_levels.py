@@ -1,6 +1,6 @@
 """Two-level SEO audit bundle: honest scores + exclusive issue ownership."""
 
-from app.services.seo_report_builder import (
+from app.services.seo.seo_report_builder import (
     build_seo_audit_bundle,
     _normalize_issue_category,
     _dedupe_issues,
@@ -80,7 +80,7 @@ def test_executive_and_deep_dive_from_same_bundle():
     assert bundle["deep_dive_spec"].get("psi") is None
     assert len(bundle["issues"]) >= 1
     assert bundle["executive_preview"]["top_critical"]
-    from app.services.seo_report_html import render_seo_monday_html
+    from app.services.seo.seo_report_html import render_seo_monday_html
     executive_html = render_seo_monday_html(bundle["executive_spec"])
     assert "Report Sections" in executive_html
     assert "What was verified" in executive_html
@@ -88,7 +88,7 @@ def test_executive_and_deep_dive_from_same_bundle():
 
 
 def test_monday_html_has_cwv_and_issue_cards():
-    from app.services.seo_report_html import render_seo_monday_html
+    from app.services.seo.seo_report_html import render_seo_monday_html
 
     psi = {
         "strategy": "mobile",
@@ -222,7 +222,7 @@ def test_audit_turns_do_not_auto_publish_deep_dive():
 
 
 def test_gsc_site_hint_never_falls_back_to_unrelated_property():
-    from app.services.analytics_reports_service import AnalyticsReportsService
+    from app.services.analytics.analytics_reports_service import AnalyticsReportsService
 
     body = {
         "siteEntry": [
@@ -273,7 +273,7 @@ def test_build_stamped_lastmods_are_flagged_even_when_not_identical():
     were never edited looked freshly updated to a crawler. What gives it away is the
     span: every date landing inside the same second is one build, not 222 edits.
     """
-    from app.services.seo_audit_service import _lastmod_span_seconds
+    from app.services.seo.seo_audit_service import _lastmod_span_seconds
 
     build_run = ["2026-07-31T06:15:47.420Z", "2026-07-31T06:15:47.421Z"]
     assert _lastmod_span_seconds(build_run) < 1
@@ -395,7 +395,7 @@ def test_reconcile_removes_signals_the_measurement_overruled():
     """The model reads the facts and reports what is in them. Leaving an overruled crawl
     guess in place produced a section that advised preloading the hero image directly
     above a note saying the LCP is a paragraph."""
-    from app.services.seo_report_builder import reconcile_with_measurement
+    from app.services.seo.seo_report_builder import reconcile_with_measurement
 
     facts = _facts()
     facts["pages"][0].update({
@@ -418,7 +418,7 @@ def test_reconcile_removes_signals_the_measurement_overruled():
 
 
 def test_reconcile_keeps_the_hero_when_the_lcp_really_is_an_image():
-    from app.services.seo_report_builder import reconcile_with_measurement
+    from app.services.seo.seo_report_builder import reconcile_with_measurement
 
     facts = _facts()
     facts["pages"][0].update({
@@ -431,7 +431,7 @@ def test_reconcile_keeps_the_hero_when_the_lcp_really_is_an_image():
 
 
 def test_reconcile_is_a_noop_without_a_measurement():
-    from app.services.seo_report_builder import reconcile_with_measurement
+    from app.services.seo.seo_report_builder import reconcile_with_measurement
 
     facts = _facts()
     facts["pages"][0]["hero_preloaded"] = False
@@ -491,7 +491,7 @@ def test_inp_reported_only_when_real_users_produced_it():
 
 def test_real_edit_history_is_not_flagged():
     """Dates spread over months are genuine, and must not be called build timestamps."""
-    from app.services.seo_audit_service import _lastmod_span_seconds
+    from app.services.seo.seo_audit_service import _lastmod_span_seconds
 
     assert _lastmod_span_seconds(["2024-01-05T10:00:00Z", "2026-07-31T06:15:47Z"]) > 86_400
 
@@ -510,7 +510,7 @@ def test_hydration_text_recovers_copy_the_markup_does_not_paint():
     """A streaming framework ships most of its copy as JSON in script tags. Counting
     markup alone read a 1,500-word homepage as 279 words and called it thin - a verdict
     about the site that was really a fact about our fetcher. Googlebot renders JS."""
-    from app.services.seo_audit_service import _hydration_text, _hydration_words
+    from app.services.seo.seo_audit_service import _hydration_text, _hydration_words
 
     html = (
         "<html><body><p>Short server-rendered intro.</p>"
@@ -532,7 +532,7 @@ def test_hydration_text_recovers_copy_the_markup_does_not_paint():
 def test_hydration_ignores_ids_urls_and_css():
     """Script payloads are mostly module ids, class names and URLs. Counting those as
     copy would inflate every page and hide genuinely thin ones."""
-    from app.services.seo_audit_service import _hydration_words
+    from app.services.seo.seo_audit_service import _hydration_words
 
     noise = (
         "<html><body><script>"
@@ -545,7 +545,7 @@ def test_hydration_ignores_ids_urls_and_css():
 
 
 def test_hydration_does_not_double_count_text_already_in_markup():
-    from app.services.seo_audit_service import _hydration_words
+    from app.services.seo.seo_audit_service import _hydration_words
 
     shared = "Nucleo Analytics helps businesses grow through strategic digital marketing"
     html = f"<html><body><p>{shared}</p><script>[1,\"{shared}\"]</script></body></html>"
@@ -554,7 +554,7 @@ def test_hydration_does_not_double_count_text_already_in_markup():
 
 def test_static_page_word_count_is_unchanged():
     """A page with no hydration payload must count exactly as before."""
-    from app.services.seo_audit_service import _hydration_words
+    from app.services.seo.seo_audit_service import _hydration_words
 
     html = "<html><body><p>" + " ".join(["word"] * 200) + "</p></body></html>"
     assert _hydration_words(html, "") == 0
@@ -566,7 +566,7 @@ def test_model_is_not_given_signals_the_builder_reports_itself():
     """Handed these, the model reported the same fault in different words and different
     numbers - the hero preload twice, and the unsized-image count as both "One image" and
     "127 images" in one section. It also leaked raw field names into the finding text."""
-    from app.services.seo_report_builder import facts_for_model
+    from app.services.seo.seo_report_builder import facts_for_model
 
     facts = _facts()
     facts["pages"][0].update({
@@ -626,7 +626,7 @@ def test_unmeasured_category_is_not_scored_or_averaged():
               if c["id"] != "overall" and c["score"] is not None]
     assert bundle["overall"] == round(sum(scored) / len(scored))
 
-    from app.services.seo_report_html import render_seo_monday_html
+    from app.services.seo.seo_report_html import render_seo_monday_html
     html = render_seo_monday_html(bundle["executive_spec"])
     assert "NOT MEASURED" in html
 
@@ -636,7 +636,7 @@ def test_unmeasured_category_is_not_scored_or_averaged():
 def test_no_issue_appears_in_two_horizons():
     """The tiers topped up from `flat[:5]` when nothing qualified as quick, so the same
     item sat under "Do This Week" and again under "90+ Days"."""
-    from app.services.seo_report_builder import _build_roadmap
+    from app.services.seo.seo_report_builder import _build_roadmap
 
     issues = [
         {"title": "High effort thing", "effort": "High", "priority": "P2", "severity": "warning"},
@@ -651,7 +651,7 @@ def test_no_issue_appears_in_two_horizons():
 
 
 def test_quick_tier_is_empty_rather_than_padded_with_big_jobs():
-    from app.services.seo_report_builder import _build_roadmap
+    from app.services.seo.seo_report_builder import _build_roadmap
 
     road = _build_roadmap([
         {"title": "Sprint of work", "effort": "High", "priority": "P1", "severity": "critical"},
@@ -662,7 +662,7 @@ def test_quick_tier_is_empty_rather_than_padded_with_big_jobs():
 
 def test_low_effort_warning_can_be_a_quick_win():
     """Requiring P1 as well meant no warning could ever qualify, however small."""
-    from app.services.seo_report_builder import _build_roadmap
+    from app.services.seo.seo_report_builder import _build_roadmap
 
     road = _build_roadmap([
         {"title": "One-line sitemap fix", "effort": "Low", "priority": "P2", "severity": "warning"},
@@ -671,7 +671,7 @@ def test_low_effort_warning_can_be_a_quick_win():
 
 
 def test_coverage_notes_are_not_scheduled_as_work():
-    from app.services.seo_report_builder import _build_roadmap
+    from app.services.seo.seo_report_builder import _build_roadmap
 
     road = _build_roadmap([
         {"title": "Off-page authority not measured in this crawl", "effort": "Low",
@@ -684,7 +684,7 @@ def test_coverage_notes_are_not_scheduled_as_work():
 def test_code_appendix_never_invents_a_filename():
     """A generic block preloading "/hero.webp" sat in the same appendix as the snippet
     naming the site's real hero, telling the reader to preload a file it does not serve."""
-    from app.services.seo_report_builder import _build_code_fixes
+    from app.services.seo.seo_report_builder import _build_code_fixes
 
     fixes = _build_code_fixes(
         [{"title": "LCP slow", "category_id": "performance", "severity": "critical"}],
@@ -763,7 +763,7 @@ def test_no_page_copy_means_no_model_call():
 def test_internal_field_names_never_reach_the_reader():
     """"(has_visible_date = false)" and "(hero_preloaded = false, lazy = false)" were
     printed in findings. Withholding the signal is the real fix; this catches the rest."""
-    from app.services.seo_report_builder import _strip_leaked_fields as strip
+    from app.services.seo.seo_report_builder import _strip_leaked_fields as strip
 
     assert strip("No visible publication dates (has_visible_date = false)") == \
         "No visible publication dates"
@@ -822,7 +822,7 @@ def test_verified_line_quotes_the_source_the_findings_judge_on():
 def test_metric_tone_reads_the_unit_instead_of_assuming_seconds():
     """PageSpeed reports the same metric either way - "0.3 s" here, "Root document took
     30 ms" there. Taking the bare number as seconds rated a 30ms server response POOR."""
-    from app.services.seo_report_html import _metric_tone
+    from app.services.seo.seo_report_html import _metric_tone
 
     assert _metric_tone("TTFB", "Root document took 30 ms")[0] == "GOOD"
     assert _metric_tone("TTFB", "0.3 s")[0] == "GOOD"
@@ -869,7 +869,7 @@ def test_entity_gaps_name_the_competitors_they_were_measured_against():
 def test_date_schema_snippet_carries_no_ready_to_paste_dates():
     """The block sits under a Copy button beside a finding that the page has no date, so
     the likeliest use is pasting it unchanged - which publishes a date that never was."""
-    from app.services.seo_report_builder import _schema_snippet_for
+    from app.services.seo.seo_report_builder import _schema_snippet_for
 
     snippet = _schema_snippet_for("No visible publication date", "example.com", {}) or ""
     assert "REPLACE-WITH-REAL-PUBLISH-DATE" in snippet
@@ -911,7 +911,7 @@ def test_client_rendering_warns_only_when_the_server_response_is_starved():
 
 def test_grammar_samples_carry_the_text_and_the_suggestion():
     """"89 grammar issues" invites "show me" and a bare count cannot answer it."""
-    from app.services import content_quality as cq
+    from app.services.content import content_quality as cq
 
     text = "This are a test sentence with a error in it."
 
@@ -947,7 +947,7 @@ def test_grammar_samples_carry_the_text_and_the_suggestion():
 def test_score_breakdown_shows_every_step_to_the_final_number():
     """"User Experience 36/100" arrived with nothing behind it - no way to see what
     produced it or which fix would move it."""
-    from app.services.seo_report_builder import _score_breakdown
+    from app.services.seo.seo_report_builder import _score_breakdown
 
     steps = _score_breakdown(81, [
         {"title": "LCP is 4.1s for real users", "severity": "critical"},
@@ -976,7 +976,7 @@ def test_breakdown_is_attached_to_each_measured_category():
 # a contradiction. The deductions were already computed - they just sat inside the collapsed
 # "How this score was calculated" block, where the reader who needs them never looks.
 
-from app.services.seo_report_html import _issue_cards
+from app.services.seo.seo_report_html import _issue_cards
 
 _CONTENT_82 = {
     "id": "content", "name": "Content SEO", "score": 82,

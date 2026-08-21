@@ -55,7 +55,7 @@ class PeopleOpsSpecialist(HRSpecialist):
             if not cid:
                 return ({"error": "candidate_id required"},
                         {"type": "error", "tool": "draft_offer_letter"})
-            from app.services.offer_service import OfferService
+            from app.services.hiring.offer_service import OfferService
             out = OfferService().draft_offer(
                 self.company_id, cid, args.get("terms") or {},
                 created_by=self.node.get("name"))

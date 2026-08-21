@@ -20,7 +20,7 @@ from app.repositories.task_repository import TaskRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.audit_repository import AuditRepository
 from app.repositories.integration_repository import IntegrationRepository
-from app.services import integration_gate as ig
+from app.services.integrations import integration_gate as ig
 from app.core.groq_client import get_groq
 from app.core.logger import get_logger
 
@@ -28,7 +28,7 @@ log = get_logger(__name__)
 
 #: One name, one place - see the note in ceo_agent. Both models this file used to name were
 #: retired by Groq, and every employee chat reply was 404-ing on a string nobody knew was here.
-from app.agents.ceo_agent import (
+from app.agents.ceo.agent import (
     GROQ_MODEL as _GROQ_MODEL,
     GROQ_FALLBACK_MODEL as _FAST_MODEL,
 )
@@ -278,7 +278,7 @@ class EmployeeChatService:
         session_id: str | None = None,
     ):
         """SSE-compatible generator - employee replies are single-shot (no token stream from agent)."""
-        from app.agents.ceo_agent import _stream_chunks
+        from app.agents.ceo.agent import _stream_chunks
 
         if session_id:
             row = self._sessions.get_session(session_id, company_id)

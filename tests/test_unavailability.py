@@ -12,8 +12,8 @@ is not one wrong email but a day of them.
 
 from datetime import datetime, timedelta, timezone
 
-from app.agents.ceo_agent import CeoAgent
-from app.services.unavailability_service import UnavailabilityService
+from app.agents.ceo.agent import CeoAgent
+from app.services.scheduling.unavailability_service import UnavailabilityService
 
 THU = datetime(2026, 8, 20, 4, 30, tzinfo=timezone.utc)      # 10:00 IST
 FRI = THU + timedelta(days=1)
@@ -51,8 +51,8 @@ class _Avail:
 
 def _svc(monkeypatch, rows, *, cancel_ok=True, requests=None, avail=None):
     import app.repositories.scheduling_request_repository as req_mod
-    import app.services.calendar_service as cal_mod
-    import app.services.google_calendar_sync_service as sync_mod
+    import app.services.scheduling.calendar_service as cal_mod
+    import app.services.scheduling.google_calendar_sync_service as sync_mod
 
     deleted, cancelled = [], []
 
@@ -126,7 +126,7 @@ def test_too_many_meetings_stops_rather_than_truncates(monkeypatch):
 
 
 def test_an_unreadable_diary_is_not_an_empty_one(monkeypatch):
-    import app.services.calendar_service as cal_mod
+    import app.services.scheduling.calendar_service as cal_mod
 
     class Broken:
         def list_range(self, *a, **k):
@@ -230,7 +230,7 @@ def test_one_failure_does_not_stop_the_rest(monkeypatch):
 # ── The tool refuses to act on one call ──────────────────────────────────────
 
 def _agent(monkeypatch, planned=None, applied=None):
-    import app.services.unavailability_service as mod
+    import app.services.scheduling.unavailability_service as mod
 
     calls = []
 
@@ -427,6 +427,6 @@ def test_the_cancel_path_closes_it(monkeypatch):
     src = inspect.getsource(UnavailabilityService._cancel)
     assert "_close_booking" in src
 
-    from app.services.declined_invite_service import DeclinedInviteService
+    from app.services.scheduling.declined_invite_service import DeclinedInviteService
 
     assert "_close_booking" in inspect.getsource(DeclinedInviteService._cancel)

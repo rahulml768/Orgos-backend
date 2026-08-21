@@ -28,8 +28,8 @@ PAGE = 100
 
 def main() -> None:
     from app.db.client import supabase
-    from app.services.gmail_inbox_sync import GmailInboxSync
-    from app.services.integration_action_service import IntegrationActionService
+    from app.services.inbox.gmail_inbox_sync import GmailInboxSync
+    from app.services.integrations.integration_action_service import IntegrationActionService
 
     days = int(sys.argv[1]) if len(sys.argv) > 1 else 30
 

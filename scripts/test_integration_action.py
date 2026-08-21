@@ -52,7 +52,7 @@ if _missing:
     print("Nothing else from the live .env is needed: no LLM keys, no Slack, no Tavily.")
     raise SystemExit(2)
 
-from app.services.integration_action_service import IntegrationActionService  # noqa: E402
+from app.services.integrations.integration_action_service import IntegrationActionService  # noqa: E402
 
 _TODAY = date.today()
 _28D_AGO = _TODAY - timedelta(days=28)

@@ -13,7 +13,7 @@ ever starts rejecting people on its own, the sentence saying it does not becomes
 company's problem - so that sentence is pinned by a test.
 """
 
-from app.services.ai_notice_service import NOTICE_VERSION, notice_for_role, notice_text
+from app.services.content.ai_notice_service import NOTICE_VERSION, notice_for_role, notice_text
 
 
 def _req(**over):

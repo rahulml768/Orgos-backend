@@ -16,7 +16,7 @@ someone edited its wording, silently, in the direction of showing the founder le
 
 import pytest
 
-from app.services import digest_format as d
+from app.services.social import digest_format as d
 
 DIGEST = """Morning. Two things moved and one is going to bite.
 
@@ -262,7 +262,7 @@ def test_each_kind_of_unprompted_mail_says_what_it_is(kind, expected):
     """Four different things land in the same inbox from the same sender. Without this
     they open identically, and a founder who sees "Zavorik AI" four times a week learns to
     skip all four."""
-    from app.services.digest_delivery import _EYEBROWS
+    from app.services.social.digest_delivery import _EYEBROWS
     assert _EYEBROWS[kind] == expected
 
 

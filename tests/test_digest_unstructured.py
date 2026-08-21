@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services import digest_format as d
+from app.services.social import digest_format as d
 
 STRUCTURED = ("• *Needs you*\n- Approve the ad test.\n- Confirm the salary band.\n"
               "• *Did*\n- Updated a goal.\n")
@@ -74,7 +74,7 @@ def test_the_measured_failure_no_longer_reproduces():
 # ── The prompt that should stop it arising ──────────────────────────────────────
 
 def test_the_prompt_says_the_labels_are_required():
-    from app.services.proactive_service import _REVIEW_PROMPT
+    from app.services.company.proactive_service import _REVIEW_PROMPT
 
     low = _REVIEW_PROMPT.lower()
     assert "the labels are not optional" in low
@@ -86,7 +86,7 @@ def test_the_prompt_says_the_labels_are_required():
 def test_the_prompt_fixes_who_is_being_addressed():
     """Measured: a digest delivered TO the founder ended "send a quick Slack to the founder
     asking for those competitor URLs" - written to a colleague, addressed to the subject."""
-    from app.services.proactive_service import _REVIEW_PROMPT
+    from app.services.company.proactive_service import _REVIEW_PROMPT
 
     low = _REVIEW_PROMPT.lower()
     assert "you are writing to the founder, not about them" in low
@@ -96,7 +96,7 @@ def test_the_prompt_fixes_who_is_being_addressed():
 def test_the_prompt_bans_vocabulary_that_fits_any_company():
     """The test for tone that can actually be applied: would this sentence survive being
     pasted into another company's briefing?"""
-    from app.services.proactive_service import _REVIEW_PROMPT
+    from app.services.company.proactive_service import _REVIEW_PROMPT
 
     low = _REVIEW_PROMPT.lower()
     assert "plain words" in low

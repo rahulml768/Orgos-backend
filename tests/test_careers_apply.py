@@ -13,7 +13,7 @@ import types
 import pytest
 
 from app.services.hiring import careers as careers_module
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 def _svc(*, reqs=None, candidates=None):

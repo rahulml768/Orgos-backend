@@ -5,7 +5,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.core.jwt_utils import decode_access_token
 from app.core.exceptions import UnauthorizedException, ForbiddenException
 from app.db.client import supabase
-from app.services.rbac_service import RbacService
+from app.services.company.rbac_service import RbacService
 
 bearer = HTTPBearer()
 optional_bearer = HTTPBearer(auto_error=False)

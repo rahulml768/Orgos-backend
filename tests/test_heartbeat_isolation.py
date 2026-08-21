@@ -143,7 +143,7 @@ def test_an_unbuildable_service_is_none_rather_than_an_exception():
 
 
 def test_a_real_service_is_built():
-    assert main._service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    assert main._service("hiring", "app.services.hiring.hiring_tick_service", "HiringTick")
 
 
 # ── The tick as a whole ──────────────────────────────────────────────────────

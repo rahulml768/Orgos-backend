@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.gmail_inbox_sync import GmailInboxSync, first_address
+from app.services.inbox.gmail_inbox_sync import GmailInboxSync, first_address
 
 
 # ── The wall between the two doors ──────────────────────────────────────────────
@@ -32,7 +32,7 @@ def test_the_forward_door_still_checks_membership():
     would be triaged, drafted from, and eventually learned from."""
     import inspect
 
-    from app.services.inbound_email_service import InboundEmailService
+    from app.services.inbox.inbound_email_service import InboundEmailService
 
     src = inspect.getsource(InboundEmailService.receive)
     assert "_member_id" in src
@@ -44,13 +44,13 @@ def test_the_two_doors_share_storage_and_nothing_else():
     admission rule would be the security hole."""
     import inspect
 
-    from app.services import gmail_inbox_sync
-    from app.services.inbound_email_service import InboundEmailService
+    from app.services.inbox import gmail_inbox_sync
+    from app.services.inbox.inbound_email_service import InboundEmailService
 
     assert "store_message" in inspect.getsource(InboundEmailService._store)
     assert "store_message" in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
     # The sync must never reach for the forward path's admission check.
-    sync_src = open("app/services/gmail_inbox_sync.py", encoding="utf-8").read()
+    sync_src = open("app/services/inbox/gmail_inbox_sync.py", encoding="utf-8").read()
     assert "InboundEmailService" not in sync_src
     assert "_member_id" not in sync_src
 
@@ -58,8 +58,8 @@ def test_the_two_doors_share_storage_and_nothing_else():
 def test_every_row_says_which_door_it_came_through():
     import inspect
 
-    from app.services import gmail_inbox_sync
-    from app.services.inbound_email_service import InboundEmailService
+    from app.services.inbox import gmail_inbox_sync
+    from app.services.inbox.inbound_email_service import InboundEmailService
 
     assert '"source": "forward"' in inspect.getsource(InboundEmailService._store)
     assert '"source": "inbox"' in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
@@ -74,10 +74,10 @@ def test_every_row_says_which_door_it_came_through():
 # being asked OF THE READER. On the measured mailbox that is 11 messages out of 444.
 
 @pytest.mark.parametrize("module,method", [
-    ("app.services.inbound_triage_service", "InboundTriageService.sweep"),
-    ("app.services.inbound_extract_service", "InboundExtractService.sweep"),
-    ("app.services.reply_identity_service", "ReplyIdentityService.sweep"),
-    ("app.services.inbound_reply_service", "InboundReplyService.sweep"),
+    ("app.services.inbox.inbound_triage_service", "InboundTriageService.sweep"),
+    ("app.services.inbox.inbound_extract_service", "InboundExtractService.sweep"),
+    ("app.services.inbox.reply_identity_service", "ReplyIdentityService.sweep"),
+    ("app.services.inbox.inbound_reply_service", "InboundReplyService.sweep"),
 ])
 def test_every_sweep_applies_the_admission_rule(module, method):
     """The one that costs money if it is wrong. A sweep that forgets this reaches every
@@ -97,7 +97,7 @@ def test_one_answer_unblocking_others_obeys_the_same_rule():
     that was waiting, and "everything" must not quietly widen past the rule."""
     import inspect
 
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     assert "admissible(" in inspect.getsource(
         ReplyIdentityService._reresolve_waiting)
@@ -111,7 +111,7 @@ def test_held_and_dropped_mail_can_never_reach_the_pipeline():
     the most visible way there is - an approval, in front of the founder, for a message the
     system had decided not to show them. 'not dropped' is the tempting version of this rule
     and it is the wrong one."""
-    from app.services.inbound_triage_service import _ADMISSIBLE
+    from app.services.inbox.inbound_triage_service import _ADMISSIBLE
 
     assert "attention.eq.surface" in _ADMISSIBLE
     for forbidden in ("attention.eq.hold", "attention.eq.drop", "attention.eq.review",
@@ -123,7 +123,7 @@ def test_a_merely_read_message_is_not_admissible():
     """Reading is not judging. An inbox row that no pass has ruled on has `attention` null,
     and it must reach nothing - otherwise the sync itself becomes the thing that decides
     what gets answered."""
-    from app.services.inbound_triage_service import _ADMISSIBLE
+    from app.services.inbox.inbound_triage_service import _ADMISSIBLE
 
     assert "source.eq.inbox" in _ADMISSIBLE
     # inbox is admitted only in the same clause that requires a surface verdict
@@ -134,7 +134,7 @@ def test_forwarded_mail_still_needs_no_verdict():
     """A forward is a human handing one message over. That IS the judgement, and requiring
     an `attention` verdict on top of it would silently switch the forwarding flow off - it
     never gets one, because the filter only runs on mail read from a mailbox."""
-    from app.services.inbound_triage_service import _ADMISSIBLE
+    from app.services.inbox.inbound_triage_service import _ADMISSIBLE
 
     assert _ADMISSIBLE.startswith("source.eq.forward,")
 
@@ -144,7 +144,7 @@ def test_the_rule_is_named_once():
     pipeline half-pointed at the inbox is worse than either state."""
     import inspect
 
-    from app.services import inbound_triage_service as mod
+    from app.services.inbox import inbound_triage_service as mod
 
     assert callable(mod.admissible)
     assert inspect.getsource(mod.admissible).count("_ADMISSIBLE") == 1
@@ -157,7 +157,7 @@ def test_nothing_is_read_until_a_workspace_says_yes(monkeypatch):
     including delete - and founders granted it in order to SEND an email. Nobody reads an
     OAuth screen and concludes they agreed to have their inbox read. The scope being
     available is not the same as having been asked."""
-    import app.services.gmail_inbox_sync as mod
+    import app.services.inbox.gmail_inbox_sync as mod
 
     calls: list = []
 
@@ -179,7 +179,7 @@ def test_nothing_is_read_until_a_workspace_says_yes(monkeypatch):
 def test_a_missing_state_table_is_silent_not_an_error(monkeypatch):
     """Before migration 098 the table does not exist, which is the normal state of a
     deployment that has not run it - not something to log every half hour forever."""
-    import app.services.gmail_inbox_sync as mod
+    import app.services.inbox.gmail_inbox_sync as mod
 
     def _boom(name):
         raise RuntimeError("relation does not exist")
@@ -201,7 +201,7 @@ def test_the_sender_is_read_out_of_however_it_was_written(value, expected):
 
 
 def _stored(monkeypatch, msg):
-    import app.services.gmail_inbox_sync as mod
+    import app.services.inbox.gmail_inbox_sync as mod
 
     seen: dict = {}
     monkeypatch.setattr(mod, "store_message",
@@ -251,7 +251,7 @@ def test_the_senders_own_message_id_is_kept(monkeypatch):
 def test_a_message_with_no_id_is_not_stored(monkeypatch):
     """Without an id there is no dedupe, and no dedupe means the same message again on
     every pass, forever."""
-    import app.services.gmail_inbox_sync as mod
+    import app.services.inbox.gmail_inbox_sync as mod
 
     monkeypatch.setattr(mod, "store_message",
                         lambda *a, **k: pytest.fail("must not store an unidentified message"))
@@ -261,7 +261,7 @@ def test_a_message_with_no_id_is_not_stored(monkeypatch):
 def test_the_backfill_is_bounded(monkeypatch):
     """The first pass reads a window, not a mailbox. Nobody is waiting on an answer to
     something from March, and reading years of it costs real money to produce nothing."""
-    import app.services.gmail_inbox_sync as mod
+    import app.services.inbox.gmail_inbox_sync as mod
 
     seen: dict = {}
 
@@ -270,7 +270,7 @@ def test_the_backfill_is_bounded(monkeypatch):
             seen.update(props)
             return {"success": True, "data": {"messages": []}}
 
-    import app.services.integration_action_service as actions_mod
+    import app.services.integrations.integration_action_service as actions_mod
     monkeypatch.setattr(actions_mod, "IntegrationActionService", _Actions)
 
     GmailInboxSync()._fetch("co-1", {"backfill_days": 7})
@@ -288,7 +288,7 @@ def test_a_label_scope_reads_only_that_label(monkeypatch):
             seen.update(props)
             return {"success": True, "data": {"messages": []}}
 
-    import app.services.integration_action_service as actions_mod
+    import app.services.integrations.integration_action_service as actions_mod
     monkeypatch.setattr(actions_mod, "IntegrationActionService", _Actions)
 
     GmailInboxSync()._fetch("co-1", {"backfill_done": True, "scope_label": "Alex"})
@@ -299,7 +299,7 @@ def test_a_label_scope_reads_only_that_label(monkeypatch):
 def test_this_pass_only_reads(monkeypatch):
     """The point of the first pass. If it ever gains a send, a triage or a draft, the
     numbers it exists to collect stop being the reason it runs."""
-    src = open("app/services/gmail_inbox_sync.py", encoding="utf-8").read()
+    src = open("app/services/inbox/gmail_inbox_sync.py", encoding="utf-8").read()
     for forbidden in ("email.send", "gmail-send-email", "InboundTriageService",
                       "InboundReplyService", "email.reply_to_thread"):
         assert forbidden not in src, f"{forbidden} has no business in the reading pass"

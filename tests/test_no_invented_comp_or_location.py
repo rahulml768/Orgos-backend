@@ -7,7 +7,7 @@ now refuse the job post until record_hire_terms has the owner's words.
 
 from app.agents.hr.director import HRDirector
 from app.agents.hr.talent_sourcer import TalentSourcer
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 def _director(task="remote India, 8-12 LPA budget"):

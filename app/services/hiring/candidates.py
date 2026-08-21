@@ -205,7 +205,7 @@ class CandidateService(HiringModule):
     def list_marketplace_agents(self) -> list:
         """The verified global registry of external agents any company can hire.
         (Lazy import - marketplace_service imports the hiring facade.)"""
-        from app.services.marketplace_service import MarketplaceService
+        from app.services.integrations.marketplace_service import MarketplaceService
         return MarketplaceService().catalog()
 
     def add_marketplace_candidate(self, company_id: str, requisition_id: str,
@@ -213,7 +213,7 @@ class CandidateService(HiringModule):
         """Import a verified marketplace agent into this company's pool and drop it into
         a requisition as a sourced candidate. The vendor endpoint + publisher pricing
         ride along, so offer→deploy→entitlement→adapter runs it with no extra setup."""
-        from app.services.marketplace_service import MarketplaceService
+        from app.services.integrations.marketplace_service import MarketplaceService
         res = MarketplaceService().import_to_company(company_id, marketplace_agent_id)
         if res.get("error"):
             return res
@@ -269,7 +269,7 @@ class CandidateService(HiringModule):
         if not row:
             return
         try:
-            from app.services.candidate_notice_service import CandidateNoticeService
+            from app.services.hiring.candidate_notice_service import CandidateNoticeService
 
             company = supabase.table("companies").select("name").eq(
                 "id", row.get("company_id")).limit(1).execute().data or []
@@ -329,7 +329,7 @@ class CandidateService(HiringModule):
         `ApplicationIntake` runs it as its own recorded, retryable step.
         """
         filename, data = resume
-        from app.services.candidate_document_service import (
+        from app.services.hiring.candidate_document_service import (
             CandidateDocumentService, extract_resume_text,
         )
         profile = dict(cand.get("profile") or {})
@@ -351,7 +351,7 @@ class CandidateService(HiringModule):
         # Checked the moment the bytes land, and re-checked on every re-upload: a second
         # file is exactly when the wrong one gets attached, and a stale "verified" from
         # the first attempt would be worse than never having checked at all.
-        from app.services.resume_identity import verify_identity
+        from app.services.hiring.resume_identity import verify_identity
 
         profile["identity_check"] = verify_identity(
             claimed_name=cand.get("name") or "",
@@ -383,7 +383,7 @@ class CandidateService(HiringModule):
             # retention sweep, which walks candidates. An unreachable résumé is personal
             # data with no owner and no expiry, which is strictly worse than losing the
             # upload and asking them to send it again.
-            from app.services.candidate_document_service import CandidateDocumentService
+            from app.services.hiring.candidate_document_service import CandidateDocumentService
 
             log.error(f"résumé pointer not written for candidate {cand['id']}; "
                       f"deleting the stored file to avoid an orphan")

@@ -15,7 +15,7 @@ already chased, when we cannot tell which threads those are.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.chase_service import ChaseService, acknowledgment
+from app.services.outreach.chase_service import ChaseService, acknowledgment
 
 NOW = datetime.now(timezone.utc)
 
@@ -63,7 +63,7 @@ def _svc(monkeypatch, rows, *, autosend=True, marked=(), replied_at=None,
 
     monkeypatch.setattr(container_mod.container, "integration_action", Actions(),
                         raising=False)
-    import app.services.approval_service as appr_mod
+    import app.services.workflow.approval_service as appr_mod
 
     class Approvals:
         def request_approval(self, company_id, *, title, type, payload, **kw):
@@ -224,7 +224,7 @@ def test_a_row_with_no_address_is_skipped(monkeypatch):
 
 def test_only_a_few_go_out_at_once(monkeypatch):
     """Nine near-identical cards at once is a list somebody clears without reading."""
-    from app.services.chase_service import MAX_PER_SWEEP
+    from app.services.outreach.chase_service import MAX_PER_SWEEP
 
     rows = [_row(thread_id=f"t{i}", address=f"p{i}@x.com") for i in range(9)]
     svc = _svc(monkeypatch, rows)
@@ -235,6 +235,6 @@ def test_only_a_few_go_out_at_once(monkeypatch):
 def test_it_waits_longer_than_the_dashboard_does():
     """Three days, not two: an unattended apology should not arrive while the founder was
     still reasonably going to answer today."""
-    from app.services.chase_service import MIN_DAYS_WAITING
+    from app.services.outreach.chase_service import MIN_DAYS_WAITING
 
     assert MIN_DAYS_WAITING >= 3

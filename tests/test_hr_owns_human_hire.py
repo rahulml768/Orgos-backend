@@ -19,7 +19,7 @@ def test_harper_run_opens_form_for_settled_human(monkeypatch):
     )
 
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap.bootstrap_human_hire",
+        "app.services.hiring.hire_human_bootstrap.bootstrap_human_hire",
         lambda *a, **k: {
             "reply": "Fill the form.",
             "hire_terms_intake": {
@@ -52,7 +52,7 @@ def test_harper_run_opens_form_for_alex_rewritten_task(monkeypatch):
         "app.core.token_context.set_agent_ctx", lambda *a, **k: None, raising=False,
     )
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap.bootstrap_human_hire",
+        "app.services.hiring.hire_human_bootstrap.bootstrap_human_hire",
         lambda *a, **k: {
             "reply": "Fill the form.",
             "hire_terms_intake": {
@@ -87,7 +87,7 @@ def test_quinn_run_drafts_with_next_step_buttons(monkeypatch):
     monkeypatch.setattr(TalentSourcer, "_save_memory", lambda *a, **k: None)
 
     monkeypatch.setattr(
-        "app.services.hire_listing_draft.draft_job_listing",
+        "app.services.hiring.hire_listing_draft.draft_job_listing",
         lambda *a, **k: (
             "Here's the listing for Mohali 20k.",
             {"type": "job_post_drafted", "requisition": "r1",
@@ -120,7 +120,7 @@ def test_quinn_start_sourcing_keeps_owner_terms(monkeypatch):
     monkeypatch.setattr(TalentSourcer, "_save_memory", lambda *a, **k: None)
 
     monkeypatch.setattr(
-        "app.services.hire_listing_draft.start_sourcing_grounded",
+        "app.services.hiring.hire_listing_draft.start_sourcing_grounded",
         lambda *a, **k: (
             "Sourcing started. Location: mohali,india. Compensation: 20k. "
             "I will not rewrite this into Remote US or a $70–90k band.",

@@ -1,6 +1,6 @@
 """Landing pages must follow the user-named target site, not the Orgos account profile."""
 
-from app.services.landing_page_target import (
+from app.services.content.landing_page_target import (
     derive_brand_name,
     extract_url_from_text,
     format_target_evidence,
@@ -64,7 +64,7 @@ def test_format_target_evidence_names_target_brand():
 
 
 def test_brand_visuals_prefers_css_primary_over_surface_beige():
-    from app.services.brand_visuals import _pick_accent
+    from app.services.content.brand_visuals import _pick_accent
 
     html = '<html><head><meta name="theme-color" content="#f3ebdf"/></head></html>'
     css = """
@@ -135,7 +135,7 @@ def test_landing_page_render_spec_uses_target_brand():
 
 
 def test_professional_renderer_outputs_full_page_structure():
-    from app.services.landing_page_renderer import render_landing_page_html
+    from app.services.content.landing_page_renderer import render_landing_page_html
 
     html = render_landing_page_html({
         "company_name": "Agentra",

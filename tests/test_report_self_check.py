@@ -9,7 +9,7 @@ A checker nobody tests is a checker that quietly returns nothing, so every rule 
 proved to fire on the shape that broke, and to stay quiet on a clean report.
 """
 
-from app.services.seo_report_builder import build_seo_audit_bundle, self_check
+from app.services.seo.seo_report_builder import build_seo_audit_bundle, self_check
 
 
 def _page(url, **over):
@@ -104,7 +104,7 @@ def test_a_finding_reports_the_points_the_score_actually_took():
     _penalty(severity) - 14/7/3. All 23 disagreed with themselves: "robots.txt missing or
     inaccessible" told the reader it cost 8 points while the score dropped 14, and the
     breakdown showing the arithmetic was reading the other dial."""
-    from app.services.seo_report_builder import _fact_issue, _penalty
+    from app.services.seo.seo_report_builder import _fact_issue, _penalty
 
     for severity in ("critical", "warning", "info"):
         issue = _fact_issue("T", "Technical", severity, "Fix.", "Why.",
@@ -124,7 +124,7 @@ def test_a_coverage_note_costs_the_site_nothing():
     """"Content is mostly client-rendered" says in its own text that no action is needed,
     and "the LCP element is a paragraph" is a diagnostic telling you where to look. Both
     declared a zero cost and were charged three points anyway."""
-    from app.services.seo_report_builder import _fact_issue, _scoring
+    from app.services.seo.seo_report_builder import _fact_issue, _scoring
 
     note = _fact_issue("Observed something", "Technical", "info", "No action needed.",
                        "Not a fault.", pages=["x.com/"], coverage_note=True)
@@ -141,7 +141,7 @@ def test_every_rule_is_a_declaration_in_one_place():
     """Each check used to be a stanza in a 500-line procedure with shared locals threaded
     between them, so adding one meant another branch and the drift was invisible. In a
     registry it can be counted."""
-    from app.services.seo_report_builder import FACT_RULES
+    from app.services.seo.seo_report_builder import FACT_RULES
 
     assert len(FACT_RULES) >= 20
     ids = [r.id for r in FACT_RULES]
@@ -154,7 +154,7 @@ def test_a_measured_finding_always_states_its_measurement():
     """7 of 23 rules fell back on "Confirmed from live crawl facts in this audit run" - a
     line that records a crawl happened and names nothing it found. Now that the rules are
     declarations, this is checkable rather than a habit each one kept or dropped."""
-    from app.services.seo_report_builder import _is_placeholder_evidence
+    from app.services.seo.seo_report_builder import _is_placeholder_evidence
 
     # A site that trips the rules which used to be silent: no sitemap, no schema, no
     # breadcrumbs, and an address with no LocalBusiness markup.
@@ -185,7 +185,7 @@ def test_a_rule_withholds_the_signal_it_reports_on():
     "6 out of 19 images lack alt text" beside the measured "13 images missing descriptive
     alt text", and shown title_length it reported "homepage title is only 8 characters long"
     beside "title length outside 30-65 characters on 1 page"."""
-    from app.services.seo_report_builder import (
+    from app.services.seo.seo_report_builder import (
         _AGENT_OWNED_PAGE_SIGNALS, FACT_RULES, facts_for_model)
 
     # Every signal a rule claims is withheld - derived, so a rule added tomorrow is covered
@@ -230,7 +230,7 @@ def test_a_sitemap_may_list_documents_that_are_not_pages():
     """duckduckgo.com's sitemap includes its hiring PDFs. Graded as pages they have no
     title, no H1, no meta description and no schema, so they fail every on-page check by
     construction and pull the score down for it."""
-    from app.services.seo_audit_service import NOT_A_PAGE
+    from app.services.seo.seo_audit_service import NOT_A_PAGE
 
     for ext in (".pdf", ".xml", ".json", ".jpg", ".docx"):
         assert ext in NOT_A_PAGE

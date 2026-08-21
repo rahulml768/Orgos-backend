@@ -9,7 +9,7 @@ was built; hiring wrote stages straight into the row.
 import pytest
 
 from app.repositories.candidate_repository import stage_refusal
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 def _svc(candidate):

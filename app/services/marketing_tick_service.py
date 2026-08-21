@@ -255,7 +255,7 @@ class MarketingTick:
         thing here follows. A server-hour slot means a post aimed at a founder's morning
         goes out in their middle of the night.
         """
-        from app.services.company_clock import local_now
+        from app.services.company.company_clock import local_now
 
         now = local_now(company_id, company=company)
         target = now.replace(hour=PUBLISH_HOUR, minute=0, second=0, microsecond=0)
@@ -359,7 +359,7 @@ class MarketingTick:
         # enforcement point on purpose: whichever of the fifteen content agents wrote it, or
         # whether a person pasted it in, publication has one door.
         try:
-            from app.services.content_critic import ContentCritic
+            from app.services.content.content_critic import ContentCritic
 
             verdict = ContentCritic().review(
                 body, sources=sources, company_name=company_name, channel=platform)
@@ -378,7 +378,7 @@ class MarketingTick:
         platform = (item.get("platform") or "").lower()
         meta = item.get("metadata") or {}
         try:
-            from app.services.approval_service import ApprovalService
+            from app.services.workflow.approval_service import ApprovalService
             res = ApprovalService()._execute_social_post({
                 "company_id": company_id, "platform": platform,
                 "post_copy": (item.get("body") or "").strip(),
@@ -428,7 +428,7 @@ class MarketingTick:
         where = ", ".join(v["platform"] for v in variants)
         reasons = sorted({r for _, r in held if r})
         try:
-            from app.services.approval_service import ApprovalService
+            from app.services.workflow.approval_service import ApprovalService
             row = ApprovalService().request_approval(
                 company_id,
                 f"Publish to {where}: {title}",
@@ -509,7 +509,7 @@ class MarketingTick:
         """Off unless the workspace says otherwise. Publishing to a real audience is not a
         default anybody chose."""
         try:
-            from app.services.guardrail_service import GuardrailService
+            from app.services.company.guardrail_service import GuardrailService
             return bool((GuardrailService().get_guardrails(company_id) or {})
                         .get("auto_publish_organic", False))
         except Exception:
@@ -517,7 +517,7 @@ class MarketingTick:
 
     def _enabled(self, company_id: str) -> bool:
         try:
-            from app.services.guardrail_service import GuardrailService
+            from app.services.company.guardrail_service import GuardrailService
             g = GuardrailService().get_guardrails(company_id) or {}
             return bool(g.get("monitoring_enabled", True))
         except Exception:

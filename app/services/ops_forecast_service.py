@@ -20,7 +20,7 @@ from app.repositories.workflow_repository import WorkflowRepository
 from app.repositories.capability_repository import CapabilityRepository
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.approval_repository import ApprovalRepository
-from app.services.learning_service import LearningService, _fallback_capability_tag
+from app.services.memory.learning_service import LearningService, _fallback_capability_tag
 from app.core.logger import get_logger
 
 log = get_logger(__name__)

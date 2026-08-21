@@ -61,7 +61,7 @@ def test_no_facts_means_no_call_at_all():
 def test_a_report_without_conclusions_says_so_instead_of_looking_finished():
     """Rendering nothing let a dossier ship its facts with every conclusion missing and no
     sign anything had failed."""
-    from app.services.report_renderer import _takeaways
+    from app.services.analytics.report_renderer import _takeaways
 
     assert "did not complete" in _takeaways([])
     assert "did not complete" not in _takeaways(["A real conclusion"])

@@ -10,7 +10,7 @@ from app.agents.language_pref import (
     wants_hinglish_captions,
     wants_hindi_captions,
 )
-from app.agents.ceo_agent import script_reminder
+from app.agents.ceo.agent import script_reminder
 from app.agents.marketing.creative_designer import CreativeDesigner
 
 

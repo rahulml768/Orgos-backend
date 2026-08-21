@@ -14,7 +14,7 @@ from pathlib import Path
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.brief_checks import vague_visual_request
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.services.asset_generation_service import AssetGenerationService
+from app.services.content.asset_generation_service import AssetGenerationService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)

@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from pathlib import Path
 
 from app.core.dependencies import get_current_user_with_session
-from app.services.asset_generation_service import AssetGenerationService
+from app.services.content.asset_generation_service import AssetGenerationService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)

@@ -58,7 +58,7 @@ def wired(monkeypatch):
                         lambda: Companies())
     monkeypatch.setattr("app.repositories.approval_repository.ApprovalRepository",
                         lambda: Approvals())
-    monkeypatch.setattr("app.services.approval_service.ApprovalService",
+    monkeypatch.setattr("app.services.workflow.approval_service.ApprovalService",
                         lambda: Service())
     monkeypatch.setattr("app.messaging.adapters.whatsapp.send_text",
                         lambda to, msg, **kw: state["sent"].append((to, msg)) or {})
@@ -163,7 +163,7 @@ def test_a_crash_still_answers_the_person(wired, monkeypatch):
         def review_approval(self, *a, **kw):
             raise RuntimeError("db down")
 
-    monkeypatch.setattr("app.services.approval_service.ApprovalService", lambda: Boom())
+    monkeypatch.setattr("app.services.workflow.approval_service.ApprovalService", lambda: Boom())
     tap()
     assert "Approvals" in wired["sent"][-1][1]
 

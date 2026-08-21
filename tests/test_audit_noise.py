@@ -1,6 +1,6 @@
 """Findings the audit was inventing about itself, its checker, or nothing at all."""
 
-from app.services.seo_audit_service import _text
+from app.services.seo.seo_audit_service import _text
 
 
 def test_tag_stripping_does_not_become_the_sites_grammar_problem():
@@ -37,7 +37,7 @@ def test_a_line_wrapped_mid_sentence_is_put_back_together():
 def test_a_heading_stays_one_line():
     """Block boundaries are prose structure; inside a single heading they are just markup,
     and a stored title carrying a line break puts one through every export made from it."""
-    from app.services.seo_audit_service import _line
+    from app.services.seo.seo_audit_service import _line
 
     assert _line("Your command<br>centre") == "Your command centre"
 
@@ -46,7 +46,7 @@ def test_robots_dollar_anchor_is_respected():
     """"Disallow: /marketplace$" blocks that one page. Read as a prefix it swallows
     /marketplace-agents, which the site does want indexed - and the audit reported a
     critical conflict that did not exist."""
-    from app.services.seo_report_builder import build_seo_audit_bundle
+    from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
     facts = {
         "pages_checked": 1,
@@ -74,7 +74,7 @@ def test_a_word_the_page_uses_constantly_is_not_a_spelling_mistake():
     """"Zavorik" was flagged as a possible spelling error with "Avoid, Favor, Favorite"
     offered as fixes. A founder who opens a list of 364 issues and finds their company name
     at the top stops trusting the number."""
-    from app.services.content_quality import ContentQuality
+    from app.services.content.content_quality import ContentQuality
 
     text = "Zavorik builds AI teams. Zavorik is fast. We love Zavorik and Zavorik ships."
     brand = {"offset": text.index("Zavorik"), "length": len("Zavorik"),
@@ -91,7 +91,7 @@ def test_a_word_the_page_uses_constantly_is_not_a_spelling_mistake():
 def test_a_duplicate_needs_two_pages_before_it_claims_a_count():
     """"Duplicate title tags on 1 pages" is both ungrammatical and impossible: it meant the
     value was known but the matching page had not been paired to it."""
-    from app.services.seo_report_builder import build_seo_audit_bundle
+    from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
     def _facts(pages):
         return {"pages_checked": len(pages), "robots": {"exists": True},
@@ -122,7 +122,7 @@ def test_partial_field_data_is_not_reported_as_none():
     """CrUX reports each vital separately and needs enough samples for each, so a URL can
     have real-user CLS and no real-user LCP. Testing only for field LCP printed "no field
     data for this URL yet" directly beneath a card headed "Real-World CrUX" showing CLS."""
-    from app.services.seo_report_builder import build_seo_audit_bundle
+    from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
     facts = {"pages_checked": 1, "robots": {"exists": True},
              "sitemap": {"reachable": True, "url_count": 1},
@@ -145,7 +145,7 @@ def test_partial_field_data_is_not_reported_as_none():
 def test_the_alt_signal_is_not_handed_to_the_model_as_well():
     """Reported twice at two severities otherwise - once measured, once model-written -
     and the reader has to work out they are the same fault."""
-    from app.services.seo_report_builder import facts_for_model
+    from app.services.seo.seo_report_builder import facts_for_model
 
     facts = {"pages": [{"url": "https://x.com/", "duplicate_alt_values": ["brand"],
                         "word_count": 400}]}
@@ -156,7 +156,7 @@ def test_the_alt_signal_is_not_handed_to_the_model_as_well():
 def test_the_address_capture_starts_at_a_word():
     """It was reporting "licy Contact Info 1688 Sector 82..." - the tail of "Policy" from
     the footer link above the address."""
-    from app.services.seo_audit_service import SeoAuditService
+    from app.services.seo.seo_audit_service import SeoAuditService
 
     html = ("<a>Privacy Policy</a><p>Contact Info 1688 Sector 82, JLPL Industrial Area, "
             "Sahibzada Ajit Singh Nagar, Punjab 140308</p>")
@@ -170,7 +170,7 @@ def test_an_emoji_does_not_shift_every_offset_after_it():
     a heading and every offset after it arrives one too high, so samples come back sliced a
     character late - "uesday" for "Tuesday", "o " for "on " - and the proper-noun filter
     compares characters that are not the flagged word at all."""
-    from app.services.content_quality import ContentQuality
+    from app.services.content.content_quality import ContentQuality
 
     text = "Ship it 🚀 on Tuesday, July 8"
     word = "Tuesday"
@@ -191,8 +191,8 @@ def test_a_word_another_english_spells_that_way_is_not_a_mistake(monkeypatch):
     is. Neither is a mistake - it is us asserting a dialect the site never claimed. Answered
     by asking the other dictionary rather than by a table of -ise/-ize pairs, so it holds for
     words nobody thought to list."""
-    from app.services import content_quality as cq_mod
-    from app.services.content_quality import ContentQuality
+    from app.services.content import content_quality as cq_mod
+    from app.services.content.content_quality import ContentQuality
 
     text = "Our centre is open. We recieve orders."
     spell = {"issueType": "misspelling", "id": "MORFOLOGIK_RULE_EN_US"}
@@ -233,7 +233,7 @@ def test_a_word_another_english_spells_that_way_is_not_a_mistake(monkeypatch):
 def test_the_variant_probe_is_skipped_when_it_cannot_apply():
     """No spelling flags, or a page checked in another language, means there is nothing to
     ask and no second English to ask about."""
-    from app.services.content_quality import ContentQuality
+    from app.services.content.content_quality import ContentQuality
 
     grammar = [{"offset": 0, "length": 3, "rule": {"issueType": "grammar", "id": "X"}}]
     assert ContentQuality._drop_other_variant_spellings("abc", grammar, "en-US") == grammar
@@ -246,7 +246,7 @@ def test_a_sitemap_that_lists_relative_paths_is_still_crawlable():
     "/shapeup", "/handbook", "/guides/...". Handed to the fetcher as-is, all nineteen sampled
     pages failed, and the audit reported on the one page that had worked, the homepage, while
     the header said "Sitemap Size: 171 URLs"."""
-    from app.services.seo_audit_service import SeoAuditService
+    from app.services.seo.seo_audit_service import SeoAuditService
     from app.core.http_client import get_client
 
     xml = ("<urlset><url><loc>/shapeup</loc></url><url><loc>/handbook</loc></url>"
@@ -260,7 +260,7 @@ def test_a_sitemap_that_lists_relative_paths_is_still_crawlable():
         def get(url, **kw):
             return _R()
 
-    import app.services.seo_audit_service as mod
+    import app.services.seo.seo_audit_service as mod
     real = mod.get_client
     mod.get_client = lambda: _C()
     try:
@@ -280,7 +280,7 @@ def test_core_web_vitals_are_judged_on_real_users_when_we_have_them():
     throttled lab load measured 20.2s. Lab finds the cause; the field is the assessment."""
     import re
 
-    from app.services.seo_report_html import _cwv_block
+    from app.services.seo.seo_report_html import _cwv_block
 
     psi = {"lcp": "20.2 s", "cls": "0.035", "tbt": "0 ms",
            "field_lcp_ms": 1400, "field_inp_ms": 120, "field_cls": 0,
@@ -304,7 +304,7 @@ def test_an_email_address_does_not_make_a_company_a_local_business():
     """Every business on the internet publishes one, including software sold in a hundred
     countries from no address at all - and one address in a footer pulled a global SaaS
     product into Local SEO, graded it 15/100 "Critical Gap", and offered local-pack advice."""
-    from app.services.seo_report_builder import build_seo_audit_bundle
+    from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
     facts = {"pages_checked": 1, "robots": {"exists": True},
              "sitemap": {"reachable": True, "url_count": 1},
@@ -330,7 +330,7 @@ def test_a_measured_row_owns_the_metrics_named_in_its_evidence():
     "LCP 20.2 s, CLS 0.035, TBT 0 ms" as its impact. Read by title alone it owned no vital, so
     the model's "Mobile Largest Contentful Paint is 20.2 seconds" survived beside it as a
     second, unmeasured finding about the same number."""
-    from app.services.seo_report_builder import _drop_metrics_owned_by
+    from app.services.seo.seo_report_builder import _drop_metrics_owned_by
 
     owner = [{"issue": "Lighthouse performance score 64/100 (mobile)",
               "impact": "LCP 20.2 s, CLS 0.035, TBT 0 ms"}]
@@ -347,8 +347,8 @@ def test_a_duplicate_description_can_still_be_paired_to_its_pages():
     description is typically 150-160. Every duplicate description came back as "found across
     sampled pages" with the site's own domain as the only location, and the two pages that
     actually clash were never named."""
-    from app.services.seo_audit_service import SeoAuditService
-    from app.services.seo_report_builder import build_seo_audit_bundle
+    from app.services.seo.seo_audit_service import SeoAuditService
+    from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
     desc = ("Trusted by millions, Basecamp puts everything you need to get work done in one "
             "place. It is the calm, organized way to manage projects and communicate.")

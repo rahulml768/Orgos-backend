@@ -73,7 +73,7 @@ def harness(monkeypatch):
             created_tasks[tid] = row
             return row
 
-    monkeypatch.setattr("app.services.task_service.TaskService", _FakeTaskService)
+    monkeypatch.setattr("app.services.workflow.task_service.TaskService", _FakeTaskService)
 
     class _FakeApprovalService:
         def request_approval(self, company_id, title, type, payload, **kwargs):

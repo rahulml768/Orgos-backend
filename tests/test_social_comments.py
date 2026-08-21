@@ -13,8 +13,8 @@ misjudgement from becoming forty.
 
 import pytest
 
-from app.services import social_comments_service as scs
-from app.services.social_comments_service import SocialCommentsService
+from app.services.social import social_comments_service as scs
+from app.services.social.social_comments_service import SocialCommentsService
 
 
 @pytest.fixture

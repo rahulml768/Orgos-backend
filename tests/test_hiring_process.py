@@ -327,7 +327,7 @@ def _service_with(cand: dict, req: dict):
 
 def test_entering_a_step_runs_its_on_enter_work(monkeypatch):
     made = []
-    monkeypatch.setattr("app.services.task_service.TaskService.create_task",
+    monkeypatch.setattr("app.services.workflow.task_service.TaskService.create_task",
                         lambda self, company_id, data: made.append(data) or {"id": "t1"})
 
     req = {"id": "req1", "company_id": "co1", "hire_type": "human", "title": "QA",
@@ -353,9 +353,9 @@ def test_entering_a_step_runs_its_on_enter_work(monkeypatch):
 def test_a_message_to_the_candidate_waits_for_a_person(monkeypatch):
     """The step asked for it; a human still decides. Nothing is sent by the hook itself."""
     sent, approvals = [], []
-    monkeypatch.setattr("app.services.candidate_notice_service.CandidateNoticeService.notify",
+    monkeypatch.setattr("app.services.hiring.candidate_notice_service.CandidateNoticeService.notify",
                         lambda self, c, stage, **k: sent.append(stage) or {"sent": True})
-    monkeypatch.setattr("app.services.approval_service.ApprovalService.request_approval",
+    monkeypatch.setattr("app.services.workflow.approval_service.ApprovalService.request_approval",
                         lambda self, **kw: approvals.append(kw) or {"id": "ap1"})
 
     req = {"id": "req1", "company_id": "co1", "hire_type": "human", "title": "QA",
@@ -381,7 +381,7 @@ def test_a_failing_hook_never_stops_the_pipeline(monkeypatch):
     def boom(self, company_id, data):
         raise RuntimeError("task service down")
 
-    monkeypatch.setattr("app.services.task_service.TaskService.create_task", boom)
+    monkeypatch.setattr("app.services.workflow.task_service.TaskService.create_task", boom)
 
     req = {"id": "req1", "company_id": "co1", "hire_type": "human", "title": "QA",
            "role_spec": {"hiring_process": {"steps": normalize_steps([
@@ -455,7 +455,7 @@ def test_a_candidate_moving_normally_is_not_shown_as_held():
 
 def test_a_round_owing_write_ups_does_not_pass_on_one_persons_notes(monkeypatch):
     monkeypatch.setattr(
-        "app.services.interview_service.InterviewService.count_feedback",
+        "app.services.hiring.interview_service.InterviewService.count_feedback",
         lambda self, company_id, candidate_id, round_name=None: 1)
     req = _panel_req(required_reviewers=3)
     svc, store = _service_with(_at_step("tech_round_1"), req)
@@ -469,7 +469,7 @@ def test_a_round_owing_write_ups_does_not_pass_on_one_persons_notes(monkeypatch)
 
 def test_the_last_write_up_releases_the_round(monkeypatch):
     monkeypatch.setattr(
-        "app.services.interview_service.InterviewService.count_feedback",
+        "app.services.hiring.interview_service.InterviewService.count_feedback",
         lambda self, company_id, candidate_id, round_name=None: 3)
     req = _panel_req(required_reviewers=3)
     svc, store = _service_with(_at_step("tech_round_1"), req)
@@ -483,7 +483,7 @@ def test_the_last_write_up_releases_the_round(monkeypatch):
 def test_the_company_can_proceed_without_them_deliberately(monkeypatch):
     """A gate, not a wall - and the override is recorded rather than silent."""
     monkeypatch.setattr(
-        "app.services.interview_service.InterviewService.count_feedback",
+        "app.services.hiring.interview_service.InterviewService.count_feedback",
         lambda self, company_id, candidate_id, round_name=None: 0)
     req = _panel_req(required_reviewers=2)
     svc, _ = _service_with(_at_step("tech_round_1"), req)
@@ -495,7 +495,7 @@ def test_the_company_can_proceed_without_them_deliberately(monkeypatch):
 def test_a_rejection_is_never_held_up_by_missing_write_ups(monkeypatch):
     """Nobody should have to file three assessments before a no can be recorded."""
     monkeypatch.setattr(
-        "app.services.interview_service.InterviewService.count_feedback",
+        "app.services.hiring.interview_service.InterviewService.count_feedback",
         lambda self, company_id, candidate_id, round_name=None: 0)
     req = _panel_req(required_reviewers=3)
     svc, store = _service_with(_at_step("tech_round_1"), req)

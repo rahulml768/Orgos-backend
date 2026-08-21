@@ -14,8 +14,8 @@ import types
 
 import pytest
 
-from app.services import offer_service as os_mod
-from app.services.offer_service import OfferService
+from app.services.hiring import offer_service as os_mod
+from app.services.hiring.offer_service import OfferService
 
 def _visible_text(html: str) -> str:
     """What a reader sees - markup and inline CSS stripped, so assertions are about the

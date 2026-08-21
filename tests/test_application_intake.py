@@ -131,7 +131,7 @@ def test_a_row_written_before_intake_tracking_is_not_declared_broken():
 # ── The parse step ───────────────────────────────────────────────────────────
 
 def test_the_parse_writes_the_fields_and_syncs_the_pool_record(monkeypatch):
-    monkeypatch.setattr("app.services.resume_parser.parse_resume",
+    monkeypatch.setattr("app.services.hiring.resume_parser.parse_resume",
                         lambda text, **k: {"version": "1", "skills": ["Python"]})
     cand = _cand(profile={"email": "r@e.com", "resume_text": "x" * 200})
     svc, rows, calls = _intake(cand)
@@ -159,7 +159,7 @@ def test_no_resume_text_means_the_parse_was_never_owed():
 
 
 def test_a_parse_that_cannot_be_written_is_a_failure_not_a_success(monkeypatch):
-    monkeypatch.setattr("app.services.resume_parser.parse_resume",
+    monkeypatch.setattr("app.services.hiring.resume_parser.parse_resume",
                         lambda text, **k: {"version": "1", "skills": []})
     cand = _cand(profile={"resume_text": "x" * 200})
     svc, rows, _ = _intake(cand, patch_ok=False)
@@ -174,7 +174,7 @@ def test_answers_that_were_given_but_not_stored_are_recorded_as_a_failure(monkey
     """The silent one with a second victim: a lost answer becomes a "declined" in the
     bias audit months later."""
     monkeypatch.setattr(
-        "app.services.candidate_privacy_service.record_demographics",
+        "app.services.hiring.candidate_privacy_service.record_demographics",
         lambda company_id, candidate_id, answers: False)
     cand = _cand()
     svc, _, _ = _intake(cand)
@@ -195,7 +195,7 @@ def test_a_raising_demographics_write_does_not_escape_the_intake(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("table is gone")
 
-    monkeypatch.setattr("app.services.candidate_privacy_service.record_demographics", boom)
+    monkeypatch.setattr("app.services.hiring.candidate_privacy_service.record_demographics", boom)
     cand = _cand()
     svc, _, _ = _intake(cand)
     out = svc._record_demographics("co", "c1", {"gender": "female"})
@@ -205,7 +205,7 @@ def test_a_raising_demographics_write_does_not_escape_the_intake(monkeypatch):
 # ── Repair ───────────────────────────────────────────────────────────────────
 
 def test_repair_finishes_the_step_that_failed(monkeypatch):
-    monkeypatch.setattr("app.services.resume_parser.parse_resume",
+    monkeypatch.setattr("app.services.hiring.resume_parser.parse_resume",
                         lambda text, **k: {"version": "1", "skills": ["SQL"]})
     cand = _cand(profile={"resume_text": "x" * 200,
                           "intake": {"resume_parsed": {"ok": False, "attempts": 1},
@@ -244,7 +244,7 @@ def test_repair_refuses_a_candidate_from_another_workspace():
 
 
 def test_the_sweep_only_touches_incomplete_applications(monkeypatch):
-    monkeypatch.setattr("app.services.resume_parser.parse_resume",
+    monkeypatch.setattr("app.services.hiring.resume_parser.parse_resume",
                         lambda text, **k: {"version": "1"})
     done = _cand("done", profile={"intake": {name: {"ok": True} for name in STEPS}})
     torn = _cand("torn", profile={"resume_text": "x" * 200,
