@@ -77,7 +77,24 @@ class AdsChannelAgent(EmployeeAgent):
                   "landing_url": {"type": "string"},
                   "keywords": {"type": "array", "items": {"type": "string"}},
                   "headlines": {"type": "array", "items": {"type": "string"}},
-                  "descriptions": {"type": "array", "items": {"type": "string"}}},
+                  "descriptions": {"type": "array", "items": {"type": "string"}},
+                  # WITHOUT THESE THE FOUNDER'S OWN WORDS WERE DROPPED. Asked for a
+                  # campaign on "maximize conversions", the tool had no field to carry it,
+                  # so the payload defaulted to manual_cpc and the approval card said
+                  # manual_cpc - a different campaign from the one that was asked for, with
+                  # nothing anywhere saying it had changed.
+                  "bidding_strategy": {
+                      "type": "string",
+                      "enum": ["manual_cpc", "maximize_clicks", "maximize_conversions",
+                               "target_cpa", "maximize_conversion_value"],
+                      "description": "What the founder asked for. Pass it through even if "
+                                     "you doubt the account can support it - preflight "
+                                     "will say so, and a silent substitution is worse "
+                                     "than a refusal they can read."},
+                  "target_cpa": {"type": "string",
+                                 "description": "Only with target_cpa bidding"},
+                  "locations": {"type": "array", "items": {"type": "string"},
+                                "description": "Places to target, as named"}},
                  ["objective", "budget"]),
         ]
 

@@ -69,7 +69,9 @@ def test_the_parts_that_need_the_founder_are_counted():
     them, the count would go to zero and the subject would say nothing needs them."""
     sections = d.parse("*Needs you*\n- Approve the ad test.\n*At risk*\n- A goal is stalling.\n")
     assert d.action_count(sections) == 2
-    assert d.subject_for("X", sections).endswith("2 things need you")
+    # Counting moved out of the subject and into the tail: what leads is the ask itself.
+    subject = d.subject_for("X", sections)
+    assert "+1 more" in subject and subject.startswith("X - ")
 
 
 def test_a_briefing_with_only_reporting_parts_counts_nothing():

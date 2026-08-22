@@ -95,6 +95,8 @@ async def _heartbeat_loop():
                       "MemoryMaintenance")
     guardian = _service("campaign guardian", "app.services.campaign_guardian",
                         "CampaignGuardian")
+    ppc_auto = _service("ppc automation", "app.services.analytics.google_ads_automation",
+                        "GoogleAdsAutomation")
     monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
     proactive = _service("proactive review", "app.services.company.proactive_service",
@@ -207,6 +209,14 @@ async def _heartbeat_loop():
 
             # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──
             await _step("campaign guardian", guardian, "guard_all_companies")
+
+            # ── Google Ads PPC automation: Tier-1 protective mutates + Tier-2 approvals ──
+            # Once per company local day (same briefing-hour gate as proactive). Never
+            # enables/launches campaigns or does major budget increases.
+            ppc = await _step("ppc automation", ppc_auto, "run_for_all_companies",
+                              BRIEFING_HOUR, timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if ppc.get("tier1") or ppc.get("tier2") or ppc.get("alerts"):
+                log.info(f"PPC automation tick: {ppc}")
 
             # ── Org monitoring: workflow runtime, stale approvals, failure budgets ──
             mon = await _step("org monitoring", monitoring, "monitor_all_companies") or {}

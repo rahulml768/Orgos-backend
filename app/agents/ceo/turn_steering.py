@@ -68,6 +68,91 @@ def _args_for(tool: str, route, user_message: str) -> dict:
     return {}
 
 
+#: Below this, a message is a greeting or an acknowledgement and never needs a lookup.
+_LOOKUP_MIN_WORDS = 4
+
+
+def needs_a_lookup(message: str) -> bool:
+    """Can this be answered by thinking, or does somebody have to go and READ something?
+
+    The last gap, and the only one a prompt could not close. Everything upstream decides
+    WHO should answer; none of it stops Alex answering a question about the founder's own
+    account from memory when the turn is classified as chat. Measured across 25 real
+    messages: twelve failures, and ten of them were the same event - not one tool ran, so
+    the reply was written from nothing.
+
+    Four separate prompt-level attempts moved that number and none of it closed it, which
+    is what an unreliable judgement looks like when it is applied as an instruction. Asked
+    as its OWN question, with nothing else to weigh, the same judgement is reliable enough
+    to act on - and here it decides a boundary rather than offering advice: yes means the
+    turn MUST call a tool.
+
+    Kept deliberately short. A longer version of this prompt, tried on the sibling check in
+    agent.py, classified worse - the model read past the question.
+    """
+    text = (message or "").strip()
+    if len(text.split()) < _LOOKUP_MIN_WORDS:
+        return False
+    try:
+        from app.agents.ceo.agent import _llm_call, GROQ_MODEL
+        import json as _json
+        import re as _re
+
+        resp = _llm_call(
+            False, model=GROQ_MODEL, temperature=0, max_tokens=60,
+            response_format={"type": "json_object"},
+            messages=[{"role": "system", "content":
+                "Someone is asking their assistant something.\n"
+                "To answer it truthfully, would somebody have to OPEN one of the company's "
+                "own systems - their ad account, analytics, inbox, calendar, records - and "
+                "read what is in it? That includes asking what a number is, what an account "
+                "holds, whether something is set up, or what a platform would decide about "
+                "their specific content.\n"
+                "Answer false for advice, opinions, how-to, and anything answerable from "
+                "general knowledge.\n"
+                'JSON only: {"lookup": true|false}'},
+                {"role": "user", "content": text[:600]}],
+        )
+        raw = (resp.choices[0].message.content or "").strip()
+        m = _re.search(r"\{.*\}", raw, _re.S)
+        return bool(m and _json.loads(m.group(0)).get("lookup"))
+    except Exception as e:
+        # A failed check must not force a tool call. Getting no answer is the status quo;
+        # forcing a tool on a turn nobody judged would be a new failure of its own.
+        log.debug(f"lookup check skipped: {e}")
+        return False
+
+
+def _norm(role) -> str:
+    """Role names as they are compared everywhere else - the repository match uses the
+    same shape, so a hyphen or a space must not read as a different person."""
+    return str(role or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _role_exists(company_id: str, department: str | None, role: str) -> bool:
+    """Is this role actually on that team? Unknown counts as no.
+
+    A lookup that fails must not silently rewrite a delegation to somebody who was never
+    hired - the model's own choice is at least a real member of the roster.
+    """
+    if not company_id or not department or not role:
+        return False
+    try:
+        from app.repositories.agent_repository import AgentRepository
+        from app.repositories.department_repository import DepartmentRepository
+
+        dept = next((d for d in DepartmentRepository().get_by_company(company_id)
+                     if (d.get("name") or "").strip().lower()
+                     == department.strip().lower()), None)
+        if not dept:
+            return False
+        return any(_norm(e.get("role")) == _norm(role)
+                   for e in AgentRepository().get_by_department(dept["id"]))
+    except Exception as e:
+        log.debug(f"roster check skipped: {e}")
+        return False
+
+
 def correct_tool_call(
     fn_name: str,
     fn_args: dict,
@@ -77,6 +162,7 @@ def correct_tool_call(
     iteration: int,
     force_first_tool: bool,
     routed_tool: str | None,
+    company_id: str = "",
     label: str = "CeoAgent",
 ) -> tuple[str, dict]:
     """The tool this call should actually be, and its arguments.
@@ -117,6 +203,32 @@ def correct_tool_call(
                                   or fn_args.get("department") or "Marketing"),
                    "task": fn_args.get("task") or getattr(route, "task", None) or ""}
         fn_name = "delegate_to_department"
+
+    # 1b. right tool, wrong person
+    elif (fn_name == "delegate_to_specialist" and action == "delegate"
+            and getattr(route, "role", None)
+            and _norm(fn_args.get("role")) != _norm(route.role)):
+        # THE ROUTER ALREADY DECIDED THIS, and it decided it by reading the message with a
+        # prompt built for exactly that question. Alex then picks the role again from
+        # memory of a fifty-tool system prompt, and sometimes picks differently - measured
+        # on the same sentence twice: "google ads account ka health check karo" went to
+        # google_ads_manager on one run and demand_gen_specialist on the next. The second
+        # one has no Google Ads tools at all, so it asked the founder to send a CSV export
+        # of an account the product is already connected to.
+        #
+        # The nudge names the role in plain words and is disagreed with anyway, which is
+        # the same finding `forced_tool_name` records one layer up: an instruction is
+        # something a model can argue with, an argument it never chose is not. Pinning the
+        # tool while leaving its arguments free left exactly half the decision unbound.
+        #
+        # Only when that role really exists on the team, because a routed role nobody has
+        # hired is a worse answer than the model's own pick.
+        if _role_exists(company_id, getattr(route, "department", None), route.role):
+            log.info(f"{label}: router routed to {route.role}, model called "
+                     f"{fn_args.get('role')!r} - using the router's")
+            fn_args = {**fn_args, "role": route.role,
+                       "department": getattr(route, "department", None)
+                       or fn_args.get("department")}
 
     # 2. routed to the team, went somewhere else entirely
     if (iteration == 0 and force_first_tool and routed_tool

@@ -197,6 +197,37 @@ def _is_our_seo_site_report(msg: str) -> bool:
         return False
     return True
 
+
+def _is_point_in_time_diagnosis(msg: str) -> bool:
+    """A reading of how things stand NOW - the window cannot change the answer.
+
+    Measured: 'why are our conversions zero' and 'is tracking set up' got the
+    30/90/12-months question even after the prompt said not to, because
+    google_ads_manager is a WINDOWED_ROLE and the belt only drops the ask for
+    roles outside that set. Tag firing / account contents / approval verdicts
+    do not differ by period the way 'how did we do last month' does.
+    """
+    text = re.sub(r"\s+", " ", (msg or "").lower()).strip()
+    if not text:
+        return False
+    # An explicit period already named - leave the router's window flag alone.
+    if _HAS_WINDOW.search(text) or re.search(r"\b(last|past|previous)\s+\d+\s*(day|days|week|weeks|month|months|year|years)\b", text):
+        return False
+    # Period reports still want a window even when they mention "why" in passing.
+    if re.search(r"\b(report|dashboard|performance over|how did we|how have we)\b", text):
+        return False
+    return bool(re.search(
+        r"\b("
+        r"why\b.*\b(zero|0|not (working|firing|recording)|silent|broken)|"
+        r"(is|are|was|were)\b.*\b(set up|setup|connected|configured|firing|tracking|enabled)|"
+        r"what('?s| is| are)\b.*\b(in (the|our) account|connected|set up)|"
+        r"(check|audit|health check)\b.*\b(account|tracking|conversion)|"
+        r"(would|will)\b.*\b(be )?(allowed|approved|disapproved|rejected)|"
+        r"policy check|ad copy"
+        r")\b",
+        text,
+    ))
+
 # The specialists Alex can route to, with what each one owns. This is the SINGLE
 # source of truth for roles (it used to be copy-pasted across several methods).
 # Roles whose deliverable is measured OVER A DATE RANGE, and so the only ones a reporting
@@ -218,7 +249,9 @@ WINDOWED_ROLES: frozenset[str] = frozenset({
 ROLE_CATALOG: dict[str, str] = {
     # ── Marketing ──
     "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
-    "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings, site audits",
+    "seo_specialist": "SEO - ORGANIC search, which costs nothing per visit: the keywords a "
+                       "page can RANK for, meta tags, on-page optimisation, rankings, site audits. "
+                       "A keyword that SPENDS money is not this",
     "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy",
     "marketing_analyst": "OUR OWN performance numbers over a period - Google Analytics, Search Console, traffic and channel reports. NOT research about other companies (that is research_analyst)",
     "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
@@ -230,7 +263,11 @@ ROLE_CATALOG: dict[str, str] = {
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
     "social_media_manager": "organic social - platform adaptation, posting calendars, scheduling and publishing posts",
-    "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, keywords, ad copy, performance",
+    "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
+                          "the company BUYS, ad copy, spend and results. Money leaving on search is "
+                          "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "
+                          "conversions read the way they do - even though the word 'keyword' is "
+                          "shared with SEO, only one of the two can spend anything",
     "meta_ads_manager": "paid ads on Meta / Facebook / Instagram - campaign setup, budgets, audiences, creative, performance",
     # ── Sales ──
     "sales_development_rep": "top of funnel - finding and QUALIFYING prospects, ideal customer profiles, researched prospect lists",
@@ -589,10 +626,12 @@ class IntentRouter:
         departments: list[dict],
         agents: list[dict] | None = None,
         has_pending_approval: bool = False,
+        connected: list[str] | None = None,
     ) -> RouteDecision:
         message = (user_message or "").strip()
         dept_names = [d.get("name", "") for d in (departments or []) if d.get("name")]
         roles_table = _roles_from_agents(agents or [])
+        self._connected = [str(c) for c in (connected or []) if c]
 
         # A pending gate changes what an "approve"/"reject" message means, so it's part
         # of the memo key - the same words route differently with vs without a gate open.
@@ -711,6 +750,10 @@ class IntentRouter:
                                    role_homes=role_homes)
         if decision is None:  # LLM unavailable → keyword heuristic
             decision = self._route_keyword(message, history or [], dept_names)
+        else:
+            decision = self._confirm_chat_verdict(
+                decision, message, history or [], dept_names, roles_table,
+                has_pending_approval=has_pending_approval, role_homes=role_homes)
 
         # ── The hire fork, decided here rather than downstream ────────────────
         # Asked to hire without saying which KIND, the big router kept choosing "delegate"
@@ -849,6 +892,12 @@ class IntentRouter:
         if decision.ask_report_window and _is_our_seo_site_report(message):
             decision = replace(decision, ask_report_window=False)
 
+        # Belt: point-in-time diagnosis never needs a window either - including when the
+        # specialist is a WINDOWED_ROLE. Prompt alone did not hold for Ads/tracking asks.
+        if decision.ask_report_window and _is_point_in_time_diagnosis(message):
+            log.info("IntentRouter: dropping window ask - point-in-time diagnosis")
+            decision = replace(decision, ask_report_window=False)
+
         if decision.ask_report_window and decision.action != "chat":
             decision = RouteDecision(action="chat", source=decision.source,
                                      department=decision.department, ask_report_window=True,
@@ -877,6 +926,48 @@ class IntentRouter:
         return decision
 
     # ── LLM path (primary) ──────────────────────────────────────────────────────
+
+    def _confirm_chat_verdict(
+        self, decision, message: str, history: list[dict], dept_names: list[str],
+        roles_table: str, *, has_pending_approval: bool, role_homes: dict,
+    ):
+        """Ask a second time before letting a substantive message be answered as chat.
+
+        The verdict is not reliably repeatable. Measured on one sentence run four times
+        through the whole path - "check this ad copy for Google Ads" - two runs delegated
+        to the ads manager and two came back as chat, where Alex answered from memory and
+        invented a policy ruling Google had never given. Temperature is already 0; this is
+        the model's own variance, so no wording fixes it.
+
+        The two mistakes are not equally expensive, which is what makes one extra call
+        worth it and tells us which verdict to keep. Work sent to a specialist who turns
+        out to be unnecessary costs a little time. A real request answered as chat is
+        answered from nothing at all - no tool runs, no account is read, and the founder
+        gets a confident paragraph they cannot tell from a measurement. This file already
+        records that asymmetry one layer down, where a "chat" verdict on a substantive
+        message is refused the cache for the same reason.
+
+        So only that one direction is re-asked, and only when the message is long enough
+        to be real work - greetings agree with themselves and never reach here. Two
+        independent "chat" answers ARE agreement and stand. One dissent wins, because a
+        classifier that saw work in it once had a reason, and the cost of believing it is
+        far below the cost of ignoring it.
+        """
+        if decision.action != "chat" or _chat_verdict_is_safe_to_cache(message):
+            return decision
+        second = self._route_llm(message, history, dept_names, roles_table,
+                                 has_pending_approval=has_pending_approval,
+                                 role_homes=role_homes)
+        if second is None or second.action == "chat":
+            # AGREED CHAT, BUT NOT A GREETING - so the tool loop stays on. A chat turn
+            # normally skips it for speed, which also removes every tool Alex has; asked
+            # something substantive she then answers from memory, and what comes back is a
+            # confident paragraph about an account nobody opened. This does not force a
+            # tool, it only removes the shortcut that guaranteed there would be none.
+            return replace(decision, needs_tools=True)
+        log.info(f"IntentRouter: first pass said chat, second said {second.action} "
+                 f"({second.department}/{second.role}) - taking the work verdict")
+        return replace(second, reason=f"{second.reason}; chat verdict overturned"[:160])
 
     def _route_llm(
         self, message: str, history: list[dict], dept_names: list[str],
@@ -961,10 +1052,36 @@ class IntentRouter:
             "    Do NOT propose_workflow or delegate for pure advice questions.\n"
             "    A POLITE REQUEST IS NOT A QUESTION: 'can you write the post' wants the post, not "
             "an opinion about posts. Chat is for wanting to KNOW, not wanting something DONE.\n"
+            "    BUT WANTING TO KNOW IS ONLY CHAT WHEN THE ANSWER CAN BE THOUGHT OUT. A question "
+            "about what the company's own numbers ARE - what is in an account, what something "
+            "cost, how a campaign performed, why a figure reads the way it does, whether "
+            "something is set up correctly - cannot be answered from judgement or from this "
+            "conversation. Somebody has to go and READ a connected system. Route it to whoever "
+            "owns that system, never to chat: answered as chat it becomes a confident sentence "
+            "about an account nobody looked at, and a founder cannot tell that from a "
+            "measurement. 'What should our budget be' is advice and belongs here; 'what IS our "
+            "budget' is a reading and does not.\n"
+            "    THE SAME LINE APPLIES TO VERDICTS. 'Would this ad copy be allowed', 'will "
+            "this be approved', 'is this set up right' - the true answer belongs to an "
+            "outside system that can be ASKED, and the specialist who owns that system asks "
+            "it. Judging it yourself produces a confident ruling that the founder cannot "
+            "tell apart from the platform's own, and platforms refuse things people expect "
+            "to pass and pass things people expect to be refused. Route it.\n"
             "    This ALSO covers greetings, small talk, thanks, and acknowledgements in ANY "
             "language or spelling (e.g. a bare 'hi', 'namaste', 'hola', 'oi', 'thx', 'ok cool') "
             "- when the message carries no work request, it is chat.\n"
-            "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
+            + ("    WHO CAN ACTUALLY ANSWER: the ONLY platforms connected to this workspace "
+               "are " + ", ".join(self._connected) + ". Any other platform named in the "
+               "role list below - analytics, Search Console, a CRM, an ad network absent "
+               "from that list - CANNOT BE READ AT ALL right now. So when a question about "
+               "our own numbers could belong to more than one specialist, route it to one "
+               "whose platform IS connected. Sending it to a specialist who cannot open "
+               "their tool produces a page of general troubleshooting about a system "
+               "nobody can see, and that is worse than useless because it reads like an "
+               "answer. If no connected specialist covers it, route it to the closest one "
+               "anyway - they will say what is not connected, which is the true answer.\n"
+               if getattr(self, "_connected", None) else "")
+            + "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
             "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Zavorik AI',\n"
             "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
@@ -1018,7 +1135,14 @@ class IntentRouter:
             "or specific dates). Alex then asks which window before anything runs. The moment a "
             "window IS named it is normal delegate work again. This holds even when the message "
             "bundles other work (e.g. an SEO audit): ask the window once, then everything runs. "
-            "The test is MEASURED NUMBERS OVER TIME, never a tool's name appearing: researching a "
+            "THE TEST THAT SETTLES IT: would naming a window CHANGE the answer? If it would not, "
+            "there is no window to ask for. 'Why do our conversions read zero', 'is tracking set "
+            "up right', 'what is in the account' are diagnoses of how things stand RIGHT NOW - "
+            "the tag is firing or it is not, and 30 days versus 90 does not move that. Asking for "
+            "a window there just delays the work by a turn and makes Alex look like he did not "
+            "understand. A report ('how did we do last month') genuinely differs by window; a "
+            "diagnosis does not.\n"
+            "    The test is MEASURED NUMBERS OVER TIME, never a tool's name appearing: researching a "
             "COMPANY that happens to sell an analytics tool - a competitor dossier, pricing or "
             "feature research on Ahrefs, SEMrush, Google - has no window at all, so leave it false "
             "and route it as the research work it is. Point-in-time work (an SEO audit / SEO "
@@ -1083,6 +1207,13 @@ class IntentRouter:
             "this company to avoid. Choose delegate with the best-fit owner and let Alex offer the "
             "alternative alongside the finished work. Reserve ask_owner for a real fork, and put "
             "the 2-3 candidates in \"options\".\n"
+            "  IT ASKS WHO, NEVER WHICH. A missing DETAIL is not an owner question: 'which "
+            "campaign', 'which ad', 'which keyword', 'what is currently set' are facts the "
+            "connected system already holds, and the specialist who owns that system can open "
+            "it and see. Measured: 'block the free search terms' and 'replace our worst ad' "
+            "both came back as ask_owner on an account with exactly ONE campaign - a question "
+            "the account answers, put to the founder instead. Delegate it; the specialist looks "
+            "first and asks afterwards only if what it finds is genuinely ambiguous.\n"
             "  IT IS ABOUT NEW WORK ONLY. A question ABOUT work that already exists - who owns the "
             "current/open tasks, who is doing what, what is everyone working on, the status of "
             "ongoing work - is not new work and must never be ask_owner. That is a read: choose "

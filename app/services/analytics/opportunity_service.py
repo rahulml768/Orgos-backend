@@ -35,7 +35,8 @@ class OpportunityService:
         self._temporal = TemporalRepository()
         self._companies = CompanyRepository()
 
-    def gather(self, company_id: str, *, include_site: bool = True) -> dict:
+    def gather(self, company_id: str, *, include_site: bool = True,
+               mark_watched_surfaced: bool = True) -> dict:
         signals: dict = {}
 
         # 1. External: fresh, relevant news (competitor moves, market shifts).
@@ -66,6 +67,10 @@ class OpportunityService:
         #    signal source that is about the outside world on OUR terms - someone on a
         #    team said "tell me when this moves" - so it runs before we report, not on a
         #    separate schedule the founder would have to reason about.
+        #
+        #    mark_watched_surfaced=False when the caller still needs to PRINT them into a
+        #    digest first. Burning them here while the consumer dropped the field was how
+        #    fresh watch hits vanished and only the static PageSpeed line survived.
         try:
             from app.services.analytics.signal_watch_service import SignalWatchService
             from app.repositories.watch_repository import SignalRepository
@@ -73,12 +78,15 @@ class OpportunityService:
             found = SignalRepository().unsurfaced(company_id, limit=15)
             if found:
                 signals["watched_entities"] = [
-                    {"entity": s.get("entity_name"), "headline": s.get("headline"),
+                    {"id": s.get("id"), "entity": s.get("entity_name"),
+                     "headline": s.get("headline"),
                      "detail": (s.get("detail") or "")[:220], "type": s.get("signal_type"),
                      "watch_for": s.get("watch_for"), "url": s.get("source_url")}
                     for s in found
                 ]
-                SignalRepository().mark_surfaced([s["id"] for s in found if s.get("id")])
+                if mark_watched_surfaced:
+                    SignalRepository().mark_surfaced(
+                        [s["id"] for s in found if s.get("id")])
         except Exception as e:
             log.debug(f"opportunity watch sweep skipped: {e}")
 

@@ -318,8 +318,25 @@ class BriefingService:
     def _compose(self, company_id: str, data: dict) -> str:
         """Write the briefing. Try Alex's LLM voice; fall back to a clean template."""
         structured = self._structured_summary(data)
-        llm_text = self._llm_briefing(structured) if data["has_content"] else None
+        prior = self._prior_briefing_excerpt(company_id)
+        llm_text = (self._llm_briefing(structured, prior=prior)
+                    if data["has_content"] else None)
         return llm_text or self._template_briefing(data)
+
+    def _prior_briefing_excerpt(self, company_id: str) -> str:
+        """Most recent morning briefing already sent - novelty ground truth."""
+        try:
+            rows = self._briefings.list_recent(company_id, limit=8)
+        except Exception:
+            return ""
+        for row in rows:
+            if (row.get("kind") or "daily") != "daily":
+                continue
+            body = (row.get("content") or "").strip()
+            if not body:
+                continue
+            return body if len(body) <= 1600 else body[:1600] + "…"
+        return ""
 
     @staticmethod
     def _meeting_line(row: dict, company: dict) -> str:
@@ -521,22 +538,33 @@ class BriefingService:
         "item under a heading. No 'Subject:', no sign-off, no emoji."
     )
 
-    def _llm_briefing(self, structured: str) -> str | None:
+    def _llm_briefing(self, structured: str, *, prior: str = "") -> str | None:
         if not structured.strip():
             return None
         try:
             # Same primary model the live chat uses - the briefing is a flagship
             # surface and was previously written by the smallest model in the stack.
             from app.agents.ceo.agent import _llm_call, _default_use_gemini
+            user = f"Today's state:\n{structured}\n\n"
+            if prior:
+                user += (
+                    "YESTERDAY'S BRIEFING (already sent):\n"
+                    f"{prior}\n\n"
+                    "Do NOT rewrite the same morning. Lead with what changed or got worse "
+                    "since yesterday. If the state is essentially unchanged, say that in "
+                    "one short line under *At risk* or *Today* and do not repeat the same "
+                    "overdue/stale list in the same words. Write the briefing.\n"
+                )
+            else:
+                user += "Write the briefing.\n"
             resp = _llm_call(
                 _default_use_gemini(),
                 grok_fast=True,
                 messages=[
                     {"role": "system", "content": self._BRIEFING_SYSTEM},
-                    {"role": "user", "content":
-                        f"Today's state:\n{structured}\n\nWrite the briefing."},
+                    {"role": "user", "content": user},
                 ],
-                temperature=0.4,
+                temperature=0.55,
                 # Raised with the labelled parts. At 450 a briefing that opens with a
                 # schedule and three headings runs out of budget mid-list, and a truncated
                 # digest ends without the part that says what needs the founder - which is

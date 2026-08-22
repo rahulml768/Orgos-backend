@@ -76,6 +76,32 @@ def is_hinglish_latin(text: str) -> bool:
     return bool(_HINGLISH_TOKEN_RE.search(t))
 
 
+#: How the block above starts. Kept next to the code that writes it so the two cannot
+#: drift - a stripper that no longer matches its own prefix fails silently.
+_LANGUAGE_BLOCK_HEAD = "LANGUAGE (from the founder"
+
+
+def strip_language_block(task: str) -> str:
+    """A delegated task with the injected language preamble taken back off.
+
+    The block is prepended to every Marketing delegate, so anything that STORES a task -
+    workflow memory above all - stores the preamble instead of the request. Measured: five
+    remembered `google_ads_manager` workflows, every one of them 220 characters of language
+    rules and not a word about the job. Worse than useless, because they are retrieved by
+    meaning: identical boilerplate matches every future task equally well, so the planner
+    is handed five near-identical non-answers under the heading "how you handled this
+    before" - and plans from that instead of from the tools in front of it.
+
+    Only strips its own prefix, and returns the task untouched when it is not there.
+    """
+    t = (task or "").lstrip()
+    if not t.startswith(_LANGUAGE_BLOCK_HEAD):
+        return task or ""
+    # The block is a run of "- " lines ending in a blank line, by construction above.
+    _, _, rest = t.partition("\n\n")
+    return (rest or t).strip()
+
+
 def deliverable_language_block(user_message: str, task: str = "") -> str:
     """Prepended to every Marketing (etc.) delegate so specialists see the language rule.
 

@@ -55,6 +55,18 @@ def test_deliverable_block_hinglish_not_devanagari():
     assert "native Hindi (Devanagari)" not in block
 
 
+def test_strip_language_block_exposes_the_real_job():
+    """Planner/picker truncate at 600; the block alone is ~650 and hid the task."""
+    from app.agents.language_pref import strip_language_block
+
+    block = deliverable_language_block("instagram post banao", "create IG post")
+    wrapped = block + "audit the Google Ads account and check conversion tracking"
+    assert strip_language_block(wrapped).startswith("audit the Google Ads")
+    assert "LANGUAGE" not in strip_language_block(wrapped)
+    # No block → unchanged
+    assert strip_language_block("plain task") == "plain task"
+
+
 def test_deliverable_block_hindi_asks_devanagari():
     block = deliverable_language_block("hindi mein instagram post", "IG")
     assert "Devanagari" in block or "native Hindi" in block

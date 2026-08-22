@@ -195,6 +195,28 @@ class ApprovalService:
             if len(rows) > 4:
                 lines.append(f"…and {len(rows) - 4} more")
             return "\n".join(lines)
+        if type_ == "ads_campaign_pause":
+            camp = payload.get("campaign_name") or "a campaign"
+            reason = (payload.get("reason") or "").strip()
+            data = payload.get("data") or {}
+            spend = data.get("spend")
+            lines = [f"Pause Google Ads campaign *{camp}*"]
+            if spend is not None:
+                lines.append(f"Spend ${spend:g}, {data.get('conversions') or 0:g} conv "
+                             f"over {data.get('days') or '?'}d")
+            if reason:
+                lines.append(reason[:400])
+            return "\n".join(lines)
+        if type_ == "ads_budget_change":
+            camp = payload.get("campaign_name") or "a campaign"
+            was, now = payload.get("was_budget"), payload.get("daily_budget")
+            money = (f"${was:g} → ${now:g}/day" if was is not None and now is not None
+                     else f"→ ${now:g}/day" if now is not None else "budget change")
+            reason = (payload.get("reason") or "").strip()
+            lines = [f"Budget on *{camp}*: {money}"]
+            if reason:
+                lines.append(reason[:400])
+            return "\n".join(lines)
         if type_ == "ads_campaign":
             plat = payload.get("platform") or "ads"
             budget = payload.get("budget")
@@ -738,6 +760,10 @@ class ApprovalService:
                 return self._execute_ads_campaign(payload)
             if type_ == "ads_bid_change":
                 return self._execute_bid_change(payload)
+            if type_ == "ads_campaign_pause":
+                return self._execute_ads_campaign_pause(payload)
+            if type_ == "ads_budget_change":
+                return self._execute_ads_budget_change(payload)
             if type_ == "agent_review":
                 return {
                     "status": "agent_review_approved",
@@ -827,6 +853,52 @@ class ApprovalService:
                                   "their old bid")
         log.info(f"ads_bid_change applied={len(applied)} failed={len(failed)} on {campaign}")
         return result
+
+    def _execute_ads_campaign_pause(self, payload: dict) -> dict:
+        """Pause a live Google Ads campaign after founder approval (Tier 2)."""
+        from app.services.analytics.ads_platform_service import _run_async
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        campaign = (payload.get("campaign_name") or "").strip()
+        if not company_id or not campaign:
+            return {"status": "failed", "error": "campaign_name required"}
+        out = _run_async(GoogleAdsApiService().pause_campaign(company_id, campaign))
+        if not out.get("success"):
+            return {"status": "failed", "error": out.get("error"), "campaign": campaign}
+        log.info(f"ads_campaign_pause applied on '{campaign}' verified={out.get('verified')}")
+        return {
+            "status": "campaign_paused",
+            "campaign": campaign,
+            "paused": out.get("paused"),
+            "verified": out.get("verified"),
+            "problem": out.get("problem"),
+            "reason": payload.get("reason"),
+        }
+
+    def _execute_ads_budget_change(self, payload: dict) -> dict:
+        """Apply an approved daily budget change and verify the live figure."""
+        from app.services.analytics.ads_platform_service import _run_async
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        campaign = (payload.get("campaign_name") or "").strip()
+        daily = payload.get("daily_budget")
+        if not company_id or not campaign or daily is None:
+            return {"status": "failed", "error": "campaign_name and daily_budget required"}
+        out = _run_async(GoogleAdsApiService().set_campaign_budget(
+            company_id, campaign_name=campaign, daily_budget=daily))
+        if not out.get("success"):
+            return {"status": "failed", "error": out.get("error"), "campaign": campaign}
+        log.info(f"ads_budget_change '{campaign}' {out.get('was')} -> {out.get('daily_budget')}")
+        return {
+            "status": "budget_changed" if not out.get("unchanged") else "unchanged",
+            "campaign": out.get("campaign") or campaign,
+            "was": out.get("was"),
+            "daily_budget": out.get("daily_budget"),
+            "verified": out.get("verified"),
+            "reason": payload.get("reason"),
+        }
 
     def _execute_ads_campaign(self, payload: dict) -> dict:
         """Launch an approved paid campaign. Runs ONLY after human approval and a spend-cap

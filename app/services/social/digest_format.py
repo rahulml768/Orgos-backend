@@ -39,6 +39,7 @@ TONES: dict[str, str] = {
     "next": "plan",
     "needs you": "action",
     "assumed": "caveat",
+    "since yesterday": "note",
     "at risk": "risk",
     "the run-up": "plan",
     "risks": "risk",
@@ -178,13 +179,40 @@ def subject_for(base: str, sections: list[dict]) -> str:
     So "nothing needs you" is now only said when we actually looked and found nothing. When
     the shape never arrived we say nothing about counts, because not knowing and knowing
     there is nothing are different, and only one of them is safe to announce.
+
+    When there ARE asks, name the first one rather than only the count. "2 things need you"
+    is a badge; "Priya waiting 4d · +1 more" is a reason to open.
     """
     if is_unstructured(sections):
         return base
     n = action_count(sections)
     if n <= 0:
         return f"{base} - nothing needs you"
+    hook = _subject_hook(sections)
+    if hook:
+        if n == 1:
+            return f"{base} - {hook}"
+        return f"{base} - {hook} · +{n - 1} more"
     return f"{base} - {n} thing{'s' if n != 1 else ''} need{'' if n != 1 else 's'} you"
+
+
+def _subject_hook(sections: list[dict]) -> str:
+    """First actionable line, shortened for an inbox subject."""
+    for s in sections:
+        if s.get("tone") not in ACTION_TONES:
+            continue
+        for line in s.get("lines") or []:
+            text = re.sub(r"^\s*[-•*•]\s+", "", line or "").strip()
+            if not text or len(text) < 8:
+                continue
+            # Drop soft prefixes the model loves.
+            text = re.sub(
+                r"^(please\s+|can you\s+|could you\s+|need(s)?\s+you\s+to\s+)",
+                "", text, flags=re.I).strip()
+            if len(text) > 52:
+                text = text[:49].rstrip(" ,;:-") + "…"
+            return text
+    return ""
 
 
 # ── rendering the parts that markdown cannot carry ───────────────────────────

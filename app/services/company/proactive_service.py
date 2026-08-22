@@ -19,6 +19,7 @@ Two hard rules make this safe rather than noisy or dangerous:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
@@ -93,6 +94,30 @@ SAFE_TOOLS = {
     "delegate_to_specialist", "delegate_to_department",
 }
 
+#: Report types on the shelf that mean "someone already paid for a diagnosis" - the
+#: morning pass should start the cure (plan + restricted specialist), not ask whether to.
+_ACTIONABLE_SHELF = frozenset({
+    "seo", "seo_audit", "seo_report", "site_audit", "technical_seo",
+    "google_ads", "ads", "ppc", "ads_report", "account_health",
+    "performance", "campaigns", "keywords", "search_terms", "budget",
+    "conversions", "competitor", "market_research",
+})
+
+#: Tool action types that count as closing a shelf loop this run.
+_CLOSE_LOOP_ACTIONS = frozenset({
+    "department_delegated", "specialist_delegated", "deliverable_created",
+})
+
+
+def _shelf_type_actionable(report_type: str | None) -> bool:
+    t = (report_type or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if not t:
+        return False
+    if t in _ACTIONABLE_SHELF:
+        return True
+    return any(k in t for k in ("seo", "ads", "audit", "ppc", "competitor"))
+
+
 #: How much work one unattended review may start. Nobody is watching, and a pass that
 #: fanned out five specialists would spend real money and produce a pile of deliverables
 #: for a founder who asked for none of it. One thing, done, beats five things begun.
@@ -165,27 +190,30 @@ _REVIEW_PROMPT = (
     "busywork off a finished document is its own kind of noise. Equally, never redo what is "
     "already there: restarting something the founder already worked through with you reads "
     "as not having been paying attention.\n\n"
-    "A FINDING IN A DOCUMENT IS A CLAIM, NOT A FACT YOU VERIFIED THIS RUN. A report or audit "
-    "on the shelf lists what it concluded when it was written - and it can be stale, or wrong, "
-    "or already fixed. Do NOT turn its bullet points into a fan-out of assigned tasks. Acting "
-    "on 'the audit says the site has no schema' by creating a 'add schema' task presumes the "
-    "claim is still true (it may not be) and makes the founder's prioritisation and assignment "
-    "decisions for them. When a produced report suggests work worth doing, SURFACE it under "
-    "'What needs you' as one short proposal ('the SEO audit flagged 4 fixes - want me to queue "
-    "them?'), and let the founder greenlight it. The only signals you ACT on directly are the "
-    "ones gathered fresh THIS run (the SIGNALS section) - those are measured; a document's "
-    "internal claims are not.\n"
+    "A FINDING IN A DOCUMENT IS A CLAIM ABOUT THE PAST, NOT A REASON TO ASK PERMISSION. "
+    "A report or audit on the shelf lists what it concluded when it was written - it can be "
+    "stale, wrong, or already fixed. Do NOT fan its bullets into assigned tasks for owners "
+    "you invent, and do NOT restate its technical claims as fresh facts you verified this "
+    "run. What you MUST do is CLOSE THE LOOP with safe internal work:\n"
+    "  1) find_deliverable on the report (use the id in WHAT WE'VE PRODUCED LATELY).\n"
+    "  2) write_deliverable a short fix / prioritization plan that cites the report id and "
+    "labels assumptions ('from report dated X - not re-crawled today').\n"
+    "  3) delegate_to_specialist the VERIFY-AND-DRAFT remediations (Reese for SEO, Logan "
+    "for Google Ads, etc.) - research, rewrite, draft fixes only. They inherit your limits: "
+    "no publish, send, or spend.\n"
+    "Asking 'want me to queue the SEO fixes?' when you could have written the plan and "
+    "started Reese is the failure this pass exists to stop. THE COMPANY still pays for "
+    "anything live (push to site, change bids, send mail) - those stay under *What needs "
+    "you*, AFTER the plan and the specialist draft have already started.\n"
     "YOU CANNOT SEE WHAT YOU CANNOT MEASURE. This pass has read/research tools only - it has "
     "NO way to inspect a website's tags, schema, sitemap, robots file, page code, ad account "
     "or any specialist-technical detail. A web search does not tell you whether a page has a "
-    "canonical tag. So you must NEVER assert a specific technical finding - not 'the site lacks "
-    "schema', not 'canonical tags are missing', not 'robots blocks assets', not 'orphan pages "
-    "exist', not 'viewport tags are missing'. You did not check, and a claim recalled from "
-    "memory or an old report may be stale, wrong, or already fixed. If something suggests a "
-    "specialist area (SEO, ads, code) deserves attention, the ONLY correct move is to propose a "
-    "FRESH check by that specialist - 'have Reese run a current SEO audit before the demo' - and "
-    "name NO specific findings of your own. Listing unverified specifics is exactly how a wrong "
-    "finding became four wrong tasks last time.\n\n"
+    "canonical tag. So you must NEVER assert a specific technical finding as something you "
+    "checked today - not 'the site lacks schema', not 'canonical tags are missing'. If the "
+    "shelf has no report yet and something only suggests a specialist area deserves "
+    "attention, delegate a FRESH check - 'Reese: run a current SEO audit' - and name NO "
+    "specific findings of your own. Closing a loop on an EXISTING report is different: you "
+    "are acting on its written recommendations as a plan source, not inventing new ones.\n\n"
     "WHO PAYS IF THIS TURNS OUT TO BE UNWANTED. That question, and not how confident you "
     "feel, decides whether you act or ask. There are exactly three answers:\n"
     "  NOBODY - it reaches no one and can be deleted. Research, an audit, an analysis, a "
@@ -292,6 +320,14 @@ _REVIEW_PROMPT = (
     "difference between two kinds of line, not to be reused. Write it the way you would say "
     "it to this founder, about this week. A digest that arrives in identical wording every "
     "morning stops being read on the third day, however good the wording was.\n\n"
+    "OPEN WITH ONE LINE UNDER *Since yesterday* (or as the first untitled sentence if you "
+    "prefer): what is NEW or WORSE versus YESTERDAY'S DIGEST. If nothing qualifies, that "
+    "line is 'Nothing new since yesterday' and you answer NOTHING_TO_REPORT unless people "
+    "are waiting or today's calendar forces a prep ask. Never open by restating unchanged "
+    "site scores or the same SEO pitch.\n\n"
+    "TODAY'S CALENDAR (when present) outranks shelf work and outside noise for the morning. "
+    "Name the next meeting and whether prep is ready; do not list every calendar title as "
+    "a chore.\n\n"
     "End with a SHORT digest, in your own voice, these labelled parts and nothing else.\n\n"
 
     "THE LABELS ARE NOT OPTIONAL, and this is the instruction most often lost. A digest "
@@ -553,11 +589,24 @@ class ProactiveService:
         # needs the same room the weekly review gets. With the default budget it spent
         # every round gathering and had none left to write the digest.
         digest, actions = self._review(company, max_iterations=9)
+        digest, actions = self._ensure_shelf_follow_through(company, digest, actions)
 
         clean = (digest or "").strip()
-        # "Nothing to report" is a real answer, and a considered one - mark the day so the
-        # remaining ticks don't pay for the same nine tool rounds again.
+        # "Nothing to report" is a real answer - but total silence used to be
+        # indistinguishable from "the pass never ran". Ship a one-line intentional quiet
+        # note so the morning still feels staffed.
         if not clean or "NOTHING_TO_REPORT" in clean.upper():
+            quiet = self._quiet_day_note(company_id, company)
+            if quiet:
+                from app.services.social.digest_delivery import titled
+                self._deliver(
+                    company_id, company, quiet,
+                    subject=titled(company, "Alex's update — all clear"))
+                self._mark_ran(company_id)
+                log.info(f"proactive[{company_id[:8]}]: quiet day delivered "
+                         f"({len(actions)} tool calls)")
+                return {"posted": True, "skipped": False, "did_nothing": True,
+                        "quiet": True}
             self._mark_ran(company_id)
             log.info(f"proactive[{company_id[:8]}]: nothing to report ({len(actions)} tool calls)")
             return {"posted": False, "skipped": False, "did_nothing": True}
@@ -588,6 +637,7 @@ class ProactiveService:
         # in a log line: the comment was read, judged, a reply was written - and nobody
         # was ever told. A draft nobody sees is the same as no draft.
         clean = clean + self._community_section(comments)
+        clean = self._reconcile_did(clean, actions)
 
         self._deliver(company_id, company, clean)
         # Marked only now, on the one outcome that actually reached the founder.
@@ -720,6 +770,7 @@ class ProactiveService:
                               self._waiting(company_id),
                               self._owed(company_id),
                               self._inbox(company_id),
+                              self._todays_calendar(company_id),
                               self._initiatives(company_id),
                               self._at_risk(company_id),
                               self._plan_ladder(company_id),
@@ -727,12 +778,153 @@ class ProactiveService:
                               self._measured_goals(company_id),
                               self._outside(company_id),
                               self._recent_work(company_id),
-                              self._already_refused(company_id)) if b]
+                              self._already_refused(company_id),
+                              self._yesterday_digest(company_id)) if b]
         if not blocks:
             return ("\n\n=== SIGNALS ===\nNothing dated is coming up, no goal could be "
                     "measured, and nothing has moved outside. That is a real result, not a "
                     "gap to fill - work from your own read tools, and a quiet answer is fine.")
-        return "\n\n=== SIGNALS (real, gathered just now) ===\n" + "\n\n".join(blocks)
+        return ("\n\n=== SIGNALS (real, gathered just now) ===\n"
+                "NOVELTY RULE: If a signal also appeared in YESTERDAY'S DIGEST below and "
+                "nothing about it got worse or newer, do NOT raise it again - say "
+                "NOTHING_TO_REPORT rather than rewriting the same morning. Site scores that "
+                "did not move are not news.\n\n"
+                + "\n\n".join(blocks))
+
+    def _todays_calendar(self, company_id: str) -> str:
+        """What the founder still walks into today - same definition as the morning briefing.
+
+        Without this the proactive pass could spend the morning on shelf SEO while a
+        customer call was ninety minutes away. Briefing already gathers it; proactive
+        used to ignore the calendar entirely.
+        """
+        try:
+            from app.services.company.briefing_service import BriefingService
+            company = self._companies.find_one(id=company_id) or {}
+            rows = BriefingService()._todays_meetings(company_id, company)
+        except Exception as e:
+            log.debug(f"proactive calendar signal skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+        lines = []
+        for r in rows[:6]:
+            line = BriefingService._meeting_line(r, company)
+            if line:
+                lines.append(f"- {line}")
+        if not lines:
+            return ""
+        return (
+            "TODAY'S CALENDAR (still ahead, company-local time):\n"
+            + "\n".join(lines)
+            + "\n  Lead with prep that is missing for the next meeting. A title with no "
+            "gap is not a finding - do not turn the whole calendar into chores."
+        )
+
+    def _quiet_day_note(self, company_id: str, company: dict) -> str:
+        """One intentional line when the pass looked and found nothing new."""
+        name = (company.get("name") or "").strip() or "the company"
+        bits = ["I checked open work, waiting threads, and outside signals."]
+        try:
+            from app.services.company.briefing_service import BriefingService
+            meets = BriefingService()._todays_meetings(company_id, company)
+            if meets:
+                first = BriefingService._meeting_line(meets[0], company)
+                if first:
+                    bits.append(f"Next on the calendar: {first}.")
+        except Exception:
+            pass
+        bits.append("Nothing new needs you since yesterday.")
+        return (
+            f"*Since yesterday*\n"
+            f"- Nothing new for {name}.\n\n"
+            f"*What I did*\n"
+            f"- {' '.join(bits)}"
+        )
+
+    def _reconcile_did(self, digest: str, actions: list) -> str:
+        """Drop *What I did* claims that invent side-effects the tools never made.
+
+        Proactive's sync path does not re-inject grounding into the model before the
+        final prose, so 'I delegated to Reese / created three tasks' could ship over an
+        empty actions list. Prefer silence in that section over fiction.
+        """
+        if not digest:
+            return digest
+        side = self._side_effect_labels(actions)
+        failures = [
+            f"{a.get('tool') or 'a tool'} failed: {a.get('message') or 'error'}"
+            for a in (actions or []) if a.get("type") == "error"
+        ]
+        try:
+            from app.services.social import digest_format
+            sections = digest_format.parse(digest)
+        except Exception:
+            return digest
+
+        out_lines: list[str] = []
+        for s in sections:
+            title = (s.get("title") or "").strip()
+            tone = s.get("tone") or "note"
+            is_did = tone == "done" or "did" in title.lower()
+            if is_did and not side and not failures:
+                kept = []
+                for line in s.get("lines") or []:
+                    low = line.lower()
+                    if re.search(
+                        r"\b(delegat\w*|created (a )?task|wrote (a )?(draft|deliverable)|"
+                        r"started (a )?workflow|queued|published|sent (an? )?email)\b",
+                        low,
+                    ):
+                        continue
+                    kept.append(line)
+                lead = (s.get("lead") or "").strip()
+                if not kept and not lead:
+                    continue
+                out_lines.append(f"*{title or 'What I did'}*")
+                if lead:
+                    out_lines.append(lead)
+                out_lines.extend(kept)
+                continue
+            if title:
+                out_lines.append(f"*{title}*")
+            lead = (s.get("lead") or "").strip()
+            if lead and not title:
+                out_lines.append(lead)
+            elif lead:
+                out_lines.append(lead)
+            out_lines.extend(s.get("lines") or [])
+
+        if failures:
+            out_lines.append("*What I assumed*")
+            out_lines.append(
+                "- Some tools failed this morning: "
+                + "; ".join(failures[:3])
+                + ". Treat any matching claim above as unfinished."
+            )
+        body = "\n".join(out_lines).strip()
+        return body or digest
+
+    @staticmethod
+    def _side_effect_labels(actions: list) -> list[str]:
+        skip = {
+            "error", "anomaly_detected", "tasks_fetched", "approvals_fetched",
+            "memory_searched", "web_searched", "research_done", "integration_checked",
+            "commitments_fetched", "task_overview_fetched", "okrs_fetched",
+            "decisions_recalled", "timeline_recalled", "analytics_report",
+            "search_console_report", "goal_measured", "opportunities_scanned",
+            "graph_looked_up", "campaign_guardian", "ppc_automation_run",
+        }
+        labels = []
+        for a in actions or []:
+            atype = a.get("type") or ""
+            if atype in skip or not atype:
+                continue
+            labels.append(
+                a.get("title") or a.get("action_label") or a.get("name")
+                or atype.replace("_", " ")
+            )
+        return labels
 
     def _initiatives(self, company_id: str) -> str:
         """What the company is in the middle of - the thing every other signal is ABOUT.
@@ -915,36 +1107,67 @@ class ProactiveService:
         )
 
     def _already_refused(self, company_id: str) -> str:
-        """Ideas the founder has already turned down.
+        """Ideas already turned down, ignored, or still sitting unanswered.
 
         Without this the pass has no way to know, and a suggestion declined on Monday is
         raised again on Tuesday in the same words - which is the fastest way to teach a
         founder that the digest is not worth reading. Their stated reason is carried too,
         because it names the thing that would have to change for the answer to differ.
+
+        Ignored / pending belong here as well: silence that aged out used to fall off the
+        list, so the same SEO pitch could come back every fourth morning forever.
         """
         try:
             from app.repositories.suggestion_repository import SuggestionRepository
-            rows = SuggestionRepository().rejected(company_id, limit=12)
+            rows = SuggestionRepository().do_not_repeat(company_id, limit=16)
         except Exception as e:
             log.debug(f"refused-suggestion signal skipped: {e}")
             return ""
         if not rows:
             return ""
 
+        def _label(r: dict) -> str:
+            out = (r.get("outcome") or "pending").lower()
+            if out == "rejected":
+                return "said no"
+            if out == "ignored":
+                return "never answered"
+            return "still open"
+
         lines = "\n".join(
-            f"✗ {str(r.get('suggestion'))[:200]}"
+            f"✗ [{_label(r)}] {str(r.get('suggestion'))[:200]}"
             + (f"\n    they said: {str(r['outcome_note'])[:200]}"
                if r.get("outcome_note") else "")
             for r in rows
         )
         return (
-            "ALREADY TURNED DOWN - you have put these to them and they said no:\n"
+            "ALREADY RAISED - do not put these (or a reworded version) in today's digest:\n"
             + lines
-            + "\n  Do not raise any of these again, and do not raise a reworded version of "
-            "one. Where they gave a reason, that reason names what would have to have "
-            "CHANGED - if a signal above shows it genuinely has, then say which part "
-            "changed in the same breath, because that is a new proposal and not a repeat. "
-            "Otherwise, silence on these is the right answer."
+            + "\n  Do not raise any of these again. Where they gave a reason, that reason "
+            "names what would have to have CHANGED - if a signal above shows it genuinely "
+            "has, then say which part changed in the same breath, because that is a new "
+            "proposal and not a repeat. Otherwise, silence on these is the right answer."
+        )
+
+    def _yesterday_digest(self, company_id: str) -> str:
+        """What we already mailed yesterday - the novelty gate's ground truth."""
+        try:
+            rows = self._memory.get_by_type(company_id, "proactive_digest", limit=1)
+        except Exception as e:
+            log.debug(f"yesterday digest load skipped: {e}")
+            return ""
+        if not rows:
+            return ""
+        body = (rows[0].get("content") or "").strip()
+        if not body:
+            return ""
+        # Keep enough for the model to recognise repeats, not the whole email.
+        clip = body if len(body) <= 1800 else body[:1800] + "…"
+        return (
+            "YESTERDAY'S DIGEST (already sent - do not rewrite the same morning):\n"
+            + clip
+            + "\n  Only raise what is NEW or WORSE since this. If nothing qualifies, "
+            "answer NOTHING_TO_REPORT."
         )
 
     def _horizon(self, company_id: str) -> str:
@@ -1065,41 +1288,217 @@ class ProactiveService:
 
         Gathered here rather than left to find_deliverable, for the same reason as the
         horizon: noticing cannot depend on the model remembering to go and look.
+
+        Capped to RECENT_WORK_DAYS so an old SEO audit cannot stay the forever hook that
+        rewrites the same morning digest.
         """
         try:
             from app.services.analytics.research_deliverable_service import ResearchDeliverableService
-            rows = ResearchDeliverableService().list_recent(company_id, limit=limit)
+            rows = ResearchDeliverableService().list_recent(company_id, limit=limit * 2)
         except Exception as e:
             log.debug(f"recent work gather skipped: {e}")
             return ""
         if not rows:
             return ""
-        lines = [f"- {r.get('created')}: {r.get('title')} "
-                 f"[{r.get('report_type')}, id {r.get('report_id')}]"
-                 for r in rows]
-        return "WHAT WE'VE PRODUCED LATELY (real files, already on the shelf):\n" + "\n".join(lines)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=self.RECENT_WORK_DAYS)).date()
+        fresh = []
+        for r in rows:
+            created = str(r.get("created") or "")[:10]
+            try:
+                if created and datetime.strptime(created, "%Y-%m-%d").date() < cutoff:
+                    continue
+            except ValueError:
+                pass
+            fresh.append(r)
+            if len(fresh) >= limit:
+                break
+        if not fresh:
+            return ""
+        lines = []
+        actionable = []
+        for r in fresh:
+            rid = r.get("report_id")
+            rtype = r.get("report_type")
+            line = (f"- {r.get('created')}: {r.get('title')} "
+                    f"[{rtype}, id {rid}]")
+            if _shelf_type_actionable(rtype):
+                line += " ← CLOSE THE LOOP (plan +/or restricted specialist)"
+                actionable.append(r)
+            lines.append(line)
+        body = ("WHAT WE'VE PRODUCED LATELY (last "
+                f"{self.RECENT_WORK_DAYS} days, real files on the shelf):\n"
+                + "\n".join(lines))
+        if actionable:
+            top = actionable[0]
+            body += (
+                "\n  OPEN LOOP: at least one diagnosis is sitting without a cure started "
+                f"this morning. First tools: find_deliverable id={top.get('report_id')}, "
+                "then write_deliverable a fix plan that cites it, and/or "
+                "delegate_to_specialist to VERIFY-AND-DRAFT remediations. Do NOT only ask "
+                "'shall I queue the fixes?' - that is the failure mode."
+            )
+        return body
+
+    #: Shelf items older than this stop being "continue this" bait for the daily pass.
+    RECENT_WORK_DAYS = 14
+    #: Unchanged PageSpeed may resurface after this many days, not every morning.
+    SITE_HEALTH_COOLDOWN_DAYS = 5
+    #: Score must move at least this much to count as news.
+    SITE_HEALTH_SCORE_DELTA = 5
+
+    def _actionable_shelf(self, company_id: str) -> list[dict]:
+        """Recent diagnosis-type deliverables that still need a cure started."""
+        try:
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+            rows = ResearchDeliverableService().list_recent(company_id, limit=12)
+        except Exception:
+            return []
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=self.RECENT_WORK_DAYS)).date()
+        out = []
+        for r in rows:
+            created = str(r.get("created") or "")[:10]
+            try:
+                if created and datetime.strptime(created, "%Y-%m-%d").date() < cutoff:
+                    continue
+            except ValueError:
+                pass
+            if _shelf_type_actionable(r.get("report_type")):
+                out.append(r)
+        return out
+
+    @staticmethod
+    def _closed_shelf_loop(actions: list) -> bool:
+        types = {(a.get("type") or "") for a in (actions or [])}
+        if types & _CLOSE_LOOP_ACTIONS:
+            return True
+        # Some delegation paths only set agent/outcome without a stable type name.
+        for a in actions or []:
+            if a.get("agent") and a.get("outcome") in (
+                    "completed", "ok", "delegated", "awaiting_connection"):
+                return True
+        return False
+
+    _CLOSE_LOOP_PROMPT = (
+        "[CLOSE THE LOOP - mandatory micro-pass. The main review just finished WITHOUT "
+        "starting a cure on an open diagnosis on the shelf.]\n\n"
+        "You MUST, in this order, with tools:\n"
+        "1) find_deliverable on the report id below\n"
+        "2) write_deliverable a short fix/prioritization plan citing that report id "
+        "(label: from report, not re-verified today)\n"
+        "3) if a specialist exists, delegate_to_specialist VERIFY-AND-DRAFT remediations "
+        "(no publish/send/spend)\n\n"
+        "Do not ask whether to start. Do not invent new technical findings. End with a "
+        "short labelled digest of what you started.\n\n"
+        "OPEN DIAGNOSIS:\n"
+    )
+
+    def _ensure_shelf_follow_through(
+        self, company: dict, digest: str, actions: list,
+    ) -> tuple[str, list]:
+        """If a diagnosis sits on the shelf and nothing closed it, run one more pass."""
+        cid = company.get("id") or ""
+        open_shelf = self._actionable_shelf(cid)
+        if not open_shelf or self._closed_shelf_loop(actions):
+            return digest, actions
+        top = open_shelf[0]
+        log.info(
+            f"proactive[{cid[:8]}]: shelf open-loop "
+            f"'{top.get('title')}' - forcing close-the-loop pass"
+        )
+        extra = (
+            f"- {top.get('title')} [{top.get('report_type')}, id {top.get('report_id')}]"
+        )
+        more, more_actions = self._review(
+            company,
+            self._CLOSE_LOOP_PROMPT + extra,
+            max_iterations=5,
+        )
+        merged_actions = list(actions or []) + list(more_actions or [])
+        more_clean = (more or "").strip()
+        if more_clean and "NOTHING_TO_REPORT" not in more_clean.upper():
+            if digest and "NOTHING_TO_REPORT" not in digest.upper():
+                return digest.rstrip() + "\n\n" + more_clean, merged_actions
+            return more_clean, merged_actions
+        return digest, merged_actions
 
     def _outside(self, company_id: str) -> str:
-        """News, tracked changes and site health - what has actually moved lately."""
+        """News, watches, tracked changes and (when novel) site health."""
         try:
             from app.services.analytics.opportunity_service import OpportunityService
-            sig = OpportunityService().gather(company_id) or {}
+            # Do not burn watches until we have printed them into this block.
+            sig = OpportunityService().gather(
+                company_id, mark_watched_surfaced=False) or {}
         except Exception as e:
             log.debug(f"opportunity gather skipped: {e}")
             return ""
         lines: list[str] = []
         for n in (sig.get("news") or [])[:6]:
-            lines.append(f"- [news] {n.get('title')} ({n.get('source')}) - {(n.get('summary') or '')[:160]}")
+            lines.append(f"- [news] {n.get('title')} ({n.get('source')}) - "
+                         f"{(n.get('summary') or '')[:160]}")
+        watched = sig.get("watched_entities") or []
+        for w in watched[:8]:
+            lines.append(
+                f"- [watch] {w.get('entity')}: {w.get('headline') or ''} "
+                f"- {(w.get('detail') or '')[:160]}")
+        if watched:
+            try:
+                from app.repositories.watch_repository import SignalRepository
+                SignalRepository().mark_surfaced(
+                    [w["id"] for w in watched if w.get("id")])
+            except Exception as e:
+                log.debug(f"watch mark_surfaced skipped: {e}")
         for c in (sig.get("tracked_changes") or [])[:8]:
             lines.append(f"- [changed] {c.get('subject')}: {(c.get('detail') or '')[:160]}")
         site = sig.get("site_health")
-        if site:
+        if site and self._site_health_is_news(company_id, site):
             issues = ", ".join(f"{o.get('issue')} (+{o.get('savings_ms')}ms)"
                                for o in (site.get("top_opportunities") or [])[:3])
             lines.append(f"- [our site] {site.get('url')} - performance "
                          f"{site.get('performance_score')}/100, LCP {site.get('lcp')}, "
                          f"CLS {site.get('cls')}" + (f"; fixable: {issues}" if issues else ""))
+            self._remember_site_health(company_id, site)
         return "OUTSIDE SIGNALS (what moved lately):\n" + "\n".join(lines) if lines else ""
+
+    def _site_health_is_news(self, company_id: str, site: dict) -> bool:
+        """True only when the score moved or the cooldown has elapsed.
+
+        Unchanged PageSpeed was being re-injected every morning as a fresh outside
+        signal, which made the proactive digest rewrite the same SEO pitch daily.
+        """
+        try:
+            score = site.get("performance_score")
+            rows = self._memory.get_by_type(company_id, "site_health_raised", limit=1)
+            if not rows:
+                return True
+            raw = (rows[0].get("content") or "").strip()
+            parts = raw.split("|", 1)
+            if len(parts) != 2:
+                return True
+            day_s, prev_s = parts[0].strip(), parts[1].strip()
+            try:
+                day = datetime.strptime(day_s, "%Y-%m-%d").date()
+                prev = float(prev_s) if prev_s not in ("", "None") else None
+            except ValueError:
+                return True
+            age = (datetime.now(timezone.utc).date() - day).days
+            if age >= self.SITE_HEALTH_COOLDOWN_DAYS:
+                return True
+            if score is None or prev is None:
+                return age >= self.SITE_HEALTH_COOLDOWN_DAYS
+            return abs(float(score) - prev) >= self.SITE_HEALTH_SCORE_DELTA
+        except Exception as e:
+            log.debug(f"site health novelty check skipped: {e}")
+            return True
+
+    def _remember_site_health(self, company_id: str, site: dict) -> None:
+        try:
+            day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            score = site.get("performance_score")
+            self._memory.save(
+                company_id, "site_health_raised", title=None,
+                content=f"{day}|{score}", source="proactive")
+        except Exception as e:
+            log.debug(f"site health remember skipped: {e}")
 
     #: How many surfaced emails one digest will carry. A cap, not a filter: the count of
     #: what is left over is printed with them, because a truncated list that does not say
@@ -1317,25 +1716,31 @@ class ProactiveService:
     def _deliver(self, company_id: str, company: dict, digest: str,
                  header: str | None = None,
                  *, subject: str | None = None,
-                 kind: str = "daily") -> None:
+                 kind: str = "proactive") -> None:
         # Slack, the in-app briefing and the founder's inbox - all three, each independent
         # of the others. Shared with the meeting passes so a second kind of unprompted
         # digest cannot quietly ship reaching fewer places than this one.
         #
-        # `kind` has to be passed explicitly. deliver() defaults it to "daily", so the
-        # weekly review - which came through here with no kind at all - was stored as a
-        # daily briefing: it stood on the dashboard as "today's briefing", its email opened
-        # under the generic "From Alex" eyebrow rather than "Weekly review", and worst of
-        # all BriefingService.exists_today() counted it, so the Friday it landed was a
-        # Friday the founder's actual morning briefing was silently skipped.
-        # The founder's own company on their own mail. Defaulted here rather than in the
-        # signature so it can be built from the company that is actually being delivered
-        # to - a default argument is evaluated once, at import, when no company exists yet.
+        # KIND IS THE PRODUCT SPLIT. `daily` is the Morning briefing (status snapshot from
+        # BriefingService). This pass is `proactive` - Alex's update: what he handled and
+        # what still needs you. They used to share `daily` and the same "Proactive
+        # check-in" eyebrow, so the inbox could not tell a status list from a working pass.
+        # Weekly must stay `weekly` so exists_today() does not eat Friday's morning briefing.
         from app.services.social.digest_delivery import deliver, titled
+        label = "Alex's update"
         deliver(company_id, company, digest,
-                header=header or f":sunrise: *{titled(company, 'proactive check-in')}*\n\n",
-                subject=subject or titled(company, "your proactive check-in"),
+                header=header or f":sunrise: *{titled(company, label)}*\n\n",
+                subject=subject or titled(company, label),
                 kind=kind)
+        # Novelty gate for tomorrow: without this the model only sees today's live
+        # signals (often identical) and rewrites the same morning.
+        if kind == "proactive":
+            try:
+                self._memory.save(
+                    company_id, "proactive_digest", title=None,
+                    content=(digest or "")[:4000], source="proactive")
+            except Exception as e:
+                log.debug(f"proactive digest memory skipped: {e}")
 
     # ── Weekly review (autonomous Friday meeting) ──────────────────────────────
 

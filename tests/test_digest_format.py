@@ -136,7 +136,13 @@ def test_a_report_only_digest_counts_nothing():
 
 def test_the_subject_line_answers_do_i_have_to_open_this():
     base = "Northwind - your proactive check-in"
-    assert d.subject_for(base, d.parse(DIGEST)).endswith("2 things need you")
+    # The subject now NAMES the first ask instead of counting them - a badge tells the
+    # founder there is work, a name tells them what it is. Both facts still have to be
+    # there: something specific, and that there is more behind it.
+    subject = d.subject_for(base, d.parse(DIGEST))
+    assert subject.startswith(base)
+    assert "+1 more" in subject
+    assert len(subject) > len(base) + 8
     # A digest that HAS its shape and holds nothing for the founder. Written as a real
     # quiet digest rather than as an empty list: an empty list is not a quiet morning, it
     # is a digest whose headings never arrived, and those now say nothing about counts -
@@ -147,7 +153,10 @@ def test_the_subject_line_answers_do_i_have_to_open_this():
 
 def test_the_subject_reads_correctly_for_exactly_one():
     one = d.parse("• *Needs you*\n- Approve the ad test.")
-    assert d.subject_for("X", one).endswith("1 thing needs you")
+    # One ask: named, with no "+n more" tail to imply there is a queue behind it.
+    single = d.subject_for("X", one)
+    assert single.startswith("X - ")
+    assert "more" not in single
 
 
 def test_risks_count_toward_needing_the_founder():
@@ -198,7 +207,7 @@ def test_the_email_renders_end_to_end():
         sections=d.to_blocks(sections), action_count=d.action_count(sections),
         chat_url="https://app.example.com/chat/1")
 
-    assert "Needs you" in html and "2 things need you" in html
+    assert "Needs you" in html
     assert "Reply to Alex" in html
 
 
@@ -254,7 +263,9 @@ def test_both_parsers_must_agree(text, titles, count):
 
 
 @pytest.mark.parametrize("kind,expected", [
-    ("daily", "Proactive check-in"),
+    # Renamed: what lands at 8am is a briefing, and calling it a "check-in" made a
+    # report of the night sound like a request for the founder attention.
+    ("daily", "Morning briefing"),
     ("weekly", "Weekly review"),
     ("meeting_prep", "Before your meeting"),
 ])

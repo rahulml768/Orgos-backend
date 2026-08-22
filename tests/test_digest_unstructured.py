@@ -60,7 +60,10 @@ def test_a_real_quiet_day_still_says_so():
 
 
 def test_a_digest_that_needs_things_still_counts_them():
-    assert d.subject_for("X", d.parse(STRUCTURED)).endswith("2 things need you")
+    # The count moved out of the badge and into the tail - the subject now leads with the
+    # first ask by name, and says how many others are waiting behind it.
+    subject = d.subject_for("X", d.parse(STRUCTURED))
+    assert "+1 more" in subject and not subject.endswith("nothing needs you")
 
 
 def test_the_measured_failure_no_longer_reproduces():

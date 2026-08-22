@@ -25,7 +25,10 @@ class _SkipBroadcast(Exception):
 #: things land in the same inbox from the same sender, and without this they open
 #: identically - a founder who sees "Zavorik AI" four times a week learns to skip all four.
 _EYEBROWS = {
-    "daily": "Proactive check-in",
+    # Status snapshot: overdue, calendar, approvals. Not the pass that acts.
+    "daily": "Morning briefing",
+    # The pass that uses tools: what Alex handled + what still needs you.
+    "proactive": "Alex's update",
     "weekly": "Weekly review",
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",

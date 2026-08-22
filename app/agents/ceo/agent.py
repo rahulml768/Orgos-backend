@@ -46,7 +46,8 @@ from app.agents.brief_checks import (
 )
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 from app.agents.ceo.turn_steering import (
-    correct_tool_call, is_a_stall, opening_move, report_window_question,
+    correct_tool_call, is_a_stall, needs_a_lookup, opening_move,
+    report_window_question,
 )
 from app.utils.provider_utils import normalize_provider, resolve_connected_integration, is_email_provider, is_provider_connected
 from app.repositories.task_repository import TaskRepository
@@ -1056,6 +1057,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
         # Deterministic delegation nudge
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
+        # A CHAT VERDICT ON A QUESTION ABOUT THEIR OWN ACCOUNT STILL HAS TO GO AND LOOK.
+        # Routing decides who answers; nothing in it stops Alex answering from memory, and
+        # that single event was ten of the twelve failures measured across the harness -
+        # "ran nothing", every time. Asked as its own question rather than as one rule
+        # among thirty, the judgement is reliable enough to make a boundary from.
+        if route_decision.action == "chat" and needs_a_lookup(user_message):
+            log.info("CeoAgent: chat verdict on a question that needs reading - "
+                     "requiring a tool")
+            _force_first_tool = True
         # The tool this decision actually means, when it means exactly one. Handed over
         # ALONE on the first call - see the loop below. The nudge already named it and was
         # ignored: an instruction is something a model can disagree with, a tool list is not.
@@ -1410,7 +1420,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 fn_name, fn_args = correct_tool_call(
                     fn_name, fn_args, route=route_decision, user_message=user_message,
                     iteration=iteration, force_first_tool=_force_first_tool,
-                    routed_tool=_routed_tool, label='CeoAgent')
+                    routed_tool=_routed_tool, company_id=self.company_id,
+                    label='CeoAgent')
 
                 log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
                 result, action = self._execute_verified(fn_name, fn_args)
@@ -1767,9 +1778,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             )
         agents = data["agents"] or []
         has_pending_approval = (data["pending"] or 0) > 0
+        # WHICH PLATFORMS CAN ACTUALLY BE READ. Routing a question about our own numbers
+        # to a specialist whose platform is not connected produces a page of general
+        # troubleshooting for a system nobody can see - measured on "why are our
+        # conversions zero", which went to the GA4 analyst (not connected) while the
+        # answer sat in Google Ads (connected, two actions recording nothing).
+        connected: list[str] = []
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+
+            for row in (IntegrationRepository().get_by_company(cid) or []):
+                name = (row.get("provider") or "").strip()
+                if name and (row.get("status") or "connected") != "disconnected":
+                    connected.append(name)
+        except Exception as e:
+            log.debug(f"Router: connected-platform list unavailable: {e}")
+
         return self._router.route(
             user_message, history or [], departments=departments, agents=agents,
-            has_pending_approval=has_pending_approval,
+            has_pending_approval=has_pending_approval, connected=connected,
         )
 
     def _detect_department_intent(
@@ -4662,6 +4689,79 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             log.warning(f"figure-claim judge failed (keeping caveat): {e}")
             return True
 
+    def _unchecked_platform_claim(self, reply: str, actions: list) -> str:
+        """A claim about the company's own connected systems, made without opening one.
+
+        The last hole, and the one routing could never close. Everything upstream decides
+        WHO should answer; none of it can stop Alex answering a platform question herself
+        when the router calls the turn chat - and measured on one sentence four times, two
+        runs did exactly that, ruling that ad copy "violates Google's Unfair Claims policy".
+        Google had said nothing of the sort; the real refusal, when the tool was finally
+        asked, was SYMBOLS and CAPITALIZATION. The founder cannot tell those two apart, and
+        the invented one arrives faster.
+
+        Only runs when NO tool ran at all, so a turn that did look something up is never
+        second-guessed - and a caveat on grounded work would train people to ignore it.
+        Judged by reading the reply rather than by matching words, because the difference is
+        the KIND of sentence: "you should probably raise the budget" is advice and needs no
+        source, while "your budget is $40/day" and "this would be disapproved" are readings
+        of a system, and one of them was never read.
+
+        Returns the claim to caveat, or "" when the reply asserts nothing of the sort.
+        """
+        if not reply or len(reply.split()) < 25:
+            return ""
+        # A GROUNDING action, not merely any action. "goal_measured" and its like are
+        # bookkeeping about the turn, not a source for it - counting them let a reply that
+        # opened nothing pass as sourced, which is the exact case this exists for. Anything
+        # delegated counts too: the specialist did the looking.
+        _bookkeeping = {"goal_measured", "metric_logged", "anomaly_detected", "next_steps"}
+        if any(
+            ((t := str(a.get("type") or "")) in self._GROUNDING_TYPES and t not in _bookkeeping)
+            or "delegated" in t
+            for a in actions
+        ):
+            return ""
+        try:
+            resp = _llm_call(
+                False, model=GROQ_MODEL, temperature=0, max_tokens=200,
+                response_format={"type": "json_object"},
+                messages=[{"role": "system", "content":
+                    # THE TWO MISTAKES ARE NOT EQUAL, and the wording is chosen for that.
+                    # Missing a claim leaves the reply as it was - no worse than before.
+                    # Firing on a reply that already SAID it had not checked contradicts an
+                    # honest answer, which is worse than the problem. A shorter, sharper
+                    # version of this prompt caught more inventions and did exactly that,
+                    # so this one keeps the exceptions spelled out and accepts the misses.
+                    "You check whether an assistant's reply STATES something about the "
+                    "company's own connected systems - their ad account, analytics, inbox, "
+                    "calendar - that could only be known by opening one. Nothing was "
+                    "opened when this reply was written.\n"
+                    "A recommendation, an opinion, general how-to, or an explicit 'I have "
+                    "not checked' is FINE - none of those claim to have looked. What is "
+                    "NOT fine is a statement of fact or a verdict presented as settled: "
+                    "what a number IS, what an account contains, whether something is set "
+                    "up or connected, or what an outside platform will decide about "
+                    "specific content - that it would be approved, rejected, or flagged. "
+                    "Phrasing a ruling as a prediction does not make it an opinion.\n"
+                    'Reply JSON only: {"claims": true|false, "quote": "<the single '
+                    'clearest such sentence, or empty>"}'},
+                    {"role": "user", "content": reply[:2500]}],
+            )
+            import json as _json
+            import re as _re
+            raw = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", raw, _re.S)
+            if not m:
+                return ""
+            data = _json.loads(m.group(0))
+            return str(data.get("quote") or "").strip() if data.get("claims") else ""
+        except Exception as e:
+            # A failed check must never add a caveat of its own - saying "this may be
+            # unverified" about a reply nobody could examine is its own kind of noise.
+            log.debug(f"unchecked-claim check skipped: {e}")
+            return ""
+
     def _detect_anomalies(self, reply: str, actions: list) -> list[str]:
         """
         Flag likely-hallucinated output:
@@ -4703,6 +4803,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         ungrounded financial figures, then persist to memory.
         Used by the non-streaming path; streaming calls the pieces inline.
         """
+        claim = self._unchecked_platform_claim(reply, actions)
+        if claim:
+            log.info(f"CeoAgent: reply states an unchecked platform fact - {claim[:80]}")
+            actions.append({"type": "anomaly_detected",
+                            "flags": ["unchecked_platform_claim"], "claim": claim})
+            reply += (
+                "\n\n_(Heads up: I answered that from what I already knew - I did not "
+                "open your account to check. Say \"check it\" and I'll read the real "
+                "state before you act on this.)_"
+            )
+
         flags = self._detect_anomalies(reply, actions)
         if flags:
             actions.append({"type": "anomaly_detected", "flags": flags})
@@ -5013,6 +5124,29 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         the SSE event loop responsive.
         """
         events: list[dict] = []
+        # Same backstop as the sync path. Chat is almost always streamed, so leaving
+        # the unchecked-platform check only on _finalize_reply meant the measured
+        # failure mode ("violates Google's Unfair Claims policy" with no tool opened)
+        # still reached the founder with no caveat.
+        try:
+            claim = await asyncio.to_thread(self._unchecked_platform_claim, reply, actions)
+        except Exception as e:
+            log.debug(f"unchecked-claim stream check skipped: {e}")
+            claim = ""
+        if claim:
+            log.info(f"CeoAgent stream: reply states an unchecked platform fact - {claim[:80]}")
+            anomaly_action = {"type": "anomaly_detected",
+                              "flags": ["unchecked_platform_claim"], "claim": claim}
+            actions.append(anomaly_action)
+            events.append({"type": "action", "action": anomaly_action})
+            caveat = (
+                "\n\n_(Heads up: I answered that from what I already knew - I did not "
+                "open your account to check. Say \"check it\" and I'll read the real "
+                "state before you act on this.)_"
+            )
+            reply += caveat
+            events.append({"type": "token", "content": caveat})
+
         flags = self._detect_anomalies(reply, actions)
         if flags:
             anomaly_action = {"type": "anomaly_detected", "flags": flags}
@@ -5196,6 +5330,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # If the message maps to department work, inject a strong system nudge so the
         # LLM doesn't skip delegation by answering directly.
         dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
+        # A CHAT VERDICT ON A QUESTION ABOUT THEIR OWN ACCOUNT STILL HAS TO GO AND LOOK.
+        # Routing decides who answers; nothing in it stops Alex answering from memory, and
+        # that single event was ten of the twelve failures measured across the harness -
+        # "ran nothing", every time. Asked as its own question rather than as one rule
+        # among thirty, the judgement is reliable enough to make a boundary from.
+        if route_decision.action == "chat" and needs_a_lookup(user_message):
+            log.info("CeoAgent: chat verdict on a question that needs reading - "
+                     "requiring a tool")
+            _force_first_tool = True
         _routed_tool = route_decision.forced_tool_name()
         if dept_nudge:
             messages.append({"role": "system", "content": dept_nudge})
@@ -5479,11 +5622,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         router_blind = (
             route_decision.source == "keyword" and route_decision.reason != "greeting"
         )
+        # Asked here too, and not only in the sibling loop: the two copies of this turn
+        # have drifted before, and a fix living in one of them is a fix the user gets only
+        # when they happen not to be streaming.
         needs_loop = (
             route_decision.wants_visual
             or route_decision.needs_capture
             or route_decision.needs_tools
             or router_blind
+            or (route_decision.action == "chat" and needs_a_lookup(user_message))
         )
         if not skip_phase1 and route_decision.action == "chat" and not needs_loop:
             skip_phase1 = True
@@ -6095,7 +6242,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 fn_name, fn_args = correct_tool_call(
                     fn_name, fn_args, route=route_decision, user_message=user_message,
                     iteration=iteration, force_first_tool=_force_first_tool,
-                    routed_tool=_routed_tool, label='CeoAgent stream')
+                    routed_tool=_routed_tool, company_id=self.company_id,
+                    label='CeoAgent stream')
 
                 log.info(f"CeoAgent stream tool: {fn_name}({list(fn_args.keys())})")
                 if fn_name not in ("delegate_to_department", "delegate_to_specialist"):

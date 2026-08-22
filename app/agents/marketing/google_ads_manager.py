@@ -53,14 +53,22 @@ class GoogleAdsManager(AdsChannelAgent):
                 "conversions are being recorded at all, and what is quietly wasting money",
                 ("pull_google_insights", "list_campaigns", "keyword_performance",
                  "search_terms_audit", "audit_google_account", "landing_page_fit",
-                 "campaign_guardian", "conversion_tracking_health", "list_ads"),
+                 "campaign_guardian", "conversion_tracking_health", "list_ads",
+                 "google_ads_report"),
+            ),
+            "REPORT": (
+                "publishing a styled Google Ads report the founder can open - performance, "
+                "campaigns, keywords, search terms, ads, budget, conversions, or account "
+                "health - as HTML (with PDF download) plus Excel for Sheets",
+                ("google_ads_report",),
             ),
             "TUNE": (
                 "changing what a running campaign spends and what it matches - budgets, "
-                "bids, adding keywords, blocking search terms, pausing keywords",
+                "bids, adding keywords, blocking search terms, pausing keywords - and "
+                "running the protective PPC automation pass (Tier-1 auto / Tier-2 approvals)",
                 ("set_campaign_budget", "add_keywords", "add_negative_keywords",
                  "set_keyword_bid", "pause_keywords", "propose_google_bid_adjust",
-                 "request_bid_changes"),
+                 "request_bid_changes", "run_ppc_automation"),
             ),
             "ADS": (
                 "the ads themselves - list them with what they earned, check copy against "
@@ -96,9 +104,7 @@ class GoogleAdsManager(AdsChannelAgent):
                                              "download, add_to_cart, subscribe_paid..."},
                  "value": {"type": "string",
                            "description": "Only if the founder states what one is worth"},
-                 "primary": {"type": "boolean",
-                             "description": "Primary actions are what smart bidding "
-                                            "optimises toward across the account"},
+
                  "counting": {"type": "string",
                               "enum": ["ONE_PER_CLICK", "MANY_PER_CLICK"]}},
                 ["name", "category"],
@@ -215,6 +221,24 @@ class GoogleAdsManager(AdsChannelAgent):
                 ["campaign_name", "changes"],
             ),
             tool(
+                "run_ppc_automation",
+                "Run the protective Google Ads automation pass now: search-term negatives "
+                "and obvious keyword pauses (Tier 1, auto when safe), campaign pause / "
+                "budget / bid-up proposals (Tier 2, founder approval), and alerts for "
+                "tracking silence, spend/CPA spikes, and stopped-serving campaigns. Never "
+                "enables or launches campaigns, never does major budget increases. "
+                "dry_run=true reports what would happen without mutating. Use when the "
+                "founder asks to optimize, clean waste, or run the daily PPC guardian.\n"
+                "NOT WHEN THEY NAMED THE THING. This is a sweep of the whole account; asked "
+                "to block one search term, pause one keyword or fix one campaign, use the "
+                "tool for exactly that. A sweep may or may not touch the one item they "
+                "asked about, and reporting a general pass as though it did what they said "
+                "is worse than doing nothing - they will believe it is handled.",
+                {"dry_run": {"type": "boolean",
+                             "description": "If true, detect and propose only - no mutates"}},
+                [],
+            ),
+            tool(
                 "list_ads",
                 "Every ad in the account or one campaign, with the actual headlines and "
                 "descriptions alongside impressions, clicks, CTR, cost, conversions and "
@@ -255,7 +279,7 @@ class GoogleAdsManager(AdsChannelAgent):
                  "headlines": {"type": "array", "items": {"type": "string"}},
                  "descriptions": {"type": "array", "items": {"type": "string"}},
                  "final_url": {"type": "string"}},
-                ["campaign_name", "headlines", "descriptions"],
+                ["headlines", "descriptions"],
             ),
             tool(
                 "create_rsa",
@@ -439,6 +463,31 @@ class GoogleAdsManager(AdsChannelAgent):
                 "impressions. Exports performance CSV/xlsx. Optional campaign name filter.",
                 {"campaign": {"type": "string"}},
                 [],
+            ),
+            tool(
+                "google_ads_report",
+                "Publish a styled Google Ads REPORT (HTML + Excel). Each report_type has a "
+                "different structure — not one table renamed. Types: performance (7d KPIs, "
+                "top/worst, waste, actions), campaigns (roster + health 🟢🟡🔴 + IS), "
+                "keywords (PPC winners/losers + QS), search_terms (waste → negatives), "
+                "ads (best/worst creatives), budget (utilization), conversions (tracking "
+                "health), account_health (weekly PPC audit). PDF via Download PDF on the "
+                "HTML; Excel opens in Google Sheets. Prefer this over dumping raw metrics "
+                "when the founder asks for a report.",
+                {
+                    "report_type": {
+                        "type": "string",
+                        "enum": [
+                            "performance", "campaigns", "keywords", "search_terms",
+                            "ads", "budget", "conversions", "account_health",
+                        ],
+                    },
+                    "days": {"type": "integer",
+                             "description": "Window; defaults differ by report type"},
+                    "campaign": {"type": "string",
+                                 "description": "Optional campaign name filter"},
+                },
+                ["report_type"],
             ),
             tool(
                 "build_google_campaign_structure",
@@ -646,7 +695,43 @@ class GoogleAdsManager(AdsChannelAgent):
                       "campaign": out.get("campaign"),
                       "daily_budget": out.get("daily_budget")})
 
+    #: What this agent has instead of a generic approval, and what each one is for.
+    _OWN_APPROVAL_PATHS = (
+        "launch_ads_campaign (Search), launch_pmax_campaign (Performance Max), "
+        "launch_display_campaign (Display), request_bid_changes (bids)"
+    )
+
     def _execute_extra(self, name: str, args: dict):
+        # A GENERIC APPROVAL IS A BYPASS HERE, and it looks like success from outside.
+        #
+        # `request_approval` comes from the shared core, so it sits in this agent's hands
+        # next to three purpose-built launchers. Reaching for it produces an approval card
+        # the founder can press - and skips ALL of it: no preflight, so a campaign that
+        # cannot be created is queued anyway; no typed payload, so budget, locations,
+        # bidding and copy never travel; and an `agent_review` row, which the ads executor
+        # does not handle, so approving it builds nothing. Measured: asked for a Performance
+        # Max campaign, the agent did exactly this.
+        #
+        # Refused ONCE, naming the real paths, and allowed on a second attempt - the same
+        # shape as the clarify guard. Some approval genuinely outside these tools must
+        # still be reachable; being wrong about that must cost a turn, not the capability.
+        if name == "request_approval" and not getattr(self, "_approval_bypass_warned", False):
+            self._approval_bypass_warned = True
+            log.info("[google_ads] request_approval used where a launcher exists - "
+                     "sending it back once")
+            return ({"not_yet": True, "use_instead": self._OWN_APPROVAL_PATHS,
+                     "instruction": (
+                         "Do not queue this with the generic approval tool - it skips the "
+                         "pre-launch checks and produces a card that cannot actually build "
+                         "the campaign when approved. Use the one for this job: "
+                         + self._OWN_APPROVAL_PATHS + ". If what you are approving is "
+                         "genuinely none of those, call request_approval again and say in "
+                         "the summary why none of them fit.")},
+                    {"type": "note", "tool": "request_approval", "deferred": True})
+
+        return self._execute_extra_inner(name, args)
+
+    def _execute_extra_inner(self, name: str, args: dict):
         shared = super()._execute_extra(name, args)
         if shared is not None:
             return shared
@@ -682,7 +767,20 @@ class GoogleAdsManager(AdsChannelAgent):
                 self.company_id, args.get("name") or "",
                 category=args.get("category") or "", value=args.get("value"),
                 counting=args.get("counting") or "ONE_PER_CLICK",
-                primary=bool(args.get("primary", True))))
+                # PRIMARY IS NOT THIS TOOL'S TO GIVE, so it is not offered at all.
+                #
+                # A primary action is what every smart-bidding campaign in the account
+                # steers by. Defaulting it to true meant an action created in passing -
+                # during a campaign launch, say - silently re-aimed the whole account;
+                # measured twice, "Demo Signup" and "Free Demo Signup", both ENABLED and
+                # PRIMARY, neither requested and neither counting anything until tagged.
+                #
+                # Making the default false was not enough: the description asked the model
+                # not to set it and the model set it anyway. Creating something to count is
+                # safe and reversible; deciding what the account OPTIMISES TOWARD is a
+                # different act, and it belongs to the founder. Removing the parameter is a
+                # boundary rather than a request, which is the only version that has held.
+                primary=False))
             return (out, {"type": "conversion_action_created",
                           "action_id": out.get("action_id"), "name": out.get("name")})
         if name in ("create_campaign_experiment", "schedule_experiment",
@@ -737,6 +835,10 @@ class GoogleAdsManager(AdsChannelAgent):
                 company_id=self.company_id, args=args,
                 department_id=self.node.get("department_id"),
                 created_by=self.node.get("name"), role=self.ROLE)
+        if name == "run_ppc_automation":
+            from app.services.analytics.google_ads_automation import run_ppc_automation_tool
+            return run_ppc_automation_tool(
+                self, dry_run=bool(args.get("dry_run")), force=True)
         if name in ("list_ads", "pause_ad", "enable_ad", "check_ad_copy",
                     "create_rsa", "replace_ad"):
             blocked = self._require_connected()
@@ -791,6 +893,14 @@ class GoogleAdsManager(AdsChannelAgent):
             return self._enable_campaign(args)
         if name == "pull_google_insights":
             return self._pull_platform_insights(args, tool_name="google_insights_pulled")
+        if name == "google_ads_report":
+            from app.services.analytics.google_ads_report_builder import build_google_ads_report
+            return build_google_ads_report(
+                self,
+                report_type=args.get("report_type") or "",
+                days=args.get("days"),
+                campaign=args.get("campaign") or "",
+            )
         if name == "build_google_campaign_structure":
             return self._build_structure(args)
         if name == "keyword_plan":
@@ -1005,6 +1115,19 @@ class GoogleAdsManager(AdsChannelAgent):
         )
 
     def _audit_account(self, args: dict):
+        """Audit the account against what the account actually says.
+
+        This used to be handed campaign metrics and a web search, and then asked to grade
+        `tracking`, `structure` and `pmax` - none of which it had been given a single fact
+        about. It duly graded them. Caught live: it reported "critical issue in conversion
+        tracking" on an account whose conversion data it had never read. It was right, and
+        that is the dangerous part - a guess that happens to land looks exactly like a
+        measurement, and the next one will not land.
+
+        So the real state goes in: what campaigns exist, and whether anything is being
+        counted. What is still not covered by data is graded `unknown`, which is a true
+        answer, rather than a confident one that isn't.
+        """
         ctx = (args.get("account_context") or "").strip()
         campaign = (args.get("campaign") or "").strip()
         live_parts: list[str] = []
@@ -1012,14 +1135,50 @@ class GoogleAdsManager(AdsChannelAgent):
             for camp in self._campaign_targets(campaign)[:3]:
                 live_parts.append(f"{camp.get('name')}: {self._fetch_compact_metrics(camp)}")
         live = "\n".join(live_parts)
+
+        # THE FACTS THE AUDIT IS ABOUT, read from Google rather than inferred.
+        facts: list[str] = []
+        try:
+            from app.services.analytics.ads_platform_service import _run_async
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+            svc = GoogleAdsApiService()
+            camps = _run_async(svc.list_campaigns(self.company_id)) or {}
+            if camps.get("success"):
+                rows = camps.get("campaigns") or []
+                facts.append("CAMPAIGNS (from Google): " + (
+                    "; ".join(f"{c.get('name')} [{c.get('status')}, {c.get('type')}, "
+                              f"budget {c.get('daily_budget')}/day]" for c in rows[:10])
+                    or "none in this account"))
+            health = _run_async(svc.conversion_tracking_health(self.company_id, days=30)) or {}
+            if health.get("success"):
+                acts = health.get("actions") or []
+                facts.append(
+                    f"CONVERSION TRACKING (from Google, last 30 days): "
+                    f"verdict={health.get('verdict')}, "
+                    f"{health.get('recording')} action(s) recording, "
+                    f"{health.get('silent')} enabled but silent"
+                    + (" - " + "; ".join(
+                        f"{a.get('name')}: {a.get('conversions')} conversions, "
+                        f"{a.get('status')}" for a in acts[:6]) if acts else ""))
+        except Exception as e:
+            log.warning(f"[google_ads] audit could not read live account state: {e}")
+            facts.append("ACCOUNT STATE: could not be read - grade anything that depends "
+                         "on it as unknown")
+
         web = self._search_context(
             "Google Ads conversion tracking quality score bidding best practices 2026")
         spec = self._llm_json_ctx(
             'Return JSON {"checks":[{"area":"tracking|bidding|quality|structure|negatives|pmax",'
             '"item":"","status":"ok|warning|critical|unknown","severity":"low|medium|high",'
-            '"fix":""}],"summary":"","priority_fixes":[""]}',
+            '"fix":""}],"summary":"","priority_fixes":[""]} - grade ONLY from the account '
+            'facts given below. Every check must be traceable to one of them: if the data '
+            'does not cover an area, its status is "unknown" and the fix is how to find '
+            'out, never a guess dressed as a finding. An account with nothing running has '
+            'nothing to grade on performance, and saying so is the correct audit.',
             f"Context: {ctx or '(not provided)'}\nCampaign: {campaign or '(account-wide)'}\n"
-            f"Live metrics: {live or '(not connected or no data)'}\nReference:\n{web}",
+            + ("\n".join(facts) + "\n" if facts else "")
+            + f"Live metrics: {live or '(not connected or no data)'}\nReference:\n{web}",
             max_tokens=2200,
             recall_query="Google Ads account audit tracking quality issues",
         )

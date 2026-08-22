@@ -528,6 +528,30 @@ class EmployeeAgent:
         """{family: (what it covers, (tool names,))}. Empty = no scoping (the default)."""
         return {}
 
+    @staticmethod
+    def _job_text(task: str) -> str:
+        """The task with the injected language preamble removed - what the JOB is.
+
+        Three steps here ask "what work is this": which capabilities it needs, which tools
+        to plan, and what to remember about it. None of them is helped by the language
+        block delegation prepends, and all three were being destroyed by it. The block runs
+        to about 650 characters; the planner and the capability picker both truncate the
+        task at 600, so for every Marketing delegate carrying it they saw the language rules
+        and NOT ONE WORD of the request.
+
+        Measured on the same task, same tools: without the preamble the planner returned
+        [audit_google_account, pull_google_insights, list_conversion_actions,
+        conversion_tracking_health]; with it, ['recall'] - twice. The agent then stopped on
+        plan shortfall and answered from memory, which is how "check the Google Ads account"
+        came back as a request for a CSV export of an account we are already connected to.
+
+        The preamble is NOT stripped from what the agent is told to do - it is a real
+        instruction about the language of the output, and the writing agents need it. It is
+        removed only where the question is what the work IS.
+        """
+        from app.agents.language_pref import strip_language_block
+        return strip_language_block(task)
+
     def _pick_families(self, task: str, families: dict) -> set:
         """Which families this task belongs to, judged by MEANING (embeddings), not a
         keyword table. Returns the best match plus anything close behind it, so a task
@@ -535,9 +559,21 @@ class EmployeeAgent:
         narrowed toolkit is worse than an unfiltered one."""
         from app.core.embedding_client import embed_text
         try:
-            te = embed_text(task[:1000])
+            te = embed_text(self._job_text(task)[:1000])
             if not te:
-                return set(families)
+                # THE SECOND TIER NEEDS NO EMBEDDINGS, and this path was skipping it.
+                # Opening everything is the right answer to "the scores were inconclusive";
+                # it is the wrong answer to "the embedding service did not reply", because
+                # a model that can READ the task is still available and still cheaper than
+                # carrying every tool schema on every round.
+                #
+                # Measured when the embedding key ran out of credit: every task opened all
+                # six families - 45 tools in front of the model on every turn - with
+                # nothing in the logs to say scoping had stopped working. Tier 2, asked
+                # directly, answered ['ADS', 'MEASURE'] for the same task.
+                log.info("capability pick: embeddings unavailable - asking the model to "
+                         "read the task instead")
+                return self._pick_families_llm(self._job_text(task), families) or set(families)
             def _cos(a, b):
                 dot = sum(x * y for x, y in zip(a, b))
                 na = sum(x * x for x in a) ** 0.5
@@ -576,8 +612,14 @@ class EmployeeAgent:
                 return set(families)
             return near or {scored[0][1]}
         except Exception as e:
-            log.warning(f"capability pick failed, opening all tools: {e}")
-            return set(families)
+            # Same reasoning as the empty-embedding branch above: try the tier that does
+            # not depend on whatever just failed before giving up on scoping entirely.
+            log.warning(f"capability pick failed ({e}) - falling back to the model")
+            try:
+                picked = self._pick_families_llm(self._job_text(task), families)
+            except Exception:
+                picked = set()
+            return picked or set(families)
 
     def _pick_families_llm(self, task: str, families: dict) -> set:
         """Tier 2: when similarity cannot separate the families, spend ONE short call to
@@ -604,7 +646,7 @@ class EmployeeAgent:
                     "work at all, or you cannot tell, return an EMPTY list - saying nothing "
                     "is correct and safe, guessing is not."},
                  {"role": "user", "content":
-                    f"CAPABILITIES:\n{listing}\n\nTASK:\n{task[:600]}\n\n"
+                    f"CAPABILITIES:\n{listing}\n\nTASK:\n{self._job_text(task)[:600]}\n\n"
                     'Reply with JSON only: {"capabilities": ["NAME", ...]}'}],
                 None, 0.1, 300, reasoning_effort="low",
             )
@@ -619,6 +661,11 @@ class EmployeeAgent:
             log.warning(f"capability pick via model failed: {e}")
             return set()
 
+    #: Tools whose whole effect is to hand the question back to a person. Listing them is
+    #: not a keyword rule - it IS the category, and nothing in a call's shape says whether
+    #: it asks or finds out.
+    _ASK_TOOLS = frozenset({"clarify", "consult_teammate", "consult_department"})
+
     # A broad ask is one where "did you finish?" is a real question. A narrow one
     # ("check our title tags") is answered by a single tool and needs no plan.
     _PLAN_MIN_TOOLS = 6
@@ -628,12 +675,26 @@ class EmployeeAgent:
         """How this agent handled a job like this before. Retrieved by meaning, scoped to
         workflows so a few dozen of them are not buried under thousands of company facts."""
         try:
+            # Searched on the real request too: the preamble is the same on every delegate,
+            # so leaving it in means every task looks alike to the embedding.
             rows = self._memory.search_by_type(
-                self.company_id, task, self._WORKFLOW_MEM_TYPE, limit=2)
+                self.company_id, self._job_text(task), self._WORKFLOW_MEM_TYPE,
+                limit=2)
         except Exception as e:
             log.debug(f"workflow recall skipped: {e}")
             return ""
-        out = [(r.get("content") or "").strip()[:300] for r in (rows or []) if r.get("content")]
+        # ROWS WRITTEN BEFORE THE FIX BELOW ARE NOISE, and they do not age out: 11 of the
+        # 12 stored for this workspace held the injected language preamble where the job
+        # should have been, which under embedding search matches every future task equally
+        # well. Skipped rather than deleted - somebody else's memory is not mine to throw
+        # away, and a reader that ignores them costs nothing.
+        from app.agents.language_pref import _LANGUAGE_BLOCK_HEAD
+        out = []
+        for r in (rows or []):
+            c = (r.get("content") or "").strip()
+            if not c or _LANGUAGE_BLOCK_HEAD in c[:400]:
+                continue
+            out.append(c[:300])
         return "\n".join(f"- {o}" for o in out)
 
     def _remember_workflow(self, task: str) -> None:
@@ -650,12 +711,19 @@ class EmployeeAgent:
             return
         try:
             import json as _json
+            # STEPS FIRST. The reader truncates to 300 characters, and with the task in
+            # front of them the steps - the only part the planner can act on - fell off
+            # the end of every stored workflow.
             self._memory.save(
                 company_id=self.company_id,
                 memory_type=self._WORKFLOW_MEM_TYPE,
                 title=f"{self.node.get('role')} workflow",
-                content=_json.dumps({"task": task[:220], "steps_run": called[:10],
-                                     "deliverables": produced}),
+                content=_json.dumps({"steps_run": called[:10],
+                                     "deliverables": produced,
+                                     # ...and without the injected language preamble, which
+                                     # is identical on every delegate and made these rows
+                                     # indistinguishable from each other under search.
+                                     "task": self._job_text(task)[:220]}),
                 source=f"agent:{self.node.get('role')}",
                 department_id=self._dept_id,
                 agent_id=self._agent_id,
@@ -813,7 +881,7 @@ class EmployeeAgent:
                     "('a full audit', 'a report with recommendations'), include every step it "
                     "honestly needs, including the one that produces the final report."},
                  {"role": "user", "content":
-                    f"TASK:\n{task[:600]}\n\nYOUR TOOLS:\n{listing}\n"
+                    f"TASK:\n{self._job_text(task)[:600]}\n\nYOUR TOOLS:\n{listing}\n"
                     + (f"\nHOW YOU HANDLED A JOB LIKE THIS BEFORE (your own past runs - "
                        f"reuse what still fits, change what does not, and do not repeat a "
                        f"step this task genuinely does not need):\n{prior}\n" if prior else "")
@@ -1032,6 +1100,9 @@ class EmployeeAgent:
                     self._emit_orch(event="activity",
                                     message=f"{agent_name} ({agent_role}): planning the work…")
                 self._plan = self._make_plan(task, tools)
+                # Fresh plan → fresh ask-guard. Without this a prior turn's
+                # `_asked_before_acting` could leak if the agent object is reused.
+                self._asked_before_acting = False
                 if self._plan:
                     log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
             # The plan-shortfall nudge further down only fires on a natural "no tool
@@ -1547,6 +1618,36 @@ class EmployeeAgent:
                         f"({self.node.get('role')})")
             return ({"error": f"'{name}' is not available in this run."},
                     {"type": "error", "message": f"tool '{name}' not permitted"})
+
+        # ASKING IS NOT PROGRESS WHEN A TOOL YOU PLANNED WOULD ANSWER IT.
+        #
+        # Measured: given ad copy to check, the ads manager called `clarify` - a question
+        # back to the founder - while `check_ad_copy` sat unrun in its own plan. The founder
+        # is asked for something the account already knows, and the turn ends having found
+        # out nothing.
+        #
+        # Caught here rather than nudged afterwards, because these tools END the turn: a
+        # message added for the next iteration is never read, there being no next
+        # iteration. Refusing the call returns a tool result the agent must answer, which
+        # keeps the loop alive with the planned tool still in front of it.
+        #
+        # Once only. If it asks again after looking, the question is a real one and the
+        # founder should hear it - the agent disagreeing twice is information, not a fault.
+        if (name in self._ASK_TOOLS and self._plan
+                and not getattr(self, "_asked_before_acting", False)):
+            unrun = self._plan_shortfall()
+            if unrun:
+                self._asked_before_acting = True
+                log.info(f"Agent[{self.node.get('role')}] tried {name} before running "
+                         f"{unrun} - sending it back to look first")
+                return ({"not_yet": True, "unrun_plan": unrun,
+                         "instruction": (
+                             "Do not ask yet - you planned " + ", ".join(unrun)
+                             + " and have not run it. Run it now. If it answers the "
+                             "question, the founder never needed to be asked; if it does "
+                             "not, ask them afterwards and the question will be a sharper "
+                             "one for having looked.")},
+                        {"type": "note", "tool": name, "deferred": True})
 
         import json as _json
         cache = getattr(self, "_call_cache", None)
@@ -2514,8 +2615,8 @@ class EmployeeAgent:
             self._memory.save(
                 company_id=self.company_id,
                 memory_type="agent_work",
-                title=f"{self.node.get('role')}: {task[:80]}",
-                content=f"Task: {task[:140]} | Result: {output[:MEM_SAVE_OUTPUT_CHARS]}",
+                title=f"{self.node.get('role')}: {self._job_text(task)[:80]}",
+                content=f"Task: {self._job_text(task)[:140]} | Result: {output[:MEM_SAVE_OUTPUT_CHARS]}",
                 source=f"agent:{self.node.get('role')}",
                 department_id=self._dept_id,
                 agent_id=self._agent_id,

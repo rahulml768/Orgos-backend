@@ -49,15 +49,18 @@ def test_the_weekly_review_is_delivered_as_weekly(monkeypatch):
     )
 
 
-def test_the_daily_check_in_is_still_daily(monkeypatch):
-    """The kind is now explicit on both paths, so neither can drift into the other."""
+def test_alex_update_is_kind_proactive(monkeypatch):
+    """Proactive must not share kind=daily with the Morning briefing."""
     seen = {}
     svc = ProactiveService()
     import app.services.social.digest_delivery as dd
     monkeypatch.setattr(dd, "deliver", lambda *a, **kw: seen.update(kw) or {})
+    monkeypatch.setattr(svc, "_memory", type("M", (), {
+        "save": staticmethod(lambda *a, **k: None)})())
 
     svc._deliver("co1", {"owner_id": "o1"}, "the digest")
-    assert seen.get("kind") == "daily"
+    assert seen.get("kind") == "proactive"
+    assert "Alex's update" in (seen.get("subject") or "")
 
 
 # ── A failed pass is retried, but not forever ────────────────────────────────

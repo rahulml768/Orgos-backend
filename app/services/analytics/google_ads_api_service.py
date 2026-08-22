@@ -144,6 +144,17 @@ def _n0(v) -> float:
     return n if n is not None else 0.0
 
 
+def _share_pct(v):
+    """Impression-share fields arrive as fractions (0-1) or already missing."""
+    n = _num(v)
+    if n is None:
+        return None
+    # Google sometimes returns already-scaled percentages; keep 0-1 as %.
+    if 0 <= n <= 1.5:
+        return round(n * 100, 1)
+    return round(n, 1)
+
+
 class GoogleAdsApiService:
 
     def __init__(self):
@@ -484,6 +495,90 @@ class GoogleAdsApiService:
                     if out else
                     "The account has no campaigns yet. Say so plainly.")}
 
+    async def campaign_period_metrics(self, company_id: str, days: int = 7,
+                                      campaign_name: str = "") -> dict:
+        """Per-campaign spend / clicks / conversions for a reporting window.
+
+        `campaign_metrics` is today's snapshot for live ops. Reports need a closed window
+        (LAST_7_DAYS etc.) with every campaign's row so top/worst and budget utilization
+        can be computed without inventing figures.
+        """
+        cid = await self.customer_id(company_id)
+        if not cid:
+            return {"success": False, "error": "could not resolve Google Ads customer id"}
+        days = max(1, min(int(days or 7), 365))
+        where = [_date_where(days), "campaign.status != 'REMOVED'"]
+        if (campaign_name or "").strip():
+            where.append(
+                f"campaign.name LIKE '%{campaign_name.replace(chr(39), '')}%'")
+        rows = await self._rows(
+            company_id, cid,
+            "SELECT campaign.id, campaign.name, campaign.status, "
+            "campaign.advertising_channel_type, campaign_budget.amount_micros, "
+            "metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.ctr, "
+            "metrics.average_cpc, metrics.conversions, metrics.conversions_value, "
+            "metrics.search_impression_share, "
+            "metrics.search_budget_lost_impression_share, "
+            "metrics.search_rank_lost_impression_share "
+            "FROM campaign WHERE " + " AND ".join(where) +
+            " ORDER BY metrics.cost_micros DESC")
+        campaigns = []
+        for r in rows:
+            c = r.get("campaign") or {}
+            m = r.get("metrics") or {}
+            cost = _n0(m.get("costMicros")) / 1_000_000
+            clicks = int(_n0(m.get("clicks")))
+            conv = float(m.get("conversions") or 0)
+            value = float(m.get("conversionsValue") or 0)
+            budget_m = _num((r.get("campaignBudget") or {}).get("amountMicros"))
+            daily = round(budget_m / 1_000_000, 2) if budget_m else None
+            period_budget = round(daily * days, 2) if daily is not None else None
+            util = (round(cost / period_budget * 100, 1)
+                    if period_budget and period_budget > 0 else None)
+            campaigns.append({
+                "id": str(c.get("id") or ""),
+                "name": c.get("name"),
+                "status": c.get("status"),
+                "type": c.get("advertisingChannelType"),
+                "daily_budget": daily,
+                "period_budget": period_budget,
+                "spend": round(cost, 2),
+                "impressions": int(_n0(m.get("impressions"))),
+                "clicks": clicks,
+                "ctr": round(float(m.get("ctr") or 0) * 100, 2),
+                "avg_cpc": round(_n0(m.get("averageCpc")) / 1_000_000, 2),
+                "conversions": round(conv, 2),
+                "cpa": round(cost / conv, 2) if conv else None,
+                "conversion_rate": round(conv / clicks * 100, 2) if clicks else None,
+                "conversion_value": round(value, 2),
+                "roas": round(value / cost, 2) if cost else None,
+                "budget_utilization_pct": util,
+                "search_is": _share_pct(m.get("searchImpressionShare")),
+                "lost_is_budget": _share_pct(m.get("searchBudgetLostImpressionShare")),
+                "lost_is_rank": _share_pct(m.get("searchRankLostImpressionShare")),
+            })
+        spend = round(sum(c["spend"] for c in campaigns), 2)
+        convs = round(sum(c["conversions"] for c in campaigns), 2)
+        clicks = sum(c["clicks"] for c in campaigns)
+        imps = sum(c["impressions"] for c in campaigns)
+        value = round(sum(c["conversion_value"] for c in campaigns), 2)
+        return {
+            "success": True, "customer_id": cid, "days": days,
+            "campaigns": campaigns,
+            "totals": {
+                "spend": spend,
+                "impressions": imps,
+                "clicks": clicks,
+                "ctr": round(clicks / imps * 100, 2) if imps else None,
+                "avg_cpc": round(spend / clicks, 2) if clicks else None,
+                "conversions": convs,
+                "conversion_rate": round(convs / clicks * 100, 2) if clicks else None,
+                "cpa": round(spend / convs, 2) if convs else None,
+                "conversion_value": value,
+                "roas": round(value / spend, 2) if spend else None,
+            },
+        }
+
     async def search_terms(self, company_id: str, campaign_name: str = "",
                            days: int = 30, limit: int = 200) -> dict:
         """What people ACTUALLY typed to reach these ads, with what it cost.
@@ -685,8 +780,9 @@ class GoogleAdsApiService:
                 "instruction": ("Nothing was created - Google refused the campaign as "
                                 "described. Say what it objected to.")}
 
-    async def check_ad_copy(self, company_id: str, campaign_name: str,
-                            headlines: list[str], descriptions: list[str],
+    async def check_ad_copy(self, company_id: str, campaign_name: str = "",
+                            headlines: list[str] | None = None,
+                            descriptions: list[str] | None = None,
                             final_url: str = "") -> dict:
         """Ask GOOGLE whether this ad copy is allowed - before it is ever created.
 
@@ -700,17 +796,55 @@ class GoogleAdsApiService:
         never touched. Reported as "nothing was raised" rather than "approved" for that
         reason.
         """
+        headlines = headlines or []
+        descriptions = descriptions or []
         problems = self._copy_problems(headlines, descriptions)
         cid = await self.customer_id(company_id)
         if not cid:
             return {"success": False, "error": "could not resolve Google Ads customer id"}
-        row, refusal = await self._one_campaign(company_id, cid, campaign_name)
-        if refusal:
-            return refusal
-        camp = row.get("campaign") or {}
-        ag_id, refusal = await self._ad_group_of(company_id, cid, camp.get("id"))
-        if refusal:
-            return refusal
+
+        # WHICH AD GROUP TO ASK ABOUT. Google judges an ad only inside one, but a founder
+        # checking a draft usually has no campaign in mind - and often no campaign at all
+        # yet, which is when checking is most useful. So a name is used when given, and any
+        # Search ad group otherwise: the verdict is about the WORDS and does not change
+        # with the ad group they are attached to.
+        camp: dict = {}
+        if (campaign_name or "").strip():
+            row, refusal = await self._one_campaign(company_id, cid, campaign_name)
+            if refusal:
+                return refusal
+            camp = row.get("campaign") or {}
+            ag_id, refusal = await self._ad_group_of(company_id, cid, camp.get("id"))
+            if refusal:
+                return refusal
+        else:
+            found = await self._rows(
+                company_id, cid,
+                "SELECT ad_group.id, campaign.name FROM ad_group "
+                "WHERE campaign.advertising_channel_type = 'SEARCH' "
+                "AND ad_group.status != 'REMOVED' AND campaign.status != 'REMOVED' "
+                "LIMIT 1")
+            if not found:
+                # NOT A VERDICT, AND MUST NOT BE READ AS ONE. Length and count are still
+                # answered because they are ours to answer; the policy question is simply
+                # unavailable, and saying so is the only honest reply. Measured: asked to
+                # check copy on an account with no Search campaign, the agent invented
+                # "violates Google's Unfair Claims policy" - plausible, confident, and not
+                # something Google had said.
+                return {"success": False, "policy_check_unavailable": True,
+                        "errors": problems,
+                        "error": "there is no Search campaign in this account yet, and "
+                                 "Google will only judge ad copy inside an ad group",
+                        "instruction": (
+                            "SAY THE POLICY CHECK COULD NOT RUN, and why: there is no "
+                            "Search campaign for Google to judge this copy against. DO NOT "
+                            "give your own opinion on whether it breaks a policy - an "
+                            "invented verdict reads exactly like Google's and the founder "
+                            "cannot tell them apart. Report only the length and count "
+                            "problems listed here, which are certain, and offer to run the "
+                            "real check once a Search campaign exists.")}
+            ag_id = (found[0].get("adGroup") or {}).get("id")
+            camp = found[0].get("campaign") or {}
 
         url = (final_url or "").strip()
         if not url:
@@ -730,8 +864,11 @@ class GoogleAdsApiService:
             # Length and count are refused here rather than sent to Google, because Google
             # answers them with a generic error while this can name the exact headline.
             return {"success": False, "allowed": False, "errors": problems,
-                    "instruction": "These are fixable in the copy itself. Say which "
-                                   "headline or description, and offer a rewrite."}
+                    "instruction": ("These are fixable in the copy itself. Say which "
+                                    "headline or description, and offer a rewrite. They are "
+                                    "length and count rules only - do NOT add a policy "
+                                    "verdict of your own on top, because Google was never "
+                                    "asked.")}
 
         clean_h = [h for h in dict.fromkeys(" ".join(str(h).split()) for h in headlines) if h]
         clean_d = [d for d in dict.fromkeys(" ".join(str(d).split()) for d in descriptions) if d]
@@ -1753,6 +1890,7 @@ class GoogleAdsApiService:
             return {"success": False, "error": self._error_of(body)}
 
         name = (row.get("campaign") or {}).get("name")
+        camp_id = (row.get("campaign") or {}).get("id")
         live = (row.get("campaign") or {}).get("status") == "ENABLED"
         log.info(f"google_ads budget '{name}' {was} -> {now}/day")
         check = await self._verify_campaign(company_id, cid, camp_id,
@@ -2487,7 +2625,12 @@ class GoogleAdsApiService:
                 + (" No value was set, so this counts events without valuing them - which "
                    "is correct unless the founder says what one is worth."
                    if worth is None else
-                   f" Each one is valued at {worth}, which the founder gave.")),
+                   f" Each one is valued at {worth}, which the founder gave.")
+                + ("" if primary else
+                   " It is a SECONDARY action: it will be reported but smart bidding will "
+                   "not steer by it. Say so, and say that making it the outcome the "
+                   "account optimises toward is the founder's call - they can mark it "
+                   "primary in Google Ads once it is tagged and actually recording.")),
         }
 
     async def conversion_tracking_health(self, company_id: str, days: int = 30) -> dict:
