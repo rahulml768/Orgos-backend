@@ -129,11 +129,16 @@ def test_create_search_campaign_builds_mutate(monkeypatch):
         return "1234567890"
 
     captured = {}
+    calls = []
 
     async def _call(self, company_id, method, path, body=None, login_customer_id=None):
-        captured["path"] = path
-        captured["body"] = body
-        captured["login"] = login_customer_id
+        calls.append(path)
+        # The create is followed by a read-back that verifies the campaign against Google,
+        # so the LAST call is no longer the mutate. Keep the mutate's own body.
+        if path.endswith("googleAds:mutate"):
+            captured["path"] = path
+            captured["body"] = body
+            captured["login"] = login_customer_id
         return 200, {
             "mutateOperationResponses": [
                 {"campaignBudgetResult": {"resourceName": "customers/1234567890/campaignBudgets/1"}},
@@ -159,6 +164,9 @@ def test_create_search_campaign_builds_mutate(monkeypatch):
     assert res["success"] is True
     assert res["campaign_id"] == "42"
     assert captured["path"].endswith("googleAds:mutate")
+    # and the campaign was actually read back afterwards, not merely reported
+    assert any(p.endswith("googleAds:searchStream") for p in calls)
+    assert "verified" in res
     ops = captured["body"]["mutateOperations"]
     kinds = [next(iter(o)) for o in ops]
     assert "campaignBudgetOperation" in kinds

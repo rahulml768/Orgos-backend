@@ -18,28 +18,61 @@ class GoogleAdsManager(AdsChannelAgent):
     PLATFORM_LABEL = "Google Ads"
 
     def _capability_families(self) -> dict:
-        """Group the Google Ads tools by the JOB - build a new campaign before spend, or
-        optimise a running account from real data - open the family the task needs and keep
-        the rest one open_toolkit call away."""
+        """Group the Google Ads tools by the QUESTION being asked, and open only that group.
+
+        Splitting them by job rather than by resource is deliberate. "Everything to do with
+        keywords" would put the report that finds a wasteful keyword in a different family
+        from the tool that fixes it, so the agent would have to reach for open_toolkit in
+        the middle of the one obvious next step. Grouped this way, a family is a whole piece
+        of work: diagnose, or change spend, or change the ad, or run a test.
+
+        The sizes matter as much as the grouping. This started as two families and one of
+        them grew to twenty-four tools as capabilities were added, which put roughly
+        thirty-five tool descriptions in front of the model at once - three times what any
+        other agent here shows, and the point at which choosing well stops being likely.
+        Everything still reachable in one open_toolkit call; the shape just stopped hiding
+        the right tool among two dozen near-neighbours.
+        """
         return {
             "BUILD": (
-                "designing a new campaign before any spend - the campaign/ad-group "
-                "structure, the paid-search keyword plan, and the responsive search ads",
+                "creating something new before any spend - campaign structure, the keyword "
+                "plan, the ads, launching a Search, Performance Max or Display campaign for "
+                "approval, and setting up what the account counts as a conversion",
                 # launch_ads_campaign closes this family. A capability the scoper never
                 # opens is a capability the agent does not have: it comes from the base,
                 # belongs to no family, and was therefore filtered out of every turn -
                 # so the plan came back as documents and the campaign was never queued.
                 ("build_google_campaign_structure", "keyword_plan", "draft_rsa_ads",
-                 "launch_ads_campaign", "enable_campaign"),
+                 "launch_ads_campaign", "launch_pmax_campaign",
+                 "launch_display_campaign", "enable_campaign", "preflight_campaign",
+                 "list_conversion_actions", "create_conversion_action"),
             ),
-            "OPTIMIZE": (
-                "improving a running account from real data - pull live metrics, audit "
-                "search terms and account health, propose bid changes, and score "
-                "landing-page fit against keyword intent",
-                ("pull_google_insights", "search_terms_audit", "audit_google_account",
-                 "propose_google_bid_adjust", "landing_page_fit", "list_campaigns",
-                 "set_campaign_budget", "add_negative_keywords", "add_keywords",
-                 "set_keyword_bid", "pause_keywords"),
+            "MEASURE": (
+                "finding out what is actually happening - live metrics, which keywords and "
+                "ads earned what, what people really searched, account health, whether "
+                "conversions are being recorded at all, and what is quietly wasting money",
+                ("pull_google_insights", "list_campaigns", "keyword_performance",
+                 "search_terms_audit", "audit_google_account", "landing_page_fit",
+                 "campaign_guardian", "conversion_tracking_health", "list_ads"),
+            ),
+            "TUNE": (
+                "changing what a running campaign spends and what it matches - budgets, "
+                "bids, adding keywords, blocking search terms, pausing keywords",
+                ("set_campaign_budget", "add_keywords", "add_negative_keywords",
+                 "set_keyword_bid", "pause_keywords", "propose_google_bid_adjust",
+                 "request_bid_changes"),
+            ),
+            "ADS": (
+                "the ads themselves - list them with what they earned, check copy against "
+                "Google's policy before creating it, write a new responsive search ad, "
+                "swap a weak one for a replacement, pause or re-enable an individual ad",
+                ("list_ads", "check_ad_copy", "create_rsa", "replace_ad", "pause_ad",
+                 "enable_ad"),
+            ),
+            "EXPERIMENT": (
+                "proving whether a change actually helped - set up an A/B test that splits "
+                "the same traffic over the same days, start it, and read both arms",
+                ("create_campaign_experiment", "schedule_experiment", "experiment_results"),
             ),
         }
 
@@ -47,6 +80,263 @@ class GoogleAdsManager(AdsChannelAgent):
         # super() carries launch_ads_campaign - see AdsChannelAgent for why the
         # specialist, not only the director, has to be able to finish the job.
         return super()._extra_tools() + [
+            tool(
+                "create_conversion_action",
+                "Create something for this account to COUNT - a lead form, a signup, a "
+                "purchase - and get back the Google tag that does the counting. Ask which "
+                "category it is rather than choosing the closest-sounding one, and ask what "
+                "one is worth only if the founder can say; without a value it counts events "
+                "honestly instead of inventing a figure that would flow into ROAS. The "
+                "action counts NOTHING until the tag is on the site, so always say that and "
+                "offer the snippets.",
+                {"name": {"type": "string"},
+                 "category": {"type": "string",
+                              "description": "purchase, submit_lead_form, signup, "
+                                             "book_appointment, request_quote, contact, "
+                                             "download, add_to_cart, subscribe_paid..."},
+                 "value": {"type": "string",
+                           "description": "Only if the founder states what one is worth"},
+                 "primary": {"type": "boolean",
+                             "description": "Primary actions are what smart bidding "
+                                            "optimises toward across the account"},
+                 "counting": {"type": "string",
+                              "enum": ["ONE_PER_CLICK", "MANY_PER_CLICK"]}},
+                ["name", "category"],
+            ),
+            tool(
+                "conversion_tracking_health",
+                "Is anything actually being COUNTED, or does it only look that way? Checks "
+                "whether each enabled conversion action has recorded anything recently. An "
+                "untagged action keeps its ENABLED status forever and simply reports zero, "
+                "which is indistinguishable from ads that are not converting - so run this "
+                "BEFORE concluding that a campaign is failing, and before recommending any "
+                "pause based on zero conversions.",
+                {"days": {"type": "integer", "description": "Default 30"}},
+                [],
+            ),
+            tool(
+                "launch_display_campaign",
+                "Queue a DISPLAY campaign for the founder's approval. Display shows picture "
+                "ads beside content across Google's network - nobody searched for anything, "
+                "so it earns its place on reach and remarketing, and its CPA will read worse "
+                "than a Search campaign's without that being a fault. Needs the same "
+                "pictures PMax does (landscape, square, logo, already in the Google Ads "
+                "asset library) plus a long headline and the business name. Nothing is "
+                "generated: if the images or the copy are missing it says so. Like every "
+                "launch this creates an approval, never a live campaign.",
+                {"objective": {"type": "string"}, "budget": {"type": "string"},
+                 "campaign_name": {"type": "string"},
+                 "landing_url": {"type": "string"},
+                 "headlines": {"type": "array", "items": {"type": "string"},
+                               "description": "Up to 5, 30 characters each"},
+                 "long_headline": {"type": "string", "description": "Up to 90 characters"},
+                 "descriptions": {"type": "array", "items": {"type": "string"},
+                                  "description": "Up to 5, 90 characters each"},
+                 "business_name": {"type": "string"},
+                 "locations": {"type": "array", "items": {"type": "string"}},
+                 "bidding_strategy": {"type": "string",
+                                      "enum": ["maximize_clicks", "manual_cpc",
+                                               "maximize_conversions", "target_cpa"]},
+                 "target_cpa": {"type": "string"}},
+                ["objective", "budget"],
+            ),
+            tool(
+                "create_campaign_experiment",
+                "Set up an A/B test on a live SEARCH campaign: Google splits the same "
+                "traffic over the same days between the current campaign and a copy, so the "
+                "two differ only by what is being tested. This is the honest version of "
+                "'did that change help' - comparing the weeks before and after a change "
+                "credits it with whatever else moved that week. Created in SETUP: it spends "
+                "nothing and shows nothing until it is scheduled. The reply hands back a "
+                "TREATMENT campaign id - change that copy, bid or landing page into the "
+                "thing being tested, or the experiment runs for a month and proves nothing.",
+                {"campaign_name": {"type": "string"},
+                 "name": {"type": "string", "description": "What is being tested"},
+                 "days": {"type": "integer", "description": "7-90, default 30"},
+                 "traffic_split": {"type": "integer",
+                                   "description": "Percent to the treatment, default 50"}},
+                ["campaign_name"],
+            ),
+            tool(
+                "schedule_experiment",
+                "START a set-up experiment. THIS SPLITS REAL TRAFFIC from the start date - "
+                "a share of a live campaign's visitors begin seeing the variant. Ask the "
+                "founder before calling it, and only once the treatment campaign has "
+                "actually been changed into what is being tested.",
+                {"experiment_name": {"type": "string"}},
+                ["experiment_name"],
+            ),
+            tool(
+                "experiment_results",
+                "Both arms of an experiment side by side - impressions, clicks, cost, "
+                "conversions, CTR and CPA, over the experiment's own dates. Read the volume "
+                "before the difference: a few dozen clicks can show a large gap that is pure "
+                "noise, and the reply says so when the data is thin. Do not announce a "
+                "winner as settled; name the difference, say what it rests on, and leave "
+                "the decision with the founder.",
+                {"experiment_name": {"type": "string"}},
+                ["experiment_name"],
+            ),
+            tool(
+                "campaign_guardian",
+                "Check running campaigns for the things that quietly waste money: spending "
+                "above budget, CPA far past target, spend with no conversions, disapproved "
+                "ads, a campaign capped by its budget, and a landing page that is down. "
+                "Reports findings ONLY - it changes nothing, and anything marked "
+                "recommend_pause still needs the founder to agree. Pass target_cpa only if "
+                "the founder has actually stated one; without it that check is skipped on "
+                "purpose rather than measured against a guess. Read each finding's "
+                "recommend text before advising: several of them have a likelier innocent "
+                "explanation than the obvious one.",
+                {"campaign_name": {"type": "string", "description": "Omit for all"},
+                 "days": {"type": "integer", "description": "Default 7"},
+                 "target_cpa": {"type": "string"},
+                 "alert_after_spend": {"type": "string",
+                                       "description": "Spend with no conversions that "
+                                                      "counts as a problem"}},
+                [],
+            ),
+            tool(
+                "request_bid_changes",
+                "Queue keyword bid changes for the founder to approve. Every keyword is "
+                "checked against the account first: the CURRENT bid, cost, conversions and "
+                "CPA on the card come from Google, not from you, and any keyword that is "
+                "not really in the campaign is dropped and named. Use this instead of "
+                "set_keyword_bid whenever the founder has not already agreed to the "
+                "specific numbers - raising a bid raises real spend immediately, and "
+                "nothing about the account announces that it happened. Pull "
+                "keyword_performance first so the reasons you give are the real figures.",
+                {"campaign_name": {"type": "string"},
+                 "changes": {"type": "array", "items": {"type": "object", "properties": {
+                     "keyword": {"type": "string"},
+                     "new_bid": {"type": "string", "description": "e.g. 2.10"},
+                     "reason": {"type": "string",
+                                "description": "the metric that justifies it"}}}}},
+                ["campaign_name", "changes"],
+            ),
+            tool(
+                "list_ads",
+                "Every ad in the account or one campaign, with the actual headlines and "
+                "descriptions alongside impressions, clicks, CTR, cost, conversions and "
+                "CPA - plus whether Google has approved it. Compare ads only within the "
+                "same ad group; across campaigns they are competing for different things. "
+                "An ad with few impressions has not had a fair test yet however bad it "
+                "looks, and an ad that is not APPROVED has a policy problem rather than a "
+                "performance one.",
+                {"campaign_name": {"type": "string", "description": "Omit for all campaigns"},
+                 "days": {"type": "integer", "description": "Default 30"}},
+                [],
+            ),
+            tool(
+                "pause_ad",
+                "Stop ONE ad running, by the ad_id from list_ads. Ads have no names and two "
+                "can differ by a single headline, so the id is the only safe handle. If it "
+                "is the last enabled ad in its ad group the reply says so - the ad group "
+                "then serves nothing even though the campaign is still on, so a replacement "
+                "should go live first.",
+                {"ad_id": {"type": "string"}, "campaign_name": {"type": "string"}},
+                ["ad_id"],
+            ),
+            tool(
+                "enable_ad",
+                "Turn a paused ad back on, by the ad_id from list_ads.",
+                {"ad_id": {"type": "string"}, "campaign_name": {"type": "string"}},
+                ["ad_id"],
+            ),
+            tool(
+                "check_ad_copy",
+                "Ask GOOGLE whether this ad copy is allowed, before creating anything. Sends "
+                "the real ad to Google with validate-only set, so the answer comes from the "
+                "same policy engine that would judge it later - not from an opinion about "
+                "what might be risky. Refusals name the headline or description at fault "
+                "where Google identifies it. A clean result means nothing was raised NOW; "
+                "it is not an approval, since ads are reviewed again after they go live.",
+                {"campaign_name": {"type": "string"},
+                 "headlines": {"type": "array", "items": {"type": "string"}},
+                 "descriptions": {"type": "array", "items": {"type": "string"}},
+                 "final_url": {"type": "string"}},
+                ["campaign_name", "headlines", "descriptions"],
+            ),
+            tool(
+                "create_rsa",
+                "Add a new responsive search ad to a campaign. Needs 3+ headlines (30 chars "
+                "each) and 2+ descriptions (90 chars each), written for THIS business - "
+                "nothing is generated from a template. The copy is checked with Google "
+                "first, so a policy problem is reported instead of created.",
+                {"campaign_name": {"type": "string"},
+                 "headlines": {"type": "array", "items": {"type": "string"}},
+                 "descriptions": {"type": "array", "items": {"type": "string"}},
+                 "final_url": {"type": "string"},
+                 "status": {"type": "string", "enum": ["ENABLED", "PAUSED"]}},
+                ["campaign_name", "headlines", "descriptions"],
+            ),
+            tool(
+                "replace_ad",
+                "Swap a weak ad for new copy: the replacement goes live FIRST and the old ad "
+                "is paused only once the new one is confirmed. Use this rather than pausing "
+                "and then creating - the other order can leave the ad group serving nothing "
+                "if the new copy is refused. Report the new headlines to the founder; their "
+                "ad is what changed.",
+                {"campaign_name": {"type": "string"},
+                 "ad_id": {"type": "string", "description": "The ad being replaced"},
+                 "headlines": {"type": "array", "items": {"type": "string"}},
+                 "descriptions": {"type": "array", "items": {"type": "string"}},
+                 "final_url": {"type": "string"}},
+                ["campaign_name", "ad_id", "headlines", "descriptions"],
+            ),
+            tool(
+                "keyword_performance",
+                "What each KEYWORD actually did - impressions, clicks, CTR, cost, "
+                "conversions, CPA and conversion rate - together with its Quality Score and "
+                "the three things that make it up: expected CTR, ad relevance and "
+                "landing-page experience. Different question from search_terms_audit, which "
+                "shows what people TYPED: this shows what the account is BUYING, and it is "
+                "the level a bid change actually applies to. Every number comes from "
+                "Google. Read the Quality Score components before advising: low ad "
+                "relevance is a copy problem, low landing-page experience is a website "
+                "problem, and raising a bid fixes neither.",
+                {"campaign_name": {"type": "string",
+                                   "description": "Omit for the whole account"},
+                 "days": {"type": "integer", "description": "Default 30"},
+                 "limit": {"type": "integer"}},
+                [],
+            ),
+            tool(
+                "preflight_campaign",
+                "Check a campaign BEFORE queueing it for approval: the account, what counts "
+                "as a conversion, the budget, the ad copy, the locations, and whether the "
+                "landing page actually works. Returns errors (would block creation - fix "
+                "first) separately from warnings (would let it run, but change what it is "
+                "worth). Call this before launch_ads_campaign - an approval card for a "
+                "campaign that cannot be created wastes the founder's decision.",
+                {"name": {"type": "string"}, "daily_budget": {"type": "string"},
+                 "final_url": {"type": "string"},
+                 "locations": {"type": "array", "items": {"type": "string"}},
+                 "headlines": {"type": "array", "items": {"type": "string"}},
+                 "descriptions": {"type": "array", "items": {"type": "string"}},
+                 "keywords": {"type": "array", "items": {"type": "string"}},
+                 "bidding_strategy": {"type": "string",
+                                      "enum": ["manual_cpc", "maximize_clicks",
+                                               "maximize_conversions", "target_cpa",
+                                               "maximize_conversion_value"]},
+                 "campaign_type": {"type": "string",
+                                   "enum": ["search", "performance_max", "display"],
+                                   "description": "Performance Max is checked against "
+                                                  "different requirements - pictures and a "
+                                                  "long headline instead of keywords"},
+                 "long_headline": {"type": "string"},
+                 "business_name": {"type": "string"}},
+                [],
+            ),
+            tool(
+                "list_conversion_actions",
+                "What this account counts as a conversion, and which ones bidding optimises "
+                "toward. Read this before advising on CPA or ROAS - a conversion figure is "
+                "meaningless until you know whether it counted purchases or newsletter "
+                "signups. An account with none enabled reports zero forever, whatever the "
+                "ads achieve.",
+                {}, [],
+            ),
             tool(
                 "list_campaigns",
                 "What is ACTUALLY in the Google Ads account right now: every campaign with "
@@ -97,6 +387,32 @@ class GoogleAdsManager(AdsChannelAgent):
                  "keywords": {"type": "array", "items": {"type": "string"}},
                  "match_type": {"type": "string", "enum": ["EXACT", "PHRASE", "BROAD"]}},
                 ["campaign", "keywords"],
+            ),
+            tool(
+                "launch_pmax_campaign",
+                "Queue a PERFORMANCE MAX campaign for the founder's approval. Different "
+                "from Search in ways that matter: it runs on smart bidding only (so the "
+                "account must count conversions), and it needs PICTURES - a landscape "
+                "image, a square image and a logo already in the Google Ads asset library. "
+                "It also needs a long headline and the business name, which Search does "
+                "not. Nothing is generated: if the images or the copy are missing it says "
+                "so rather than inventing a company's look. Like every launch this creates "
+                "an approval, never a live campaign.",
+                {"objective": {"type": "string"}, "budget": {"type": "string"},
+                 "campaign_name": {"type": "string"},
+                 "landing_url": {"type": "string"},
+                 "headlines": {"type": "array", "items": {"type": "string"},
+                               "description": "3+ distinct, 30 characters each"},
+                 "long_headline": {"type": "string", "description": "Up to 90 characters"},
+                 "descriptions": {"type": "array", "items": {"type": "string"},
+                                  "description": "2+, 90 characters each"},
+                 "business_name": {"type": "string"},
+                 "locations": {"type": "array", "items": {"type": "string"}},
+                 "bidding_strategy": {"type": "string",
+                                      "enum": ["maximize_conversions", "target_cpa",
+                                               "maximize_conversion_value"]},
+                 "target_cpa": {"type": "string"}},
+                ["objective", "budget"],
             ),
             tool(
                 "set_keyword_bid",
@@ -216,6 +532,31 @@ class GoogleAdsManager(AdsChannelAgent):
     # whole point: what campaigns exist and whether one is running are FACTS about the
     # founder's account, and a plausible answer to either is worse than no answer.
 
+    def _account_read(self, name: str, args: dict) -> tuple[dict, dict]:
+        """Read-only checks against the real account - preflight and conversion setup."""
+        blocked = self._require_connected()
+        if blocked:
+            return blocked
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        svc = GoogleAdsApiService()
+        if name == "list_conversion_actions":
+            out = _run_async(svc.list_conversion_actions(self.company_id))
+            if not out.get("success"):
+                return ({"error": out.get("error")},
+                        {"type": "error", "tool": name, "message": str(out.get("error"))[:200]})
+            return (out, {"type": "conversion_actions_listed",
+                          "enabled": out.get("enabled"), "total": out.get("total")})
+
+        fields = ("name", "daily_budget", "final_url", "locations",
+                  "headlines", "descriptions", "keywords", "bidding_strategy",
+                  "campaign_type", "long_headline", "business_name")
+        out = _run_async(svc.preflight(
+            self.company_id, **{k: args.get(k) for k in fields if args.get(k) is not None}))
+        return (out, {"type": "campaign_preflight", "ready": bool(out.get("ready")),
+                      "errors": len(out.get("errors") or []),
+                      "warnings": len(out.get("warnings") or [])})
+
     def _list_campaigns(self) -> tuple[dict, dict]:
         blocked = self._require_connected()
         if blocked:
@@ -311,6 +652,138 @@ class GoogleAdsManager(AdsChannelAgent):
             return shared
         if name == "list_campaigns":
             return self._list_campaigns()
+        if name == "launch_display_campaign":
+            from app.services.ads_launch import launch_ads_campaign
+            return launch_ads_campaign(
+                company_id=self.company_id,
+                args={**args, "platform": "google_ads", "campaign_type": "display"},
+                department_id=self.node.get("department_id"),
+                created_by=self.node.get("name"), role=self.ROLE)
+        if name == "launch_pmax_campaign":
+            from app.services.ads_launch import launch_ads_campaign
+            return launch_ads_campaign(
+                company_id=self.company_id,
+                args={**args, "platform": "google_ads", "campaign_type": "performance_max"},
+                department_id=self.node.get("department_id"),
+                created_by=self.node.get("name"), role=self.ROLE)
+        if name in ("create_conversion_action", "conversion_tracking_health"):
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+            svc = GoogleAdsApiService()
+            if name == "conversion_tracking_health":
+                out = _run_async(svc.conversion_tracking_health(
+                    self.company_id, days=int(args.get("days") or 30)))
+                return (out, {"type": "conversion_health", "verdict": out.get("verdict"),
+                              "recording": out.get("recording"),
+                              "silent": out.get("silent")})
+            out = _run_async(svc.create_conversion_action(
+                self.company_id, args.get("name") or "",
+                category=args.get("category") or "", value=args.get("value"),
+                counting=args.get("counting") or "ONE_PER_CLICK",
+                primary=bool(args.get("primary", True))))
+            return (out, {"type": "conversion_action_created",
+                          "action_id": out.get("action_id"), "name": out.get("name")})
+        if name in ("create_campaign_experiment", "schedule_experiment",
+                    "experiment_results"):
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+            svc = GoogleAdsApiService()
+            if name == "create_campaign_experiment":
+                out = _run_async(svc.create_campaign_experiment(
+                    self.company_id, args.get("campaign_name") or "",
+                    name=args.get("name") or "",
+                    days=int(args.get("days") or 30),
+                    traffic_split=int(args.get("traffic_split") or 50)))
+                return (out, {"type": "experiment_created",
+                              "experiment": out.get("experiment"),
+                              "treatment_campaign_id": out.get("treatment_campaign_id")})
+            if name == "schedule_experiment":
+                out = _run_async(svc.schedule_experiment(
+                    self.company_id, args.get("experiment_name") or ""))
+                return (out, {"type": "experiment_scheduled",
+                              "experiment": out.get("experiment"),
+                              "status": out.get("status")})
+            out = _run_async(svc.experiment_results(
+                self.company_id, args.get("experiment_name") or ""))
+            return (out, {"type": "experiment_results",
+                          "experiment": out.get("experiment"),
+                          "arms": len(out.get("arms") or []),
+                          "too_early": bool(out.get("too_early"))})
+        if name == "campaign_guardian":
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+            out = _run_async(GoogleAdsApiService().campaign_guardian(
+                self.company_id, campaign_name=args.get("campaign_name") or "",
+                days=int(args.get("days") or 7),
+                target_cpa=args.get("target_cpa"),
+                alert_after_spend=args.get("alert_after_spend")))
+            worst = [f for f in (out.get("findings") or [])
+                     if f.get("severity") in ("alert", "recommend_pause")]
+            return (out, {"type": "campaign_guardian",
+                          "findings": len(out.get("findings") or []),
+                          "needs_attention": len(worst)})
+        if name == "request_bid_changes":
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.ads_bid_change import request_bid_changes
+            return request_bid_changes(
+                company_id=self.company_id, args=args,
+                department_id=self.node.get("department_id"),
+                created_by=self.node.get("name"), role=self.ROLE)
+        if name in ("list_ads", "pause_ad", "enable_ad", "check_ad_copy",
+                    "create_rsa", "replace_ad"):
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+            svc = GoogleAdsApiService()
+            camp = args.get("campaign_name") or ""
+            if name == "list_ads":
+                out = _run_async(svc.list_ads(self.company_id, campaign_name=camp,
+                                              days=int(args.get("days") or 30)))
+                return (out, {"type": "ad_list", "ads": len(out.get("ads") or [])})
+            if name in ("pause_ad", "enable_ad"):
+                want = "PAUSED" if name == "pause_ad" else "ENABLED"
+                out = _run_async(svc.set_ad_status(self.company_id, args.get("ad_id"),
+                                                   want, campaign_name=camp))
+                return (out, {"type": "ad_status", "ad_id": out.get("ad_id"),
+                              "status": out.get("status")})
+            heads = args.get("headlines") if isinstance(args.get("headlines"), list) else []
+            descs = args.get("descriptions") if isinstance(args.get("descriptions"), list) else []
+            if name == "check_ad_copy":
+                out = _run_async(svc.check_ad_copy(self.company_id, camp, heads, descs,
+                                                   args.get("final_url") or ""))
+                return (out, {"type": "ad_copy_check", "allowed": out.get("allowed"),
+                              "issues": len(out.get("issues") or [])})
+            if name == "create_rsa":
+                out = _run_async(svc.create_rsa(
+                    self.company_id, camp, heads, descs, args.get("final_url") or "",
+                    status=args.get("status") or "ENABLED"))
+                return (out, {"type": "ad_created", "ad_id": out.get("ad_id")})
+            out = _run_async(svc.replace_ad(self.company_id, camp, args.get("ad_id"),
+                                            heads, descs, args.get("final_url") or ""))
+            return (out, {"type": "ad_replaced", "new_ad_id": out.get("new_ad_id"),
+                          "old_ad_paused": out.get("old_ad_paused")})
+        if name == "keyword_performance":
+            blocked = self._require_connected()
+            if blocked:
+                return blocked
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+            out = _run_async(GoogleAdsApiService().keyword_performance(
+                self.company_id, campaign_name=args.get("campaign_name") or "",
+                days=int(args.get("days") or 30), limit=int(args.get("limit") or 50)))
+            return (out, {"type": "keyword_performance",
+                          "keywords": len(out.get("keywords") or []),
+                          "spend": out.get("total_spend")})
+        if name in ("preflight_campaign", "list_conversion_actions"):
+            return self._account_read(name, args)
         if name in ("set_campaign_budget", "add_negative_keywords", "add_keywords",
                     "set_keyword_bid", "pause_keywords"):
             return self._account_change(name, args)

@@ -180,6 +180,21 @@ class ApprovalService:
             subj = (payload.get("subject_line") or "").strip()
             seg = (payload.get("segment") or "").strip()
             return f"Email: *{subj}*" + (f"\nSegment: {seg}" if seg else "")
+        if type_ == "ads_bid_change":
+            # The card has to carry the numbers. A founder approving "change 4 bids" from
+            # a title alone is approving a rate of spend they have not been shown.
+            rows = [c for c in (payload.get("changes") or []) if isinstance(c, dict)]
+            lines = [f"{len(rows)} keyword bid change(s) on "
+                     f"*{payload.get('campaign_name') or 'a campaign'}*"]
+            for c in rows[:4]:
+                was, now = c.get("current_bid"), c.get("new_bid")
+                money = (f"${was:g} → ${now:g}" if was else f"→ ${now:g}")
+                cost = c.get("cost")
+                spent = f" · spent ${cost:g}, {c.get('conversions') or 0:g} conv" if cost else ""
+                lines.append(f"• {c.get('keyword')}: {money}{spent}")
+            if len(rows) > 4:
+                lines.append(f"…and {len(rows) - 4} more")
+            return "\n".join(lines)
         if type_ == "ads_campaign":
             plat = payload.get("platform") or "ads"
             budget = payload.get("budget")
@@ -721,6 +736,8 @@ class ApprovalService:
                 }
             if type_ == "ads_campaign":
                 return self._execute_ads_campaign(payload)
+            if type_ == "ads_bid_change":
+                return self._execute_bid_change(payload)
             if type_ == "agent_review":
                 return {
                     "status": "agent_review_approved",
@@ -765,6 +782,51 @@ class ApprovalService:
         except Exception as e:
             log.error(f"Approval execution failed [{type_}]: {e}")
             return {"status": "error", "message": str(e)}
+
+    def _execute_bid_change(self, payload: dict) -> dict:
+        """Apply approved keyword bids, one at a time, and report what Google ended up with.
+
+        One at a time on purpose. A batch that half-succeeds is the worst outcome here -
+        some keywords bidding at the new rate and some at the old, with a single "failed"
+        to explain it - so each change stands or falls alone and every one of them is named
+        in the result.
+
+        The applied bid is read back rather than echoed. Google rounds bids to a billable
+        unit, so the number the founder approved and the number now live can legitimately
+        differ, and they are entitled to see the one that will actually be charged.
+        """
+        from app.services.analytics.ads_platform_service import _run_async
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        company_id = payload.get("company_id")
+        campaign = payload.get("campaign_name") or ""
+        changes = [c for c in (payload.get("changes") or []) if isinstance(c, dict)]
+        if not company_id or not changes:
+            return {"status": "failed", "error": "nothing to apply"}
+
+        svc = GoogleAdsApiService()
+        applied, failed = [], []
+        for c in changes:
+            out = _run_async(svc.set_keyword_bid(company_id, campaign, c.get("keyword"),
+                                                 c.get("new_bid")))
+            if out.get("success"):
+                applied.append({"keyword": c.get("keyword"), "was": out.get("was"),
+                                "now": out.get("bid"),
+                                "verified": (out.get("verified") or {}).get("present") == 1})
+            else:
+                failed.append({"keyword": c.get("keyword"), "error": out.get("error")})
+
+        status = ("bids_updated" if applied and not failed
+                  else "partially_applied" if applied else "failed")
+        result = {"status": status, "campaign": campaign,
+                  "applied": applied, "failed": failed,
+                  "message": f"{len(applied)} of {len(changes)} bid(s) changed on "
+                             f"'{campaign}'"}
+        if failed:
+            result["message"] += (f" - {len(failed)} could not be applied and are still at "
+                                  "their old bid")
+        log.info(f"ads_bid_change applied={len(applied)} failed={len(failed)} on {campaign}")
+        return result
 
     def _execute_ads_campaign(self, payload: dict) -> dict:
         """Launch an approved paid campaign. Runs ONLY after human approval and a spend-cap
@@ -889,7 +951,44 @@ class ApprovalService:
             want_status = "PAUSED"
 
         async def _go():
-            return await GoogleAdsApiService().create_search_campaign(
+            # WHICH KIND OF CAMPAIGN was approved. Search and Performance Max are built
+            # completely differently - ad groups and keywords against asset groups and
+            # pictures - so the type is a fork here, not a field passed through.
+            svc = GoogleAdsApiService()
+            kind = (payload.get("campaign_type") or "search").lower()
+            if kind == "display":
+                return await svc.create_display_campaign(
+                    company_id,
+                    name=(payload.get("campaign_name") or objective or "")[:120],
+                    daily_budget=budget, final_url=final_url,
+                    headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
+                    long_headline=(payload.get("long_headline") or ""),
+                    descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
+                    business_name=(payload.get("business_name") or ""),
+                    locations=payload.get("locations") if isinstance(payload.get("locations"), list) else None,
+                    targeting=(payload.get("targeting") or ""),
+                    language=(payload.get("language") or "en"),
+                    bidding_strategy=(payload.get("bidding_strategy") or "maximize_clicks"),
+                    target_cpa=payload.get("target_cpa"),
+                    status=want_status,
+                )
+            if kind in ("pmax", "performance_max", "performance max"):
+                return await svc.create_pmax_campaign(
+                    company_id,
+                    name=(payload.get("campaign_name") or objective or "")[:120],
+                    daily_budget=budget, final_url=final_url,
+                    headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
+                    long_headline=(payload.get("long_headline") or ""),
+                    descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
+                    business_name=(payload.get("business_name") or ""),
+                    locations=payload.get("locations") if isinstance(payload.get("locations"), list) else None,
+                    targeting=(payload.get("targeting") or ""),
+                    language=(payload.get("language") or "en"),
+                    bidding_strategy=(payload.get("bidding_strategy") or "maximize_conversions"),
+                    target_cpa=payload.get("target_cpa"),
+                    status=want_status,
+                )
+            return await svc.create_search_campaign(
                 company_id,
                 # No "Zavorik Search" fallback: that name went into the CUSTOMER's account.
                 # An unnamed campaign is refused downstream, which is the right outcome.
@@ -900,6 +999,13 @@ class ApprovalService:
                 audience=(payload.get("audience") or ""),
                 creative_angle=(payload.get("creative_angle") or ""),
                 targeting=(payload.get("targeting") or ""),
+                # The places the founder approved, carried as a list. Without this the
+                # approval could say "India" and the campaign would still serve worldwide:
+                # `targeting` is free text, and free text was what got dropped.
+                locations=payload.get("locations") if isinstance(payload.get("locations"), list) else None,
+                language=(payload.get("language") or "en"),
+                bidding_strategy=(payload.get("bidding_strategy") or "manual_cpc"),
+                target_cpa=payload.get("target_cpa"),
                 headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
                 descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
                 keywords=payload.get("keywords") if isinstance(payload.get("keywords"), list) else None,
