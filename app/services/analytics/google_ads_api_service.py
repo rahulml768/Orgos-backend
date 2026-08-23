@@ -1829,8 +1829,38 @@ class GoogleAdsApiService:
         """
         safe = (name or "").replace("'", "").strip()
         if not safe:
-            return None, {"success": False,
-                          "error": "name the campaign - I will not guess which one"}
+            # NOTHING TO GUESS WHEN THERE IS ONLY ONE. Refusing an unnamed campaign is the
+            # right answer in an account with several - picking one would spend the
+            # founder's money on something they did not name. In an account holding exactly
+            # one, it is not a guess, it is the answer, and asking for it is asking them to
+            # read back a fact the account already states.
+            #
+            # Measured, and it cost every change request in the harness: told to block a
+            # search term, raise a bid, or replace the worst ad, the specialist planned the
+            # right tool, called nothing, and replied "which campaign?" - on an account
+            # with one campaign in it. Three different tasks, one wasted turn each.
+            only = await self._rows(
+                company_id, cid,
+                "SELECT campaign.id, campaign.name, campaign.status, "
+                "campaign_budget.resource_name, campaign_budget.amount_micros "
+                "FROM campaign WHERE campaign.status != 'REMOVED'"
+                + (f" AND campaign.status = '{status}'" if status else ""))
+            if len(only) == 1:
+                log.info("google_ads: no campaign named, and the account holds exactly one "
+                         f"- using '{(only[0].get('campaign') or {}).get('name')}'")
+                return only[0], None
+            if not only:
+                return None, {"success": False,
+                              "error": "there are no campaigns in this account yet"}
+            return None, {
+                "success": False, "ambiguous": True,
+                "matches": [(r.get("campaign") or {}).get("name") for r in only],
+                "error": f"which campaign? this account has {len(only)}: "
+                         + ", ".join((r.get("campaign") or {}).get("name") or "?"
+                                     for r in only[:6]),
+                "instruction": "Ask which one, and list them - naming them is the whole "
+                               "help, and picking one for them spends money on a campaign "
+                               "they did not choose."}
         where = f"campaign.name LIKE '%{safe}%'"
         if status:
             where += f" AND campaign.status = '{status}'"

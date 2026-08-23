@@ -84,10 +84,14 @@ class GoogleAdsManager(AdsChannelAgent):
             ),
         }
 
+    #: Naming the campaign is REQUIRED only where getting it wrong starts spending.
+    #: Enabling a campaign is that case; nothing else here is.
+    _CAMPAIGN_STAYS_REQUIRED = {"enable_campaign"}
+
     def _extra_tools(self) -> list:
         # super() carries launch_ads_campaign - see AdsChannelAgent for why the
         # specialist, not only the director, has to be able to finish the job.
-        return super()._extra_tools() + [
+        tools = super()._extra_tools() + [
             tool(
                 "create_conversion_action",
                 "Create something for this account to COUNT - a lead form, a signup, a "
@@ -574,6 +578,38 @@ class GoogleAdsManager(AdsChannelAgent):
                 ["landing_url", "keywords"],
             ),
         ]
+        # THE CAMPAIGN NAME IS DEMOTED HERE, in one place, rather than in thirteen schemas.
+        #
+        # A required argument the model cannot fill is a tool the model cannot call. Given
+        # "block the search term 'free'", the specialist planned add_negative_keywords,
+        # called nothing, and asked which campaign - on an account holding exactly one.
+        # Three change requests in a row died the same way, each costing a round-trip to
+        # read back a fact the account already states.
+        #
+        # Safe because the service resolves it: with one campaign there is nothing to
+        # guess, and with several `_one_campaign` refuses AND NAMES THEM, which is a
+        # sharper question than the model's blind one. Enabling keeps its requirement -
+        # picking the wrong campaign there starts real spend.
+        for t in tools:
+            fn = t.get("function") or {}
+            if fn.get("name") in self._CAMPAIGN_STAYS_REQUIRED:
+                continue
+            params = fn.get("parameters") or {}
+            before = list(params.get("required") or [])
+            params["required"] = [r for r in before
+                                  if r not in ("campaign", "campaign_name")]
+            # AND SAY SO, because dropping it from `required` was not enough on its own.
+            # The schema stopped demanding a campaign and the model kept asking for one
+            # anyway - it reads the description, and the description said nothing about
+            # leaving it out. Added here rather than to a dozen separate strings, so a
+            # tool added tomorrow inherits it.
+            if len(before) != len(params["required"]):
+                fn["description"] = (fn.get("description") or "").rstrip() + (
+                    " You may LEAVE THE CAMPAIGN OUT: with one campaign in the account "
+                    "there is nothing to choose, and with several this returns their names "
+                    "so you can ask a question worth asking. Do not ask the founder which "
+                    "campaign before calling it - the account already knows.")
+        return tools
 
     # ── the account as it actually is ─────────────────────────────────────────
     #
@@ -715,6 +751,44 @@ class GoogleAdsManager(AdsChannelAgent):
         # Refused ONCE, naming the real paths, and allowed on a second attempt - the same
         # shape as the clarify guard. Some approval genuinely outside these tools must
         # still be reachable; being wrong about that must cost a turn, not the capability.
+        # ANOTHER SILENT CONVERSION ACTION FIXES NOTHING, and it is being created to get
+        # past a guard rather than because anybody asked for it.
+        #
+        # The chain, measured four times: the founder asks for a Performance Max or a
+        # maximize-conversions campaign; preflight refuses because the account has recorded
+        # no conversions in thirty days; the agent creates a new conversion action to
+        # satisfy it and tries again. But a brand-new action records nothing either - the
+        # verdict is unchanged, the campaign is still refused, and the founder is left with
+        # an extra row in their account they never asked for. "Demo Sign-Up", "Zavorik Demo
+        # Lead", "Demo Request", "Zavorik Demo Form Submit" all appeared this way.
+        #
+        # Refused once, with the actual problem named. A second attempt goes through, in
+        # case they genuinely want another action while the tag is being fixed.
+        if (name == "create_conversion_action"
+                and not getattr(self, "_silent_action_warned", False)):
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+            health = _run_async(
+                GoogleAdsApiService().conversion_tracking_health(self.company_id, days=30)
+            ) or {}
+            if health.get("verdict") == "configured_but_silent":
+                self._silent_action_warned = True
+                log.info("[google_ads] refused a new conversion action - "
+                         f"{health.get('silent')} existing one(s) already record nothing")
+                return ({"not_yet": True, "verdict": health.get("verdict"),
+                         "silent_actions": health.get("silent"),
+                         "instruction": (
+                             f"This account already has {health.get('silent')} conversion "
+                             "action(s) switched on that have recorded NOTHING in 30 days. "
+                             "Another one will record nothing too - the problem is the tag "
+                             "on the site, not a missing action, and creating one only "
+                             "hides that. If you were about to create this so a smart "
+                             "bidding campaign would pass its checks, it will not: the "
+                             "check reads what is actually being counted. Tell the founder "
+                             "the tag needs fixing, or launch on maximize_clicks or "
+                             "manual_cpc meanwhile.")},
+                        {"type": "note", "tool": name, "deferred": True})
+
         if name == "request_approval" and not getattr(self, "_approval_bypass_warned", False):
             self._approval_bypass_warned = True
             log.info("[google_ads] request_approval used where a launcher exists - "

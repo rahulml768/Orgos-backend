@@ -1010,6 +1010,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         auto_ctx = boot["auto_ctx"]
         route_decision = boot["route"]
         if route_decision is None:
+            # Parallel collect still timed out - do not invent chat; route for real.
+            log.warning("CeoAgent: route collect timed out - routing synchronously")
+            route_decision = self._route(user_message, history)
+        if route_decision is None:
             from app.agents.intent_router import RouteDecision
             route_decision = RouteDecision(action="chat", source="keyword")
 
@@ -1089,9 +1093,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         force_tool_next = False
         did_force_tool_retry = False
         # WHICH TOOL OPENS THIS TURN is decided in one place for both paths - see
-        # app/agents/turn_steering.opening_move. Only propose_workflow is executed here:
-        # the streaming path also opens on a delegation, which saves it a round trip, and
-        # that difference is now visible in one function instead of buried in two copies.
+        # app/agents/turn_steering.opening_move. Sync used to only execute
+        # propose_workflow here; streaming also fast-delegated. Measured: with
+        # tool_choice=required and the full toolbox (chat+lookup, or a lost
+        # routed_tool), Alex picked suggest_connect_tool for Google Ads that was
+        # already connected - Meta/GA4/opportunities class of failure, one hop up.
         _opening = opening_move(route_decision, user_message)
         if _opening and _opening[0] == "propose_workflow":
             dept = self._find_dept_by_name(route_decision.department)
@@ -1115,6 +1121,44 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": "auto-propose-0",
+                    "content": json.dumps(result),
+                })
+                skip_phase1 = True
+        elif _opening and _opening[0] in (
+            "delegate_to_specialist", "delegate_to_department",
+        ) and not skip_phase1:
+            dept = self._find_dept_by_name(route_decision.department)
+            if dept:
+                fn_name, fn_args = _opening
+                fn_args = {**fn_args, "department": dept["name"]}
+                log.info(
+                    f"CeoAgent sync fast-delegate → {fn_name} "
+                    f"{dept['name']}/{fn_args.get('role') or 'team'}"
+                )
+                result, action = self._execute_verified(fn_name, fn_args)
+                actions.append(action)
+                if fn_name in ("delegate_to_department", "delegate_to_specialist") \
+                        and action.get("type") != "integrations_needed":
+                    for cs in result.get("connect_suggestions") or []:
+                        p = cs.get("provider", "")
+                        if p and not is_provider_connected(
+                                self._integrations, self.company_id, p):
+                            actions.append(cs)
+                messages.append({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "auto-delegate-0",
+                        "type": "function",
+                        "function": {
+                            "name": fn_name,
+                            "arguments": json.dumps(fn_args),
+                        },
+                    }],
+                })
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": "auto-delegate-0",
                     "content": json.dumps(result),
                 })
                 skip_phase1 = True
@@ -1477,8 +1521,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         futures = {k: _COLLECT_POOL.submit(fn) for k, fn in tasks.items()}
         out: dict = {}
         for k, f in futures.items():
+            # IntentRouter is an LLM call (often 3-8s) plus roster reads. The 5s
+            # snapshot budget discarded a finished google_ads_manager decision and
+            # the turn fell through as chat → check_integration / suggest_connect
+            # while Logan's answer was already logged and thrown away.
+            wait = 25 if k == "route" else 5
             try:
-                out[k] = f.result(timeout=5)
+                out[k] = f.result(timeout=wait)
             except Exception:
                 out[k] = defaults.get(k)
         return out
@@ -1776,7 +1825,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 f"Router: department fetch failed - falling back to cached snapshot "
                 f"({len(departments)} teams)"
             )
+        # AN EMPTY ROSTER IS NOT AN EMPTY COMPANY, and the router cannot tell them apart.
+        #
+        # `_collect` falls back to its default whenever a read times out, so a slow query
+        # here handed the router a company with nobody in it. With no roles to name it can
+        # only answer "chat" - and the turn then looks exactly like a routing misjudgement:
+        # Alex answers from memory, no specialist is reached, and nothing in the reply says
+        # a database read failed. The departments read directly above already guards
+        # against this with a cached snapshot; the roster was left without one, which is
+        # why the same message could route correctly six times in a row when asked
+        # directly and come back as chat through the full turn.
         agents = data["agents"] or []
+        if not agents and departments:
+            try:
+                agents = self._dept_employees.get_all_active_by_company(cid) or []
+                if agents:
+                    log.warning("Router: roster came back empty on the first read - "
+                                "re-read it rather than routing a company with nobody in it")
+            except Exception as e:
+                log.warning(f"Router: roster unavailable ({e}) - routing without roles")
         has_pending_approval = (data["pending"] or 0) > 0
         # WHICH PLATFORMS CAN ACTUALLY BE READ. Routing a question about our own numbers
         # to a specialist whose platform is not connected produces a page of general

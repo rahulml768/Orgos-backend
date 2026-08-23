@@ -198,6 +198,94 @@ def _is_our_seo_site_report(msg: str) -> bool:
     return True
 
 
+def _provider_in_connected(connected: list[str] | None, provider: str) -> bool:
+    """True when `provider` (canonical, e.g. google_ads) appears in the connected list."""
+    if not connected or not provider:
+        return False
+    from app.utils.provider_utils import normalize_provider
+
+    want = normalize_provider(provider).replace("_", "").lower()
+    for raw in connected:
+        got = normalize_provider(str(raw or "")).replace("_", "").lower()
+        if got and got == want:
+            return True
+    return False
+
+
+def _is_our_paid_google_ads_ask(msg: str) -> bool:
+    """A reading of OUR paid Google Ads account - spend, waste, approvals, CPA/ROAS.
+
+    Measured failures (tools were fine; the WRONG specialist ran them):
+      'ads approve hue'     → Meta (pull_meta_insights) while Meta was not connected
+      '30 din kharch'       → marketing_analyst channel_performance (GA4, not connected)
+      'paisa barbaad'       → Alex scan_opportunities (no ads account opened)
+
+    Prompt + connected list did not hold. Meta/Facebook/Instagram named → not this.
+    Advice ('budget kya hona chahiye') → not this.
+    """
+    text = re.sub(r"\s+", " ", (msg or "").lower()).strip()
+    if not text:
+        return False
+    # Named Meta surface owns Meta work.
+    if re.search(r"\b(meta(\s+ads)?|facebook|instagram|fb\s*ads|ig\s*ads)\b", text):
+        return False
+    # Pure GA4 / GSC with no ads language - analyst owns that.
+    if (re.search(r"\b(ga4|google\s*analytics|search\s*console|\bgsc\b)\b", text)
+            and not re.search(r"\b(ads?|ppc|cpc|cpa|roas|adwords)\b", text)):
+        return False
+    # Strategy / advice - nobody needs to open the account.
+    if re.search(
+        r"\b(should|hona\s*chahiye|kaise\s*(improve|badha|grow)|"
+        r"better\s*(hai|for)|recommend|strategy|tips?\b)",
+        text,
+    ):
+        return False
+
+    google_named = bool(re.search(
+        r"\b(google\s*ads|adwords|gads|ppc|pmax|performance\s*max|search\s*ads)\b",
+        text,
+    ))
+    # Account readings that belong to the Google Ads specialist when Google is the
+    # connected paid channel and Meta was not named.
+    reading = bool(re.search(
+        r"("
+        r"\bads?\b.*\b(approv|disapprov|reject|status|chal)|"
+        r"\b(approv|disapprov)\w*.*\bads?\b|"
+        r"\b(ads?|campaigns?)\b.*\b(kharch|spend|spent|cost|budget)|"
+        r"\b(kharch|spend|spent|cost)\b.*\b(ads?|campaign)|"
+        r"\b(cpa|roas|cpc|wasted?\s*spend|search\s*terms?|negative\s*keywords?)\b|"
+        r"\bpaisa\b.*\b(barbaad|waste)|"
+        r"\b(barbaad|waste[d]?)\b.*\b(paisa|money|spend|keyword)|"
+        r"\b(kitne\s+campaigns|campaigns?\s+chal|health\s*check)\b|"
+        r"\b(conversions?\s+zero|tracking\b.*\b(theek|set\s*up|health|laga))\b|"
+        r"\b(keywords?\b.*\b(paisa|spend|waste|barbaad)|bid\b)"
+        r")",
+        text,
+    ))
+    if google_named:
+        return True
+    # CPA / ROAS / CPC of "ours" is paid-ads arithmetic even without the word ads.
+    if re.search(r"\b(cpa|roas|cpc)\b", text):
+        return True
+    # Conversion count reading zero / tracking health - measured as Ads work
+    # ("hamare conversions zero kyun") even with no "ads" word in the sentence.
+    if re.search(
+        r"\bconversions?\b.*\b(zero|0|nil|nothing)|"
+        r"\b(zero|0)\b.*\bconversions?\b|"
+        r"\b(conversion\s*)?tracking\b.*\b(theek|set\s*up|health|laga|firing|broken)|"
+        r"\b(kyun|why)\b.*\b(conversions?|tracking)\b|"
+        r"\b(conversions?|tracking)\b.*\b(kyun|why)\b",
+        text,
+    ):
+        return True
+    if reading and re.search(r"\b(ads?|campaign|keyword|ppc|bid|paid)\b", text):
+        return True
+    # Bare waste-of-money ask with Google Ads connected (belt gates on connection).
+    if re.search(r"\bpaisa\b.*\bbarbaad\b|\bmoney\b.*\bwast|\bwasted?\s*(money|spend)\b", text):
+        return True
+    return False
+
+
 def _is_point_in_time_diagnosis(msg: str) -> bool:
     """A reading of how things stand NOW - the window cannot change the answer.
 
@@ -218,7 +306,8 @@ def _is_point_in_time_diagnosis(msg: str) -> bool:
         return False
     return bool(re.search(
         r"\b("
-        r"why\b.*\b(zero|0|not (working|firing|recording)|silent|broken)|"
+        r"(why|kyun)\b.*\b(zero|0|not (working|firing|recording)|silent|broken)|"
+        r"\bconversions?\b.*\b(zero|0)|"
         r"(is|are|was|were)\b.*\b(set up|setup|connected|configured|firing|tracking|enabled)|"
         r"what('?s| is| are)\b.*\b(in (the|our) account|connected|set up)|"
         r"(check|audit|health check)\b.*\b(account|tracking|conversion)|"
@@ -253,7 +342,11 @@ ROLE_CATALOG: dict[str, str] = {
                        "page can RANK for, meta tags, on-page optimisation, rankings, site audits. "
                        "A keyword that SPENDS money is not this",
     "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy",
-    "marketing_analyst": "OUR OWN performance numbers over a period - Google Analytics, Search Console, traffic and channel reports. NOT research about other companies (that is research_analyst)",
+    "marketing_analyst": "OUR OWN web analytics over a period - Google Analytics (GA4), Search "
+                          "Console, organic traffic and channel reports from those tools. NOT "
+                          "paid ad spend, CPA, ROAS, ad approvals, wasted search terms, or "
+                          "campaign budgets (that is google_ads_manager or meta_ads_manager). "
+                          "NOT research about other companies (that is research_analyst)",
     "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
     "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
     "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
@@ -642,7 +735,11 @@ class IntentRouter:
         # an audit. A longer message carries its own meaning and is keyed on the words
         # alone, which is also what keeps the cache useful: fingerprinting every message
         # made almost every lookup a miss, and a miss is a live classification call.
-        key = f"{int(bool(has_pending_approval))}|{message.lower()}"
+        key = (
+            f"{int(bool(has_pending_approval))}|"
+            f"{','.join(sorted(str(c).lower() for c in self._connected))}|"
+            f"{message.lower()}"
+        )
         if len(message.strip()) <= 80:
             last_assistant = next(
                 (h.get("content", "") for h in reversed(history or [])
@@ -652,9 +749,16 @@ class IntentRouter:
         if cached is not None:
             return cached
 
-        # Cross-request cache: the decision depends on the message, the gate state and
-        # which teams are installed - so all three are in the key.
-        shared_key = f"{key}|{','.join(sorted(n.lower() for n in dept_names))}"
+        # Cross-request cache: the decision depends on the message, the gate state,
+        # which teams are installed, AND which platforms can be read - so all four
+        # are in the key. Leaving connected out reused a Meta/GA4 route after Google
+        # Ads was the only live paid channel.
+        conn_key = ",".join(sorted(
+            str(c).lower().replace(" ", "_") for c in self._connected
+        ))
+        shared_key = (
+            f"{key}|{','.join(sorted(n.lower() for n in dept_names))}|{conn_key}"
+        )
         shared = _route_cache_get(shared_key)
         if shared is not None:
             self._memo[key] = shared
@@ -804,6 +908,40 @@ class IntentRouter:
                 reason="SEO site report → executive audit, no intake",
                 ask_report_window=False,
             )
+
+        # Paid Google Ads reading → Logan. Prompt + "WHO CAN ACTUALLY ANSWER" still
+        # sent approve/spend/waste to Meta, GA4 analyst, or chat+scan_opportunities.
+        # Meta named → leave alone (helper). Require Google Ads connected when Meta
+        # is also connected; if Meta is absent, still force Logan even when the
+        # connected list timed out (empty) - otherwise chat+suggest_connect wins.
+        if _is_our_paid_google_ads_ask(message):
+            google_ok = _provider_in_connected(self._connected, "google_ads")
+            meta_ok = _provider_in_connected(self._connected, "meta_ads")
+            if google_ok or not meta_ok:
+                wrong = (decision.role or "").strip().lower() in {
+                    "meta_ads_manager", "marketing_analyst", "seo_specialist",
+                    "campaign_manager", "demand_gen_specialist", "research_analyst",
+                }
+                if (decision.action != "delegate"
+                        or wrong
+                        or (decision.role or "").strip().lower() != "google_ads_manager"):
+                    from app.services.company.onboarding_service import match_core_department
+                    marketing = (
+                        self._match_department("marketing", dept_names)
+                        or match_core_department("Marketing")
+                        or decision.department
+                        or "Marketing"
+                    )
+                    decision = RouteDecision(
+                        action="delegate",
+                        department=marketing,
+                        role="google_ads_manager",
+                        task=(decision.task or message).strip(),
+                        source=decision.source,
+                        reason="paid Google Ads reading → google_ads_manager "
+                               "(Meta not named)",
+                        ask_report_window=bool(decision.ask_report_window),
+                    )
 
         # The LLM chooses the role and the department independently, so it can name a real
         # specialist inside a team that never staffed that role - the delegation then fails and
@@ -959,12 +1097,22 @@ class IntentRouter:
                                  has_pending_approval=has_pending_approval,
                                  role_homes=role_homes)
         if second is None or second.action == "chat":
-            # AGREED CHAT, BUT NOT A GREETING - so the tool loop stays on. A chat turn
-            # normally skips it for speed, which also removes every tool Alex has; asked
-            # something substantive she then answers from memory, and what comes back is a
-            # confident paragraph about an account nobody opened. This does not force a
-            # tool, it only removes the shortcut that guaranteed there would be none.
-            return replace(decision, needs_tools=True)
+            # AGREED CHAT. Whether the tool loop stays on depends on what was asked.
+            #
+            # A chat turn normally skips the loop for speed, which also removes every tool
+            # Alex has - and asked about their own account she then answers from memory.
+            # So the loop is kept for anything that has to be READ.
+            #
+            # But not for everything: keeping it on for plain advice measured badly.
+            # "What should our ads budget be" came back having run allocate_budget,
+            # decompose_task and delegate_to_department - it started the work instead of
+            # answering the question, on a turn where nothing needed doing. Advice is
+            # exactly the case where having no tools in reach is the right shape.
+            from app.agents.ceo.turn_steering import needs_a_lookup
+
+            if needs_a_lookup(message):
+                return replace(decision, needs_tools=True)
+            return decision
         log.info(f"IntentRouter: first pass said chat, second said {second.action} "
                  f"({second.department}/{second.role}) - taking the work verdict")
         return replace(second, reason=f"{second.reason}; chat verdict overturned"[:160])
@@ -1080,6 +1228,12 @@ class IntentRouter:
                "nobody can see, and that is worse than useless because it reads like an "
                "answer. If no connected specialist covers it, route it to the closest one "
                "anyway - they will say what is not connected, which is the true answer.\n"
+               "    PAID ADS DEFAULT: if Google Ads is connected and the message does NOT "
+               "name Meta / Facebook / Instagram, then spend, waste, CPA, ROAS, ad "
+               "approvals, and 'where is money going' are google_ads_manager - NEVER "
+               "meta_ads_manager, NEVER marketing_analyst (GA4 channel reports), NEVER "
+               "chat with a generic opportunity scan. Those three were measured wrong "
+               "answers for the same live Google Ads account.\n"
                if getattr(self, "_connected", None) else "")
             + "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
             "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Zavorik AI',\n"

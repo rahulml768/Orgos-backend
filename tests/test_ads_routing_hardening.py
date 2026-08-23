@@ -281,3 +281,146 @@ def test_ask_tool_deferred_while_plan_unrun(monkeypatch):
     agent._dispatch_call = lambda *a, **k: ({"ok": True}, {"type": "clarified"})
     result2, _ = agent._execute("clarify", {"question": "still stuck?"}, [])
     assert result2.get("ok") is True
+
+
+# ── wrong specialist (not wrong tool) ─────────────────────────────────────────
+
+def test_paid_google_ads_ask_helper():
+    from app.agents.intent_router import _is_our_paid_google_ads_ask
+
+    assert _is_our_paid_google_ads_ask("hamare ads approve hue hain ya disapproved")
+    assert _is_our_paid_google_ads_ask("pichhle 30 din me ads par kitna kharch hua")
+    assert _is_our_paid_google_ads_ask("kuch aisa hai jo paisa barbaad kar raha ho abhi")
+    assert _is_our_paid_google_ads_ask("konse keywords paisa barbaad kar rahe hain")
+    assert _is_our_paid_google_ads_ask("google ads account ka health check karo")
+    # Measured 7/8 miss: Hinglish conversion-zero has no "ads" word.
+    assert _is_our_paid_google_ads_ask("hamare conversions zero kyun dikha rahe hain?")
+    assert _is_our_paid_google_ads_ask("why are our conversions zero")
+    # Meta named → not Google
+    assert not _is_our_paid_google_ads_ask("meta ads par kitna kharch hua")
+    assert not _is_our_paid_google_ads_ask("facebook ads approve hue kya")
+    # Advice / GA4-only
+    assert not _is_our_paid_google_ads_ask("hamara ads budget kya hona chahiye")
+    assert not _is_our_paid_google_ads_ask("ga4 channel report for last 30 days")
+
+
+def test_point_in_time_covers_hinglish_conversions_zero():
+    assert _is_point_in_time_diagnosis("hamare conversions zero kyun dikha rahe hain?")
+    assert _is_point_in_time_diagnosis("why are our conversions zero")
+
+
+def test_router_forces_logan_not_meta_or_analyst(monkeypatch):
+    """Measured: approve→Meta, spend→GA4 analyst, waste→scan_opportunities."""
+    from app.agents.intent_router import _is_our_paid_google_ads_ask  # noqa: F401
+
+    agents = [{
+        "role": "google_ads_manager", "name": "Logan",
+        "departments": {"name": "Marketing"},
+    }, {
+        "role": "meta_ads_manager", "name": "Kai",
+        "departments": {"name": "Marketing"},
+    }, {
+        "role": "marketing_analyst", "name": "Casey",
+        "departments": {"name": "Marketing"},
+    }]
+    wrong_routes = [
+        ("hamare ads approve hue hain ya disapproved",
+         RouteDecision(action="delegate", department="Marketing",
+                       role="meta_ads_manager", source="llm")),
+        ("pichhle 30 din me ads par kitna kharch hua",
+         RouteDecision(action="delegate", department="Marketing",
+                       role="marketing_analyst", source="llm",
+                       ask_report_window=False)),
+        ("kuch aisa hai jo paisa barbaad kar raha ho abhi",
+         RouteDecision(action="chat", source="llm", needs_tools=True,
+                       reason="scan opportunities")),
+    ]
+    for message, wrong in wrong_routes:
+        router = IntentRouter()
+        monkeypatch.setattr(router, "_route_llm", lambda *a, w=wrong, **k: w)
+        monkeypatch.setattr(router, "_confirm_chat_verdict", lambda d, *a, **k: d)
+        monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+        monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+        d = router.route(
+            message, [],
+            departments=[{"name": "Marketing"}],
+            agents=agents,
+            connected=["google_ads"],
+        )
+        assert d.action == "delegate", message
+        assert d.role == "google_ads_manager", message
+
+
+def test_router_leaves_meta_when_meta_named(monkeypatch):
+    router = IntentRouter()
+    meta = RouteDecision(
+        action="delegate", department="Marketing", role="meta_ads_manager",
+        source="llm",
+    )
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: meta)
+    monkeypatch.setattr(router, "_confirm_chat_verdict", lambda d, *a, **k: d)
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    d = router.route(
+        "facebook ads par kitna kharch hua last 30 days",
+        [],
+        departments=[{"name": "Marketing"}],
+        agents=[{
+            "role": "meta_ads_manager", "name": "Kai",
+            "departments": {"name": "Marketing"},
+        }],
+        connected=["google_ads"],
+    )
+    assert d.role == "meta_ads_manager"
+
+
+def test_router_skips_google_belt_when_ads_not_connected(monkeypatch):
+    """Only Meta paid connected + Meta named → leave Meta. GA4-only + ads spend
+    still forces Logan (analyst cannot read ad spend)."""
+    router = IntentRouter()
+    analyst = RouteDecision(
+        action="delegate", department="Marketing", role="marketing_analyst",
+        source="llm",
+    )
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: analyst)
+    monkeypatch.setattr(router, "_confirm_chat_verdict", lambda d, *a, **k: d)
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    d = router.route(
+        "pichhle 30 din me ads par kitna kharch hua",
+        [],
+        departments=[{"name": "Marketing"}],
+        agents=[{
+            "role": "marketing_analyst", "name": "Casey",
+            "departments": {"name": "Marketing"},
+        }, {
+            "role": "google_ads_manager", "name": "Logan",
+            "departments": {"name": "Marketing"},
+        }],
+        connected=["google_analytics"],  # GA4 only - still Logan for ad spend
+    )
+    assert d.role == "google_ads_manager"
+
+
+def test_router_meta_only_generic_ads_left_to_llm(monkeypatch):
+    """Meta connected, Google not, Meta not named - do not steal for Logan."""
+    router = IntentRouter()
+    meta = RouteDecision(
+        action="delegate", department="Marketing", role="meta_ads_manager",
+        source="llm",
+    )
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: meta)
+    monkeypatch.setattr(router, "_confirm_chat_verdict", lambda d, *a, **k: d)
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    d = router.route(
+        "pichhle 30 din me ads par kitna kharch hua",
+        [],
+        departments=[{"name": "Marketing"}],
+        agents=[{
+            "role": "meta_ads_manager", "name": "Kai",
+            "departments": {"name": "Marketing"},
+        }],
+        connected=["meta_ads"],
+    )
+    assert d.role == "meta_ads_manager"
