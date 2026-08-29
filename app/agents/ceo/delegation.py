@@ -1330,6 +1330,38 @@ class DelegationMixin:
         # has made a decision that cannot be carried out, and will find that out later,
         # after they thought this was settled. Offering a capability we do not have is the
         # same failure as inventing a number - it just looks like a helpful question.
+        # WHAT WE CAN FIND OUT WITHOUT ASKING. The gate decides what to ask for while
+        # knowing the company profile, the memory and the conversation - and nothing at
+        # all about what this team can do. So it asks for whatever the task mentions,
+        # including the things a tool was built to work out.
+        #
+        # Measured, and it is the most expensive version of this failure: "set up a coffee
+        # meet with <person> next week" was answered with a form demanding the exact date,
+        # the exact time and the location. propose_meeting exists to READ THE CALENDAR,
+        # find when this company is actually free, and offer those times to the other
+        # person - the founder is not supposed to know any of it. Not one tool ran. Called
+        # directly with no date at all, the same tool found slots and sent the mail.
+        #
+        # This is a fact, not another instruction. Telling a model "do not ask for things
+        # you can find out" competes with what the task text is asking for; showing it the
+        # tools does not.
+        capabilities = ""
+        try:
+            lines = []
+            for t in (self._get_tools() or []):
+                fn = t.get("function") or {}
+                name = fn.get("name") or ""
+                desc = (fn.get("description") or "").strip().replace("\n", " ")
+                if name:
+                    lines.append(f"- {name}: {desc[:110]}")
+            if lines:
+                capabilities = (
+                    "WHAT THIS TEAM CAN ALREADY DO (these run AFTER this gate - anything "
+                    "they work out is the team's, never a field):\n"
+                    + "\n".join(lines[:40]) + "\n\n")
+        except Exception as e:
+            log.debug(f"input-gate: capability list unavailable: {e}")
+
         connected: list[str] = []
         try:
             from app.repositories.integration_repository import IntegrationRepository
@@ -1345,6 +1377,7 @@ class DelegationMixin:
              f"treat it as given):\n{profile}\n\n"
              if profile else "COMPANY PROFILE: (empty - nothing was captured at setup)\n\n")
             + (f"COMPANY MEMORY:\n{grounding}\n\n" if grounding else "COMPANY MEMORY: (nothing relevant found)\n\n")
+            + capabilities
             + (f"CONNECTED SYSTEMS (the only places this company can actually run or read "
                f"anything - everything else would have to be connected first):\n"
                f"{', '.join(sorted(set(connected)))}\n\n" if connected else

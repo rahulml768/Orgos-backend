@@ -13,6 +13,8 @@ handlers that live next door. Inheritance keeps that working unchanged.
 
 from __future__ import annotations
 
+import re
+
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -388,6 +390,40 @@ class SchedulingMixin:
             f"Just reply with whichever suits and I'll send an invite.\n\nThanks",
         )
 
+    #: A CLOCK TIME in the founder's own words - the only thing specific enough to book.
+    #:
+    #: Not "did they mention time at all", which was the first version and was wrong in
+    #: both directions: "30 minute" made it think a time had been given, and "agle hafte"
+    #: would have too. Neither names an hour. A window is exactly the case propose_meeting
+    #: exists for - read the calendar, offer real free slots - so treating one as a booking
+    #: instruction is how a meeting nobody chose ends up on the calendar.
+    _CLOCK_RE = re.compile(
+        r"\b\d{1,2}\s*[:.]\s*\d{2}\b"          # 3:30, 15.00
+        r"|\b\d{1,2}\s*(?:am|pm)\b"              # 4pm, 11 AM
+        r"|\b\d{1,2}\s*baje\b"                   # 3 baje
+        r"|\bnoon\b|\bmidnight\b|\bdopahar\b",
+        re.IGNORECASE)
+
+    def _founder_named_a_time(self) -> bool:
+        """Did the founder actually name an HOUR, in the message that set this off?
+
+        Asked to arrange a coffee with somebody and given no time - because working the
+        time out is the job - the model booked 2 September at 10am, invited a real address
+        and reported it as done. Nobody chose that slot and nobody was asked. The tool's
+        own description says never to invent one; it did anyway, on the second attempt,
+        after being refused for having no time at all.
+
+        So the question is not whether `starts_at` parses - an invented one parses
+        perfectly - but whether an hour was ever GIVEN. Answered from the founder's own
+        words, which is the only place an honest answer to it can come from.
+        """
+        said = (getattr(self, "_current_user_message", "") or "").strip()
+        if not said:
+            # No message to check - a scheduled job, a replay, a task that carries its own
+            # time. Not the case this guards, and refusing those would break them.
+            return True
+        return bool(self._CLOCK_RE.search(said))
+
     def _event_sanity(self, starts_at: str, attendees: list, *, confirmed: bool) -> str:
         """What is odd about this meeting, in one sentence, or "".
 
@@ -399,6 +435,12 @@ class SchedulingMixin:
         """
         if confirmed:
             return ""
+        # A TIME NOBODY GAVE IS A TIME NOBODY AGREED TO. Only when this will reach other
+        # people: putting a private block on your own calendar at a time Alex picked is a
+        # convenience, and mailing an invitation for it is not.
+        if attendees and not self._founder_named_a_time():
+            return ("You did not say when, so I picked a time - and this one emails "
+                    f"{', '.join(str(a) for a in attendees[:3])} an invitation.")
         from datetime import datetime, timezone, timedelta
 
         try:

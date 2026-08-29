@@ -16,10 +16,19 @@ WHAT IT MAY DECIDE, AND WHAT IT MAY NOT - the whole design is in this table:
                             row from a list the founder already approved. Not a meeting
                             invented out of prose.
     declines / not now      Close it. Nothing is sent, the founder is told.
-    counters with a time    NEITHER booked NOR offered back. What they proposed is read
-                            as WORDS and repeated to the founder as words; the times that
-                            go out are generated from the working week, which is
-                            arithmetic. See `_counter` for why this is not over-caution.
+    counters with a time    The MODEL never produces the date - see `_counter` for the
+                            measurement that forced that, where the same sentence resolved
+                            to a Sunday. What it may do is read their words; the time
+                            itself is arithmetic over the working week.
+                            Inside the founder's working day and free, their proposal is
+                            TAKEN (`_accept_counter`): agreeing to somebody's own suggested
+                            time invents nothing, and asking "would you like the time you
+                            just asked for?" is the politeness that makes an assistant
+                            useless. Outside those hours it is held and the founder asked,
+                            with both clocks named - their afternoon can be your midnight,
+                            and only they can agree to their own night.
+                            Either way the founder is told in THEIR contact's own words, so
+                            a reply offering two times shows both, not only the one taken.
     anything else           Hand back. `handed_back` is not a failure state - it is the
                             honest one, and most of what a scheduling thread can turn into
                             (a change of scope, a different attendee, a question about the
@@ -27,6 +36,11 @@ WHAT IT MAY DECIDE, AND WHAT IT MAY NOT - the whole design is in this table:
 
 NOTHING HERE SENDS AN EMAIL BY ITSELF except a confirmation of something already agreed.
 Re-offers go back through the same gate the first offer did.
+
+This table is the contract, and it drifted once: it said a counter was never booked long
+after `_accept_counter` had been written to book one. Read on its own it argued for a
+"fix" that would have removed working behaviour - so if the code below and this table ever
+disagree again, the code is what runs and this is what is wrong.
 """
 
 from __future__ import annotations

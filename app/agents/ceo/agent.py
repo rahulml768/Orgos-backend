@@ -2054,6 +2054,41 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 return self._resolve_suggestion(args)
 
             if name == "schedule_event":
+                # A MEETING WITH NO TIME IS NOT A BOOKING, IT IS A PROPOSAL.
+                #
+                # schedule_event puts an already-agreed meeting on the calendar, so it
+                # needs a real starts_at and refuses without one. propose_meeting is the
+                # tool for the other case: read the calendar, find when this company is
+                # actually free, and email those times to the other person.
+                #
+                # Measured end to end. "coffee meet set up karo with <address>, 30 minute"
+                # - no time given, because working the time out is the whole job - reached
+                # calendar(kind='schedule'), which answered "title and starts_at are
+                # required", and the founder was asked which day and time they wanted.
+                # Called directly, propose_meeting found slots and sent the mail with no
+                # date supplied at all. The capability was there and one wrong word kept
+                # the founder out of it.
+                #
+                # Corrected here rather than explained in the tool description, which
+                # already says which is which. The two are not ambiguous: without a time
+                # there is nothing to book, and with somebody to write to there IS
+                # something to propose. Where that is not true - no attendee - the refusal
+                # below still stands, because then it is genuinely missing a time.
+                if not str(args.get("starts_at") or "").strip():
+                    attendees = [a for a in (args.get("attendees") or []) if str(a).strip()]
+                    who = str(args.get("contact_email") or "").strip() or (
+                        str(attendees[0]).strip() if attendees else "")
+                    if who:
+                        log.info("calendar: schedule without a time and someone to write "
+                                 f"to - proposing times to {who} instead")
+                        args = {
+                            "contact_email": who,
+                            "contact_name": args.get("contact_name") or "",
+                            "purpose": (args.get("description") or args.get("title")
+                                        or "a meeting"),
+                            "duration_minutes": args.get("duration_minutes") or 30,
+                        }
+                        return self._propose_meeting(args)
                 return self._schedule_event(args)
 
             if name == "propose_meeting":
