@@ -504,11 +504,29 @@ app.add_exception_handler(Exception, _global_exception_handler)
 app.include_router(api_router)
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {"name": "Zavorik AI", "version": "1.0.0", "status": "running"}
 
 
-@app.get("/health")
+#: HEAD as well as GET, and the reason is worth keeping: this route is what holds the
+#: whole scheduler up.
+#:
+#: Every timed job - the morning briefing, the proactive review, the news sweep - runs
+#: inside this process, in a loop that only ticks while the process is alive. On Render's
+#: free tier the service is stopped after ~15 minutes without a request, so something has
+#: to knock on the door. That something is an uptime monitor, and uptime monitors send
+#: HEAD, not GET: it is the cheap way to ask "are you there" without downloading a body.
+#:
+#: Registered GET-only, this answered those knocks with 405 Method Not Allowed. Measured:
+#: the monitor read Down for ONE MONTH AND THIRTEEN DAYS at 0.000% uptime, and because a
+#: monitor that is already failing gets checked less and less often, the gaps between
+#: knocks grew past Render's idle timeout. The service was asleep at 9am, the loop never
+#: ticked, and no briefing was written - for six weeks, while a red dashboard nobody was
+#: reading said so the whole time.
+#:
+#: FastAPI answers HEAD for a GET route only when told to; it does not fall back on its
+#: own. So it is said here, on both routes a monitor might reasonably be pointed at.
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"success": True}

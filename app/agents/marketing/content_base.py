@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 
 from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
-from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 from app.services.content.content_quality import ContentQuality
 from app.core.logger import get_logger
 
@@ -379,6 +378,15 @@ class ContentBaseAgent(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # Lazy, to keep the agents package out of an import cycle - see
+        # ResearchAnalyst.__init__ for the whole story. Short version: this service
+        # imports marketing.schemas, marketing/__init__ imports every agent, and every
+        # agent imported this service, so whoever got there first decided whether it
+        # worked. The proactive review got there first and lost, silently, every morning.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._files = ResearchDeliverableService()
         self._quality = ContentQuality()
         self._artifacts: list[dict] = []

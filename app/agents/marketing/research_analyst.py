@@ -12,7 +12,6 @@ from typing import Any
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.agents.marketing.research_engine import ResearchEngine
 from app.agents.marketing.schemas import ComparisonMatrixReport, CompetitorDossierReport
-from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 from app.services.content.competitor_domain_resolver import CompetitorDomainResolver
 from app.repositories.integration_repository import IntegrationRepository
 from app.utils.provider_utils import is_provider_connected
@@ -29,6 +28,23 @@ class ResearchAnalyst(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # IMPORTED HERE, NOT AT MODULE LEVEL, and it is not a style choice.
+        #
+        # research_deliverable_service imports marketing.schemas, which runs
+        # marketing/__init__, which imports this module, which imported the service - a
+        # cycle. It resolved silently as long as something imported the agents package
+        # FIRST, which the running app always does, so everything worked.
+        #
+        # Everything except the one caller that reaches the service directly: the
+        # proactive review's gather of "what we've produced lately". That import landed
+        # mid-cycle, raised, and was caught and logged at debug as "recent work gather
+        # skipped" - so the daily review ran every morning with the entire shelf of the
+        # company's own finished work missing from its signals, and reported on the inbox
+        # because the inbox was all it could see.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._deliverables = ResearchDeliverableService()
         self._integrations = IntegrationRepository()
         self._artifacts: list[dict] = []

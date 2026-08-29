@@ -10,9 +10,7 @@ is what Sales later works.
 """
 
 from __future__ import annotations
-
 import json
-
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger

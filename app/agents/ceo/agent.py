@@ -66,6 +66,7 @@ from app.services.analytics.forecast_service import (
     analyze_task_velocity, analyze_kpi_trends, format_growth_analytics,
 )
 from app.core.logger import get_logger
+from app.agents.model_view import for_model
 
 log = get_logger(__name__)
 
@@ -203,6 +204,27 @@ def script_reminder(user_message: str) -> dict | None:
             "words are Hindi, that is Hinglish - its own register, not a request for "
             "Devanagari - so answer in Roman-script Hinglish. Never move them into a "
             "script they did not use themselves."}
+#: Cache for _report_openers.
+_OPENERS_CACHE: tuple = ()
+
+
+def _report_openers() -> tuple:
+    """Every line a deterministic report hand-back can open with, in any register.
+
+    This is how Alex tells "the code assembled this from real artifacts" from "a model
+    wrote this" - and it must know all of them, not just the English one. Imported lazily
+    because this module is not a subclass of EmployeeAgent and does not import it at load.
+    """
+    global _OPENERS_CACHE
+    if not _OPENERS_CACHE:
+        from app.agents.base import EmployeeAgent
+        out: list[str] = []
+        for chrome in EmployeeAgent._REPORT_CHROME.values():
+            out.extend((chrome["one"], chrome["many"]))
+        _OPENERS_CACHE = tuple(out)
+    return _OPENERS_CACHE
+
+
 GROQ_MAX_TOKENS = 500       # was 900 - enough for tool decisions + concise replies
 # Reasoning models (gpt-oss on Cerebras, DeepSeek's thinking mode, grok-4.3) think INSIDE
 # this same budget. 500 tokens is right for a model that answers immediately and far too
@@ -376,6 +398,49 @@ def _fallback_primary_provider() -> str | None:
     return None
 
 
+def _llm_call_resilient(**kwargs) -> object:
+    """A small classifier call that survives one provider being down.
+
+    THE SMALL CALLS FAIL SILENTLY, AND THAT IS WHY THEY NEEDED THIS.
+    The big calls - the tool loop, the reply - already walk a fallback chain, because
+    when they die the founder sees an error and someone investigates. The small ones
+    around them do not: the ask-first gate, the lookup check, the lead-in, the next-step
+    buttons. Each is wrapped in a try/except that returns "nothing" on failure, which is
+    correct as far as it goes - a failed check must not block the turn - but it means a
+    dead provider does not look like an outage. It looks like the product getting worse.
+
+    Measured today. With the primary out of credits, the gate that gathers everything the
+    team needs in ONE message returned nothing at all, and the founder was asked ten
+    questions in prose instead - a wall that reads like bad design and was actually a 403.
+    Nothing in the reply said anything was wrong.
+
+    So these calls now try the configured primary, then the secondary primary, then Groq,
+    then Grok, before giving up. Still non-fatal at the end: if every provider is down the
+    caller gets its exception and degrades exactly as it did before.
+    """
+    tried: list[str] = []
+    chain = [None, _fallback_primary_provider(), "groq", "grok"]
+    last: Exception | None = None
+    for provider in chain:
+        if provider is not None and provider in tried:
+            continue
+        try:
+            if provider == "groq":
+                return _llm_call(False, **kwargs)
+            call_kwargs = dict(kwargs)
+            if provider is not None:
+                call_kwargs["provider_override"] = provider
+            return _llm_call(True, **call_kwargs)
+        except Exception as exc:            # noqa: BLE001 - deciding whether to move on
+            last = exc
+            tried.append(provider or LLM_PROVIDER)
+            if not _should_failover(exc):
+                raise
+            log.warning(f"small call: {provider or LLM_PROVIDER} unavailable "
+                        f"({str(exc)[:80]}) - trying the next provider")
+    raise last if last else RuntimeError("no provider available")
+
+
 def _active_provider(use_primary: bool) -> str:
     """Resolved provider name for logging and Phase 2 streaming."""
     if not use_primary:
@@ -439,6 +504,25 @@ _REASONING_MIN_BUDGET = 2000
 _REASONING_BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
 
 
+def _reasoning_floor(kwargs: dict) -> None:
+    """Give a thinking model room to think AND answer, whichever one it is.
+
+    THE FIX EXISTED AND ONLY ONE PROVIDER HAD IT. The trap - a model that deliberates
+    inside the same budget it answers from, returning finish_reason="length" and no
+    content when the caller sized max_tokens for the answer alone - was found on Cerebras
+    and fixed in the Cerebras branch. DeepSeek and Grok are in _REASONING_PROVIDERS, three
+    lines away, and got nothing.
+
+    So the day Cerebras ran out of credits, every small classifier failed over to DeepSeek
+    and came back EMPTY - a 60-token budget spent entirely on thinking. The failover
+    worked perfectly and delivered nothing, which is worse than not failing over, because
+    the logs say it succeeded. Measured on the lookup gate: "how much did we spend on ads
+    last week" classified as needing no lookup, because the answer was ''.
+    """
+    if (kwargs.get("max_tokens") or 0) < _REASONING_MIN_BUDGET:
+        kwargs["max_tokens"] = _REASONING_MIN_BUDGET
+
+
 def _llm_call(
     use_gemini: bool, model_override: str | None = None,
     *, provider_override: str | None = None, grok_fast: bool = False, **kwargs,
@@ -477,6 +561,9 @@ def _llm_call(
                 kwargs["tool_choice"] = "auto"
             if "messages" in kwargs:
                 kwargs["messages"] = prepare_deepseek_messages(kwargs["messages"])
+            # V4 thinking mode spends the budget deliberating before it writes a word -
+            # see _reasoning_floor for what a 60-token classifier gets back without this.
+            _reasoning_floor(kwargs)
             resp = get_deepseek().chat.completions.create(**kwargs)
         elif provider == "cerebras":
             kwargs["model"] = CEREBRAS_MODEL
@@ -508,6 +595,10 @@ def _llm_call(
             resp = get_cerebras().chat.completions.create(**kwargs)
         elif provider == "grok":
             kwargs["model"] = GROK_CHAT_MODEL if grok_fast else GROK_MODEL
+            # grok-4.3 reasons before it writes; the non-reasoning chat model does not,
+            # and giving it a larger ceiling costs nothing - max_tokens is a limit, not a
+            # spend.
+            _reasoning_floor(kwargs)
             resp = get_grok().chat.completions.create(**kwargs)
         elif provider == "qwen":
             from app.core.qwen_client import get_qwen
@@ -937,6 +1028,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # (metric_name, period) already written this turn - guards against the same
         # figure being logged twice under different units. See _log_metric.
         self._logged_metrics: dict[tuple[str, str], object] = {}
+        # Everything the tools RETURNED this turn, kept as raw text. This is the evidence
+        # a figure in the reply has to appear in - see _figures_lack_evidence.
+        self._turn_evidence: list[str] = []
 
     def _orch(self, **payload) -> None:
         q = self._orch_queue
@@ -990,526 +1084,53 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         user_message: str,
         thread_id: str = None,
     ) -> tuple[str, list[dict]]:
-        """
+        """One turn, for callers that do not stream. Slack, the proactive pass, the API.
+
         Returns:
             reply (str) - final text to show the user
             actions (list) - actions taken (completed + drafts + suggestions)
+
+        THIS IS run_stream, DRAINED - not a second implementation of a turn.
+
+        There were two, and they drifted the whole time: a hand-back instruction rewritten
+        in one, a lookup gate added to the other, a routing fix that landed where it was
+        noticed. The symptom was always the same shape and always hard to believe - the
+        same sentence behaves differently depending on whether the founder typed it in the
+        browser or sent it from their phone, and neither answer is reproducible from the
+        other. Five hundred lines of turn logic maintained twice is five hundred lines
+        where a fix is only half-applied by default.
+
+        So the streaming turn is the turn. Tokens are the reply, action events are the
+        actions, and what only a browser needs - status, orchestration - is simply not
+        consumed here. Slack still sees live progress: that rides _orch's callback, which
+        both paths have always shared.
         """
-        self._current_user_message = user_message or ""
-        boot = self._collect(
-            {
-                "prompt": lambda: self._build_prompt(company),
-                "hist": lambda: self._history_messages(history),
-                "auto_ctx": lambda: self._auto_context(user_message),
-                "route": lambda: self._route(user_message, history),
-            },
-            defaults={"prompt": "", "hist": [], "auto_ctx": None, "route": None},
-        )
-        system_prompt = boot["prompt"] or ""
-        hist_msgs = boot["hist"] or []
-        auto_ctx = boot["auto_ctx"]
-        route_decision = boot["route"]
-        if route_decision is None:
-            # Parallel collect still timed out - do not invent chat; route for real.
-            log.warning("CeoAgent: route collect timed out - routing synchronously")
-            route_decision = self._route(user_message, history)
-        if route_decision is None:
-            from app.agents.intent_router import RouteDecision
-            route_decision = RouteDecision(action="chat", source="keyword")
+        from app.core.async_bridge import run_async
 
-        # A periodic report was asked for with no time window: reply with ONE clean question
-        # and stop. Short-circuit BEFORE the URL-research nudge and the tool loop - otherwise
-        # a pasted audit URL in the same message forces Alex to go research it (or wander into
-        # the tool loop and run out of iterations) instead of just asking the window. Fully
-        # deterministic, so there is no leaked reasoning or variance here.
-        if report_window_question(route_decision):
-            q = report_window_question(route_decision) or ""
-            return self._finalize_reply(user_message, q, [])
-        # A restricted context (proactive / weekly review) must not be steered into
-        # delegation or workflow creation - those router-driven paths call the executor
-        # directly, bypassing the safe-tool boundary. Force plain chat so the run stays a
-        # pure tool loop over only the allowed tools.
-        if getattr(self, "_tools_override", None) is not None:
-            from app.agents.intent_router import RouteDecision
-            route_decision = RouteDecision(action="chat", source="restricted")
-
-        rejection_context = (
-            self._get_rejection_context(thread_id) if thread_id else None
-        )
-        if rejection_context:
-            system_prompt += f"\n\nPREVIOUS REJECTION:\n{rejection_context}"
-
-        extras = self._prompt_extras()
-        if extras:
-            system_prompt += f"\n\n{extras}"
-
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(hist_msgs)
-        if auto_ctx:
-            messages.append({"role": "system", "content": auto_ctx})
-        messages.append({"role": "user", "content": user_message})
-        # HERE TOO, not only before the post-tool write. The copy further down sits inside
-        # the branch that runs after a department returns, so a turn Alex answers straight
-        # from the prompt never saw it - which is most turns, and exactly the ones that came
-        # back in देवनागरी to a founder writing Hinglish. It is re-appended after tool
-        # results below, since anything added later is what the model reads last.
-        _script0 = script_reminder(user_message)
-        if _script0:
-            messages.append(_script0)
-
-        self._chat_history = list(history)
-
-        # Deterministic delegation nudge
-        dept_nudge, _force_first_tool = route_decision.nudge(), route_decision.force_first_tool
-        # A CHAT VERDICT ON A QUESTION ABOUT THEIR OWN ACCOUNT STILL HAS TO GO AND LOOK.
-        # Routing decides who answers; nothing in it stops Alex answering from memory, and
-        # that single event was ten of the twelve failures measured across the harness -
-        # "ran nothing", every time. Asked as its own question rather than as one rule
-        # among thirty, the judgement is reliable enough to make a boundary from.
-        if route_decision.action == "chat" and needs_a_lookup(user_message):
-            log.info("CeoAgent: chat verdict on a question that needs reading - "
-                     "requiring a tool")
-            _force_first_tool = True
-        # The tool this decision actually means, when it means exactly one. Handed over
-        # ALONE on the first call - see the loop below. The nudge already named it and was
-        # ignored: an instruction is something a model can disagree with, a tool list is not.
-        _routed_tool = route_decision.forced_tool_name()
-        if dept_nudge:
-            messages.append({"role": "system", "content": dept_nudge})
-
-        # A pasted link is researchable - read it instead of interviewing the user.
-        url_nudge = _url_research_nudge(user_message)
-        if url_nudge:
-            messages.append({"role": "system", "content": url_nudge})
-            _force_first_tool = True
-
-        actions: list[dict] = []
-        # Hire-track fork: Human / Native / Paid chips with Alex's recommendation text.
-        if route_decision.action == "ask_hire_track":
-            from app.agents.hr.hire_terms_form import hire_track_clarification
-            actions.append(hire_track_clarification())
-        skip_phase1 = False
-        # Force a real tool call if the model narrates one without emitting it.
-        force_tool_next = False
-        did_force_tool_retry = False
-        # WHICH TOOL OPENS THIS TURN is decided in one place for both paths - see
-        # app/agents/turn_steering.opening_move. Sync used to only execute
-        # propose_workflow here; streaming also fast-delegated. Measured: with
-        # tool_choice=required and the full toolbox (chat+lookup, or a lost
-        # routed_tool), Alex picked suggest_connect_tool for Google Ads that was
-        # already connected - Meta/GA4/opportunities class of failure, one hop up.
-        _opening = opening_move(route_decision, user_message)
-        if _opening and _opening[0] == "propose_workflow":
-            dept = self._find_dept_by_name(route_decision.department)
-            if dept:
-                fn_args = {**_opening[1], "department": dept["name"]}
-                log.info(f"CeoAgent auto-propose → {dept['name']}")
-                result, action = self._execute_verified("propose_workflow", fn_args)
-                actions.append(action)
-                messages.append({
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{
-                        "id": "auto-propose-0",
-                        "type": "function",
-                        "function": {
-                            "name": "propose_workflow",
-                            "arguments": json.dumps(fn_args),
-                        },
-                    }],
-                })
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": "auto-propose-0",
-                    "content": json.dumps(result),
-                })
-                skip_phase1 = True
-        elif _opening and _opening[0] in (
-            "delegate_to_specialist", "delegate_to_department",
-        ) and not skip_phase1:
-            dept = self._find_dept_by_name(route_decision.department)
-            if dept:
-                fn_name, fn_args = _opening
-                fn_args = {**fn_args, "department": dept["name"]}
-                log.info(
-                    f"CeoAgent sync fast-delegate → {fn_name} "
-                    f"{dept['name']}/{fn_args.get('role') or 'team'}"
-                )
-                result, action = self._execute_verified(fn_name, fn_args)
-                actions.append(action)
-                if fn_name in ("delegate_to_department", "delegate_to_specialist") \
-                        and action.get("type") != "integrations_needed":
-                    for cs in result.get("connect_suggestions") or []:
-                        p = cs.get("provider", "")
-                        if p and not is_provider_connected(
-                                self._integrations, self.company_id, p):
-                            actions.append(cs)
-                messages.append({
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [{
-                        "id": "auto-delegate-0",
-                        "type": "function",
-                        "function": {
-                            "name": fn_name,
-                            "arguments": json.dumps(fn_args),
-                        },
-                    }],
-                })
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": "auto-delegate-0",
-                    "content": json.dumps(result),
-                })
-                skip_phase1 = True
-        # NOTE: routing is LLM-driven. The forced first tool call (_force_first_tool +
-        # tool_choice="required") makes Alex pick delegate_to_specialist / delegate_to_department
-        # itself. _try_auto_delegate is now ONLY a fallback rescue if Alex stalls (replies
-        # with text instead of delegating) - see the no-tool-call branch below.
-        tools = self._get_tools()
-        total_tokens = 0
-        use_gemini = _default_use_gemini()
-
-        # A caller doing a multi-signal pass (e.g. the weekly review, which pulls a
-        # standup + goals + opportunities before writing) needs more tool rounds than a
-        # normal chat turn - otherwise it runs out of room mid-gather and never writes.
-        max_iters = getattr(self, "_max_iterations_override", None) or MAX_ITERATIONS
-
-        for iteration in range(max_iters):
-            if skip_phase1 and iteration < max_iters - 1:
-                continue
-            try:
-                if iteration == max_iters - 1:
-                    messages.append({
-                        "role": "system",
-                        "content": "Provide your final response now. No more tool calls.",
-                    })
-                    grounding = self._grounding_facts(actions)
-                    if grounding:
-                        messages.append({"role": "system", "content": grounding})
-                    has_delegation = any(a.get("type") == "department_delegated" for a in actions)
-                    has_plan = any(a.get("type") == "workflow_plan" for a in actions)
-                    has_clarification = any(a.get("type") == "needs_clarification" for a in actions)
-                    if has_clarification:
-                        clar = next(a for a in actions if a.get("type") == "needs_clarification")
-                        q = clar.get("question") or "What should we create?"
-                        messages.append({"role": "system", "content":
-                            f"CRITICAL: The request needs one detail before work can start. "
-                            f"Ask the user this question in a friendly tone: {q} "
-                            "Do NOT delegate, do NOT say anyone is working on it, "
-                            "do NOT ask if it's ready to publish."
-                        })
-                    if has_plan:
-                        messages.append({"role": "system", "content":
-                            "CRITICAL: A plan card was generated - nothing has started yet. "
-                            "In plain language, briefly say what the team will do (write post, "
-                            "make image, etc.). Tell them to review the card and tap "
-                            "'Looks good - go ahead'. NEVER say 'workflow'."
-                        })
-                    if has_delegation and not has_clarification:
-                        awaiting = [
-                            a for a in actions
-                            if a.get("type") == "department_delegated"
-                            and a.get("outcome") == "awaiting_connection"
-                        ]
-                        if awaiting:
-                            a0 = awaiting[0]
-                            agent = a0.get("agent") or "the specialist"
-                            provs = ", ".join(
-                                (p or "").replace("_", " ")
-                                for p in (a0.get("connect_providers") or [])
-                            ) or "the required tool"
-                            messages.append({"role": "system", "content":
-                                f"CRITICAL: {agent} could NOT finish - {provs} not connected. "
-                                "NO draft exists. Do NOT say 'Here's the draft'. "
-                                "Tell user to connect below; we auto-resume and build the real deliverable."
-                            })
-                        else:
-                            messages.append({"role": "system", "content":
-                                "CRITICAL: A department just completed work. The deliverable is in the tool result. "
-                                "You MUST copy the deliverable content VERBATIM - show the actual post/content. "
-                                "Do NOT summarize. Show it with 'Here's the draft:' then FULL content. "
-                                "After, ask if they want changes or if it's ready to publish."
-                            })
-
-                    # Last, next to the generation - see script_reminder.
-                    _script = script_reminder(user_message)
-                    if _script:
-                        messages.append(_script)
-
-                is_final = iteration == max_iters - 1
-                # Once tools have run, this call may be the one writing the ANSWER (the model
-                # stops emitting tool calls and replies), so it needs the full reply budget -
-                # not the 500-token tool-decision budget, which silently truncated long
-                # answers like the weekly review. Mirrors the streaming path.
-                answering = is_final or (iteration > 0 and bool(actions))
-                kwargs: dict = {
-                    "model": GROQ_MODEL,
-                    "messages": messages,
-                    "temperature": GROQ_TEMPERATURE_CHAT if is_final else GROQ_TEMPERATURE_TOOL,
-                    "max_tokens": (GROQ_MAX_TOKENS_REPLY if answering
-                                   else _tool_turn_budget(_active_provider(use_gemini))),
-                }
-                # Unprompted passes get more thinking per step. Nobody is waiting on a
-                # daily review, and it is the one run where the model has to decide what
-                # matters rather than answer what was asked, so the extra deliberation
-                # buys judgement instead of latency. Its output is a short digest, so
-                # the reasoning cannot crowd out the answer the way it does in a rewrite.
-                _effort = getattr(self, "_reasoning_effort_override", None)
-                if _effort:
-                    kwargs["reasoning_effort"] = _effort
-                if tools is not None:
-                    kwargs["tools"] = tools
-                    if is_final:
-                        kwargs["tool_choice"] = "none"
-                    elif force_tool_next:
-                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
-                        force_tool_next = False
-                    elif iteration == 0 and _force_first_tool:
-                        kwargs["tool_choice"] = "auto" if LLM_PROVIDER == "deepseek" else "required"
-                        if _routed_tool:
-                            # Only the tool the router decided on. "Required" forces A tool,
-                            # never THIS tool, so with all fifty present the model kept
-                            # picking a different one and routing a request for a colleague
-                            # to the specialist who shares their job title. Narrowing the
-                            # list is the same hard boundary the restricted toolset uses:
-                            # what is not offered cannot be chosen, whatever it decides.
-                            only = [t for t in tools
-                                    if t.get("function", {}).get("name") == _routed_tool]
-                            if only:
-                                kwargs["tools"] = only
-                    else:
-                        kwargs["tool_choice"] = "auto"
-
-                active_provider_label = _active_provider(use_gemini)
-                try:
-                    # Retry the primary on a transient blip before failing over.
-                    response = run_with_retries(
-                        lambda: _llm_call(use_gemini, **kwargs),
-                        max_retries=2,
-                        backoff_seconds=1.0,
-                        should_retry=_is_transient,
-                        label="LLM primary call",
-                    )
-                except Exception as llm_exc:
-                    if _should_failover(llm_exc):
-                        reason = "rate limited" if _is_rate_limit(llm_exc) else "bad tool call"
-                        secondary = _fallback_primary_provider() if use_gemini else None
-                        if secondary:
-                            log.warning(f"{LLM_PROVIDER} {reason} - falling back to {secondary} (iter {iteration})")
-                            active_provider_label = secondary
-                            response = _llm_call(True, provider_override=secondary, **kwargs)
-                        elif use_gemini and GROQ_API_KEY:
-                            log.warning(f"{LLM_PROVIDER} {reason} - falling back to Groq (iter {iteration})")
-                            use_gemini = False
-                            active_provider_label = "groq"
-                            response = _llm_call(False, **kwargs)
-                        elif not use_gemini and GEMINI_API_KEY:
-                            log.warning(f"Groq {reason} - falling back to Gemini (iter {iteration})")
-                            use_gemini = True
-                            active_provider_label = "gemini"
-                            response = _llm_call(True, provider_override="gemini", **kwargs)
-                        else:
-                            raise
-                    else:
-                        raise
-
-                if response.usage:
-                    u = response.usage
-                    total_tokens += u.total_tokens
-                    log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
-            except Exception as e:
-                log.error(f"CeoAgent LLM error (iter {iteration}): {e}")
-                return (
-                    _llm_error_message(e, provider=_active_provider(use_gemini)),
-                    actions,
-                )
-
-            msg = response.choices[0].message
-
-            if not msg.tool_calls:
-                salvaged = parse_embedded_tool_calls(msg.content or "")
-                if salvaged:
-                    fn_name, fn_args = salvaged[0]
-                    log.warning(f"CeoAgent DSML salvage (sync) -> {fn_name}")
-                    result, action = self._execute_verified(fn_name, fn_args)
-                    actions.append(action)
-                    salvage_msg: dict = {
-                        "role": "assistant",
-                        "content": strip_embedded_tool_markup(msg.content or ""),
-                        "tool_calls": [{
-                            "id": "dsml-salvage-0",
-                            "type": "function",
-                            "function": {"name": fn_name, "arguments": json.dumps(fn_args)},
-                        }],
-                    }
-                    # DeepSeek V4 requires this on tool-call turns; Cerebras REJECTS it.
-                    if active_provider_label == "deepseek":
-                        salvage_msg["reasoning_content"] = ""
-                    messages.append(salvage_msg)
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": "dsml-salvage-0",
-                        "content": json.dumps(result),
-                    })
-                    continue
-                # Model narrated a tool ("I'll use growth_insight") but emitted no
-                # call → nothing ran. Force ONE retry with tool_choice=required so it
-                # actually calls it, instead of streaming a hollow "working on it".
-                if not skip_phase1 and is_a_stall(
-                    route_decision, has_text=bool(msg.content),
-                    actions_ran=bool(actions), already_retried=did_force_tool_retry,
-                ):
-                    did_force_tool_retry = True
-                    force_tool_next = True
-                    log.warning("CeoAgent: tool announced but not called - forcing tool_choice=required retry")
-                    messages.append({"role": "assistant", "content": msg.content})
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "[SYSTEM] You described using a tool but did NOT actually call it, so "
-                            "nothing ran and the user has nothing. Call the correct tool NOW as a "
-                            "real function call - do not reply with text describing it."
-                        ),
-                    })
-                    continue
-                if msg.content and iteration == 0 and _force_first_tool and not skip_phase1:
-                    auto_propose = self._try_auto_propose_workflow(user_message, history)
-                    if auto_propose:
-                        dept_name, goal, inp = auto_propose
-                        fn_args = {"department": dept_name, "goal": goal, "inputs": inp}
-                        log.info(f"CeoAgent fallback auto-propose → {dept_name}")
-                        result, action = self._execute_verified("propose_workflow", fn_args)
+        async def _drain() -> tuple[str, list[dict]]:
+            parts: list[str] = []
+            actions: list[dict] = []
+            failure = ""
+            async for event in self.run_stream(company, history, user_message,
+                                               thread_id=thread_id):
+                kind = event.get("type")
+                if kind == "token":
+                    parts.append(event.get("content") or "")
+                elif kind == "action":
+                    action = event.get("action")
+                    if action:
                         actions.append(action)
-                        messages.append({"role": "assistant", "content": msg.content})
-                        messages.append({
-                            "role": "system",
-                            "content": (
-                                "[SYSTEM] You tried to reply without proposing a workflow. "
-                                "A plan has been generated. Tell the user to review and approve it."
-                            ),
-                        })
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": "auto-propose-fb",
-                            "content": json.dumps(result),
-                        })
-                        skip_phase1 = True
-                        continue
-                    auto_fb = self._try_auto_delegate(user_message, history)
-                    if auto_fb:
-                        dept, task, solo_role = auto_fb
-                        if solo_role:
-                            fn_name = "delegate_to_specialist"
-                            fn_args = {"department": dept, "role": solo_role, "task": task}
-                        else:
-                            fn_name = "delegate_to_department"
-                            fn_args = {"department": dept, "task": task}
-                        log.info(f"CeoAgent fallback auto-delegate → {fn_name} {dept}/{solo_role or 'team'}")
-                        result, action = self._execute_verified(fn_name, fn_args)
-                        actions.append(action)
-                        messages.append({"role": "assistant", "content": msg.content})
-                        messages.append({
-                            "role": "system",
-                            "content": (
-                                "[SYSTEM] You tried to reply without delegating. "
-                                "Delegation has been executed for you. Proceed to final response."
-                            ),
-                        })
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": "auto-delegate-fb",
-                            "content": json.dumps(result),
-                        })
-                        skip_phase1 = True
-                        continue
-                    messages.append({"role": "assistant", "content": msg.content})
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "[SYSTEM OVERRIDE] You MUST call delegate_to_department NOW. "
-                            "Do not reply with text. The user is waiting for work to start."
-                        ),
-                    })
-                    continue
-                final_reply = (
-                    strip_embedded_tool_markup(msg.content or "")
-                    or self._fallback_reply_from_actions(actions)
-                    or "All set - anything else you want me to line up?"
-                )
-                return self._finalize_reply(user_message, final_reply, actions)
+                elif kind == "error":
+                    failure = event.get("message") or ""
+            reply = "".join(parts).strip()
+            if not reply:
+                # A turn can finish having DONE something and streamed no prose, and this
+                # caller gets no second chance to ask - Slack posts whatever it is handed.
+                # Say what happened rather than nothing.
+                reply = failure or self._fallback_reply_from_actions(actions) or ""
+            return reply, actions
 
-            messages.append(_msg_to_dict(msg, provider=active_provider_label))
-
-            for tc in msg.tool_calls:
-                fn_name = tc.function.name
-                try:
-                    fn_args = json.loads(tc.function.arguments)
-                except (json.JSONDecodeError, TypeError):
-                    fn_args = {}
-                # Model may emit "null"/non-object args (esp. for no-param tools)
-                if not isinstance(fn_args, dict):
-                    fn_args = {}
-
-                # Honour the router's classification when the model reached for a NARROWER
-                # tool than the work needs. The dedicated router is the authority on these
-                # forks; a single specialist (or single team) handed cross-craft / cross-team
-                # work produces a botched, part-fabricated deliverable, so redirect up to the
-                # coordinator the router already chose.
-                # Every correction that can change WHICH tool runs, in one place - see
-                # app/agents/turn_steering. It was written out here AND in run_stream,
-                # and the two had already drifted: the coordinate redirect existed only
-                # in this copy, so the same message took a different route depending on
-                # whether the caller happened to be streaming.
-                fn_name, fn_args = correct_tool_call(
-                    fn_name, fn_args, route=route_decision, user_message=user_message,
-                    iteration=iteration, force_first_tool=_force_first_tool,
-                    routed_tool=_routed_tool, company_id=self.company_id,
-                    label='CeoAgent')
-
-                log.info(f"CeoAgent tool: {fn_name}({list(fn_args.keys())})")
-                result, action = self._execute_verified(fn_name, fn_args)
-                actions.append(action)
-                if fn_name in ("delegate_to_department", "delegate_to_specialist") \
-                        and action.get("type") != "integrations_needed":
-                    for cs in result.get("connect_suggestions") or []:
-                        p = cs.get("provider", "")
-                        if p and not is_provider_connected(self._integrations, self.company_id, p):
-                            actions.append(cs)
-                    intake = result.get("hire_terms_intake")
-                    if isinstance(intake, dict) and intake.get("type") == "hire_terms_intake":
-                        actions.append(intake)
-                    for ha in (result.get("hire_pipeline_actions") or []):
-                        if isinstance(ha, dict) and ha.get("type") != "hire_terms_intake":
-                            actions.append(ha)
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(result),
-                })
-
-            # coordinate_departments is terminal - it already ran and synthesised
-            # every needed team. Stop so the model can't re-delegate the same work.
-            if any(a.get("type") == "cross_department_coordinated" for a in actions):
-                break
-
-        # MEASURED, NOT RAISED. Four rounds is either generous or cramped depending on
-        # the turn, and nothing recorded which - so raising it would have been paying
-        # latency on every message to fix a problem nobody had counted. This line is the
-        # count. If it turns up regularly, and with what already done, the number is worth
-        # changing; a log that stays quiet is the answer that the cap is fine.
-        log.warning(
-            f"CeoAgent hit the {max_iters}-iteration cap with "
-            f"{len(actions)} action(s): {[a.get('type') for a in actions]}"
-        )
-        # Summarise what actually happened from the actions instead of a stock line.
-        return (
-            self._fallback_reply_from_actions(actions)
-            or "That took more steps than expected and I ran out of room - "
-               "tell me to continue and I'll pick it up from where it stopped.",
-            actions,
-        )
+        return run_async(_drain())
 
     # ── Prompt builder ────────────────────────────────────────────────────────
 
@@ -1976,6 +1597,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         """_execute + self-verification: confirms side-effects actually landed in
         the DB and annotates the action with `verified` so Alex reports honestly."""
         result, action = self._execute(name, args)
+        try:
+            import json as _json
+            self._turn_evidence.append(_json.dumps(result, default=str))
+        except Exception:
+            # Evidence is for checking the reply, never for producing it - failing to
+            # record it must not fail the tool that succeeded.
+            pass
         verified = self._verify_action(action)
         if verified is not None:
             action["verified"] = verified
@@ -2005,7 +1633,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             "targets": {
                 "tasks": "get_tasks", "approvals": "get_approvals", "okrs": "get_okrs",
                 "commitments": "get_commitments", "overview": "task_overview",
-                "replies": "awaiting_replies",
+                "replies": "awaiting_replies", "standup": "team_standup",
             },
             "default": "overview",
         },
@@ -2033,6 +1661,35 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "person": "graph_lookup", "connections": "graph_lookup",
             },
             "default": "memory",
+        },
+        # Passthrough: these handlers own their own argument names, so there is
+        # nothing to translate - only which one of them the single name reaches.
+        "calendar": {
+            "key": "kind", "passthrough": True,
+            "targets": {"connection": "calendar_connection", "schedule": "schedule_event",
+                        "propose": "propose_meeting", "away": "set_unavailable"},
+            # An unknown variant falls back to the default, so the default must be the
+            # one that CHANGES NOTHING. Reading the connection is safe to do by accident;
+            # booking a meeting or clearing someone's week is not.
+            "default": "connection",
+        },
+        "integration": {
+            "key": "kind", "passthrough": True,
+            "targets": {"check": "check_integration", "suggest": "suggest_connect_tool",
+                        "prepare": "prepare_tool_action"},
+            "default": "check",
+        },
+        "research": {
+            "key": "kind", "passthrough": True,
+            "targets": {"deep": "deep_research", "growth": "growth_insight",
+                        "forecast": "forecast", "opportunities": "scan_opportunities"},
+            "default": "deep",
+        },
+        "company": {
+            "key": "kind", "passthrough": True,
+            "targets": {"brand": "get_brand_strategy", "org_chart": "show_org_chart",
+                        "search_profile": "set_search_profile"},
+            "default": "brand",
         },
         "resolve": {
             "key": "kind",
@@ -2090,7 +1747,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         },
         "okr": {
             "key": "action", "passthrough": True,
-            "targets": {"create": "create_objective", "update": "update_key_result"},
+            # Measuring is where a goal meets reality, so it lives on the same menu.
+            # As its own tool beside `okr` it was a second name for "do something with a
+            # goal", and the model had to guess which of the two the question meant.
+            "targets": {"create": "create_objective", "update": "update_key_result",
+                        "measure": "measure_goal"},
             "default": "create",
         },
         "task": {
@@ -4716,8 +4377,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         own real-world fact? Fails CLOSED (True) so an LLM outage can't silently
         disable the hallucination warning."""
         try:
-            resp = _llm_call(
-                False, GROQ_MODEL, grok_fast=True,
+            resp = _llm_call_resilient(
+                model=GROQ_MODEL, grok_fast=True,
                 messages=[
                     {"role": "system", "content": (
                         # RETUNED for the model that serves this now. Groq retired the
@@ -4790,8 +4451,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         ):
             return ""
         try:
-            resp = _llm_call(
-                False, model=GROQ_MODEL, temperature=0, max_tokens=200,
+            resp = _llm_call_resilient(
+                model=GROQ_MODEL, temperature=0, max_tokens=200,
                 response_format={"type": "json_object"},
                 messages=[{"role": "system", "content":
                     # THE TWO MISTAKES ARE NOT EQUAL, and the wording is chosen for that.
@@ -4829,6 +4490,37 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             log.debug(f"unchecked-claim check skipped: {e}")
             return ""
 
+    def _figures_lack_evidence(self, reply: str) -> bool:
+        """Do the reply's figures appear nowhere in what this turn's tools returned?
+
+        Deliberately crude, and only a pre-filter - the LLM judge downstream decides. It
+        answers one narrow question the judge cannot: was this number ever SEEN, or does
+        it exist only in the reply.
+
+        Tuned to stay quiet rather than to catch everything. A reply that reformats a real
+        number - a total written as 1.2M, a rate worked out from two figures that are both
+        present - would not match literally, so a single miss is never enough: it takes at
+        least two, and most of the figures in the reply, before this says yes. A fabricated
+        table fails all of them at once, which is the shape worth catching.
+        """
+        import re as _re
+
+        evidence = "".join(getattr(self, "_turn_evidence", None) or [])
+        if not evidence.strip():
+            # Nothing ran, or nothing came back. Same answer the old "no grounding tool"
+            # gate gave, and the checks after this one decide what it means.
+            return True
+        seen = _re.sub(r"[,\s_]", "", evidence)
+        found = [_re.sub(r"[,\s]", "", n)
+                 for n in _re.findall(r"\d[\d,]*(?:\.\d+)?", reply)]
+        # Three significant digits or more: years, counts of two and list numbering are
+        # not claims about the business, and treating them as such would flag every reply.
+        figures = [n for n in found if len(n.replace(".", "")) >= 3]
+        if len(figures) < 2:
+            return False
+        missing = [n for n in figures if n not in seen]
+        return len(missing) >= 2 and len(missing) * 2 > len(figures)
+
     def _detect_anomalies(self, reply: str, actions: list) -> list[str]:
         """
         Flag likely-hallucinated output:
@@ -4844,12 +4536,23 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # in the email/message body came from earlier research, not hallucination.
         has_draft = any(a.get("type") == "tool_action_draft" for a in actions)
         if not has_draft:
-            had_grounding = any(a.get("type") in self._GROUNDING_TYPES for a in actions)
-            # Regex is the cheap pre-filter; the LLM judge makes the final call so
-            # plans/estimates never wear the "unverified figures" note (it runs only
-            # on the rare replies the regex flags - no cost on clean turns).
+            # THE GATE USED TO BE "DID A TOOL RUN", AND THAT IS NOT THE SAME QUESTION.
+            #
+            # Measured, and it is the worst failure of the day. Asked which keywords were
+            # wasting money on an account with no campaigns and zero spend, the ads
+            # manager read the account and reported exactly that - nothing there. The
+            # reply that reached the founder was a four-row table of keywords with spend,
+            # impressions, clicks and conversion rates, none of which exist, ending with
+            # an offer to adjust their bids. Every figure was invented, and the check
+            # stayed silent for one reason: a grounding tool HAD run, so it skipped
+            # itself. A tool running was being treated as proof that the numbers it
+            # returned are the numbers in the reply.
+            #
+            # So the pre-filter now asks whether the figures appear in what the tools
+            # actually returned. The LLM judge still makes the final call - this only
+            # decides whether it is worth asking.
             if (
-                not had_grounding
+                self._figures_lack_evidence(reply)
                 and self._has_ungrounded_claim_figure(reply)
                 and self._figures_are_factual_claims(reply)
             ):
@@ -4862,35 +4565,6 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             log.warning(f"Anomaly detected in reply: {flags}")
         return flags
 
-    def _finalize_reply(
-        self, user_message: str, reply: str, actions: list
-    ) -> tuple[str, list]:
-        """
-        Run anomaly detection, attach an audit action, add a soft caveat for
-        ungrounded financial figures, then persist to memory.
-        Used by the non-streaming path; streaming calls the pieces inline.
-        """
-        claim = self._unchecked_platform_claim(reply, actions)
-        if claim:
-            log.info(f"CeoAgent: reply states an unchecked platform fact - {claim[:80]}")
-            actions.append({"type": "anomaly_detected",
-                            "flags": ["unchecked_platform_claim"], "claim": claim})
-            reply += (
-                "\n\n_(Heads up: I answered that from what I already knew - I did not "
-                "open your account to check. Say \"check it\" and I'll read the real "
-                "state before you act on this.)_"
-            )
-
-        flags = self._detect_anomalies(reply, actions)
-        if flags:
-            actions.append({"type": "anomaly_detected", "flags": flags})
-            if "ungrounded_figures" in flags:
-                reply += (
-                    "\n\n_(Note: figures above aren't from a verified source - "
-                    "say \"verify this\" and I'll check live data before you act on them.)_"
-                )
-        self._save_response_memory(user_message, reply, actions)
-        return reply, actions
 
 
 
@@ -5100,8 +4774,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         if any(a.get("type") == "needs_clarification" for a in actions):
             return []
         try:
-            resp = _llm_call(
-                _default_use_gemini(),
+            resp = _llm_call_resilient(
                 grok_fast=True,
                 messages=[
                     {"role": "system", "content": (
@@ -5124,6 +4797,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         f"What actually happened: {', '.join(did)}\n\n"
                         f"Your reply / the deliverable:\n{reply[:2000]}"
                     )},
+                    # These become BUTTONS the founder taps, phrased as they would say it -
+                    # so they are as much "their language" as the reply is, and this call
+                    # builds its own messages and saw none of the turn's language handling.
+                    # Third one found the same way: a call that writes something the founder
+                    # reads, assembled somewhere the rule does not reach.
+                    *( [script_reminder(user_message)]
+                       if script_reminder(user_message) else [] ),
                 ],
                 temperature=0.3,
                 max_tokens=200,
@@ -5142,6 +4822,64 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         except Exception as e:
             log.warning(f"next_steps generation failed (skipping): {e}")
             return []
+
+    #: What a chat turn is allowed to reach for. Look at our own records, recall what was
+    #: said, check a fact, remember something the founder just told us - and nothing else.
+    #:
+    #: Chosen by two rules, both of which matter. Nothing here STARTS anything: no
+    #: delegation, no task, no document, no spend - a conversation must not be able to set
+    #: work in motion by accident, which is the reason chat had its tools taken away in the
+    #: first place. And nothing here is SLOW: deep_research and forecast are minutes of
+    #: work, and a chat turn is the one place where the founder is watching the cursor.
+    #:
+    #: These are FRONT DOORS, not handlers - `pending` covers tasks, approvals and
+    #: commitments through one scope argument, `recall` covers memory and past
+    #: conversations. Naming handlers here matches nothing and silently yields a chat turn
+    #: with no tools at all, which is the exact failure this set exists to end.
+    _CHAT_TOOLS = (
+        "pending", "recall", "remember",
+        "find_deliverable", "web_search", "verify",
+        # THE ONE THAT MATTERS, and the reason the rest were not enough. The company's own
+        # records are only one of the places an honest answer lives; the ad account, the
+        # analytics, the inbox are behind the specialists who can read them, and a chat
+        # turn that cannot reach any of those still has to answer "how did last week's
+        # conversions look" out of its own head. That single gap is what four separate
+        # guard layers upstream exist to work around.
+        #
+        # NOT ENABLED YET, and the reason is worth keeping written down. Turning it on
+        # was tried and it WORKED - asked about "the 200 conversions last week" with both
+        # guard layers switched off, the chat turn sent Logan to read the account and came
+        # back contradicting the premise, which is the honest answer the layers exist to
+        # force. What it does not have is a boundary. _apply_restriction, the thing that
+        # was supposed to make the specialist read-only, filters by NAME FRAGMENT: it
+        # withholds campaign_guardian and google_ads_report, which only read, and lets
+        # through manage_keywords, manage_ad, experiment and run_ppc_automation, which
+        # change bids, publish live ads and spend money. "Read-only" was a name-matching
+        # heuristic, not a capability boundary.
+        #
+        # A conversation must not be able to move a bid. Until a restricted run is defined
+        # by what a tool DOES rather than what it is called, this line stays out.
+        # "delegate_to_specialist",
+    )
+
+    def _chat_tools(self) -> list | None:
+        """The small tools a chat turn keeps.
+
+        The point of skipping the tool loop is that the turn is ONE fast call. Handing the
+        model forty tool descriptions would give that back - slower, and an invitation to
+        start work nobody asked for - so this is a short list, not "everything minus the
+        dangerous ones".
+        """
+        wanted = set(self._CHAT_TOOLS)
+        offered = self._get_tools() or []
+        keep = [t for t in offered if (t.get("function") or {}).get("name") in wanted]
+        # A name that matches nothing is a capability this quietly does not have. Said out
+        # loud, because the failure is invisible otherwise: the turn simply goes back to
+        # guessing, and looks exactly like the model choosing not to check.
+        missing = wanted - {(t.get("function") or {}).get("name") for t in offered}
+        if missing:
+            log.warning(f"_CHAT_TOOLS names no such tool: {sorted(missing)}")
+        return keep or None
 
     async def _open_answer_stream(self, messages: list, provider: str, tools: list | None):
         """Open a STREAMING call for the turn where Alex writes her answer.
@@ -5269,8 +5007,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             who = (route_decision.role or route_decision.department or "the right specialist")
             who = who.replace("_", " ")
         try:
-            resp = _llm_call(
-                _default_use_gemini(),
+            resp = _llm_call_resilient(
                 messages=[
                     {"role": "system", "content": (
                         "You are Alex, a company's Chief of Staff. The user just asked for "
@@ -5281,6 +5018,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         "any other team, role, or department (e.g. never say 'RevOps' if it "
                         "isn't given). Do NOT do the work, do NOT ask a question, no lists, no preamble."
                     )},
+                    # SAME RULE AS EVERY OTHER LINE THE FOUNDER READS. This call builds
+                    # its own messages, so it saw none of the turn's language handling -
+                    # and it is the FIRST thing shown on a delegation, which made it the
+                    # most visible place to get it wrong. Measured: asked "pichhle hafte
+                    # ka ad kharcha chart me dikha do", it opened with "On it - I'll have
+                    # the Google Ads manager pull up last week's ad spend chart" - the
+                    # example sentence from its own prompt, in the wrong language.
+                    *( [script_reminder(user_message)]
+                       if script_reminder(user_message) else [] ),
                     {"role": "user", "content":
                         f"User asked: {user_message[:400]}\nHanding to: {who}."},
                 ],
@@ -5297,6 +5043,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         company: dict,
         history: list[dict],
         user_message: str,
+        thread_id: str = None,
     ):
         """
         Async generator. Yields SSE-ready dicts:
@@ -5330,11 +5077,37 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         if extras:
             system_prompt += f"\n\n{extras}"
 
+        # WHAT THE FOUNDER ALREADY TURNED DOWN. Carried over from the non-streaming turn,
+        # which is now this one: proposing again what was just rejected is the fastest way
+        # to look like nobody was listening.
+        if thread_id:
+            rejected = self._get_rejection_context(thread_id)
+            if rejected:
+                system_prompt += f"\n\nPREVIOUS REJECTION:\n{rejected}"
+
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(hist_msgs)
         auto_ctx = await self._await_auto_context(auto_ctx_task)
         if auto_ctx:
             messages.append({"role": "system", "content": auto_ctx})
+
+        # THE SCRIPT RULE HAS TO BE HERE TOO, not only next to the final reply.
+        #
+        # It was appended once, just before the reply is written, on the reasoning that the
+        # reply is the thing that comes out in the wrong script. But plenty of what the
+        # founder reads is not the reply: a chart's title and subtitle, a table's column
+        # headings, a deliverable's name are all TOOL ARGUMENTS, written in an earlier call
+        # that never saw this rule. Measured: "hamari team ka structure dikhao" - Latin
+        # Hinglish - came back as a visual subtitled in देवनागरी, which is the exact thing
+        # the rule forbids, produced by the one call the rule was missing from.
+        #
+        # Still repeated later as well. That is not redundancy: by the time the reply is
+        # written, this is thousands of tokens and several 'CRITICAL:' instructions back,
+        # and the late copy exists precisely because distance is what made it stop working.
+        _script_early = script_reminder(user_message)
+        if _script_early:
+            messages.append(_script_early)
+
         messages.append({"role": "user", "content": user_message})
 
         self._chat_history = list(history)
@@ -5366,6 +5139,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             ))
 
         route_decision = await route_task
+
+        # A RESTRICTED TOOLSET MUST NOT BE ESCAPABLE BY ROUTING. _get_tools and
+        # _dispatch_tool enforce the proactive pass's allowlist on THIS agent, but a
+        # delegation hands the job to a sub-agent that carries no override at all - so
+        # "who should do this" quietly becomes a way out of a security boundary. The
+        # non-streaming turn pinned this to chat and this one did not; now that both
+        # callers share one turn, the pin has to live here or the unattended pass loses
+        # its boundary the moment it runs.
+        if getattr(self, "_tools_override", None) is not None:
+            from app.agents.intent_router import RouteDecision
+            route_decision = RouteDecision(action="chat", source="restricted")
 
         def _drop_speculation() -> None:
             """The router chose a steering branch - this call is not needed."""
@@ -5457,7 +5241,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 f"{m.get('role')}: {str(m.get('content') or '')[:300]}" for m in _recent
             )
             _convo = (_convo + f"\nuser: {user_message[:500]}").strip()
-            gate_q, gate_opts = await asyncio.to_thread(self._missing_input_gate, _gtask, _convo)
+            gate_q, gate_opts, gate_form = await asyncio.to_thread(
+                self._missing_input_gate, _gtask, _convo)
             # The router already judged whether this request is measured over a period. When it
             # says no and this gate asks for one anyway, the gate is wrong - and its nudge
             # forbids every tool, so the work never starts at all. "Create a competitor dossier
@@ -5470,11 +5255,52 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     asks_for_a_time_window(gate_q, gate_opts):
                 log.info("input-gate: dropped a reporting-window question - the router judged "
                          "this request has no reporting period")
-                gate_q, gate_opts = "", []
+                gate_q, gate_opts, gate_form = "", [], {}
+            # A NAMED SPECIALIST LOOKS FIRST, AND ASKS AFTERWARDS.
+            #
+            # This gate exists to stop a team fabricating the founder's own facts, which is
+            # right - but it cannot tell a fact only they know (what the offer is, who the
+            # audience is) from a fact their own systems hold. Asked "pichhle hafte 200
+            # conversions aaye the na", it answered with a list: which dates, which
+            # conversion actions, which campaigns, which metrics. All four are in the Google
+            # Ads account. None was read, because the gate sets skip_phase1 - so not one
+            # tool ran and a false premise went unchallenged.
+            #
+            # It is the streaming path only, which is the one the browser uses, and `run`
+            # has no such gate. That is why this message behaved correctly in every test and
+            # wrongly for the founder.
+            #
+            # Decided on the ROUTE, not on a judgement about the message. The first version
+            # asked a model whether the answer had to be read, and that call returns False
+            # when it fails - which for THIS decision means "keep asking", the harmful
+            # direction. Measured: the same check said True called directly and False twice
+            # inside the running turn.
+            #
+            # When the router named a specialist, that specialist has tools and its own
+            # guard against asking before its planned tools have run. Asking here as well
+            # is a second question in front of the first, from the layer with the least
+            # information. A department-wide or multi-team decision has no such owner, so
+            # the gate still applies there.
+            if gate_q and route_decision.action == "delegate" and route_decision.role:
+                log.info(f"input-gate: dropped - {route_decision.role} can look this up, "
+                         "and asks afterwards if something is genuinely missing")
+                gate_q, gate_opts, gate_form = "", [], {}
             if gate_q:
                 clar = {"type": "needs_clarification", "question": gate_q}
                 if gate_opts:
                     clar["options"] = gate_opts
+                # A FORM RATHER THAN A PARAGRAPH OF QUESTIONS, when the gate could shape
+                # one. Measured: asked to set up a campaign, this turn produced ten
+                # questions in prose - platform, budget, locations, audience, dates,
+                # creative, landing page, tracking, compliance - of which six were already
+                # in the profile and the account. A founder reading that has to work out
+                # which ones are actually being asked of them.
+                #
+                # `known` rides along so the short form is legible: it says what we already
+                # have and are going on, which is the only thing that makes asking four
+                # questions instead of ten look like homework rather than an oversight.
+                if gate_form.get("fields") or gate_form.get("known"):
+                    clar["form"] = gate_form
                 actions.append(clar)
                 yield {"type": "action", "action": actions[-1]}
                 yield {"type": "status", "message": "Thinking"}
@@ -5519,7 +5345,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                                              "arguments": json.dumps(fn_args)}}],
             })
             messages.append({"role": "tool", "tool_call_id": "auto-coordinate-0",
-                             "content": json.dumps(result)})
+                             "content": for_model(result, 0)})
             skip_phase1 = True
             # Present the synthesis DETERMINISTICALLY - the Phase-2 LLM tends to
             # collapse it to one line, so stream the real joint plan directly, then
@@ -5568,7 +5394,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": "auto-propose-0",
-                    "content": json.dumps(result),
+                    "content": for_model(result, 0),
                 })
                 skip_phase1 = True
         if route_decision.action == "delegate" and route_decision.department and not skip_phase1:
@@ -5655,7 +5481,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": "fast-delegate-0",
-                    "content": json.dumps(result),
+                    "content": for_model(result, 0),
                 })
                 skip_phase1 = True
                 # HR hire form / listing / sourcing is already the deliverable. Phase 2
@@ -5698,6 +5524,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             or route_decision.needs_tools
             or router_blind
             or (route_decision.action == "chat" and needs_a_lookup(user_message))
+            # Pinned to "chat" just above, the proactive pass would otherwise skip the
+            # tool loop entirely and become an LLM writing a digest about an account it
+            # never opened. Restricted is not the same as toolless.
+            or getattr(self, "_tools_override", None) is not None
         )
         if not skip_phase1 and route_decision.action == "chat" and not needs_loop:
             skip_phase1 = True
@@ -6163,7 +5993,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": "dsml-salvage-0",
-                            "content": json.dumps(result),
+                            "content": for_model(result, 0),
                         })
                         break
 
@@ -6184,7 +6014,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                             messages.append({
                                 "role": "tool",
                                 "tool_call_id": "auto-propose-fb",
-                                "content": json.dumps(result),
+                                "content": for_model(result, 0),
                             })
                             skip_phase1 = True
                             break
@@ -6228,7 +6058,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                             messages.append({
                                 "role": "tool",
                                 "tool_call_id": "auto-delegate-fb",
-                                "content": json.dumps(result),
+                                "content": for_model(result, 0),
                             })
                             skip_phase1 = True
                             break
@@ -6372,7 +6202,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": json.dumps(result),
+                    "content": for_model(result, 0),
                 })
 
             # coordinate_departments already ran EVERY needed team and synthesised
@@ -6428,7 +6258,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 if a.get("type") != "department_delegated":
                     continue
                 d = (a.get("deliverable") or "").strip()
-                if d.startswith("Your report is ready") or d.startswith("Your reports are ready"):
+                # Matched against every register's opener, not the English one. The
+                # check used to be `startswith("Your report is ready")`, so the moment the
+                # hand-back spoke the founder's language it stopped being recognised as
+                # deterministic - and the turn fell back to asking an LLM to reproduce a
+                # table of real numbers, which is the fabrication this branch exists to
+                # avoid. A language fix that silently disables a safety path is worse than
+                # the English it replaced.
+                if d.startswith(_report_openers()):
                     det_deliverable = d
                     break
         if det_deliverable is not None:
@@ -6482,11 +6319,50 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 })
             else:
                 messages.append({"role": "system", "content":
-                    "CRITICAL: A department just completed work. The deliverable text is in the tool result above. "
-                    "You MUST copy the deliverable content into your reply VERBATIM - show the actual post/content. "
-                    "Do NOT summarize. Do NOT say 'they will draft' or 'working on it'. The work is DONE. "
-                    "Show it with a brief intro like 'Here's the draft:' then the FULL content. "
-                    "After showing it, ask if they want changes or if it's ready to publish."
+                    "CRITICAL: A department just completed work. Its output is in the tool result "
+                    "above. Show that content - do NOT summarise it away, and do NOT say "
+                    "'they will draft' or 'working on it'. The work is DONE.\n"
+                    "THE SPECIALIST OWNS THE FACTS; YOU OWN THE FRAMING. They went and "
+                    "looked, so every fact belongs to them - the numbers, the names, the "
+                    "statuses, the verdict. Your job is the part they cannot do from where "
+                    "they sit: answer the founder's actual question in the founder's own "
+                    "words, say in one line what it means for them, and say what follows. "
+                    "You may quote, shorten and translate what came back. You may not "
+                    "ORIGINATE a fact - if you are the first place a number or a name "
+                    "appears, it is not a fact, it is something you made up. Keep it "
+                    "short: the full output is already in front of them, and a second "
+                    "long version of it competes with the first.\n"
+                    "ANSWER FIRST IF SOMETHING WAS ASKED. When the founder asked a "
+                    "question, the first line is the answer to it, in their words. And if "
+                    "what they took for granted turns out to be untrue - a number they "
+                    "quoted, an account they believe is connected, a campaign they think "
+                    "is running - say so plainly before anything else. Measured: asked "
+                    "about '200 conversions last week', the reply returned a tracking "
+                    "report showing zero and never once said there were no 200. The "
+                    "founder can read that whole answer and still believe the number.\n"
+                    "EVERY FIGURE YOU WRITE MUST BE IN THE RESULT ABOVE. Not one you "
+                    "worked out, not a typical value, not a shape that makes the answer "
+                    "look complete - if it is not there, it does not go in. When the "
+                    "result does not contain what was asked for, THAT is the answer: say "
+                    "there is nothing there and why. An empty account is a real finding "
+                    "and the founder can act on it; a plausible table they cannot tell "
+                    "from a real one costs them a decision. Measured: asked which keywords "
+                    "were wasting money, the specialist read the account and reported it "
+                    "empty - no campaigns, zero spend - and the reply was four keywords "
+                    "with spend, clicks and conversion rates, ending with an offer to "
+                    "adjust their bids. Answering the question mattered more than whether "
+                    "the answer was true. It never does.\n"
+                    "A QUESTION IS NOT A DRAFT. Only call something a draft, and only ask "
+                    "whether it is ready to publish, when the team actually produced "
+                    "something publishable - a post, a page, ad copy. Findings are not "
+                    "published and there is nothing to approve, so asking 'good to go?' "
+                    "about them just leaves the founder wondering what they are agreeing "
+                    "to.\n"
+                    "NEVER PRINT INTERNAL PATHS. Name a file if one was produced; never "
+                    "paste storage/... locations - they mean nothing to the founder and "
+                    "bury the answer.\n"
+                    "If it IS a publishable draft: show it in full, then ask if they want "
+                    "changes or if it is ready."
                 })
 
         # Multiple departments coordinated → present the combined synthesis in FULL
@@ -6526,6 +6402,33 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "max_tokens": GROQ_MAX_TOKENS_REPLY,
                 "stream": True,
             }
+
+            # A CHAT TURN IS NOT A BLIND TURN.
+            #
+            # When Phase 1 is skipped this call is the WHOLE turn, and it used to carry no
+            # tools at all - "chat" was implemented as "Alex answers with nothing but what
+            # she was already holding". The guards above catch the cases we can predict in
+            # advance (a lookup, something worth remembering, a chart), but they are
+            # predictions, and the moment one misses, the honest answer - go and check -
+            # is not something Alex is able to do. She guesses, or she says she cannot,
+            # and both look like the product being stupid about a question it could have
+            # simply answered.
+            #
+            # The small tools only: remember, recall, look something up, ask. Nothing here
+            # spends, sends or publishes, so a chat turn still cannot start work by
+            # accident - that boundary was the reason for stripping them, and it is kept
+            # by choosing WHICH tools rather than by having none.
+            #
+            # It costs nothing when unused: the model writes prose and this turn is the
+            # single call it always was.
+            chat_tools = self._chat_tools() if skip_phase1 else None
+            if chat_tools:
+                stream_kwargs["tools"] = chat_tools
+                stream_kwargs["tool_choice"] = "auto"
+                # Logged because the alternative is unfalsifiable: a chat turn that
+                # answers from thin air and one that had nothing to check with look
+                # identical from outside, and that is how this went unnoticed.
+                log.info(f"chat turn keeps {len(chat_tools)} small tools")
 
             async def _open_stream(prov: str, *, stream: bool):
                 kwargs = {**stream_kwargs, "stream": stream}
@@ -6583,13 +6486,87 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # Track the Phase-2 deliverable separately from the lead-in, so an
             # empty deliverable is still detected (full_reply is pre-seeded with
             # the lead-in) and the fallback below fires.
+            asked_for = {}
             async for chunk in stream:
-                delta_content = chunk.choices[0].delta.content
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                # Streamed tool calls arrive in fragments - the name in one chunk, the
+                # arguments a few characters at a time after it - so they are stitched
+                # back together by index rather than read off any single chunk.
+                for part in (getattr(delta, "tool_calls", None) or []):
+                    slot = asked_for.setdefault(
+                        getattr(part, "index", 0), {"id": "", "name": "", "args": ""})
+                    if getattr(part, "id", None):
+                        slot["id"] = part.id
+                    fn = getattr(part, "function", None)
+                    if fn is not None:
+                        slot["name"] += fn.name or ""
+                        slot["args"] += fn.arguments or ""
+                delta_content = delta.content
                 if delta_content:
                     phase2_reply += delta_content
                     full_reply += delta_content
                     yield {"type": "token", "content": delta_content}
                     await asyncio.sleep(0)
+
+            # She asked for something. Run it, hand her the answer, and let her write -
+            # ONE round, and without tools the second time, so a turn can never sit here
+            # calling tools at a user who is watching an empty bubble.
+            if asked_for and not phase2_reply.strip():
+                import json as _json
+                for slot in asked_for.values():
+                    fn_name = (slot["name"] or "").strip()
+                    if not fn_name:
+                        continue
+                    try:
+                        fn_args = _json.loads(slot["args"] or "{}")
+                    except Exception:
+                        fn_args = {}
+                    if not isinstance(fn_args, dict):
+                        fn_args = {}
+                    log.info(f"chat turn asked for '{fn_name}' - running it")
+                    # Read-only for the whole of this call, including anyone it hands the
+                    # job to. Cleared in `finally`: a flag like this left set would make
+                    # the NEXT thing this agent does quietly unable to act, which is the
+                    # kind of bug that gets blamed on the model.
+                    self._chat_readonly = True
+                    self._orch_queue = queue.Queue()
+                    loop = asyncio.get_running_loop()
+                    try:
+                        future = loop.run_in_executor(
+                            None, lambda n=fn_name, ar=fn_args:
+                            self._execute_verified(n, ar))
+                        # Sending a specialist to read takes real seconds. Without this the
+                        # founder watches an empty bubble and assumes it hung.
+                        async for ev in self._stream_orch_until(future):
+                            yield ev
+                        result, action = await future
+                    finally:
+                        self._orch_queue = None
+                        self._chat_readonly = False
+                    actions.append(action)
+                    yield {"type": "action", "action": action}
+                    call_id = slot["id"] or fn_name
+                    messages.append({"role": "assistant", "content": None,
+                                     "tool_calls": [{"id": call_id, "type": "function",
+                                                     "function": {"name": fn_name,
+                                                                  "arguments":
+                                                                      slot["args"] or "{}"}}]})
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": for_model(result, 8000)})
+                stream_kwargs.pop("tools", None)
+                stream_kwargs.pop("tool_choice", None)
+                stream = await _open_stream(provider, stream=True)
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    delta_content = chunk.choices[0].delta.content
+                    if delta_content:
+                        phase2_reply += delta_content
+                        full_reply += delta_content
+                        yield {"type": "token", "content": delta_content}
+                        await asyncio.sleep(0)
 
             if not phase2_reply.strip():
                 try:

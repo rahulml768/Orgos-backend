@@ -24,6 +24,7 @@ from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.news_repository import NewsRepository
 from app.core.logger import get_logger
+from app.agents.model_view import for_model
 from app.agents.brief_checks import IMAGE_CAP_KEYWORDS
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 
@@ -1188,7 +1189,7 @@ class EmployeeAgent:
                         messages.append({
                             "role": "tool",
                             "tool_call_id": f"dsml-salvage-{iteration}-{i}",
-                            "content": json.dumps(result)[:4000],
+                            "content": for_model(result, 4000),
                         })
                     continue
                 text = strip_embedded_tool_markup(msg.content or "").strip()
@@ -1277,10 +1278,10 @@ class EmployeeAgent:
             for tc, (result, action) in done:
                 actions.append(action)
                 messages.append({"role": "tool", "tool_call_id": tc.id,
-                                 "content": json.dumps(result)[:4000]})
+                                 "content": for_model(result, 4000)})
             for tc, result in merged_results:
                 messages.append({"role": "tool", "tool_call_id": tc.id,
-                                 "content": json.dumps(result)})
+                                 "content": for_model(result, 0)})
 
         return self._result(self._final_synthesis(messages, delegations), actions, delegations)
 
@@ -1561,23 +1562,55 @@ class EmployeeAgent:
         "campaign", "ads", "approval", "invite", "message",
     )
 
+    #: What THIS agent can do that only reads. Declared per agent, and empty by default.
+    #:
+    #: The alternative - and what this replaces - was matching tool NAMES against fragments
+    #: like "campaign" and "send". Measured on the ads manager, that filter withheld
+    #: campaign_guardian, google_ads_report and preflight_campaign, none of which change
+    #: anything, and let through manage_keywords, manage_ad, experiment and
+    #: run_ppc_automation - which move bids, publish live ads and spend. A boundary that
+    #: depends on what a tool is CALLED is not a boundary; it just reads like one, which is
+    #: worse than having none, because everything downstream is written trusting it.
+    #:
+    #: An allowlist rather than a denylist, because the failure directions are not equal: a
+    #: read that gets withheld is a worse answer, and a spend that gets through is the
+    #: founder's money.
+    _READ_ONLY_TOOLS: tuple = ()
+
     def _apply_restriction(self, tools: list) -> list:
-        """Strip anything outward-facing when this run was reached from a restricted one.
+        """Cut this run down to what only READS, when it was reached from a restricted one.
 
         The capability boundary has to survive delegation or it is theatre. The proactive
-        pass is forbidden to send email; if it may hand the same task to a specialist who
-        can, nothing was prevented - the send just has one more hop in front of it.
+        pass is forbidden to spend; if it may hand the same task to a specialist who can,
+        nothing was prevented - the spend just has one more hop in front of it.
         """
         if not getattr(self, "_restricted", False):
             return tools
+
+        declared = set(self._READ_ONLY_TOOLS)
+        if declared:
+            kept = [t for t in tools
+                    if (t.get("function", {}).get("name") or "") in declared
+                    or (t.get("function", {}).get("name") or "") in self._LEAN_CORE]
+            log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
+                     f"{len(kept)} reading tool(s) of {len(tools)}")
+            return kept
+
+        # NOT YET DECLARED, so this agent is still on the old name filter. Said out loud
+        # every time, because the gap is invisible otherwise: the run looks restricted, the
+        # log line says tools were withheld, and whether the ones that got through can
+        # spend is nobody's job to notice.
         kept = []
         for t in tools:
             name = (t.get("function", {}).get("name") or "").lower()
             if any(frag in name for frag in self._OUTBOUND_FRAGMENTS):
                 continue
             kept.append(t)
-        log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
-                 f"{len(tools) - len(kept)} outward tool(s) withheld")
+        log.warning(
+            f"[restricted] {self.node.get('name') or 'agent'} "
+            f"({self.node.get('role') or '?'}) declares no _READ_ONLY_TOOLS - falling back "
+            f"to name matching, which is NOT a capability boundary. "
+            f"{len(tools) - len(kept)} withheld, {len(kept)} allowed.")
         return kept
 
     def _emit_tool_activity(self, name: str, args: dict) -> None:
@@ -2452,6 +2485,7 @@ class EmployeeAgent:
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
+        sub._founder_register = getattr(self, "_founder_register", "")
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_director_reply_fn(subtask)
@@ -2647,8 +2681,68 @@ class EmployeeAgent:
             chunks = list(ex.map(one, qs))
         return "\n\n".join(c for c in chunks if c)
 
-    @staticmethod
-    def _render_report_list(report_items: list[tuple[str, list, list]]) -> str:
+    #: The wording around a deterministic report hand-back, per register.
+    #:
+    #: Hardcoded, and it has to be: this text is assembled in code precisely BECAUSE no
+    #: model is involved - that is what makes the numbers in it trustworthy. The cost is
+    #: that no language rule can reach it, and for a long time the cost was invisible:
+    #: a founder writing Hinglish got "Your report is ready - here's what came back:",
+    #: which is the exact English framing Alex's own prompt forbids her from using. The
+    #: prompt was arguing with the code, and the code always wins.
+    #:
+    #: Only the chrome is here. Every fact in the report comes from the report.
+    _REPORT_CHROME = {
+        "en": {
+            "one": "Your report is ready", "many": "Your reports are ready",
+            "lead": "{opener} — here's what came back:",
+            "tail": ("Every line above is copied from the report itself; open it below "
+                     "for the full styled breakdown with sources. Want me to action any "
+                     "of the recommendations?"),
+            "lead_plain": "{opener} — open {it} below:",
+            "tail_plain": "Want me to walk through the findings, or action any of them?",
+            "it_one": "it", "it_many": "them",
+        },
+        "hinglish": {
+            "one": "Report ready hai", "many": "Reports ready hain",
+            "lead": "{opener} — ye aaya hai:",
+            "tail": ("Upar ki har line report se hi li gayi hai; neeche khol ke poori "
+                     "breakdown dekh sakte ho. Inme se kuch karwana hai?"),
+            "lead_plain": "{opener} — neeche khol lo:",
+            "tail_plain": "Findings pe baat karein, ya inme se kuch karwana hai?",
+            "it_one": "ise", "it_many": "inhe",
+        },
+        "hi": {
+            "one": "रिपोर्ट तैयार है", "many": "रिपोर्टें तैयार हैं",
+            "lead": "{opener} — यह मिला है:",
+            "tail": ("ऊपर की हर पंक्ति रिपोर्ट से ही ली गई है; नीचे खोलकर पूरी breakdown "
+                     "देख सकते हैं। इनमें से कुछ करवाना है?"),
+            "lead_plain": "{opener} — नीचे खोलिए:",
+            "tail_plain": "क्या findings पर बात करें, या इनमें से कुछ करवाना है?",
+            "it_one": "इसे", "it_many": "इन्हें",
+        },
+    }
+
+    def _report_register(self) -> str:
+        """Which register the founder is writing in.
+
+        Told, not worked out. Whoever delegated is the only one holding the founder's
+        actual words, and both ways of inferring it here are wrong in a different
+        direction: read the task raw and the language rule's own sentence - the one
+        forbidding देवनागरी - reads as a request for it; strip the rule and what is left
+        is Alex's English restatement, in which the founder's words do not appear at all.
+        Either way a Hinglish question comes back in the wrong script, and it looks like
+        the model ignoring an instruction rather than a register nobody passed on.
+
+        The task is the fallback for callers that set nothing.
+        """
+        from app.agents.language_pref import founder_register
+
+        told = getattr(self, "_founder_register", "")
+        if told:
+            return told
+        return founder_register(self._job_text(getattr(self, "_task", "") or ""))
+
+    def _render_report_list(self, report_items: list[tuple[str, list, list]]) -> str:
         blocks = []
         for t, stats, points in report_items:
             kpis = " · ".join(
@@ -2662,19 +2756,21 @@ class EmployeeAgent:
             for p in (points or [])[:4]:
                 block += f"\n- {p}"
             blocks.append(block)
-        opener = "Your report is ready" if len(report_items) == 1 else "Your reports are ready"
+        chrome = self._REPORT_CHROME.get(self._report_register(),
+                                          self._REPORT_CHROME["en"])
+        one = len(report_items) == 1
+        opener = chrome["one"] if one else chrome["many"]
         # "here's what came back" followed by nothing but a filename, and a closing line
         # claiming every line above was copied from the report, is a lie when the report
         # exposed no summary lines. Only make that claim when there is something above.
         has_detail = any(stats or points for _, stats, points in report_items)
         if has_detail:
-            lead = f"{opener} — here's what came back:"
-            tail = ("Every line above is copied from the report itself; open it below for "
-                    "the full styled breakdown with sources. Want me to action any of the "
-                    "recommendations?")
+            lead = chrome["lead"].format(opener=opener)
+            tail = chrome["tail"]
         else:
-            lead = f"{opener} — open {'it' if len(report_items) == 1 else 'them'} below:"
-            tail = "Want me to walk through the findings, or action any of them?"
+            lead = chrome["lead_plain"].format(
+                opener=opener, it=chrome["it_one"] if one else chrome["it_many"])
+            tail = chrome["tail_plain"]
         return f"{lead}\n\n" + "\n\n".join(blocks) + f"\n\n{tail}"
 
     def _deterministic_report_handback(self, delegations: list | None) -> str | None:

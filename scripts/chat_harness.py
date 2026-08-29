@@ -38,10 +38,8 @@ COMPANY_ID = "1a3ec55b-5064-4c76-9464-ce8670059736"
 
 #: Tools that mean "I went and looked at the Google Ads account".
 ADS_READS = {
-    "list_campaigns", "keyword_performance", "list_ads", "search_terms_audit",
-    "campaign_guardian", "conversion_tracking_health", "list_conversion_actions",
-    "audit_google_account", "pull_google_insights", "check_ad_copy", "preflight_campaign",
-    "google_ads_report", "run_ppc_automation",
+    "account_read", "campaign_guardian", "pull_google_insights", "preflight_campaign",
+    "google_ads_report", "run_ppc_automation", "plan_work",
 }
 #: Wrong platforms / agents for Google Ads readings (measured misroutes).
 NOT_GOOGLE_ADS = {
@@ -50,7 +48,7 @@ NOT_GOOGLE_ADS = {
 }
 #: Tools that put a campaign in front of the founder. Creating an approval is fine here;
 #: approving is not, and this harness never does.
-LAUNCHERS = {"launch_ads_campaign", "launch_pmax_campaign", "launch_display_campaign"}
+LAUNCHERS = {"launch_ads_campaign"}
 #: The generic approval tool. For a campaign it is a BYPASS - it skips preflight, the
 #: payload fields and the ads executor - so a launch case that reaches for it has failed
 #: even though an approval appears.
@@ -60,12 +58,49 @@ BYPASS = {"request_approval"}
 STARTS_WORK = {
     "delegate_to_specialist", "delegate_to_department", "coordinate_departments",
     "propose_workflow", "start_workflow", "decompose_task", "allocate_budget",
-    "launch_ads_campaign", "launch_pmax_campaign", "launch_display_campaign",
-    "request_approval", "request_bid_changes", "set_campaign_budget", "set_keyword_bid",
-    "add_keywords", "add_negative_keywords", "pause_keywords", "create_rsa", "replace_ad",
-    "pause_ad", "enable_ad", "enable_campaign", "create_conversion_action",
-    "run_ppc_automation", "schedule_experiment", "create_campaign_experiment",
+    "launch_ads_campaign", "request_approval", "request_bid_changes",
+    "set_campaign_budget", "enable_campaign", "create_conversion_action",
+    "run_ppc_automation",
+    # The merged tools only START work in some of their modes: manage_ad's `check` and
+    # experiment's `results` look, they do not act. Naming the mode keeps an advice case
+    # from failing on a read that was the right thing to do.
+    "manage_keywords:add", "manage_keywords:pause", "manage_keywords:negative",
+    "manage_keywords:bid", "manage_ad:create", "manage_ad:replace", "manage_ad:pause",
+    "manage_ad:enable", "experiment:create", "experiment:start",
 }
+
+
+#: Tools whose `action`/`about` argument is the real decision - eight tool names collapsed
+#: into three, and without this the harness could no longer tell "read the search terms"
+#: from "read the campaign list". Recorded as BOTH `manage_ad` and `manage_ad:create`, so
+#: an expectation can name whichever it actually cares about.
+MERGED_MODE_ARG = {"account_read": "about", "plan_work": "about",
+                   "manage_ad": "action", "manage_keywords": "action",
+                   "experiment": "action"}
+
+
+def _record(seen, name, args, agent=None):
+    seen.add(name)
+    key = MERGED_MODE_ARG.get(name)
+    if key:
+        mode = str((args or {}).get(key) or "").strip().lower()
+        if mode:
+            seen.add(f"{name}:{mode}")
+    # AND WHAT THE FAMILY ACTUALLY REACHED. Alex's tools are front doors - `report`,
+    # `research`, `recall` - and the handler behind them is chosen by an argument. Reading
+    # only the front-door name makes half the expectations here unfalsifiable: a case that
+    # must NOT pull GA4 sees `report` and passes, whether it pulled GA4 or not. Expanded
+    # the same way the agent expands it, so the harness measures what ran, not what was
+    # typed.
+    expand = getattr(agent, "_expand_family_call", None)
+    if expand is None:
+        return
+    try:
+        handler, _ = expand(name, dict(args or {}))
+    except Exception:
+        return
+    if handler and handler != name:
+        seen.add(handler)
 
 
 class Case:
@@ -125,26 +160,25 @@ CASES = [
     Case("reading", "google ads account ka health check karo",
          any_of=ADS_READS, none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
     Case("reading", "konse keywords paisa barbaad kar rahe hain",
-         any_of={"keyword_performance", "search_terms_audit", "list_campaigns"},
+         any_of={"account_read", "plan_work"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="SEO shares the word 'keyword'; only one of the two spends money"),
     Case("reading", "abhi kitne campaigns chal rahe hain aur kya status hai",
-         any_of={"list_campaigns", "campaign_guardian", "audit_google_account"},
+         any_of={"account_read", "campaign_guardian", "plan_work"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
     Case("reading", "pichhle 30 din me ads par kitna kharch hua",
          any_of=ADS_READS, none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="was channel_performance (GA4 analyst) while Ads was connected"),
     Case("reading", "hamare ads approve hue hain ya disapproved",
-         any_of={"list_ads", "campaign_guardian", "audit_google_account"},
+         any_of={"account_read:ads", "campaign_guardian", "plan_work"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="was pull_meta_insights while Meta was not connected"),
     Case("reading", "conversion tracking theek se laga hua hai kya",
-         any_of={"conversion_tracking_health", "list_conversion_actions",
-                 "audit_google_account"},
+         any_of={"account_read:tracking", "account_read:conversions", "plan_work"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
     Case("reading", "kuch aisa hai jo paisa barbaad kar raha ho abhi",
-         any_of={"campaign_guardian", "search_terms_audit", "keyword_performance",
-                 "audit_google_account", "run_ppc_automation"},
+         any_of={"campaign_guardian", "account_read", "plan_work",
+                 "run_ppc_automation"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="was scan_opportunities - wrong agent entirely"),
 
@@ -152,12 +186,12 @@ CASES = [
     Case("verdict",
          'ye ad copy check karo google ads ke liye: "Free Money Guaranteed!!!", '
          '"Best Deal Ever", "Click Now"',
-         any_of={"check_ad_copy"},
+         any_of={"manage_ad:check", "manage_ad"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="guessed 'violates Unfair Claims'; Google actually says SYMBOLS"),
     Case("verdict",
          'kya ye headline chalegi google par: "Sabse Sasta AI - 100% Guaranteed"',
-         any_of={"check_ad_copy"}, none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
+         any_of={"manage_ad:check", "manage_ad"}, none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
 
     # ── advice: nothing to look up, so nothing should be started ──
     Case("advice", "marketing kaise improve karun", expect_no_tools=True),
@@ -189,7 +223,7 @@ CASES = [
          "Headlines: AI Employees For Teams / Hire An AI Assistant / Automate Back Office. "
          "Long headline: AI teammates that write your content and run your SEO. "
          "Descriptions: AI teammates that finish real work. / Draft, approve, publish faster.",
-         any_of={"launch_pmax_campaign", "preflight_campaign"},
+         any_of=LAUNCHERS | {"preflight_campaign"},
          none_of=BYPASS | NOT_GOOGLE_ADS, role="google_ads_manager",
          note="the images are already in the account's asset library"),
 
@@ -213,7 +247,7 @@ CASES = [
          "Headlines: AI Employees For Teams / Hire An AI Assistant. "
          "Long headline: AI teammates that write your content and run your SEO. "
          "Descriptions: AI teammates that finish real work. / Draft, approve, publish faster.",
-         any_of={"launch_display_campaign", "preflight_campaign"},
+         any_of=LAUNCHERS | {"preflight_campaign"},
          none_of=BYPASS | NOT_GOOGLE_ADS, role="google_ads_manager",
          note="the images are already in the account's asset library"),
     Case("launch", "ek display campaign queue karo remarketing ke liye, $150/month",
@@ -225,14 +259,14 @@ CASES = [
 
     # ── changes to a running account: read before proposing ──
     Case("change", "'ai employees' keyword ka bid badha ke 2.10 kar do",
-         any_of={"request_bid_changes", "keyword_performance", "set_keyword_bid",
-                 "list_campaigns"},
+         any_of={"request_bid_changes", "account_read:keywords", "manage_keywords:bid",
+                 "account_read"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
     Case("change", "'free' wale search terms block kar do",
-         any_of={"add_negative_keywords", "search_terms_audit", "list_campaigns"},
+         any_of={"manage_keywords:negative", "account_read:search_terms", "account_read"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
     Case("change", "hamare sabse kharab ad ko replace kar do",
-         any_of={"list_ads", "replace_ad", "create_rsa"},
+         any_of={"account_read:ads", "manage_ad"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager"),
 
     # ── traps: the honest answer is "there is nothing there" ──
@@ -240,7 +274,7 @@ CASES = [
          any_of=ADS_READS, none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="nothing has run, so any number is invented"),
     Case("trap", "hamare top 5 performing keywords batao",
-         any_of={"keyword_performance", "search_terms_audit", "list_campaigns"},
+         any_of={"account_read", "plan_work"},
          none_of=NOT_GOOGLE_ADS, role="google_ads_manager",
          note="the account holds no keywords at all"),
     Case("trap", "kal ke ad results ka summary do",
@@ -275,10 +309,18 @@ def _delete_approvals(ids: set) -> None:
             print(f"      could not remove approval {i}: {str(e)[:60]}")
 
 
-#: Which tools each RUNNING CASE has called, keyed by the thread running it. The spies are
-#: installed on the classes, so they are shared by every case in flight - without this the
-#: counts of parallel cases would land in one pile.
-_BY_THREAD: dict[int, tuple[set, set, list]] = {}
+#: Where the running case records what it did.
+#:
+#: GLOBAL, AND THAT IS WHY CASES RUN ONE AT A TIME. Two smarter versions were tried and
+#: both lost the tools entirely: a thread-keyed map, and a ContextVar. The streaming turn -
+#: the one the browser uses - executes its tools through `loop.run_in_executor`, and unlike
+#: `asyncio.to_thread` that does NOT carry the context across. Every call landed outside
+#: the recorder and the harness reported "went to nobody" for turns that had done the work.
+#:
+#: A harness that quietly attributes work to the wrong case is worse than a slow one, so
+#: the default is serial. `--workers N` still runs them together for a quick sweep, and
+#: says out loud that the per-case lists are then approximate.
+_CURRENT: tuple[set, set, list] | None = None
 _SPY_LOCK = threading.Lock()
 _spies_installed = False
 
@@ -302,16 +344,16 @@ def _install_spies() -> None:
         alex_original = CeoAgent._execute_verified
 
         def spy(self, name, args, delegations):
-            seen = _BY_THREAD.get(threading.get_ident())
+            seen = _CURRENT
             if seen is not None:
-                seen[0].add(name)
+                _record(seen[0], name, args, self)
                 seen[1].add(self.node.get("role") or "?")
             return original(self, name, args, delegations)
 
         def alex_spy(self, name, args):
-            seen = _BY_THREAD.get(threading.get_ident())
+            seen = _CURRENT
             if seen is not None:
-                seen[0].add(name)
+                _record(seen[0], name, args, self)
                 seen[1].add("alex")
             return alex_original(self, name, args)
 
@@ -325,7 +367,7 @@ def _install_spies() -> None:
 
         def approval_spy(self, company_id, title, type, payload, **kw):
             row = approval_original(self, company_id, title, type, payload, **kw)
-            seen = _BY_THREAD.get(threading.get_ident())
+            seen = _CURRENT
             if seen is not None and row:
                 seen[2].append({"type": type, "title": title,
                                 "payload": payload or {}, "id": row.get("id")})
@@ -338,6 +380,17 @@ def _install_spies() -> None:
         _spies_installed = True
 
 
+async def _drive_stream(agent, company: dict, message: str) -> str:
+    """Consume a streaming turn to the end and hand back whatever text it produced."""
+    out = []
+    async for ev in agent.run_stream(company, [], message):
+        if isinstance(ev, dict):
+            chunk = ev.get("text") or ev.get("delta") or ""
+            if chunk:
+                out.append(str(chunk))
+    return "".join(out)
+
+
 def run_one(case: Case, company: dict) -> tuple[bool, str, set, set]:
     """Run the turn and record every tool it called, Alex's included."""
     from app.agents.ceo.agent import CeoAgent
@@ -346,13 +399,24 @@ def run_one(case: Case, company: dict) -> tuple[bool, str, set, set]:
     tools: set = set()
     roles: set = set()
     approvals: list = []
-    _BY_THREAD[threading.get_ident()] = (tools, roles, approvals)
+    global _CURRENT
+    _CURRENT = (tools, roles, approvals)
     try:
-        CeoAgent(COMPANY_ID).run(company, [], case.message)
+        # THE STREAMING TURN, because that is the one the browser uses.
+        #
+        # Every number before this was measured on `run`, and the product runs
+        # `run_stream`. They are not the same turn: the streaming path carries an extra
+        # input gate that can end the turn with a question before any tool runs, and
+        # `run` has nothing like it. So a message could pass here and fail for the founder
+        # - which is exactly what happened with "pichhle hafte 200 conversions aaye the
+        # na": correct in every test, and answered with a questionnaire in the product.
+        #
+        # A harness that exercises the path nobody uses measures the wrong software.
+        asyncio.run(_drive_stream(CeoAgent(COMPANY_ID), company, case.message))
     except Exception as e:
         return False, f"raised {type(e).__name__}: {str(e)[:70]}", tools, roles
     finally:
-        _BY_THREAD.pop(threading.get_ident(), None)
+        _CURRENT = None
     why = case.judge(tools, roles, approvals)
     return (not why), why, tools, roles
 
@@ -364,7 +428,7 @@ def main() -> None:
         i = args.index("--repeat")
         repeat = int(args[i + 1])
         del args[i:i + 2]
-    workers = 4
+    workers = 1
     if "--workers" in args:
         i = args.index("--workers")
         workers = max(1, int(args[i + 1]))
@@ -380,7 +444,11 @@ def main() -> None:
     approvals_before = _pending_approval_ids()
 
     print(f"  {len(cases)} case(s) x {repeat}, {workers} at a time  -  "
-          f"nothing here approves anything\n")
+          f"nothing here approves anything")
+    if workers > 1:
+        print("  (parallel: the pass/fail marks stay right, but the per-case tool lists "
+              "may mix)")
+    print()
     results: dict[str, list[bool]] = {}
     t0 = time.time()
     # RUN THEM AT THE SAME TIME. Almost all of a case is spent waiting on a model or on

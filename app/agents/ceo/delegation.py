@@ -40,6 +40,89 @@ from app.utils.provider_utils import is_provider_connected, normalize_provider
 log = get_logger(__name__)
 
 
+#: A currency written into a field label - "(USD)", "(in dollars)", "($)". Removed from
+#: money fields so the account's real currency can be put there instead.
+_CURRENCY_IN_LABEL = re.compile(
+    r"\s*\((?:in\s+)?(?:[A-Z]{3}|[$\u20b9\u20ac\u00a3\u00a5]|dollars?|rupees?|euros?|pounds?)"
+    r"[^)]*\)\s*$",
+    re.IGNORECASE)
+
+#: What a currency code looks like to a founder. Anything not here shows as its code,
+#: which is still correct - it is a label, not a conversion.
+_CURRENCY_SYMBOL = {"INR": "\u20b9", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3",
+                    "JPY": "\u00a5", "AUD": "A$", "CAD": "C$", "SGD": "S$", "AED": "AED"}
+
+
+def _gate_form(data: dict) -> dict:
+    """The gate's answer as a form the founder can fill, or {} if it did not give one.
+
+    Validated here rather than trusted, because this is model output being handed to a
+    UI: a field with no key cannot be submitted, a 'choice' with no options renders as an
+    empty row, and a form of eleven questions is the wall it was meant to replace.
+
+    `known` is shown read-only above the fields - what we already have and are going on.
+    It is the half that makes a short form honest: without it a founder cannot tell the
+    difference between "we know your landing page" and "nobody thought to ask".
+    """
+    out_fields: list[dict] = []
+    dropped: list[str] = []
+    for raw in (data.get("fields") or [])[:6]:
+        if not isinstance(raw, dict):
+            continue
+        # THE TEAM'S OWN DECISIONS NEVER REACH THE FOUNDER. Measured across three
+        # differently-worded versions of the instruction above, the form kept asking for
+        # a campaign name, a start date and an end date - three boxes standing between
+        # the founder and the work, about which they had no opinion. Telling the model
+        # not to ask did not hold; asking it to say WHOSE the field is, and dropping the
+        # team's here, does - the same split that made the currency stop being wrong.
+        #
+        # Unmarked counts as the founder's. The two mistakes are not equal: one asks a
+        # question that did not need asking, the other quietly decides something that was
+        # theirs to decide.
+        if str(raw.get("owner") or "founder").strip().lower() == "team":
+            dropped.append(str(raw.get("label") or raw.get("key") or "?"))
+            continue
+        key = str(raw.get("key") or "").strip()
+        label = str(raw.get("label") or "").strip()
+        if not key or not label:
+            continue
+        kind = str(raw.get("type") or "text").strip().lower()
+        if kind not in ("text", "choice", "number"):
+            kind = "text"
+        options = [str(o).strip() for o in (raw.get("options") or []) if str(o).strip()][:4]
+        if kind == "choice" and len(options) < 2:
+            # A choice of one is not a choice; let them type it instead of showing a
+            # single chip that looks broken.
+            kind = "text"
+        if str(raw.get("unit") or "").strip().lower() == "money":
+            # Stripped whatever it wrote, marked for the real one. Both halves matter: the
+            # instruction not to write a currency is a request, and this is the part that
+            # holds when the request does not.
+            label = _CURRENCY_IN_LABEL.sub("", label).strip() or label
+        field = {"key": key, "label": label, "type": kind,
+                 "required": bool(raw.get("required"))}
+        if str(raw.get("unit") or "").strip().lower() == "money":
+            field["unit"] = "money"
+        if kind == "choice":
+            field["options"] = options
+        out_fields.append(field)
+
+    # Whether the model answered the schema at all, which is a different question from
+    # what it decided. A form where nothing carries an owner looks identical to one where
+    # everything is genuinely the founder's, and only one of those is worth arguing with.
+    marked = sum(1 for r in (data.get("fields") or [])
+                 if isinstance(r, dict) and str(r.get("owner") or "").strip())
+    log.info(f"input-gate: {marked}/{len(data.get('fields') or [])} field(s) carried an owner")
+    if dropped:
+        log.info(f"input-gate: dropped {len(dropped)} field(s) the team can decide: "
+                 f"{', '.join(dropped)[:120]}")
+    out_fields = out_fields[:4]
+    known = [str(k).strip() for k in (data.get("known") or []) if str(k).strip()][:6]
+    if not out_fields and not known:
+        return {}
+    return {"fields": out_fields, "known": known}
+
+
 class DelegationMixin:
     """Routes out to specialists, directors and multi-team sessions. Mixed into CeoAgent."""
 
@@ -209,15 +292,20 @@ class DelegationMixin:
         sub._orch_node_id = node_id
         # An unsupervised run's boundary has to survive the handoff, or delegating IS the
         # way around it - see EmployeeAgent._apply_restriction.
-        sub._restricted = getattr(self, "_tools_override", None) is not None
+        sub._restricted = (getattr(self, "_tools_override", None) is not None
+                           or getattr(self, "_chat_readonly", False))
         sub._director_reply_fn = self._make_alex_reply_fn(task)
         # So a specialist's clarify shows "Alex -> Reese" with Alex's face, not a generic
         # "Director" the frontend can't map to an avatar.
         sub._director_name = "Alex"
         sub._director_role = "Chief of Staff"
-        from app.agents.language_pref import deliverable_language_block
-        run_task = deliverable_language_block(
-            getattr(self, "_current_user_message", "") or "", task) + task
+        from app.agents.language_pref import (deliverable_language_block,
+                                              founder_register)
+        # The founder's own words carry the register - see
+        # EmployeeAgent._report_register for what happens when it is inferred instead.
+        founder_said = getattr(self, "_current_user_message", "") or ""
+        sub._founder_register = founder_register(founder_said)
+        run_task = deliverable_language_block(founder_said, task) + task
         result = sub.run(run_task)
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
@@ -579,16 +667,21 @@ class DelegationMixin:
         agent = agent_for(self.company_id, director)
         agent._orch_emit = self._orch
         agent._orch_node_id = director_id
-        agent._restricted = getattr(self, "_tools_override", None) is not None
+        agent._restricted = (getattr(self, "_tools_override", None) is not None
+                             or getattr(self, "_chat_readonly", False))
         agent._director_reply_fn = self._make_alex_reply_fn(task)
         agent._director_name = "Alex"
         agent._director_role = "Chief of Staff"
         # Founder's language + company lock travel with the task - specialists never see
         # the chat, only this string. Without it, Hinglish asks become English reports
         # and image models invent payments / other brands.
-        from app.agents.language_pref import deliverable_language_block
-        run_task = deliverable_language_block(
-            getattr(self, "_current_user_message", "") or "", task) + task
+        from app.agents.language_pref import (deliverable_language_block,
+                                              founder_register)
+        # The founder's own words carry the register - see
+        # EmployeeAgent._report_register for what happens when it is inferred instead.
+        founder_said = getattr(self, "_current_user_message", "") or ""
+        agent._founder_register = founder_register(founder_said)
+        run_task = deliverable_language_block(founder_said, task) + task
         result = agent.run(run_task)
         self._orch(
             event="node_done",
@@ -1216,7 +1309,7 @@ class DelegationMixin:
             log.warning(f"_select_specialists failed: {e}")
         return pool[:2]
 
-    def _missing_input_gate(self, task: str, convo: str = "") -> tuple[str, list[str]]:
+    def _missing_input_gate(self, task: str, convo: str = "") -> tuple[str, list[str], dict]:
         """Ask-first gate for ANY work-producing route (coordinate / delegate /
         propose_workflow). If doing this task well needs specific facts/details/
         decisions the agent does NOT have (not in company memory, not stated in the
@@ -1226,19 +1319,40 @@ class DelegationMixin:
         not a keyword rule."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import GROQ_MODEL, _llm_call_resilient
         profile = self._company_profile_facts()
         grounding = self._task_grounding(task)
+        # WHAT IS ACTUALLY CONNECTED, because a question can be fabricated too.
+        #
+        # Measured: asked to set up a campaign, this gate produced a tidy four-field form
+        # whose channel question offered LinkedIn Sponsored Content and Facebook/Instagram
+        # Ads. Neither is connected; only Google Ads is. A founder picking LinkedIn there
+        # has made a decision that cannot be carried out, and will find that out later,
+        # after they thought this was settled. Offering a capability we do not have is the
+        # same failure as inventing a number - it just looks like a helpful question.
+        connected: list[str] = []
+        try:
+            from app.repositories.integration_repository import IntegrationRepository
+
+            for row in (IntegrationRepository().get_by_company(self.company_id) or []):
+                name = (row.get("provider") or "").strip()
+                if name and (row.get("status") or "connected") != "disconnected":
+                    connected.append(name.replace("_", " "))
+        except Exception as e:
+            log.debug(f"input-gate: connected list unavailable: {e}")
         known = (
             (f"COMPANY PROFILE (the founder filled this in at setup - it is ALREADY THEIRS, "
              f"treat it as given):\n{profile}\n\n"
              if profile else "COMPANY PROFILE: (empty - nothing was captured at setup)\n\n")
             + (f"COMPANY MEMORY:\n{grounding}\n\n" if grounding else "COMPANY MEMORY: (nothing relevant found)\n\n")
+            + (f"CONNECTED SYSTEMS (the only places this company can actually run or read "
+               f"anything - everything else would have to be connected first):\n"
+               f"{', '.join(sorted(set(connected)))}\n\n" if connected else
+               "CONNECTED SYSTEMS: (nothing is connected yet)\n\n")
             + (f"RECENT CONVERSATION (the user may have just given the info here):\n{convo}\n" if convo else "")
         )
         try:
-            resp = _llm_call(
-                _default_use_gemini(),
+            resp = _llm_call_resilient(
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": (
@@ -1288,8 +1402,46 @@ class DelegationMixin:
                         "text). Use \"options\": [] when the primary need is genuinely free-form (a "
                         "specific number/name/text). NEVER add an 'Other' option yourself - the UI "
                         "adds that.\n"
+                        "FIELDS - ask for them as a FORM, not as a paragraph of questions. One entry "
+                        "in \"fields\" per thing you need, each: key (short_snake_case), label (what "
+                        "you would call it out loud), type ('choice' with 3-4 options when it is a "
+                        "decision between known alternatives, 'number' for a figure, otherwise "
+                        "'text'), and required (true only when the work genuinely cannot start "
+                        "without it). Keep it to FOUR at the very most - a long form is the same "
+                        "wall of questions with boxes drawn round it, and every field you can answer "
+                        "from what you were given above is one the founder should never see.\n"
+                        "NEVER OFFER WHAT IS NOT CONNECTED. Every option you put in front of "
+                        "them must be something this company can actually do today, from the "
+                        "connected systems above. If only one channel is connected, that is not a "
+                        "choice to be offered - it is a line for \"known\". Asking them to pick "
+                        "between things we cannot run wastes a real decision and they find out "
+                        "afterwards.\n"
+                        "MARK WHO EACH FIELD BELONGS TO with \"owner\". It is \"founder\" "
+                        "when the answer is genuinely theirs to give: money they will commit, a "
+                        "direction only they can choose between, a fact about their business "
+                        "that lives nowhere else. It is \"team\" when a competent colleague "
+                        "would simply decide it and get on with the work - anything you would "
+                        "not interrupt someone to ask. Money is always \"founder\": never infer "
+                        "an amount from what a company like theirs might spend.\n"
+                        "Mark honestly rather than defensively. A \"team\" field is removed "
+                        "before the founder ever sees it, so marking everything \"founder\" to "
+                        "be safe rebuilds the wall of questions this exists to replace.\n"
+                        "MONEY: mark the field \"unit\": \"money\" and write NO currency in the "
+                        "label - not a code, not a symbol, not 'in dollars'. You do not know what "
+                        "this account bills in and the system does; it fills the currency in "
+                        "after you. A currency you guessed becomes the one they answer in.\n"
+                        "KNOWN - list in \"known\" the things you needed and ALREADY have, one short "
+                        "'Label: value' line each, taken only from the profile, memory or "
+                        "conversation above. This is shown to the founder so they can see what you "
+                        "are proceeding with. Never invent a line here: if it is not in what you "
+                        "were given, it is not known, it is a field.\n"
                         "Return ONLY JSON: {\"ask\": true|false, \"question\": \"...\", "
-                        "\"options\": [\"...\"]}."
+                        "\"options\": [\"...\"], \"fields\": [{\"key\": \"...\", \"label\": \"...\", "
+                        "\"type\": \"text|choice|number\", "
+                        "\"unit\": \"money\" (money fields only), "
+                        "\"owner\": \"founder|team\", "
+                        "\"options\": [\"...\"], \"required\": true}], "
+                        "\"known\": [\"Label: value\"]}."
                     )},
                     {"role": "user", "content": f"Task: {task}\n\n{known}"},
                 ],
@@ -1303,11 +1455,45 @@ class DelegationMixin:
                 q = str(data["question"]).strip()
                 opts = [str(o).strip() for o in (data.get("options") or [])
                         if str(o).strip()][:4]
-                log.info(f"input-gate: ASK ({len(opts)} opts) -> {q[:80]}")
-                return q, opts
+                form = _gate_form(data)
+                self._price_the_form(form)
+                log.info(f"input-gate: ASK ({len(opts)} opts, "
+                         f"{len(form.get('fields') or [])} fields) -> {q[:70]}")
+                return q, opts, form
         except Exception as e:
             log.warning(f"_missing_input_gate failed: {e}")
-        return "", []
+        return "", [], {}
+
+    def _price_the_form(self, form: dict) -> None:
+        """Put the ad account's OWN currency on every money field, in place.
+
+        Deterministic on purpose. Three different promptings of the gate were measured and
+        every one of them labelled the budget "(USD)" for an account that bills in INR -
+        including the one that was handed the founder's timezone and told not to guess. The
+        model has a prior about money and an instruction does not outweigh it, so the model
+        is asked only what KIND of field this is, and the currency comes from the account.
+
+        Silent when there is no money field, and silent when the account cannot be reached:
+        an unlabelled figure is answered in the founder's own currency, which is the right
+        answer anyway. Only a WRONG label is worse than none.
+        """
+        money = [f for f in (form.get("fields") or []) if f.get("unit") == "money"]
+        if not money:
+            return
+        try:
+            from app.core.async_bridge import run_async
+            from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+            code = run_async(GoogleAdsApiService().account_currency(self.company_id))
+        except Exception as e:
+            log.debug(f"input-gate: account currency unavailable: {e}")
+            return
+        if not code:
+            return
+        shown = _CURRENCY_SYMBOL.get(code, code)
+        for f in money:
+            f["label"] = f"{f['label']} ({shown})"
+        log.info(f"input-gate: priced {len(money)} money field(s) in {code}")
 
     def _accept_dynamic_team(self, args: dict) -> tuple[dict, dict]:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the

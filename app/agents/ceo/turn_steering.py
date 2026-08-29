@@ -94,12 +94,12 @@ def needs_a_lookup(message: str) -> bool:
     if len(text.split()) < _LOOKUP_MIN_WORDS:
         return False
     try:
-        from app.agents.ceo.agent import _llm_call, GROQ_MODEL
+        from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL
         import json as _json
         import re as _re
 
-        resp = _llm_call(
-            False, model=GROQ_MODEL, temperature=0, max_tokens=60,
+        resp = _llm_call_resilient(
+            model=GROQ_MODEL, temperature=0, max_tokens=60,
             response_format={"type": "json_object"},
             messages=[{"role": "system", "content":
                 "Someone is asking their assistant something.\n"

@@ -27,12 +27,41 @@ _HINDI_DEVANAGARI_ASK_RE = re.compile(
 _HINGLISH_ASK_RE = re.compile(r"(?i)\bhinglish\b")
 
 #: Common Roman-Hindi / Hinglish tokens. Typos included where founders write them.
+# WHAT MAKES A SENTENCE HINGLISH IS ITS GLUE, NOT ITS VERBS.
+#
+# The first version of this listed things the founder might ASK for - karo, banao, batao,
+# likho - and missed anything phrased as a statement or a question about the past. Measured:
+# "pichhle hafte 200 conversions aaye the na, wo kaise the?" matched nothing, so no language
+# rule reached the specialist, and the answer came back in देवनागरी - the one thing the rule
+# exists to prevent.
+#
+# Postpositions, pronouns, question words and tense markers are the durable signal: they
+# appear in almost every Hindi sentence whatever it is about, and unlike vocabulary they do
+# not change with the topic. Words that collide with English are deliberately left out -
+# "the", "me", "to", "hi", "so", "par" would each fire on ordinary English and turn every
+# message into a Hinglish one, which is the same failure pointing the other way.
 _HINGLISH_TOKEN_RE = re.compile(
     r"(?i)\b("
-    r"kya|kyu|kyun|hai|hain|hoon|hun|nahi|nahin|mat|chahiye|chahie|bhai|yaar|"
-    r"karo|karna|kar\s?do|banao|bana\s?do|dikhao|suno|bolo|batao|samajh|"
-    r"accha|acha|theek|thik|bas|abhi|phir|wahi|yeh|woh|iska|uska|"
-    r"post\s?banao|copy\s?banao|likho|likh\s?do"
+    # asking
+    r"kya|kyu|kyun|kaise|kaisa|kaisi|kitna|kitne|kitni|kahan|kaun|kaunsa|konsa|konse|kab|"
+    # being and having
+    r"hai|hain|hoon|hun|tha|thi|thay|hua|hue|hui|"
+    # doing, in the tenses a founder actually writes in
+    r"karo|karna|kar\s?do|kiya|kiye|karta|karte|karti|"
+    r"raha|rahe|rahi|gaya|gaye|gayi|diya|diye|liya|aaya|aaye|aayi|"
+    r"banao|bana\s?do|banaya|dikhao|dikha\s?do|suno|bolo|batao|bata\s?do|samajh|"
+    r"likho|likh\s?do|dekho|dekh\s?lo|bhejo|bhej\s?do|"
+    # negation and modality
+    r"nahi|nahin|mat|chahiye|chahie|sakta|sakte|sakti|padega|padegi|"
+    # pointing at things
+    r"mera|meri|mere|hamara|hamare|hamari|tumhara|tumhare|aapka|aapke|apna|apne|"
+    r"yeh|woh|iska|uska|inka|unka|wala|wale|wali|"
+    # time and quantity
+    r"pichhle|pichhla|pichla|agle|abhi|kal|aaj|hafte|mahine|saal|"
+    r"thoda|zyada|bahut|bhut|sirf|"
+    # the connective tissue that carries no English meaning
+    r"ka|ki|ke|ko|mein|jaise|matlab|kyunki|lekin|magar|phir|wahi|bas|"
+    r"accha|acha|theek|thik|bhai|yaar"
     r")\b"
 )
 
@@ -102,6 +131,22 @@ def strip_language_block(task: str) -> str:
     return (rest or t).strip()
 
 
+def founder_register(text: str) -> str:
+    """Which register the founder is writing in: 'hi', 'hinglish' or 'en'.
+
+    Named once here so the answer is the same everywhere it is asked. Guessing it again
+    downstream is how it gets guessed differently: read off a specialist's task, it came
+    back 'hi' because the rule forbidding Devanagari contains the word, and then 'en'
+    because the task is Alex's English restatement and the founder's own words are not in
+    it at all. The register belongs to the founder, so it travels from where they typed.
+    """
+    if wants_devanagari_hindi(text or ""):
+        return "hi"
+    if is_hinglish_latin(text or ""):
+        return "hinglish"
+    return "en"
+
+
 def deliverable_language_block(user_message: str, task: str = "") -> str:
     """Prepended to every Marketing (etc.) delegate so specialists see the language rule.
 
@@ -117,25 +162,42 @@ def deliverable_language_block(user_message: str, task: str = "") -> str:
     if not need_dev and not need_hinglish:
         return ""
 
+    # THE RULE IS ABOUT EVERYTHING THE FOUNDER READS, not about captions.
+    #
+    # This block used to say "write social captions / post copy in Hinglish" and nothing
+    # else, because captions were where the mistake was first noticed. So a specialist
+    # writing anything ELSE - a report, a table, a plan - read a rule about captions,
+    # correctly concluded it was not writing one, and wrote in whatever it liked.
+    # Measured: asked in Latin Hinglish which keywords were wasting money, the ads manager
+    # returned its entire report in देवनागरी, headings and all, with this block present in
+    # its task the whole time.
+    #
+    # So the general rule comes first and the caption case is an instance of it. What the
+    # founder reads is not one artefact type - it is the summary, the headings, the cells
+    # of a table, the name of a file, and the sentence handed back to Alex.
     lines = [
         "LANGUAGE (from the founder - non-negotiable):",
     ]
     if need_dev:
         lines.append(
-            "- Write social captions / post copy in natural native Hindi (Devanagari). "
-            "Not English. Not textbook explainers. Short, spoken, punchy."
+            "- The founder writes in Devanagari Hindi. EVERYTHING they will read is in "
+            "natural, spoken Devanagari Hindi - the summary, every heading, the cells of "
+            "any table, the title of any file, and the sentence you hand back. Not "
+            "textbook Hindi, not English."
         )
     elif need_hinglish:
         lines.append(
-            "- Write social captions / post copy in Hinglish (Hindi in Roman / Latin "
-            "letters) - the same register the founder used. Do NOT switch into "
-            "देवनागरी. Do NOT write English corporate brochure copy."
+            "- The founder writes Hinglish in Latin letters. EVERYTHING they will read is "
+            "in that same register - the summary, every heading, the cells of any table, "
+            "the title of any file, and the sentence you hand back. Do NOT move them into "
+            "देवनागरी: they chose Latin script themselves. Do NOT answer in English "
+            "corporate register either."
         )
-    if is_hinglish_latin(user) and not need_dev:
-        lines.append(
-            "- Alex chat handback notes: Latin-script Hinglish. Never invent an English "
-            "'Your report is ready' framing for their social post."
-        )
+    lines.append(
+        "- This is about their register, not about which artefact you happen to be "
+        "producing. A report, a plan, a caption and a one-line answer are all things "
+        "they read, so all of them follow it."
+    )
     lines.append(
         "- COMPANY LOCK: only OUR company from the company profile on file. Depict and "
         "name only what that profile says we sell. Never invent another brand's name/"

@@ -214,6 +214,20 @@ def deliver(
         if want_thread:
             from app.messaging.adapters.slack import post_message_full
             res = post_message_full(channel, header + body)
+            if not res.get("ok"):
+                # SAID OUT LOUD, because a week of silence looked like the job not running.
+                # It ran every day: the briefing was composed, saved, and handed to Slack,
+                # which refused it - and the refusal was logged at debug, under a line that
+                # said "skipped". Nothing anywhere said the founder was getting nothing.
+                #
+                # Slack's own reason is included because it is the whole diagnosis:
+                # channel_not_found means the channel is a NAME and this token cannot
+                # resolve names (it has chat:write but not channels:read), not_in_channel
+                # means the bot was never invited.
+                log.warning(
+                    f"Slack refused the digest for {company_id[:8]}: "
+                    f"{res.get('error') or 'unknown'} (channel={channel!r}). "
+                    f"Nothing was delivered to Slack.")
             if res.get("ok"):
                 # Slack resolves a channel NAME to an id here; the id is what a later
                 # lookup has to match, so keep what it returned rather than what we sent.
@@ -223,11 +237,13 @@ def deliver(
         if not posted:
             from app.services.social.slack_service import notify
             notify(company_id, header + body, channel=channel)
-        sent["slack"] = True
+        else:
+            sent["slack"] = True
     except _SkipBroadcast:
         pass
     except Exception as e:
-        log.debug(f"digest slack deliver skipped: {e}")
+        log.warning(f"digest slack deliver FAILED for {company_id[:8]} "
+                    f"channel={channel!r}: {e}")
 
     owner = company.get("owner_id")
     if owner:

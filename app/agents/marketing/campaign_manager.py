@@ -19,7 +19,6 @@ Design notes:
 from __future__ import annotations
 
 from app.agents.base import EmployeeAgent, tool
-from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 from app.repositories.okr_repository import OkrRepository
 from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.company_repository import CompanyRepository
@@ -38,6 +37,15 @@ class CampaignManager(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # Lazy, to keep the agents package out of an import cycle - see
+        # ResearchAnalyst.__init__ for the whole story. Short version: this service
+        # imports marketing.schemas, marketing/__init__ imports every agent, and every
+        # agent imported this service, so whoever got there first decided whether it
+        # worked. The proactive review got there first and lost, silently, every morning.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._files = ResearchDeliverableService()
         self._okrs = OkrRepository()
         self._campaigns = CampaignRepository()

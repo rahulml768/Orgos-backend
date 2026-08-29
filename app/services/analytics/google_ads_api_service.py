@@ -2743,6 +2743,41 @@ class GoogleAdsApiService:
                                   "steers by.")
         return out
 
+    #: currency_code per company. An ad account's billing currency is set when the account
+    #: is created and cannot be changed afterwards, so this is cached for the process:
+    #: asking Google again on every form would spend a network round trip re-learning a
+    #: fact that is true for the life of the account.
+    _CURRENCY_CACHE: dict[str, str] = {}
+
+    async def account_currency(self, company_id: str) -> str:
+        """What this ad account actually bills in, e.g. 'INR'. Empty string if unknown.
+
+        Its own small query rather than a corner of preflight, because the callers are
+        different in kind: preflight is a full readiness check run before building a
+        campaign, and this answers one question that a form label needs before the founder
+        can even be asked. Measured: a Bangalore founder was shown "Monthly budget (USD)"
+        for an account that bills in rupees - a question they would have answered, off by
+        the exchange rate.
+        """
+        cached = self._CURRENCY_CACHE.get(company_id)
+        if cached is not None:
+            return cached
+        code = ""
+        try:
+            cid = await self.customer_id(company_id)
+            if cid:
+                st, body = await self._call(
+                    company_id, "POST", f"customers/{cid}/googleAds:search",
+                    {"query": "SELECT customer.currency_code FROM customer"},
+                    login_customer_id=cid)
+                if st == 200:
+                    row = (body.get("results") or [{}])[0].get("customer") or {}
+                    code = str(row.get("currencyCode") or "").strip().upper()
+        except Exception as e:
+            log.debug(f"account_currency unavailable: {e}")
+        self._CURRENCY_CACHE[company_id] = code
+        return code
+
     async def preflight(self, company_id: str, *, name: str = "", daily_budget=None,
                         final_url: str = "", locations: list[str] | None = None,
                         targeting: str = "", headlines: list[str] | None = None,

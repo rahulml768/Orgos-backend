@@ -3,10 +3,11 @@
 The loop this closes: real data → analysis → proposal → APPROVAL → execution → verification.
 Two of those links were missing and the gap between them was where fiction could enter.
 
-`propose_google_bid_adjust` asks an LLM for adjustments, and the LLM was being shown
-campaign totals - so "current_bid: $2.50" on a keyword was a plausible number the model had
-never been given. Applying it needed a separate deliberate call to `set_keyword_bid`, which
-is good design, but nothing bound the second step to the first: the founder could approve a
+Proposing bid adjustments (now `plan_work(about='bid_changes')`) asks an LLM for them, and
+the LLM was being shown campaign totals - so "current_bid: $2.50" on a keyword was a
+plausible number the model had never been given. Applying it needed a separate deliberate
+call (now `manage_keywords(action='bid')`), which is good design, but nothing bound the
+second step to the first: the founder could approve a
 proposal built on invented figures, or nobody had to approve anything at all.
 
 So the plan is reconciled against the account before it is ever shown. Every keyword must
@@ -102,7 +103,8 @@ def request_bid_changes(
         return ({"success": False, "error": "none of these keywords could be matched to the "
                                             "account", "rejected": rejected,
                  "instruction": "Do NOT present these as queued. Say which keywords could "
-                                "not be found and pull keyword_performance to see the real "
+                                "not be found and read the account's keywords - "
+                                "account_read(about='keywords') - to see the real "
                                 "ones before proposing again."},
                 {"type": "error", "tool": "request_bid_changes"})
 

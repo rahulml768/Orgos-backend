@@ -1296,7 +1296,11 @@ class ProactiveService:
             from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             rows = ResearchDeliverableService().list_recent(company_id, limit=limit * 2)
         except Exception as e:
-            log.debug(f"recent work gather skipped: {e}")
+            # Not debug. This block is what the review's "continue the work" half is
+            # built on - without it the pass has nothing but the inbox to talk about, and
+            # a founder reading the digest cannot tell that from a quiet week.
+            log.warning(f"proactive: the shelf of recent work could NOT be read - the "
+                        f"review will only see inbox signals: {e}")
             return ""
         if not rows:
             return ""

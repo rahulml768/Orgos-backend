@@ -88,7 +88,7 @@ _HANDLER_TOOLS = [
     _tool("forecast",             "Generate a data-driven forecast using saved metrics history + industry web benchmarks. Use when user asks for projections, growth estimates, targets for next quarter/year.", {"metric": {"type": "string"}, "horizon": {"type": "string"}, "context": {"type": "string"}}, ["metric", "horizon"]),
     _tool("growth_insight",       "Analyze company data (tasks velocity, metrics, memory, industry benchmarks) and generate strategic growth insights + action recommendations. Use for board prep, strategic planning, OKR setting.", {"focus_area": {"type": "string", "enum": ["revenue", "team", "product", "marketing", "overall"]}, "timeframe": {"type": "string"}}, ["focus_area"]),
     _tool("show_org_chart",       "Render the company's AI ORG CHART - the real team/agent hierarchy (company → departments → directors → specialists) as an interactive diagram in the chat. Use when the user asks to see their org structure, team layout, 'who's on my teams', 'show my AI organization / team chart'. Reads the real structure from the system - takes NO data args, never invent people.", {}),
-    _tool("present_visually",     "Render data as a live visual in the chat (chart/table/KPI cards) instead of text. Use whenever the substance of your answer is numbers, a comparison, a breakdown, a trend or structured rows. viz_type: kpi_cards (headline metrics; data=[{label,value,delta?,hint?}]), table (records; columns=[...], rows=[[...]] ), bar (compare categories; data=[{label,value}]), pie (share of a whole; data=[{label,value}]), line (change over time; series=[{name,points:[{x,y}]}]). Two different things are being asked of you here, don't confuse them. THE BAN IS ON INVENTING THE FOUNDER'S FACTS: any figure about THIS company - revenue, customers, spend, performance, a competitor's pricing - must already be real (from a tool result, the user, or memory). If you don't have it, say so; never fill a chart with a plausible-looking number. THAT BAN IS NOT A BAN ON STRUCTURE: when the substance of your answer is a comparison across several dimensions, a set of options weighed against each other, or a concept with distinct parts - HTTP/1.1 vs HTTP/2, SEO vs paid ads, three pricing models - a table IS the clearest form of that answer, and rendering it is formatting what you know, not inventing data. Prose that walks through six dimensions one paragraph at a time is the worse answer. So: real figures only, but structure freely.", {"viz_type": {"type": "string", "enum": ["kpi_cards", "table", "bar", "pie", "line"]}, "title": {"type": "string"}, "subtitle": {"type": "string"}, "unit": {"type": "string", "description": "Optional unit for chart values, e.g. $ or %"}, "data": {"type": "array", "items": {}}, "columns": {"type": "array", "items": {"type": "string"}}, "rows": {"type": "array", "items": {}}, "series": {"type": "array", "items": {}}}, ["viz_type", "title"]),
+    _tool("present_visually",     "Render data as a live visual in the chat (chart/table/KPI cards) instead of text. Use whenever the substance of your answer is numbers, a comparison, a breakdown, a trend or structured rows. viz_type: kpi_cards (headline metrics; data=[{label,value,delta?,hint?}]), table (records; columns=[...], rows=[[...]] ), bar (compare categories; data=[{label,value}]), pie (share of a whole; data=[{label,value}]), line (change over time; series=[{name,points:[{x,y}]}]). Two different things are being asked of you here, don't confuse them. THE BAN IS ON INVENTING THE FOUNDER'S FACTS: any figure about THIS company - revenue, customers, spend, performance, a competitor's pricing - must already be real (from a tool result, the user, or memory). If you don't have it, say so; never fill a chart with a plausible-looking number. THAT BAN IS NOT A BAN ON STRUCTURE: when the substance of your answer is a comparison across several dimensions, a set of options weighed against each other, or a concept with distinct parts - HTTP/1.1 vs HTTP/2, SEO vs paid ads, three pricing models - a table IS the clearest form of that answer, and rendering it is formatting what you know, not inventing data. Prose that walks through six dimensions one paragraph at a time is the worse answer. So: real figures only, but structure freely. ONE THING THIS IS NOT: the company's own team. Who reports to whom is a fact about this company that the system already holds, so drawing it here means inventing people - company(kind='org_chart') reads the real one.", {"viz_type": {"type": "string", "enum": ["kpi_cards", "table", "bar", "pie", "line"]}, "title": {"type": "string"}, "subtitle": {"type": "string"}, "unit": {"type": "string", "description": "Optional unit for chart values, e.g. $ or %"}, "data": {"type": "array", "items": {}}, "columns": {"type": "array", "items": {"type": "string"}}, "rows": {"type": "array", "items": {}}, "series": {"type": "array", "items": {}}}, ["viz_type", "title"]),
     _tool("track_commitment",     "Record a follow-up/promise you make so it survives across sessions (your working memory). Call whenever you commit to do something later, leave something pending, or the user asks you to remember to follow up. owner: 'alex' if you'll do it, else the person/employee responsible. A commitment is an ACTION someone still owes - not a fact. Statements about how things are (who reports to whom, what a tool is used for, what was decided) are memory, not commitments: they are captured for you automatically, so do not log them here and do not reply as if a promise was made.", {"description": {"type": "string"}, "owner": {"type": "string"}, "due_date": {"type": "string", "description": "Optional YYYY-MM-DD"}}, ["description"]),
     _tool("get_commitments",
           "List follow-ups/commitments (your working memory). Use when the user asks "
@@ -430,6 +430,33 @@ _HANDLER_TOOLS = [
 # exactly where it was - see CeoAgent._expand_family_call for the translation.
 
 #: Reachable through a family, so not offered on their own.
+_BY_NAME = {x["function"]["name"]: x for x in _HANDLER_TOOLS}
+
+def _family(name: str, desc: str, key: str, variants: dict) -> dict:
+    """A front door whose parameters are the UNION of the handlers behind it.
+
+    Written this way rather than by hand because a hand-copied front door drifts the
+    moment a handler gains an argument: the model is offered a field the handler no
+    longer has, or - worse and silently - stops being offered one it needs, and the
+    capability quietly stops working with nothing to see in a diff. The handlers stay
+    the single source of truth for their own arguments; this only decides which of them
+    the model reaches through one name.
+
+    `key` must not collide with an argument any handler already has, or the family would
+    eat it on the way through. Asserted, because that failure is invisible at runtime -
+    the call just arrives missing a field.
+    """
+    props: dict = {}
+    for handler in variants.values():
+        src = _BY_NAME[handler]["function"]["parameters"]["properties"]
+        assert key not in src, f"{name}: '{key}' collides with {handler}'s own argument"
+        for prop, spec in src.items():
+            if prop != "_why":
+                props.setdefault(prop, spec)
+    props[key] = {"type": "string", "enum": list(variants)}
+    return _tool(name, desc, props, [key])
+
+
 _FAMILY_MEMBERS = {
     "get_tasks", "get_approvals", "get_okrs", "get_commitments", "task_overview",
     "record_decision", "record_observation", "remember_preference", "track_commitment",
@@ -442,9 +469,78 @@ _FAMILY_MEMBERS = {
     "start_initiative", "update_initiative", "use_playbook", "save_playbook",
     "analytics_report", "search_console_report",
     "create_objective", "update_key_result", "create_task", "update_task_status",
+    "measure_goal",
+    "schedule_event", "propose_meeting", "set_unavailable", "calendar_connection",
+    "check_integration", "suggest_connect_tool", "prepare_tool_action",
+    "deep_research", "growth_insight", "forecast", "scan_opportunities",
+    "get_brand_strategy", "set_search_profile", "show_org_chart",
+    "team_standup", "graph_lookup",
 }
 
 _FAMILY_TOOLS = [
+    _family("calendar",
+            "The founder's diary. `kind` says which part:\n"
+            "  connection - is Google Calendar connected, whose account, last sync; "
+            "action='sync' reconciles now. Connecting needs the founder themselves.\n"
+            "  schedule   - put a meeting that is ALREADY AGREED on the calendar. Needs a "
+            "real date and time - never a guessed slot. `attendees` sends those addresses "
+            "a real invite, so leave it empty unless they asked you to invite people.\n"
+            "  propose    - the meeting is NOT agreed yet: find free times and EMAIL a "
+            "real person the options. Say who you are writing to and what you are "
+            "offering.\n"
+            "  away       - the founder is out on given days. Call it WITHOUT confirm "
+            "first: that returns a plan and changes nothing. Read the plan back - how "
+            "many meetings, who is affected - and only call again with confirm=true once "
+            "they have said yes to THAT list. It cancels other people's meetings and "
+            "emails them, and 'I'm out Thursday' is not consent to whatever is in the "
+            "diary.",
+            "kind",
+            {"connection": "calendar_connection", "schedule": "schedule_event",
+             "propose": "propose_meeting", "away": "set_unavailable"}),
+    _family("integration",
+            "The company's connected tools. `kind` says which part:\n"
+            "  check   - is a provider connected? Fallback only; the list is already in "
+            "your context. The calendar answers this about ITSELF in more detail - whose "
+            "account, when it last synced - so ask it there.\n"
+            "  suggest - tell the founder a tool is missing and why it is worth "
+            "connecting.\n"
+            "  prepare - draft an action for them to confirm. ONLY when the provider is "
+            "connected and you have every real value from the founder - never a "
+            "placeholder, never a guessed address or amount.",
+            "kind",
+            {"check": "check_integration", "suggest": "suggest_connect_tool",
+             "prepare": "prepare_tool_action"}),
+    _family("research",
+            "Go away and work something out properly - this is the slow, thorough kind "
+            "of thinking, not a quick lookup. `kind` says which:\n"
+            "  deep          - research a topic across the web and the company's own "
+            "memory, and keep what it finds\n"
+            "  growth        - read the company's own data and say what to do about it "
+            "(board prep, planning, setting goals)\n"
+            "  forecast      - project a metric forward from its saved history plus "
+            "outside benchmarks\n"
+            "  opportunities - scan for what is being missed right now\n"
+            "Every one of these grounds its answer in real data. Where the data is not "
+            "there, the finding is that it is not there - never a number filled in to "
+            "make the shape look complete.",
+            "kind",
+            {"deep": "deep_research", "growth": "growth_insight",
+             "forecast": "forecast", "opportunities": "scan_opportunities"}),
+    _family("company",
+            "The company's own profile. `kind` says which part:\n"
+            "  brand         - the brand strategy: voice, positioning, what it stands "
+            "for\n"
+            "  org_chart     - render the real team hierarchy as a diagram - THE way to "
+            "show the founder their team, their departments, or who works for them. It "
+            "reads the actual structure, so it cannot be wrong; drawn any other way, the "
+            "people in it are invented.\n"
+            "  search_profile- SET who the company sells to, which markets, which "
+            "competitors and which sources research should trust. Call it when the "
+            "founder describes any of those; pass only the fields they actually "
+            "mentioned.",
+            "kind",
+            {"brand": "get_brand_strategy", "org_chart": "show_org_chart",
+             "search_profile": "set_search_profile"}),
     _tool("pending",
           "What is outstanding right now. scope: 'overview' (counts by status, by team, "
           "and what has gone stale - prefer this for any analytical question about where "
@@ -452,10 +548,14 @@ _FAMILY_TOOLS = [
           "'commitments' (follow-ups you owe), 'replies' (PEOPLE WAITING ON US - threads "
           "where a client, colleague or supplier wrote and no reply has gone out, oldest "
           "wait first; use for 'who am I ignoring', 'what needs a reply', 'anything gone "
-          "quiet'). `status` filters within a scope.",
+          "quiet'), 'standup' (ask the TEAMS themselves - each specialist reports from "
+          "real workflow and task data, for 'what is everyone working on'). `status` "
+          "filters within a scope.",
           {"scope": {"type": "string",
                      "enum": ["overview", "tasks", "approvals", "okrs", "commitments",
-                              "replies"]},
+                              "replies", "standup"]},
+           "department": {"type": "string",
+                          "description": "standup only - omit for every team"},
            "status": {"type": "string",
                       "description": "Optional filter, e.g. pending / overdue / completed "
                                      "for tasks, open / done for commitments"}}),
@@ -605,9 +705,14 @@ _FAMILY_TOOLS = [
           "Strategic goals with measurable key results. action: 'create' (they set a "
           "target - 'reach 50 customers this quarter', 'grow MRR to 1L'; key_results is a "
           "list of {description, target_value, current_value, unit}) or 'update' (they "
-          "share a number that moves one - get kr_id from the OKRs in your context). "
-          "Reading them is pending(okrs).",
-          {"action": {"type": "string", "enum": ["create", "update"]},
+          "share a number that moves one - get kr_id from the OKRs in your context) or "
+          "'measure' (go and WORK OUT where a metric actually stands from the company's "
+          "own data, and move the key result to match - use this when the number has to "
+          "be found rather than told to you). Reading them is pending(okrs).",
+          {"action": {"type": "string", "enum": ["create", "update", "measure"]},
+           "metric": {"type": "string", "description": "measure only"},
+           "unit": {"type": "string", "description": "measure only"},
+           "window_days": {"type": "integer", "description": "measure only"},
            "title": {"type": "string", "description": "create only"},
            "timeframe": {"type": "string", "description": "create only - e.g. Q3 2026"},
            "key_results": {"type": "array", "items": {"type": "object", "properties": {
