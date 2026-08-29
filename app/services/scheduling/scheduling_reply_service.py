@@ -175,8 +175,17 @@ class SchedulingReplyService:
             if not message:
                 counts["unread"] += 1
                 continue
+            # Claimed only once there is something to act on - see the repository. Claiming
+            # every live offer on the way past would leave rows marked `handling` for the
+            # nearly-always case of nobody having replied yet.
+            if not self._requests.claim(str(req["id"])):
+                continue
             try:
                 outcome = self.handle(req, message)
+                if outcome == "unread":
+                    # The model was unavailable, not an answer we understood. Put it back
+                    # rather than leaving it claimed by a run that decided nothing.
+                    self._requests.release(str(req["id"]))
             except Exception as e:
                 log.warning(f"scheduling reply handling failed for {req.get('id')}: {e}")
                 continue

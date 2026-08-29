@@ -470,7 +470,7 @@ _FAMILY_MEMBERS = {
     "analytics_report", "search_console_report",
     "create_objective", "update_key_result", "create_task", "update_task_status",
     "measure_goal",
-    "schedule_event", "propose_meeting", "set_unavailable", "calendar_connection",
+    "schedule_event", "propose_meeting", "calendar_connection",
     "check_integration", "suggest_connect_tool", "prepare_tool_action",
     "deep_research", "growth_insight", "forecast", "scan_opportunities",
     "get_brand_strategy", "set_search_profile", "show_org_chart",
@@ -487,16 +487,10 @@ _FAMILY_TOOLS = [
             "a real invite, so leave it empty unless they asked you to invite people.\n"
             "  propose    - the meeting is NOT agreed yet: find free times and EMAIL a "
             "real person the options. Say who you are writing to and what you are "
-            "offering.\n"
-            "  away       - the founder is out on given days. Call it WITHOUT confirm "
-            "first: that returns a plan and changes nothing. Read the plan back - how "
-            "many meetings, who is affected - and only call again with confirm=true once "
-            "they have said yes to THAT list. It cancels other people's meetings and "
-            "emails them, and 'I'm out Thursday' is not consent to whatever is in the "
-            "diary.",
+            "offering.",
             "kind",
             {"connection": "calendar_connection", "schedule": "schedule_event",
-             "propose": "propose_meeting", "away": "set_unavailable"}),
+             "propose": "propose_meeting"}),
     _family("integration",
             "The company's connected tools. `kind` says which part:\n"
             "  check   - is a provider connected? Fallback only; the list is already in "

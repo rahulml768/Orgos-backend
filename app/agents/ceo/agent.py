@@ -1666,8 +1666,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # nothing to translate - only which one of them the single name reaches.
         "calendar": {
             "key": "kind", "passthrough": True,
+            # `away` was here and is not any more. Merged in, it became one value of one
+            # argument on a tool whose other values book and propose meetings - and it
+            # stopped being reachable at all. Measured twice on "31 August ko main free
+            # nahi hun": once the model wrote a note that the founder was unavailable, once
+            # it closed an unrelated commitment, and neither run opened the calendar. Two
+            # rewrites of the description did not move it.
+            #
+            # It is also the widest-reaching thing in the product: it cancels other
+            # people's meetings and emails them about it. That is not a parameter value.
+            # The same reasoning kept delegation and approvals out of families.
             "targets": {"connection": "calendar_connection", "schedule": "schedule_event",
-                        "propose": "propose_meeting", "away": "set_unavailable"},
+                        "propose": "propose_meeting"},
             # An unknown variant falls back to the default, so the default must be the
             # one that CHANGES NOTHING. Reading the connection is safe to do by accident;
             # booking a meeting or clearing someone's week is not.

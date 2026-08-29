@@ -22,7 +22,10 @@ DEFAULT_TTL_DAYS = 7
 #: not persistence, it is a bot nobody can turn off, sent under the founder's name.
 MAX_ROUNDS = 3
 
-OPEN_STATUSES = ("pending_send", "offered")
+# `handling` is open too: a sweep is mid-decision on it. Leaving it out would make an
+# offer look closed for the seconds a sweep holds it, and `propose_meeting` would
+# cheerfully send the same person a second set of times.
+OPEN_STATUSES = ("pending_send", "offered", "handling")
 
 
 def _now() -> datetime:
@@ -137,6 +140,43 @@ class SchedulingRequestRepository(BaseRepository):
         except Exception as e:
             log.warning(f"scheduling: could not list live offers: {e}")
             return []
+
+    def claim(self, request_id: str) -> bool:
+        """Take this offer to work on, and say whether we got it.
+
+        TWO RUNS CANNOT BOOK THE SAME MEETING. The sweep reads the live offers, then for
+        each one reads the reply and acts - and between those two steps another sweep can
+        start. Both see `offered`, both read the same acceptance, and both put it in the
+        diary: measured, one reply produced TWO identical calendar events and the contact
+        received two invitations for the same coffee.
+
+        The claim is the update itself. `status` is filtered in the WHERE clause, so the
+        database decides the winner: the first caller changes a row and gets it back, the
+        second matches nothing and is told to leave it alone. No lock to leak and nothing
+        to clean up if a run dies - a claimed row is simply one that is being handled, and
+        the outcome it lands on is a closing status either way.
+        """
+        try:
+            got = (self._db.table(self._table)
+                   .update({"status": "handling"})
+                   .eq("id", request_id).eq("status", "offered")
+                   .execute().data) or []
+            return bool(got)
+        except Exception as e:
+            log.warning(f"scheduling: could not claim {request_id}: {e}")
+            return False
+
+    def release(self, request_id: str) -> None:
+        """Put an unfinished offer back, so the next sweep picks it up again.
+
+        Used when the reply was not readable yet - no answer in the inbox, or the model was
+        unavailable. Those are "try again later", not outcomes.
+        """
+        try:
+            (self._db.table(self._table).update({"status": "offered"})
+             .eq("id", request_id).eq("status", "handling").execute())
+        except Exception as e:
+            log.warning(f"scheduling: could not release {request_id}: {e}")
 
     def pending_send(self, limit: int = 25) -> list:
         """Offers written but not yet in anybody's inbox, across all companies.

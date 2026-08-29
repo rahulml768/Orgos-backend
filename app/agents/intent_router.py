@@ -37,6 +37,36 @@ from app.core.logger import get_logger
 log = get_logger(__name__)
 
 
+def _ask_owner_needs_owners(decision):
+    """An owner question with nobody to choose between is not an owner question.
+
+    `ask_owner` means "two teams could own this and the founder should pick". The nudge it
+    produces forbids Alex from doing the work until the owner is settled - which is right
+    when there IS a fork, and is a dead end when there is not.
+
+    Measured: "main 31 August ko out hun, us din ki meetings hata do" came back as
+    ask_owner with `options: []`, no department and no role. Alex, told to name candidates
+    herself, asked whether the MARKETING TEAM should clear the founder's calendar. Nothing
+    ran. Clearing the founder's diary is Alex's own tool and no department can be handed
+    it - which is exactly why the router could not name one.
+
+    Not a guess about what the founder meant: the decision contradicts itself, and that is
+    checkable. Four attempts at teaching this through the prompt did not move it, so it is
+    caught here instead. Sent on as chat WITH TOOLS - the router has said it cannot name an
+    owner, so the agent holding every tool is better placed to decide than another question
+    to the founder.
+    """
+    if decision.action != "ask_owner":
+        return decision
+    real = [o for o in (decision.options or []) if str(o).strip()]
+    if len(real) >= 2:
+        return decision
+    log.info(f"router: ask_owner with {len(real)} candidate(s) - not a fork, "
+             f"handling it with tools instead")
+    return replace(decision, action="chat", options=None, needs_tools=True,
+                   reason=(decision.reason or "") + " | ask_owner had no owners to offer")
+
+
 def _extract_json(raw: str, require_key: str = "action") -> dict | None:
     """The JSON object out of a model reply, however it chose to wrap it.
 
@@ -859,6 +889,8 @@ class IntentRouter:
                 decision, message, history or [], dept_names, roles_table,
                 has_pending_approval=has_pending_approval, role_homes=role_homes)
 
+        decision = _ask_owner_needs_owners(decision)
+
         # ── The hire fork, decided here rather than downstream ────────────────
         # Asked to hire without saying which KIND, the big router kept choosing "delegate"
         # and the hiring team was started just to ask a question - then started fresh again
@@ -1164,6 +1196,23 @@ class IntentRouter:
             "images too'), in Hinglish or with typos - all of them mean DO IT. Reserve "
             "\"chat\" for when the user genuinely wants information or an opinion and no "
             "artefact is expected to exist afterwards.\n"
+            "BUT \"NEVER ALEX'S\" IS ABOUT ARTEFACTS, NOT ABOUT EVERYTHING. Some work has "
+            "no department and never will: the founder's own diary and availability, the "
+            "company's own records and memory, the approvals queue, whether an account is "
+            "connected. Alex holds those tools herself and no specialist can be handed "
+            "them. Route that work \"chat\" with needs_tools true - never ask_owner "
+            "(there is no owner to choose between), never delegate (there is nobody to "
+            "delegate to), and never as something to merely remember.\n"
+            "The test is whether a team COULD do it if you named one. If naming a team "
+            "would be absurd, it is Alex's.\n"
+            "Measured, both on this exact gap: \"31 August ko main free nahi hun\" was "
+            "routed chat+needs_capture, so Alex filed a note that the founder was busy and "
+            "changed nothing in a diary that had meetings that day; and \"main 31 August "
+            "ko out hun, us din ki meetings hata do\" was routed ask_owner, so she asked "
+            "whether the MARKETING TEAM should clear the founder's calendar. Alex has a "
+            "tool that reads those days, cancels what is booked and writes to the people "
+            "affected. It was never reachable, because this block had told the router that "
+            "work is always somebody else's.\n"
             if dept_names else ""
         )
 
