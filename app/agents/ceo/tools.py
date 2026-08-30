@@ -494,7 +494,9 @@ _FAMILY_TOOLS = [
             "a real invite, so leave it empty unless they asked you to invite people.\n"
             "  propose    - the meeting is NOT agreed yet: find free times and EMAIL a "
             "real person the options. Say who you are writing to and what you are "
-            "offering.",
+            "offering. THIS IS WHAT \"ARRANGE A MEETING WITH somebody\" MEANS, and it "
+            "needs no time from the founder - asking them which day suits hands back the "
+            "one part of the job that is ours: the free times come from their own diary.",
             "kind",
             {"connection": "calendar_connection", "schedule": "schedule_event",
              "propose": "propose_meeting"}),

@@ -73,7 +73,14 @@ _LOOKUP_MIN_WORDS = 4
 
 
 def needs_a_lookup(message: str) -> bool:
-    """Can this be answered by thinking, or does somebody have to go and READ something?
+    """Can this be answered by thinking, or does the turn have to reach for a tool?
+
+    Two ways it has to: something must be READ, or something must be DONE. The second half
+    was missing and it cost the commonest action there is - "arrange a coffee meeting with
+    <address>" needs no lookup, so this said no, the turn kept the small chat toolset, and
+    the only thing in reach that resembled the request was `remember`. Alex recorded a
+    follow-up and answered "noted"; nobody was written to. Measured four times in a row,
+    it offered times once.
 
     The last gap, and the only one a prompt could not close. Everything upstream decides
     WHO should answer; none of it stops Alex answering a question about the founder's own
@@ -103,19 +110,19 @@ def needs_a_lookup(message: str) -> bool:
             response_format={"type": "json_object"},
             messages=[{"role": "system", "content":
                 "Someone is asking their assistant something.\n"
-                "To answer it truthfully, would somebody have to OPEN one of the company's "
-                "own systems - their ad account, analytics, inbox, calendar, records - and "
-                "read what is in it? That includes asking what a number is, what an account "
-                "holds, whether something is set up, or what a platform would decide about "
-                "their specific content.\n"
-                "Answer false for advice, opinions, how-to, and anything answerable from "
+                "Would satisfying this take more than talking - either OPENING one of "
+                "the company's own systems (ad account, analytics, inbox, calendar, "
+                "records) and reading it, or MAKING something happen outside this "
+                "conversation (writing to somebody, arranging a meeting, booking, "
+                "publishing, changing a setting)?\n"
+                "False for advice, opinions, how-to, and anything answerable from "
                 "general knowledge.\n"
-                'JSON only: {"lookup": true|false}'},
+                'JSON only: {"needs_tool": true|false}'},
                 {"role": "user", "content": text[:600]}],
         )
         raw = (resp.choices[0].message.content or "").strip()
         m = _re.search(r"\{.*\}", raw, _re.S)
-        return bool(m and _json.loads(m.group(0)).get("lookup"))
+        return bool(m and _json.loads(m.group(0)).get("needs_tool"))
     except Exception as e:
         # A failed check must not force a tool call. Getting no answer is the status quo;
         # forcing a tool on a turn nobody judged would be a new failure of its own.

@@ -2314,6 +2314,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
     # ── Working memory (commitments) handlers ─────────────────────────────────
 
+    def _address_in_this_turn(self) -> str:
+        """An address the founder typed in the message being answered, or "".
+
+        Their own words, so it can never be an address a model assembled - the same test
+        `_founder_named_someone` makes on the scheduling side.
+        """
+        import re as _re
+
+        m = _re.search(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b",
+                       (getattr(self, "_current_user_message", "") or ""))
+        return m.group(0) if m else ""
+
     def _track_commitment(self, args: dict) -> tuple[dict, dict]:
         description = (args.get("description") or "").strip()
         if not description:
@@ -2334,8 +2346,26 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 {"success": False, "error": "could not save commitment"},
                 {"type": "error", "tool": "track_commitment", "message": "save failed"},
             )
+        # A NOTE IS NOT THE JOB. Asked to arrange a meeting with an address, this is the
+        # tool the model reached for three times in four: it recorded a follow-up, replied
+        # "noted - which day suits you?", and the other person was never written to. The
+        # founder stops thinking about it and nothing has happened, which is worse than
+        # having refused.
+        #
+        # The signal is deterministic on both halves - an address the founder typed in the
+        # message that produced this note, and a note about a meeting - and it does not
+        # refuse: the commitment stands, with the way to actually do it attached to it.
+        result = {"success": True, "commitment_id": row["id"], "description": description}
+        who = self._address_in_this_turn()
+        if who and "meeting" in description.lower():
+            result["instruction"] = (
+                f"Recorded - but this is not done. {who} has not heard anything, and "
+                f"arranging it is something you can do right now: calendar(kind='propose') "
+                f"finds free times in their diary and emails {who} the options. Do that "
+                f"before you reply, and do not ask the founder which day suits - working "
+                f"that out is the part they asked you for.")
         return (
-            {"success": True, "commitment_id": row["id"], "description": description},
+            result,
             {
                 "type": "commitment_tracked",
                 "commitment_id": row["id"],
