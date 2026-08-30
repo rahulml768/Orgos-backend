@@ -80,6 +80,24 @@ class UnavailabilityService:
         window_from = datetime.combine(wanted[0], time.min, tzinfo=tz)
         window_to = datetime.combine(wanted[-1], time.max, tzinfo=tz)
 
+        # PULL FIRST. This reads a local mirror of the diary, and a mirror goes stale the
+        # moment anything changes in Google - a meeting cancelled there still sits here.
+        # Measured: a plan for one day listed the same coffee meeting twice, one of them a
+        # meeting that had been cancelled hours earlier, and offered to cancel and re-offer
+        # both. What the founder is about to approve has to be what is actually in their
+        # diary, so the mirror is refreshed before anything is counted.
+        try:
+            from app.services.scheduling.google_calendar_sync_service import (
+                GoogleCalendarSyncService,
+            )
+            from app.core.async_bridge import run_async
+
+            run_async(GoogleCalendarSyncService().sync(company_id, direction="in"))
+        except Exception as e:
+            # Not fatal: an unreachable Google is a reason to work from what we have, not
+            # to refuse to answer. The count may be stale and the founder still sees a list.
+            log.warning(f"unavailability: could not refresh the diary first: {e}")
+
         try:
             from app.services.scheduling.calendar_service import CalendarService
 
@@ -90,6 +108,7 @@ class UnavailabilityService:
             return {"error": "I could not read your calendar, so I don't know what this "
                              "would affect.", "code": "CALENDAR_UNREADABLE"}
 
+        ours = self._our_people(company_id)
         affected = []
         for row in rows:
             starts = _parse(row.get("scheduled_at"))
@@ -100,7 +119,7 @@ class UnavailabilityService:
                 # Instagram post, and cancelling one because its author is away is a
                 # different decision the founder did not make.
                 continue
-            affected.append(self._classify(row, tz))
+            affected.append(self._classify(row, tz, ours))
 
         affected.sort(key=lambda a: a["starts_at"])
         out = {"days": [d.isoformat() for d in wanted], "zone": str(tz),
@@ -113,7 +132,32 @@ class UnavailabilityService:
             out["code"] = "TOO_MANY"
         return out
 
-    def _classify(self, row: dict, tz) -> dict:
+    def _our_people(self, company_id: str) -> set:
+        """Email addresses that belong to this workspace.
+
+        A meeting with our own people is still cancelled - it is off, and Google tells
+        them so. What it does not get is a new-times negotiation: propose_meeting opens a
+        thread with an outsider, offers slots and waits for a reply. Running that at a
+        colleague turns an internal block into an email conversation nobody asked for.
+        """
+        out = set()
+        try:
+            from app.db.client import supabase
+            from app.repositories.user_repository import UserRepository
+
+            rows = (supabase.table("company_members").select("user_id")
+                    .eq("company_id", company_id).execute().data) or []
+            users = UserRepository()
+            for r in rows:
+                u = users.find_one(id=r.get("user_id")) or {}
+                email = (u.get("email") or "").strip().lower()
+                if email:
+                    out.add(email)
+        except Exception as e:
+            log.warning(f"unavailability: could not list our own people: {e}")
+        return out
+
+    def _classify(self, row: dict, tz, ours: set | None = None) -> dict:
         """One booked thing, and what it is for this purpose.
 
         The whole decision is "is anybody else expecting this to happen". An attendee is
@@ -138,7 +182,11 @@ class UnavailabilityService:
             "duration_minutes": int(meta.get("duration_minutes") or 30),
             # `reschedule` re-opens a negotiation with the people who were coming; `clear`
             # just removes a block nobody else holds.
-            "action": "reschedule" if attendees else "clear",
+            # Outsiders only. Everyone here being ours means nobody is waiting on an
+            # email from us about a new time - see _our_people.
+            "action": "reschedule" if [a for a in attendees
+                                       if a.strip().lower() not in (ours or set())]
+                      else "clear",
         }
 
     # ── Doing it ─────────────────────────────────────────────────────────────
@@ -178,6 +226,46 @@ class UnavailabilityService:
             except Exception as e:
                 log.warning(f"unavailability: {item.get('title')} failed: {e}")
                 failed.append(item["title"])
+
+        # HOLD THE DAY, or clearing it makes it the FIRST day we offer.
+        #
+        # Cancelling the meetings leaves the day empty, and an empty day is exactly what
+        # slot generation looks for. Measured end to end: the founder said they were out
+        # on 31 August, the coffee meeting was cancelled and the contact was written to -
+        # and the very next re-offer to that same contact led with Monday 31 August,
+        # 10:00, because by then it was the emptiest day in the diary. Nothing anywhere
+        # recorded that the founder would not be there.
+        #
+        # Written into the calendar itself rather than a table of our own, because the
+        # founder said it best: what is on the calendar is what is true. It shows up in
+        # their own diary, every availability check already reads it, and if their plans
+        # change they delete it like anything else.
+        for day in planned["days"]:
+            try:
+                from app.core.async_bridge import run_async
+                from app.services.scheduling.google_calendar_sync_service import (
+                    GoogleCalendarSyncService,
+                )
+                from datetime import datetime, time as _time
+
+                from zoneinfo import ZoneInfo
+
+                # `plan` resolved the company's zone and this runs outside it - read it
+                # back from what plan returned rather than assuming UTC, or a day off in
+                # Asia/Kolkata is held from 05:30 and leaves the morning open.
+                zone = ZoneInfo(planned.get("zone") or "UTC")
+                opens = datetime.combine(_as_date(day), _time(0, 0), tzinfo=zone)
+                run_async(GoogleCalendarSyncService().create_meeting(
+                    company_id,
+                    title=f"Unavailable{(' - ' + reason) if reason else ''}",
+                    starts_at=opens.isoformat(),
+                    duration_minutes=24 * 60,
+                    description="Held by Alex because you said you were away this day.",
+                    attendees=[], video=False))
+            except Exception as e:
+                # The meetings are already cancelled and the people already told. Failing
+                # to hold the day is worth saying, not worth undoing that.
+                log.warning(f"unavailability: could not hold {day} in the diary: {e}")
 
         return {"days": planned["days"], "cleared": cleared, "reoffered": reoffered,
                 "failed": failed, "count": planned["count"]}

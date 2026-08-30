@@ -268,9 +268,16 @@ _HANDLER_TOOLS = [
           "when the founder named specific times themselves - a time you chose is a time "
           "nothing checked.",
           {"contact_email": {"type": "string",
-                             "description": "Their address. If you only have a name, call "
-                                            "graph_lookup first - never guess an address, "
-                                            "and never construct one from a name."},
+                             "description": "Their address. If you only have a name, "
+                                            "look it up - recall(kind='person') - before "
+                                            "doing anything else. Never guess an address "
+                                            "and never build one out of a name. AND DO "
+                                            "NOT ASK THE FOUNDER FOR ONE YOU ALREADY "
+                                            "HAVE: an address is recorded the first time "
+                                            "anyone writes to that person, so asking for "
+                                            "it again tells them their own system forgets "
+                                            "what it did last week. Ask only after the "
+                                            "lookup comes back with nothing."},
            "contact_name": {"type": "string"},
            "purpose": {"type": "string",
                        "description": "In the founder's own words - 'coffee', 'intro call "
@@ -602,16 +609,23 @@ _FAMILY_TOOLS = [
           "Close something that was open, once it is settled. kind: 'commitment' (a "
           "follow-up you owed - outcome done/cancelled), 'question' (something YOU asked "
           "them and they have now answered, even partly or in passing - put THEIR words "
-          "in `note`, so you never ask again), 'suggestion' (outcome accepted/rejected). "
+          "in `note`, so you never ask again), 'suggestion' (outcome accepted/rejected), "
+          "'meeting_time' (a time a CONTACT asked for that falls outside the founder's "
+          "working day and is waiting on their word - outcome accepted/rejected; "
+          "accepting books that exact time and answers the contact, rejecting offers them "
+          "other times instead). Use meeting_time the moment the founder says yes or no "
+          "to one of the held times listed in your context - that answer reaches the "
+          "contact nowhere else. `id` is optional for meeting_time when only one is held. "
           "Get the id from the lists in your context.",
-          {"kind": {"type": "string", "enum": ["commitment", "question", "suggestion"]},
+          {"kind": {"type": "string",
+                    "enum": ["commitment", "question", "suggestion", "meeting_time"]},
            "id": {"type": "string"},
            "outcome": {"type": "string",
                        "description": "done / cancelled for a commitment, accepted / "
                                       "rejected for a suggestion"},
            "note": {"type": "string",
                     "description": "For a question: their answer, in their words"}},
-          ["kind", "id"]),
+          ["kind"]),
     _tool("social_replies",
           "Comments and DMs waiting on our own posts. action: 'list' (what is waiting, "
           "with the draft reply already written), 'send' (send it - pass `content` to "

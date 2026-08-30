@@ -45,6 +45,7 @@ disagree again, the code is what runs and this is what is wrong.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, time, timedelta, timezone
 
 from app.core.logger import get_logger
@@ -87,7 +88,9 @@ _SYSTEM = (
     "with the team' has not picked anything.\n\n"
 
     'Return ONLY JSON: {"verdict": str, "index": int|null, "counter": str|null, '
-    '"counter_time": str|null, "counter_day": int|null, "note": str}\n\n'
+    '"counter_time": str|null, "counter_day": int|null, '
+    '"counter_zone": str|null, "defer": str|null, '
+    '"note": str}\n\n'
 
     "`index` is 0-based into the offered list and required for picked.\n"
     "`counter` is WHAT THEY WROTE about the time they want - their own words, quoted or "
@@ -104,6 +107,16 @@ _SYSTEM = (
     "checked on. Given a weekday and asked for its date, models here have answered with a "
     "date two years in the past and with the wrong day of the week; the date is worked out "
     "from the list instead.\n"
+    "`counter_zone` is the time zone THEY attached to their time, as an IANA name "
+    "(\"Asia/Kuwait\", \"UTC\") - null when they named none, which means their time is "
+    "in the meeting's own zone. Naming the zone is a lookup, not arithmetic: do NOT "
+    "convert the hour into another zone, do not do the sum. Put their clock time in "
+    "`counter_time` exactly as they wrote it and the zone here; the conversion is done "
+    "from the calendar.\n"
+    "`defer` is the stretch of time they pushed this INTO, when a decline names one - "
+    "one of \"next_week\", \"week_after\", \"next_month\", or null when they named none. "
+    "It is a pointer like `counter_day`, not a date, and for the same reason: which "
+    "Monday that is comes from the calendar here, not from you.\n"
     "`note` is one short clause saying what they said, in their terms."
 )
 
@@ -406,11 +419,7 @@ class SchedulingReplyService:
         if kind == "picked":
             return self._book(req, message, options, verdict)
         if kind == "declined":
-            self._requests.close(str(req["id"]), "declined")
-            self._tell_founder(req, (
-                f"{req.get('contact_name') or req['contact_email']} passed on "
-                f"{req.get('purpose')}: {verdict.get('note') or 'no reason given'}."))
-            return "declined"
+            return self._declined(req, verdict)
         if kind == "countered":
             return self._counter(req, verdict)
 
@@ -572,7 +581,24 @@ class SchedulingReplyService:
                   and start <= local.time() < end)
         if inside:
             return ""
-        return self._local(wanted, req.get("timezone"))
+        return self._local(wanted, req.get("timezone")) + self._their_clock(wanted, req)
+
+    @classmethod
+    def _their_clock(cls, when: datetime, req: dict) -> str:
+        """" (5:00 PM Asia/Kuwait)" when their clock differs from ours, else "".
+
+        The pair is the point. A founder reading "12:00 AM" alone cannot tell whether the
+        other person knows they asked for midnight, and the answer changes what they say
+        back - it is a mistake to correct, or a real request from someone whose afternoon
+        it is.
+        """
+        zone = when.tzinfo
+        if zone is None:
+            return ""
+        ours = cls._zone(req.get("timezone"))
+        if when.astimezone(ours).utcoffset() == when.utcoffset():
+            return ""
+        return f" ({when:%I:%M %p} {zone})".replace(" 0", " ")
 
     @staticmethod
     def _what_reached_them(created: dict, replied: bool) -> str:
@@ -594,6 +620,79 @@ class SchedulingReplyService:
                     "calendar - only recorded here, and no invitation went.")
         return ("Nothing reached them: no invitation, no confirmation. It is recorded "
                 "here only, and they do not know. You'll need to tell them.")
+
+    def holds(self, company_id: str, limit: int = 5) -> list[dict]:
+        """Times waiting on the founder's word, for putting in front of them.
+
+        `needs_founder` was a write-only state: set when a contact asked for a time
+        outside the founder's working day, reported once in a message that said "reply yes
+        and I will book it" - and then read by nothing. Whatever the founder replied went
+        nowhere, the request never moved again, and because the status was not counted as
+        open, the same contact could be sent a fresh set of times underneath the one still
+        waiting.
+        """
+        try:
+            rows = (supabase.table("scheduling_requests")
+                    .select("id, contact_email, contact_name, purpose, chosen_slot, "
+                            "timezone, duration_minutes")
+                    .eq("company_id", company_id).eq("status", "needs_founder")
+                    .order("updated_at", desc=True).limit(limit).execute().data) or []
+        except Exception as e:
+            log.warning(f"scheduling: could not list holds: {e}")
+            return []
+        out = []
+        for r in rows:
+            when = _parse(r.get("chosen_slot"))
+            out.append({**r, "local": self._local(when, r.get("timezone")) if when else ""})
+        return out
+
+    def resolve_hold(self, company_id: str, *, accept: bool,
+                     request_id: str | None = None) -> dict:
+        """The founder's answer to a held time, finally acted on.
+
+        Accepting books exactly the time that was held - not a fresh reading of what they
+        meant, which is how an agreed hour turns into a different one. Declining goes back
+        to the contact with new times through the same path a re-offer already uses, so
+        nothing here sends an email by itself.
+        """
+        rows = self.holds(company_id, limit=5)
+        if request_id:
+            rows = [r for r in rows if str(r.get("id")) == str(request_id)]
+        if not rows:
+            return {"error": "no time is waiting on you", "code": "NO_HOLD"}
+        hold = rows[0]
+        req = self._requests.get(str(hold["id"]))
+        if not req:
+            return {"error": "that request is gone", "code": "NO_HOLD"}
+
+        chosen = _parse(req.get("chosen_slot"))
+        if not chosen:
+            return {"error": "the held time could not be read", "code": "NO_HOLD"}
+
+        who = req.get("contact_name") or req.get("contact_email")
+        # THE SAME TWO METHODS THE OPEN-QUESTION ANSWER USES. The founder answers this in
+        # whichever of the four places the question reached them, and an answer typed into
+        # chat has to land exactly where an answer typed into WhatsApp does - two
+        # implementations of "yes, book it" become two behaviours the moment either moves.
+        out = (self.confirm_out_of_hours(company_id, str(req["id"])) if accept
+               else self.decline_out_of_hours(company_id, str(req["id"])))
+        if not out.get("routed"):
+            return {"error": out.get("reply") or out.get("reason") or "could not settle it",
+                    "code": "NO_HOLD"}
+        if accept:
+            return {"booked": True, "when": hold.get("local"), "who": who,
+                    "said": out.get("reply"),
+                    "instruction": "`said` is this turn, already written correctly: "
+                                   "the time, and who it is with. Put THAT in the "
+                                   "founder's own language, keeping its name and its "
+                                   "time exactly."}
+        return {"booked": False, "who": who, "offering": out.get("offering") or [],
+                "said": out.get("reply"),
+                "instruction": "`said` is this turn, already written correctly: who it "
+                               "is with and what they are being offered. Put THAT in the "
+                               "founder's own language, keeping its name and its times "
+                               "exactly. Nothing is being asked of them here - the times "
+                               "go out on the next pass and the contact picks."}
 
     def _put_in_diary(self, req: dict, chosen: datetime) -> dict:
         """The meeting, in Google and here. Returns Google's event, {} if it refused.
@@ -652,6 +751,56 @@ class SchedulingReplyService:
                             external_event_id=created.get("id"))
         return created
 
+    #: "8th sept", "8 September", "sept 8" - a day and a month, written out. Deliberately
+    #: NOT a general date parser: no bare "8th" (which month?), no "next Friday" (that is
+    #: the arithmetic the model got wrong), no numeric 08/09 (which half is the day?).
+    #: Only the shape that says exactly one thing.
+    _WRITTEN_DATE = re.compile(
+        r"\b(?:(\d{1,2})\s*(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+        r"|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\s*(?:st|nd|rd|th)?)\b",
+        re.IGNORECASE)
+
+    def _day_they_named(self, text: str, tz, horizon_days: int = 60):
+        """A date THEY wrote, turned into a day by arithmetic rather than by a model.
+
+        The rule this service is built on is that the model may read a sentence and may
+        not produce a date - measured, "Friday at 4pm" came back as a Sunday. That rule
+        was implemented as "the day must be one we already offered", which is stricter
+        than the rule itself and costs the most ordinary reply there is: "can we do 8th
+        Sept instead?" resolved to nothing, so the founder was never asked and three fresh
+        times went out in the same week they had just turned down.
+
+        A day and a month spelled out in their own message is not a model's guess. It is
+        read here, by regex and calendar arithmetic, and only when it says exactly one
+        thing. Anything vaguer still returns None and the caller re-offers as before.
+        """
+        from datetime import date
+
+        m = self._WRITTEN_DATE.search(text or "")
+        if not m:
+            return None
+        day = int(m.group(1) or m.group(4))
+        mon_word = (m.group(2) or m.group(3) or "").lower()[:3]
+        months = ["jan", "feb", "mar", "apr", "may", "jun",
+                  "jul", "aug", "sep", "oct", "nov", "dec"]
+        if mon_word not in months or not 1 <= day <= 31:
+            return None
+        month = months.index(mon_word) + 1
+
+        today = datetime.now(tz).date()
+        # No year is written, so the year is arithmetic too: this one, unless that date has
+        # already passed, in which case they mean the next.
+        for year in (today.year, today.year + 1):
+            try:
+                when = date(year, month, day)
+            except ValueError:
+                return None
+            if when >= today:
+                if (when - today).days > horizon_days:
+                    return None
+                return when
+        return None
+
     def _resolve_counter(self, req: dict, verdict: dict, options: list):
         """The time they asked for, built from OUR date and THEIR clock time.
 
@@ -678,6 +827,27 @@ class SchedulingReplyService:
             log.info(f"scheduling: unusable counter_time {raw!r}")
             return None
 
+        # THE HOUR IS THEIRS AND SO IS THE ZONE IT IS ON. Building their clock time in
+        # the founder's zone is silent and wrong by exactly the offset between them:
+        # measured, "8th sept at 12:00 am UTC" was recorded as 8 Sep 00:00 IST - five and a
+        # half hours out, held for the founder's approval as a time the contact never
+        # asked for, and it would have gone onto an invitation under their name.
+        #
+        # An unreadable zone stops the whole thing rather than falling back to ours. They
+        # named a zone precisely because it is not the default one; guessing at it produces
+        # exactly the error above, and fresh times cost a round trip instead.
+        their_zone = str(verdict.get("counter_zone") or "").strip()
+        clock_tz = None
+        if their_zone:
+            try:
+                from zoneinfo import ZoneInfo
+
+                clock_tz = ZoneInfo(their_zone)
+            except Exception:
+                log.info(f"scheduling: unreadable counter_zone {their_zone!r} - not "
+                         f"guessing at the hour they meant")
+                return None
+
         tz = self._zone(req.get("timezone"))
         anchor = None
         idx = verdict.get("counter_day")
@@ -690,15 +860,153 @@ class SchedulingReplyService:
             if len(days) == 1:
                 anchor = days.pop()
         if not anchor:
+            # THEY ARE ALLOWED TO NAME A DAY WE DID NOT OFFER. Pointing at our list only
+            # works while the answer is inside it, and "how about the 8th of September" is
+            # the commonest reply there is.
+            anchor = self._day_they_named(
+                str(verdict.get("counter") or verdict.get("note") or ""), clock_tz or tz)
+        if not anchor:
             return None
 
-        when = datetime.combine(anchor, clock, tzinfo=tz)
+        when = datetime.combine(anchor, clock, tzinfo=clock_tz or tz)
         if when <= _now():
             # They named an hour that has already gone - "3pm" answered at 5pm. Not an
             # error on their part, just not a time; fresh options are the right reply.
             log.info(f"scheduling: counter {when} has already passed")
             return None
         return when
+
+    def _declined(self, req: dict, verdict: dict) -> str:
+        """They said no to these times. Ask when WOULD suit, once.
+
+        Closing the thread here was the old behaviour and it loses the meeting for a
+        reason nobody intended: "can't do those, I'm busy" is almost never "I don't want
+        to meet you" - it is three times that did not fit. A person would write back and
+        ask when does, and the machinery to handle their answer already exists: whatever
+        time they name comes back through _counter, which reads it as words and checks it
+        against the diary.
+
+        ONCE, and never again. A second "when suits you?" after silence is chasing, and
+        this is not the chaser. If they answer, the counter path takes it; if they do not,
+        the offer expires like any other.
+
+        No times are generated here. We have already sent three and they did not work -
+        sending three more of our choosing is the reply that reads as not listening.
+        """
+        who = req.get("contact_name") or req["contact_email"]
+        note = verdict.get("note") or ""
+
+        # THEY MAY HAVE ALREADY ANSWERED THE QUESTION BELOW. "Not this week - can we do
+        # next week?" is a decline that carries its own answer, and replying to it with
+        # "what would work better for you?" is the round trip that reads as not having
+        # read it. Measured: they wrote "busy this week, can we catch up next week" and
+        # were asked, in reply, when would suit.
+        #
+        # The window is theirs and the dates are ours - the same division the counter path
+        # runs on. The model says which stretch of time they meant; the calendar says
+        # which days those are; the diary says which of those are free.
+        moved = self._offer_within(req, verdict)
+        if moved:
+            return moved
+
+        # Asked once. `round` is the same counter the re-offer path uses, so a decline
+        # after a counter cannot start the loop again.
+        if int(req.get("round") or 1) > 1:
+            self._requests.close(str(req["id"]), "declined")
+            self._tell_founder(req, (
+                f"{who} passed on {req.get('purpose')}: {note or 'no reason given'}. "
+                f"We had already been round once, so I have left it there."))
+            return "declined"
+
+        subject = f"Re: {req.get('purpose') or 'meeting'}"
+        body = (f"No problem at all - what would work better for you?\n\n"
+                f"Happy to fit around your schedule; just name a day and time and I will "
+                f"put it in.\n")
+        action = self._send_email(req, subject, body)
+        if not action:
+            self._requests.close(str(req["id"]), "declined")
+            self._tell_founder(req, (
+                f"{who} passed on {req.get('purpose')}: {note or 'no reason given'}. "
+                f"I could not write back to ask when would suit - over to you."))
+            return "declined"
+
+        # Still open, one round further on, so their answer is read by the next sweep.
+        self._requests.patch(str(req["id"]), {"status": "offered",
+                                              "round": int(req.get("round") or 1) + 1})
+        self._tell_founder(req, (
+            f"{who} could not do any of the times for {req.get('purpose')}"
+            f"{(' - ' + note) if note else ''}. I have asked what would suit them "
+            f"instead, and will book it when they answer."))
+        return "declined"
+
+    def _offer_within(self, req: dict, verdict: dict) -> str | None:
+        """Times inside the stretch of time they named, or None if they named none.
+
+        Returns the sweep outcome when it has re-offered, so the caller stops. None means
+        this was an ordinary decline and the caller carries on asking what would suit.
+        """
+        from datetime import date, timedelta as _td
+
+        which = str(verdict.get("defer") or "").strip().lower()
+        if which not in ("next_week", "week_after", "next_month"):
+            return None
+        # Twice is the ceiling here as everywhere else in this file: a window is new
+        # information and earns one more round, but a thread that keeps being pushed back
+        # belongs with the founder, not in a loop.
+        if int(req.get("round") or 1) > 2:
+            return None
+
+        tz = self._zone(req.get("timezone"))
+        today = _now().astimezone(tz).date()
+        if which == "next_month":
+            first = date(today.year + (today.month == 12), (today.month % 12) + 1, 1)
+        else:
+            # The Monday that starts their week. `weekday()` counts Monday as 0, so this
+            # lands on the next one even when today IS a Monday - which is what "next
+            # week" means to the person who wrote it.
+            first = today + _td(days=7 - today.weekday())
+            if which == "week_after":
+                first += _td(days=7)
+
+        duration = int(req.get("duration_minutes") or 30)
+        # MORE THAN THREE, BECAUSE THREE ARE ALREADY SPOKEN FOR. The window they named can
+        # easily contain the times they just turned down - "next week" said to an offer
+        # that was already next week - and sending the same list back is worse than
+        # sending nothing: it reads as a machine that did not notice it had already asked.
+        found = self._availability().open_slots(
+            req["company_id"], duration_minutes=duration, count=9,
+            earliest=datetime.combine(first, time(0, 0), tzinfo=tz).isoformat())
+        already = {str(_parse(o) and _iso(_parse(o))) for o in (req.get("options") or [])}
+        slots = [t for t in (found.get("slots") or [])
+                 if str(_iso(_parse(t))) not in already][:3]
+        if not slots:
+            # The horizon may simply not reach that far, and an empty offer is not a
+            # reason to say nothing - the ordinary "when would suit?" still applies.
+            log.info(f"scheduling: nothing new free from {first} for {req.get('id')} - "
+                     f"falling back to asking")
+            return None
+
+        shown = [self._local(_parse(t) if isinstance(t, str) else t, req.get("timezone"))
+                 for t in slots]
+        self._requests.next_round(str(req["id"]),
+                                  options=[t if isinstance(t, str) else _iso(t)
+                                           for t in slots],
+                                  round_no=int(req.get("round") or 1) + 1)
+        # THE THREAD REMEMBERS HOW FAR OUT IT HAS BEEN PUSHED. Without this, every later
+        # re-offer starts from today again: measured, a contact said "not this week", then
+        # "not next week either - the week after?", was moved to the week after - and the
+        # moment the founder turned down a separate request, the next mail offered them
+        # this week again. Twice refused, offered a third time, by a machine that had the
+        # answer written down.
+        floor = datetime.combine(first, time(0, 0), tzinfo=tz).isoformat()
+        if floor > str(req.get("window_from") or ""):
+            self._requests.patch(str(req["id"]), {"window_from": floor})
+        who = req.get("contact_name") or req["contact_email"]
+        self._tell_founder(req, (
+            f"{who} could not do the times for {req.get('purpose')} and asked for later - "
+            f"{verdict.get('note') or which.replace('_', ' ')}. I am offering "
+            + ", ".join(shown) + " instead, going out on the next pass."))
+        return "reoffered"
 
     def _counter(self, req: dict, verdict: dict) -> str:
         """They proposed their own time. We neither book it nor offer it back.
@@ -734,6 +1042,22 @@ class SchedulingReplyService:
                           or "a different time")
 
         if round_no > MAX_ROUNDS:
+            # READ WHAT THEY SAID BEFORE GIVING UP ON IT. The ceiling exists to stop the
+            # machine going round again - not to throw away an answer. Measured: on the
+            # fourth round the contact finally named a time, and it was discarded unread;
+            # the founder got "over to you - their last word: ..." with nothing to act on,
+            # and their "haan book kar do" then had nowhere to land.
+            #
+            # A named time is the opposite of a loop: it either books, or it is held and
+            # the founder settles it in one word - which is what handing back was for.
+            last = self._resolve_counter(
+                req, verdict,
+                [t for t in (_parse(o) for o in (req.get("options") or [])) if t])
+            if last:
+                free, _taken, _partial = self._availability().filter_busy(
+                    req["company_id"], [last], int(req.get("duration_minutes") or 30))
+                if free:
+                    return self._accept_counter(req, last, in_their_words)
             self._requests.hand_back(str(req["id"]),
                                      f"still not settled after {MAX_ROUNDS} rounds")
             self._tell_founder(req, (
@@ -867,6 +1191,7 @@ class SchedulingReplyService:
         replied = self._confirm_booking(req, wanted, created)
         self._requests.patch(request_id, {"status": "booked",
                                           "round": int(req.get("round") or 1) + 1})
+        self._forget_snapshot(company_id)
         return {"routed": True,
                 "reply": f"Booked {self._local(wanted, req.get('timezone'))} with "
                          f"{req.get('contact_name') or req['contact_email']}. "
@@ -882,11 +1207,53 @@ class SchedulingReplyService:
         req = self._requests.get(request_id)
         if not req or str(req.get("company_id")) != str(company_id):
             return {"routed": False, "reason": "that request is not on this workspace"}
-        self._requests.patch(request_id, {"status": "offered", "chosen_slot": None})
-        return {"routed": True,
-                "reply": f"Left it. {req.get('contact_name') or req['contact_email']} is "
-                         f"still waiting on an answer though - want me to offer them times "
-                         f"inside your working day instead?"}
+        # OFFER, DO NOT ASK AGAIN. Putting the request back to `offered` and asking the
+        # founder "want me to offer them times?" reads like progress and is not: nothing is
+        # queued, so unless the founder answers a second question the contact who asked for
+        # a time hears nothing at all - which from their side is being ignored. The founder
+        # has already given the only answer that was needed, and it was no.
+        who = req.get("contact_name") or req["contact_email"]
+        self._forget_snapshot(company_id)
+        duration = int(req.get("duration_minutes") or 30)
+        # NOT THE SAME THREE AGAIN. They asked for a time of their own precisely because
+        # the list did not suit; sending that same list back the moment the founder turns
+        # their request down answers a question they did not ask, in the words of somebody
+        # who was not listening. Asked for more than we need, so there is something left
+        # after dropping what they have seen.
+        # Never earlier than the window this thread has already been moved to - see
+        # `_offer_within`. They told us twice; going back on it is the reply that reads as
+        # nobody having listened.
+        found = self._availability().open_slots(
+            company_id, duration_minutes=duration, count=9,
+            earliest=req.get("window_from"), latest=req.get("window_to"))
+        already = {_iso(t) for t in (_parse(o) for o in (req.get("options") or [])) if t}
+        slots = [t for t in (found.get("slots") or [])
+                 if _iso(_parse(t)) not in already][:3]
+        if not slots:
+            self._requests.patch(request_id, {"status": "offered", "chosen_slot": None})
+            return {"routed": True, "offering": [],
+                    "reply": f"Left it - but I could not find other times either, so {who} "
+                             f"needs to hear from you directly."}
+        # open_slots hands back ISO strings; next_round stores them as they come.
+        self._requests.next_round(request_id,
+                                  options=[t if isinstance(t, str) else _iso(t)
+                                           for t in slots],
+                                  round_no=int(req.get("round") or 1) + 1)
+        shown = [self._local(_parse(t) if isinstance(t, str) else t, req.get("timezone"))
+                 for t in slots]
+        return {"routed": True, "offering": shown,
+                "reply": f"Left it. {who} is being offered " + ", ".join(shown)
+                         + " instead - that goes out on the next pass."}
+
+    @staticmethod
+    def _forget_snapshot(company_id: str) -> None:
+        """Drop Alex's cached prompt for this company. Never fatal."""
+        try:
+            from app.agents.ceo.agent import _invalidate_snapshot
+
+            _invalidate_snapshot(company_id)
+        except Exception as e:
+            log.debug(f"snapshot not invalidated: {e}")
 
     def _ask_founder(self, req: dict, wanted: datetime, when_text: str) -> None:
         """Record the question so an answer from anywhere reaches this request.
@@ -912,6 +1279,15 @@ class SchedulingReplyService:
                 subject_kind="scheduling_confirm", subject_id=str(req["id"]),
                 subject_label=req.get("purpose") or "a meeting",
                 refs=refs or None)
+            # AND ALEX HAS TO SEE IT NOW. The founder is being messaged this second and
+            # will answer within the minute; the prompt is built from a snapshot that can
+            # be up to its TTL old, so without this their "haan book kar do" arrives at an
+            # Alex that has never heard of the hold. Measured end to end: it answered from
+            # the times still on the row instead, and turned down the hour they had just
+            # agreed to.
+            from app.agents.ceo.agent import _invalidate_snapshot
+
+            _invalidate_snapshot(req["company_id"])
         except Exception as e:
             log.warning(f"scheduling: could not record the confirmation question: {e}")
 

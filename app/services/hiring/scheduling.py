@@ -124,7 +124,7 @@ class HiringSchedulingService:
     def propose_slots(self, company_id: str, *, duration_minutes: int = 45,
                       count: int | None = None,
                       day_from=None, day_to=None, per_day_override: int | None = None,
-                      ignore_working_hours: bool = False) -> dict:
+                      ignore_working_hours: bool = False, not_before=None) -> dict:
         """Candidate-offerable times, or the reason there are none.
 
         Returns {slots, timezone} or {error, code}. The error is the point: a caller that
@@ -144,6 +144,13 @@ class HiringSchedulingService:
 
         wanted = count or prefs["options_offered"]
         start_at = datetime.now(timezone.utc) + timedelta(hours=prefs["lead_time_hours"])
+        # A FLOOR ON THE DAY, not just on the results. Generation always began today and
+        # stopped once it had enough, so a caller asking for times from a later date got
+        # this week's slots and then filtered them all away - which is how "can we do the
+        # week after?" came back as no times at all, from a diary that was empty that week.
+        # The horizon moves with the floor, so the window keeps its full span.
+        if not_before is not None and not_before > start_at:
+            start_at = not_before
         day_start = _parse_time(prefs["work_start"], time(10, 0))
         day_end = _parse_time(prefs["work_end"], time(18, 0))
         step = timedelta(minutes=prefs["slot_minutes"])

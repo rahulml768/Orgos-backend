@@ -25,7 +25,10 @@ MAX_ROUNDS = 3
 # `handling` is open too: a sweep is mid-decision on it. Leaving it out would make an
 # offer look closed for the seconds a sweep holds it, and `propose_meeting` would
 # cheerfully send the same person a second set of times.
-OPEN_STATUSES = ("pending_send", "offered", "handling")
+# `needs_founder` is open too - a time is on the table, waiting on the founder.
+# Left out, `open_for` reported no live thread and the same contact could be sent
+# a second set of times underneath the one still being decided.
+OPEN_STATUSES = ("pending_send", "offered", "handling", "needs_founder")
 
 
 def _now() -> datetime:

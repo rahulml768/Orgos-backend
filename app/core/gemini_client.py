@@ -65,10 +65,45 @@ class _Completion:
 
 # ── Streaming response objects (match groq streaming shape) ──────────────────
 
+class _StreamFunction:
+    __slots__ = ("name", "arguments")
+    def __init__(self, d: dict):
+        # Both arrive a few characters at a time and are stitched by the caller, so an
+        # absent half is "" rather than None - concatenating None is the crash this
+        # would otherwise hand to every reader.
+        self.name = d.get("name") or ""
+        self.arguments = d.get("arguments") or ""
+
+
+class _StreamToolCall:
+    __slots__ = ("index", "id", "type", "function")
+    def __init__(self, d: dict, i: int = 0):
+        # `index` is what a caller stitches fragments by. Providers that omit it send one
+        # call at a time, so the position in this chunk is the same answer.
+        self.index = d.get("index", i)
+        self.id = d.get("id") or ""
+        self.type = d.get("type") or "function"
+        self.function = _StreamFunction(d.get("function") or {})
+
+
 class _StreamDelta:
-    __slots__ = ("content",)
+    __slots__ = ("content", "tool_calls")
     def __init__(self, d: dict):
         self.content = d.get("content")
+        # TOOL CALLS SURVIVE STREAMING NOW. This class is the streaming shape for every
+        # provider that is not Groq - Cerebras, DeepSeek, Grok, Gemini - and it carried
+        # only the text. `getattr(delta, "tool_calls", None)` therefore answered None on
+        # all four, so a streamed tool call was dropped on the floor, with no error
+        # anywhere: the turn ended with finish_reason "tool_calls", nothing collected, no
+        # text, and the founder was shown "Done - see the details below" over a tool that
+        # never ran. Measured on one sentence five times while Groq was rate-limited and
+        # Cerebras was answering: it landed once.
+        #
+        # It hid this long because it only bites on the fallback providers, and the
+        # fallback is reached exactly when Groq is out of tokens for the minute - so the
+        # same message worked or did not depending on how busy the last minute had been.
+        raw = d.get("tool_calls") or []
+        self.tool_calls = [_StreamToolCall(t, i) for i, t in enumerate(raw)] or None
 
 class _StreamChoice:
     __slots__ = ("delta", "finish_reason")

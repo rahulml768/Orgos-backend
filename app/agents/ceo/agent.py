@@ -105,6 +105,22 @@ _SNAPSHOT_MUTATORS = {
 }
 
 
+def _waiting_block(prompt: str) -> str:
+    """The 'waiting on your word' section of a built prompt, or "".
+
+    Lifted out of the prompt rather than rebuilt, so the late copy cannot say something
+    different from the standing one - two wordings of the same instruction is how a model
+    ends up choosing between them.
+    """
+    from app.agents.ceo.prompt import HOLD_HEADLINE
+
+    at = (prompt or "").find(HOLD_HEADLINE)
+    if at < 0:
+        return ""
+    end = prompt.find("\n\n", at)
+    return prompt[at:end if end > 0 else len(prompt)].strip()
+
+
 def _invalidate_snapshot(company_id: str) -> None:
     _snapshot_cache.pop(company_id, None)
 
@@ -1031,6 +1047,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Everything the tools RETURNED this turn, kept as raw text. This is the evidence
         # a figure in the reply has to appear in - see _figures_lack_evidence.
         self._turn_evidence: list[str] = []
+        #: What the founder actually typed this turn. Kept because some decisions are
+        #: theirs and not the model's - see `_resolve_meeting_hold`, where the difference
+        #: is between booking the time they agreed to and turning it down in their name.
+        self._turn_message: str = ""
 
     def _orch(self, **payload) -> None:
         q = self._orch_queue
@@ -1175,6 +1195,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "insights": lambda: self._recent_insights(cid),
                     "search_config": lambda: self._search_cfg.get(cid),
                     "open_questions": lambda: self._open_questions(cid),
+                    "scheduling_holds": lambda: self._scheduling_holds(cid),
                     "playbooks": lambda: self._playbooks_for_prompt(cid),
                     "initiatives": lambda: self._initiatives(cid),
                     "refused": lambda: self._refused_suggestions(cid),
@@ -1192,6 +1213,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "pending_tasks": 0, "all_employees": [], "open_commitments": [],
                     "overdue_tasks": 0, "preferences": [], "okrs": [], "decisions": [],
                     "insights": [], "search_config": None, "open_questions": [],
+                    "scheduling_holds": [],
                     "playbooks": [], "initiatives": [], "refused": [], "proposed": [],
                 },
             )
@@ -1216,6 +1238,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 insights=data["insights"],
                 search_config=data["search_config"],
                 open_questions=data["open_questions"],
+                scheduling_holds=data.get("scheduling_holds") or [],
                 playbooks=data["playbooks"],
                 initiatives=data["initiatives"],
                 refused_suggestions=data["refused"],
@@ -1242,6 +1265,24 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             from app.services.workflow.playbook_service import PlaybookService
             return PlaybookService().list_for_prompt(company_id)
         except Exception:
+            return []
+
+    def _scheduling_holds(self, company_id: str) -> list:
+        """Times a contact asked for that are waiting on the founder's word.
+
+        In the snapshot rather than fetched on demand, for the same reason the open
+        questions are: Alex has to know it is there to mention it, and the founder answers
+        in whatever sentence they were already writing - "haan kar do" arrives with no
+        clue attached that a meeting is what it settles.
+        """
+        try:
+            from app.services.scheduling.scheduling_reply_service import (
+                SchedulingReplyService,
+            )
+
+            return SchedulingReplyService().holds(company_id, limit=3)
+        except Exception as e:
+            log.debug(f"scheduling holds unavailable: {e}")
             return []
 
     def _open_questions(self, company_id: str) -> list:
@@ -1706,6 +1747,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             "targets": {
                 "commitment": "resolve_commitment", "question": "resolve_open_question",
                 "suggestion": "resolve_suggestion",
+                "meeting_time": "resolve_meeting_hold",
             },
             "default": "commitment",
         },
@@ -1821,6 +1863,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             args = {"commitment_id": row_id, "status": outcome or "done", **args}
         elif target == "resolve_open_question":
             args = {"question_id": row_id, "answer": note or "", **args}
+        elif target == "resolve_meeting_hold":
+            # `outcome` is the founder's yes or no; `id` is optional because there is
+            # almost always exactly one time waiting on them.
+            args = {"request_id": row_id or None, "outcome": outcome or "accepted", **args}
         elif target == "resolve_suggestion":
             args = {"suggestion_id": row_id, "outcome": outcome or "accepted",
                     "note": note, **args}
@@ -2062,6 +2108,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
             if name == "resolve_suggestion":
                 return self._resolve_suggestion(args)
+
+            if name == "resolve_meeting_hold":
+                return self._resolve_meeting_hold(args)
 
             if name == "schedule_event":
                 # A MEETING WITH NO TIME IS NOT A BOOKING, IT IS A PROPOSAL.
@@ -2329,6 +2378,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 {"success": False, "error": "commitment not found"},
                 {"type": "error", "tool": "resolve_commitment", "message": "not found"},
             )
+        # DROPPED IS WORTH REMEMBERING, done is not. Closing the row stops it being
+        # listed, which is enough for something that HAPPENED - but "leave it, that is not
+        # happening" is a decision about the work itself, and the next thing to notice the
+        # same gap (a stale thread, an unanswered email, a half-finished plan) proposes it
+        # all over again. The founder then has to say it twice, which is the thing they
+        # said once already.
+        if str(status).lower() in ("dropped", "cancelled", "abandoned", "wont_do"):
+            try:
+                what = row.get("description") or commitment_id
+                self._memory.save(
+                    self.company_id, "agent_learning",
+                    title=f"Dropped: {str(what)[:80]}",
+                    content=f"The founder said to leave this and it was closed as "
+                            f"{status}: {what}. Do not raise it again or propose picking "
+                            f"it back up - they have already decided.",
+                    source="chat",
+                )
+            except Exception as e:
+                log.debug(f"could not remember the drop: {e}")
         return (
             {"success": True, "commitment_id": commitment_id, "status": status},
             {"type": "commitment_resolved", "commitment_id": commitment_id, "status": status},
@@ -4379,27 +4447,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
     )
 
     # Tool outputs that count as "grounding" for a factual claim.
-    _GROUNDING_TYPES = {
-        "web_searched", "memory_searched", "research_done", "forecast_generated",
-        "growth_insight_done", "verified", "tasks_fetched", "approvals_fetched",
-        "metric_logged",
-        # Internal data reads/writes - figures sourced from these are NOT hallucinated.
-        "okrs_fetched", "task_overview_fetched", "commitments_fetched",
-        "objective_created", "key_result_updated", "task_created",
-        # A department's deliverable is grounded work, not Alex hallucinating.
-        "department_delegated",
-        # Crawled site data (e.g. competitor pricing) is sourced, not hallucinated.
-        "website_analyzed", "competitor_analyzed",
-        # A chart the user asked for renders figures already established this turn -
-        # its one-line caption isn't a fresh unverified claim.
-        "visualization",
-        # Figures recalled from a recorded decision or the fact timeline are sourced
-        # from the company's own history, not invented this turn.
-        "decisions_recalled", "timeline_recalled",
-        # Real GA4 / Search Console numbers pulled from the connected accounts.
-        "analytics_report", "search_console_report",
-        # A goal value measured from a connected source is real, not invented.
-        "goal_measured",
+    #: Action types that are NOT grounding - everything else is.
+    #:
+    #: This was the other way round: a list of the types that counted as having looked
+    #: something up. Every tool added since had to be remembered here, and none were, so
+    #: `meeting_hold_resolved` - a turn that had just moved a real booking - was read as a
+    #: turn that opened nothing, and an accurate reply got "I did not open your account to
+    #: check" stapled to the end of it. A list that must be updated by hand each time
+    #: anything is added is a list that is wrong by default.
+    #:
+    #: Inverted, it is closed: an action reports that a tool ran and returned something,
+    #: and the exceptions are the handful of entries that are ABOUT the turn rather than
+    #: from it - measurements of this reply, notes to the next step, and the tools that
+    #: could not run at all. A tool that errored grounds nothing, and a draft was written
+    #: rather than read.
+    _NOT_GROUNDING = {
+        "goal_measured", "metric_logged", "anomaly_detected", "next_steps",
+        "error", "needs_clarification", "clarification_needed",
+        "connect_tool_suggestion", "integrations_needed", "tool_action_draft",
+        "status", "token", "done", "orchestration",
     }
 
     def _has_ungrounded_claim_figure(self, reply: str) -> bool:
@@ -4484,14 +4550,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         """
         if not reply or len(reply.split()) < 25:
             return ""
-        # A GROUNDING action, not merely any action. "goal_measured" and its like are
-        # bookkeeping about the turn, not a source for it - counting them let a reply that
-        # opened nothing pass as sourced, which is the exact case this exists for. Anything
-        # delegated counts too: the specialist did the looking.
-        _bookkeeping = {"goal_measured", "metric_logged", "anomaly_detected", "next_steps"}
+        # A GROUNDING action, not merely any action: an entry that measures this reply or
+        # reports that a tool could NOT run is about the turn, not a source for it, and
+        # counting those let a reply that opened nothing pass as sourced - the exact case
+        # this exists for. Everything else did open something, including anything delegated:
+        # the specialist did the looking.
         if any(
-            ((t := str(a.get("type") or "")) in self._GROUNDING_TYPES and t not in _bookkeeping)
-            or "delegated" in t
+            (t := str(a.get("type") or "")) not in self._NOT_GROUNDING or "delegated" in t
             for a in actions
         ):
             return ""
@@ -4907,7 +4972,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # "delegate_to_specialist",
     )
 
-    def _chat_tools(self) -> list | None:
+    def _chat_tools(self, prompt: str = "") -> list | None:
         """The small tools a chat turn keeps.
 
         The point of skipping the tool loop is that the turn is ONE fast call. Handing the
@@ -4916,6 +4981,32 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         dangerous ones".
         """
         wanted = set(self._CHAT_TOOLS)
+        # SETTLING IS NOT STARTING. `resolve` is kept out of the standing list by the rule
+        # above - a chat turn must not set work in motion - but answering a question Alex
+        # already asked sets nothing in motion, it closes something already open.
+        #
+        # Without it the founder's answer has nowhere to go, and the failure is the worst
+        # shape available: measured on the same "2:30 AM nahi ho payega" twice, one run
+        # reached the tool and the other wrote "Meeting time rejected - waiting for a new
+        # slot" while the request sat untouched and the contact heard nothing. An answer
+        # that lands only when the turn happens to be routed the long way round is worse
+        # than one that never lands, because the founder learns it works.
+        #
+        # Carried only while something is waiting - read off the prompt this turn was
+        # built from, so the reach appears exactly when there is something for a "haan" to
+        # land on, and goes again once there is not.
+        # Follow-ups belong here too, and for the sharper half of the same reason: the
+        # founder saying "ignore that one" is an instruction to the record, and without
+        # `resolve` a chat turn can only agree out loud and leave it open - so it is raised
+        # again in the next answer. Measured: told to ignore an overdue coffee meeting,
+        # the very next sentence asked for that person's email address.
+        from app.agents.ceo.prompt import (
+            FOLLOWUPS_HEADLINE, HOLD_HEADLINE, QUESTIONS_HEADLINE,
+        )
+
+        if any(h in (prompt or "")
+               for h in (HOLD_HEADLINE, QUESTIONS_HEADLINE, FOLLOWUPS_HEADLINE)):
+            wanted.add("resolve")
         offered = self._get_tools() or []
         keep = [t for t in offered if (t.get("function") or {}).get("name") in wanted]
         # A name that matches nothing is a capability this quietly does not have. Said out
@@ -5118,6 +5209,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             asyncio.to_thread(self._build_prompt, company),
             asyncio.to_thread(self._history_messages_fast, history),
         )
+        # One turn, one chance to be told something is wrong. See `_schedule_event`.
+        self._sanity_refused_turn = False
+        self._turn_message = user_message or ""
         extras = self._prompt_extras()
         if extras:
             system_prompt += f"\n\n{extras}"
@@ -5135,6 +5229,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         auto_ctx = await self._await_auto_context(auto_ctx_task)
         if auto_ctx:
             messages.append({"role": "system", "content": auto_ctx})
+
+        # AND SO DOES THE THING WAITING ON THEM, for exactly the reason given below about
+        # the script rule: distance is what stops an instruction working. The waiting time
+        # is stated thousands of tokens back in the standing prompt, while `auto_ctx` -
+        # whatever memory search turned up - lands right against the founder's sentence.
+        # Measured, that is enough to lose the turn: asked to book the time waiting on
+        # them, the recalled fragment won, and Alex went looking for the email address of
+        # somebody from an old thread who had nothing to do with it.
+        _held = _waiting_block(system_prompt)
+        if _held:
+            messages.append({"role": "system", "content": _held})
 
         # THE SCRIPT RULE HAS TO BE HERE TOO, not only next to the final reply.
         #
@@ -6466,7 +6571,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             #
             # It costs nothing when unused: the model writes prose and this turn is the
             # single call it always was.
-            chat_tools = self._chat_tools() if skip_phase1 else None
+            chat_tools = self._chat_tools(system_prompt) if skip_phase1 else None
             if chat_tools:
                 stream_kwargs["tools"] = chat_tools
                 stream_kwargs["tool_choice"] = "auto"
@@ -6532,9 +6637,13 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # empty deliverable is still detected (full_reply is pre-seeded with
             # the lead-in) and the fallback below fires.
             asked_for = {}
+            _finish = None
+            _chunks = 0
             async for chunk in stream:
                 if not chunk.choices:
                     continue
+                _chunks += 1
+                _finish = getattr(chunk.choices[0], "finish_reason", None) or _finish
                 delta = chunk.choices[0].delta
                 # Streamed tool calls arrive in fragments - the name in one chunk, the
                 # arguments a few characters at a time after it - so they are stitched
@@ -6554,6 +6663,34 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     full_reply += delta_content
                     yield {"type": "token", "content": delta_content}
                     await asyncio.sleep(0)
+
+            log.info(f"chat stream [{provider}]: chunks={_chunks} finish={_finish!r} "
+                     f"text={len(phase2_reply)} asked={[v['name'] for v in asked_for.values()]}")
+
+            # A TOOL CALL WRITTEN AS PROSE IS STILL A TOOL CALL. Some models print the
+            # call as text instead of emitting it - the tool loop has salvaged that for a
+            # while, and a chat turn did not, so the same sentence worked or did not
+            # depending on which shape the model happened to produce.
+            #
+            # What made it worth finding: the discarded shape does not look like a
+            # failure. The markup is stripped, nothing is left, and the founder is told
+            # "Done - see the details below" over a request that was never touched. "nahi,
+            # 2:30 AM nahi ho payega" answered that way twice, while the contact waited.
+            if not asked_for and phase2_reply and not strip_embedded_tool_markup(
+                    phase2_reply).strip():
+                import json as _json
+
+                salvaged = parse_embedded_tool_calls(phase2_reply)
+                for _i, (_name, _args) in enumerate(salvaged):
+                    asked_for[_i] = {"id": f"written-{_i}", "name": _name,
+                                     "args": _json.dumps(_args or {})}
+                if salvaged:
+                    log.warning(f"chat turn wrote its tool call as text - salvaged "
+                                f"{[n for n, _ in salvaged]}")
+                    # The markup is not an answer, and leaving it in place would both
+                    # block the run below and be read back to the founder as one.
+                    full_reply = full_reply[:len(full_reply) - len(phase2_reply)]
+                    phase2_reply = ""
 
             # She asked for something. Run it, hand her the answer, and let her write -
             # ONE round, and without tools the second time, so a turn can never sit here
@@ -6637,6 +6774,10 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # DELIVERABLE (phase2), not the lead-in, so a present lead-in can't hide
         # a missing deliverable.
         if not strip_embedded_tool_markup(phase2_reply or "").strip():
+            # What the model actually produced, since "Done - see the details below" is
+            # the one reply that tells the reader nothing about why it is there.
+            log.warning(f"CeoAgent chat turn produced no deliverable - raw: "
+                        f"{(phase2_reply or '')[:300]!r}")
             fallback = (
                 self._fallback_reply_from_actions(actions)
                 or "Done - see the details below."

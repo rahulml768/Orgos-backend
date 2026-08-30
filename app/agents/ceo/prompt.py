@@ -19,6 +19,15 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: The two headlines that mean "the founder's next sentence may be an ANSWER".
+#: Named rather than typed twice: the chat turn decides whether to carry `resolve` by
+#: looking for these in the prompt it just built, and a heading reworded in one place
+#: and not the other takes the founder's "haan" back to going nowhere - silently.
+HOLD_HEADLINE = "WAITING ON YOUR WORD"
+QUESTIONS_HEADLINE = "STILL WAITING ON THEM"
+FOLLOWUPS_HEADLINE = "OPEN FOLLOW-UPS"
+
+
 def _founder_line(company: dict) -> str:
     """Who Alex is writing on behalf of, for anything that goes out over their name.
 
@@ -131,6 +140,7 @@ def build_system_prompt(
     insights: list | None = None,
     search_config: dict | None = None,
     open_questions: list | None = None,
+    scheduling_holds: list | None = None,
     playbooks: list | None = None,
     initiatives: list | None = None,
     refused_suggestions: list | None = None,
@@ -230,8 +240,16 @@ def build_system_prompt(
             for c in commitments
         )
         commitments_str = (
-            f"\n\nOPEN FOLLOW-UPS ({len(commitments)}) - things you committed to earlier. "
-            "Proactively act on or mention these when relevant. Mark done via resolve_commitment once handled:\n"
+            f"\n\n{FOLLOWUPS_HEADLINE} ({len(commitments)}) - things you committed to "
+            "earlier. Proactively act on or mention these when relevant. Mark done via "
+            "resolve_commitment once handled.\n"
+            "  AND CLOSE THE ONES THEY DROP. When the founder says to leave one - forget "
+            "it, ignore it, it is not happening - that is an instruction about the record, "
+            "not just about this reply: resolve it with "
+            "resolve(kind='commitment', id=<id>, outcome='dropped'). Left open it comes "
+            "back in the next answer and the one after, so they have to say it again, and "
+            "an assistant that keeps raising what it was told to drop is one they stop "
+            "reading. Never ask for details of something they have just set aside.\n"
             f"{commit_lines}"
         )
     else:
@@ -241,6 +259,31 @@ def build_system_prompt(
     # Without this an unprompted question is fire-and-forget - a founder who read the
     # nudge and meant to reply later is never asked again, and the next conversation
     # opens as though Alex had never wondered.
+    holds = scheduling_holds or []
+    holds_str = (
+        f"\n\n{HOLD_HEADLINE} - a time somebody asked for that falls outside your "
+        "working day. Nothing is booked and they have not been told either way:\n"
+        + "\n".join(
+            f"  - {h.get('contact_name') or h.get('contact_email')} asked for "
+            f"{h.get('local')} ({h.get('purpose') or 'a meeting'})"
+            for h in holds)
+        + "\n  THE ANSWER IS THEIRS, AND THE HOUR IS NOT YOURS TO JUDGE. An hour you "
+          "would not have picked is the whole reason they were asked rather than told, so "
+          "'yes' to a time that looks unreasonable is still yes - deciding it is too early "
+          "for them and turning it down in their name is the one thing this must never do. "
+          "\n  THERE IS NOTHING HERE TO CHOOSE BETWEEN. The time is already named and "
+          "already free; the only thing missing is a yes or a no. The moment they give "
+          "one - in any words, in the middle of anything else - settle it with "
+          "resolve(kind='meeting_time', outcome='accepted'|'rejected'). Accepting books "
+          "that exact time and answers them, so asking which time they mean is asking "
+          "them to pick from a list that does not exist. Rejecting is what produces other "
+          "times, and the tool takes them from the real diary - times typed into a reply "
+          "instead were never free, never sent, and nobody but you ever sees them. Their "
+          "answer reaches the contact NOWHERE ELSE, so a reply you merely acknowledge is "
+          "a person left waiting."
+        if holds else ""
+    )
+
     questions = open_questions or []
     if questions:
         q_lines = "\n".join(
@@ -250,7 +293,7 @@ def build_system_prompt(
             for q in questions
         )
         questions_str = (
-            f"\n\nSTILL WAITING ON THEM ({len(questions)}) - questions YOU asked, "
+            f"\n\n{QUESTIONS_HEADLINE} ({len(questions)}) - questions YOU asked, "
             "unprompted, that have no answer yet:\n"
             f"{q_lines}\n"
             "  Raise one only when it FITS - the founder opened this conversation for "
@@ -491,7 +534,7 @@ Profile:
 {profile_str}
 Active AI teams ({len(dept_names)}): {departments_str}{team_str}
 Connected tools: {integrations_str}{email_note}{broken_str}
-Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{playbooks_str}{initiatives_str}{suggestions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
+Open tasks: {pending_tasks_count} | Overdue: {overdue_tasks_count} | Pending approvals: {pending_approvals_count}{commitments_str}{questions_str}{holds_str}{playbooks_str}{initiatives_str}{suggestions_str}{okrs_str}{decisions_str}{insights_str}{prefs_str}
 
 CRITICAL: When asked about departments, team, tools, tasks, or approvals - answer from the snapshot above. You know this org. Never say "I don't have this info" or "it's not in my memory."
 CRITICAL - TEAM EXISTENCE CHECK: The Active AI teams list above is the ONLY source of truth for which teams exist. This applies to EVERY team the user might name (Sales, Legal, Finance, HR, Product, Engineering, Design, or anything else) - never assume a team exists because it's a common business function. Before you state or imply that ANY team is ready, active, working, or "on it", confirm its name is in that list. If the user asks for a team that is NOT listed: (1) say plainly, in your first sentence, that it isn't installed yet - never imply it exists or is standing by; (2) for a catalog team (Marketing, Sales, Finance, HR & People) CALL the delegate/department tool so the Install & run card appears - never send them to the Departments page in prose, and never only suggest installing without the card; (3) for any other team, offer a temporary Create & run spin-up; (4) then continue naturally with whatever any team you DO have can already handle. Apply this on every reply that mentions a team, not just the first in a thread.

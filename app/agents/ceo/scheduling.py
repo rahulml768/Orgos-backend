@@ -82,6 +82,108 @@ class SchedulingMixin:
              "failed": len(result.get("failed") or [])},
         )
 
+    def _waiting_hold(self) -> str:
+        """The one time waiting on the founder, in words, or "" when none is.
+
+        Read fresh rather than off the prompt: this decides whether a booking happens, and
+        the snapshot behind the prompt can be up to its TTL old - long enough for a hold to
+        have been settled a minute ago by an answer somewhere else.
+        """
+        try:
+            from app.services.scheduling.scheduling_reply_service import (
+                SchedulingReplyService,
+            )
+
+            rows = SchedulingReplyService().holds(self.company_id, limit=1)
+            if not rows:
+                return ""
+            h = rows[0]
+            who = h.get("contact_name") or h.get("contact_email")
+            return f"{h.get('local')} with {who} ({h.get('purpose') or 'a meeting'})"
+        except Exception as e:
+            log.debug(f"hold lookup skipped: {e}")
+            return ""
+
+    def _recorded_zone(self) -> str | None:
+        """The company's own time zone, from the recorded working week."""
+        try:
+            from app.services.hiring.scheduling import HiringSchedulingService
+
+            prefs = HiringSchedulingService().get(self.company_id) or {}
+            return prefs.get("timezone") if prefs.get("configured") else None
+        except Exception as e:
+            log.debug(f"zone lookup skipped: {e}")
+            return None
+
+    def _address_for(self, name: str) -> dict:
+        """The one address recorded for this name: {email} | {candidates} | {}.
+
+        Only ever returns an address that somebody actually corresponded with - the graph
+        records them from real messages - so this can never produce an invented one, which
+        is the failure the caller's check exists to prevent.
+        """
+        name = (name or "").strip()
+        if not name:
+            return {}
+        try:
+            from app.services.memory.graph_service import GraphService
+
+            res = GraphService().lookup(self.company_id, name, depth=1) or {}
+        except Exception as e:
+            log.debug(f"address lookup skipped: {e}")
+            return {}
+        if res.get("ambiguous"):
+            return {"candidates": [
+                {"name": c.get("name"), "emails": c.get("emails")}
+                for c in (res.get("candidates") or []) if c.get("emails")]}
+        emails = ((res.get("entity") or {}).get("attributes") or {}).get("emails") or []
+        return {"email": str(emails[0]).strip().lower()} if emails else {}
+
+    def _resolve_meeting_hold(self, args: dict) -> tuple[dict, dict]:
+        """The founder's yes or no to a time a contact asked for out of hours.
+
+        Held times were reported to the founder with "reply yes and I will book it", and
+        nothing anywhere read the reply - the request sat in `needs_founder` for good and
+        the contact heard nothing either way. This is the other half of that sentence.
+        """
+        # Lazy for the same reason as above: agent.py imports this mixin.
+        from app.agents.ceo.agent import _invalidate_snapshot
+        from app.services.scheduling.scheduling_reply_service import SchedulingReplyService
+
+        outcome = str(args.get("outcome") or "accepted").strip().lower()
+        accept = outcome not in ("rejected", "declined", "no", "cancelled")
+
+        # WHOSE ANSWER IS IT. `outcome` is the model's reading of the founder's sentence,
+        # and read is where it went wrong: told "haan theek hai, book kar do" about a 2:30
+        # AM meeting, it decided the hour was unreasonable and sent outcome='rejected' -
+        # turning down, in the founder's name, the thing the founder had just agreed to.
+        #
+        # So the yes/no is taken from their own words by the classifier that already
+        # answers exactly this question for the same decision arriving from WhatsApp or
+        # email. One question, one judge, wherever the answer comes in. It only overrides
+        # a clear reading: NEITHER, or the classifier being unreachable, leaves the model's
+        # outcome alone, because "yes but move it to 4" is not an answer either way.
+        said = (getattr(self, "_turn_message", "") or "").strip()
+        if said:
+            try:
+                from app.services.question_answers import _yes_no
+
+                verdict = _yes_no(said)
+                if verdict is not None and verdict != accept:
+                    log.info(f"meeting hold: model said {outcome!r}, their words say "
+                             f"{'yes' if verdict else 'no'} - going with them")
+                    accept = verdict
+            except Exception as e:
+                log.debug(f"meeting hold yes/no check skipped: {e}")
+        out = SchedulingReplyService().resolve_hold(
+            self.company_id, accept=accept, request_id=args.get("request_id"))
+        if out.get("error"):
+            return (out, {"type": "error", "tool": "resolve_meeting_hold",
+                          "message": out["error"]})
+        _invalidate_snapshot(self.company_id)
+        return (out, {"type": "meeting_hold_resolved", "booked": bool(out.get("booked")),
+                      "who": out.get("who")})
+
     def _propose_meeting(self, args: dict) -> tuple[dict, dict]:
         """Offer somebody times, and remember having offered them.
 
@@ -104,11 +206,34 @@ class SchedulingMixin:
         email = (args.get("contact_email") or "").strip().lower()
         purpose = (args.get("purpose") or "").strip()
         if "@" not in email or "." not in email.split("@")[-1]:
-            return ({"error": "That is not an address I can write to. Look the person up "
-                              "with graph_lookup, or ask the founder for it - never "
-                              "assemble an address out of somebody's name.",
-                     "needs": "contact_email"},
-                    {"type": "error", "tool": "propose_meeting"})
+            # LOOK, THEN ASK. Told to arrange something with a name, the model reached
+            # this refusal, read "look the person up", and answered the founder with "it
+            # failed, shall I try again?" - about somebody whose address was already in
+            # the graph because we had emailed them before. Being asked for a detail their
+            # own system recorded last week is the thing that makes a product feel like it
+            # forgets, so the lookup happens here instead of being requested.
+            #
+            # Still refuses when the graph is unsure: no card, or two people of that name
+            # who both have addresses, and asking is then the only honest move - but the
+            # question is "which of these?", not "what is it?".
+            found = self._address_for(args.get("contact_name") or "")
+            if found.get("email"):
+                email = found["email"]
+                log.info(f"propose_meeting: looked up "
+                         f"{args.get('contact_name')!r} -> {email}")
+            elif found.get("candidates"):
+                return ({"error": "More than one person by that name has an address on "
+                                  "record, so this needs the founder to say which.",
+                         "candidates": found["candidates"],
+                         "instruction": "Name them and their addresses and ask which one "
+                                        "they mean - do not pick."},
+                        {"type": "error", "tool": "propose_meeting"})
+            else:
+                return ({"error": "That is not an address I can write to, and there is "
+                                  "nobody by that name in the graph. Ask the founder for "
+                                  "it - never assemble an address out of somebody's name.",
+                         "needs": "contact_email"},
+                        {"type": "error", "tool": "propose_meeting"})
         if not purpose:
             return ({"error": "purpose is required - it is what the email says this is for"},
                     {"type": "error", "tool": "propose_meeting"})
@@ -180,7 +305,14 @@ class SchedulingMixin:
                          "clashes": [str(t) for t in taken]},
                         {"type": "error", "tool": "propose_meeting"})
             slots = [t.isoformat() for t in free]
-            zone, checked = None, not partial
+            # THE ZONE IS THE COMPANY'S, NOT THE SLOT LIST'S. Times worked out by
+            # `open_slots` come back with the recorded zone attached; times named by the
+            # caller came with none, and this stored None - so the row had no zone, and
+            # every later reading of it fell back to UTC. Measured end to end: a 10:30 IST
+            # slot was written to the contact as "Tue 1 Sep, 5:00 AM", and the founder's
+            # own notification said the same. The hour was right and the label was five and
+            # a half hours wrong, which is worse than either.
+            zone, checked = self._recorded_zone(), not partial
         else:
             # A MEETING, NOT AN INTERVIEW. The founder's own diary: an evening call with
             # another timezone or coffee before the office opens is theirs to take, and
@@ -434,6 +566,18 @@ class SchedulingMixin:
             return True
         return bool(self._CLOCK_RE.search(said))
 
+    #: An email address written by the founder. Deliberately the only person-shape read
+    #: here: a name can be a stranger, a colleague or a word, and telling them apart is the
+    #: guesswork this file keeps out of guards - an address is unambiguous and they typed
+    #: it themselves.
+    _ADDRESS_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
+
+    def _founder_named_someone(self) -> str:
+        """An address the founder put in the message that set this off, or ""."""
+        m = self._ADDRESS_RE.search(
+            (getattr(self, "_current_user_message", "") or "").strip())
+        return m.group(0) if m else ""
+
     def _event_sanity(self, starts_at: str, attendees: list, *, confirmed: bool) -> str:
         """What is odd about this meeting, in one sentence, or "".
 
@@ -448,9 +592,20 @@ class SchedulingMixin:
         # A TIME NOBODY GAVE IS A TIME NOBODY AGREED TO. Only when this will reach other
         # people: putting a private block on your own calendar at a time Alex picked is a
         # convenience, and mailing an invitation for it is not.
-        if attendees and not self._founder_named_a_time():
-            return ("You did not say when, so I picked a time - and this one emails "
-                    f"{', '.join(str(a) for a in attendees[:3])} an invitation.")
+        # ASKED OF THE FOUNDER'S WORDS, NOT OF THE ARGUMENTS. The rule was read off
+        # `attendees`, so a call that simply left the person out walked past it: told to
+        # arrange a coffee meeting with an address, the model booked "Coffee meeting" at an
+        # hour it chose, with nobody on it, and reported it as set. Nobody was invited,
+        # nobody was offered a time, and from the founder's side it read as done.
+        #
+        # Whether somebody else is in this meeting is the founder's to say, and they said
+        # it - an address in their own sentence is not something a model produced.
+        for_them = attendees or ([self._founder_named_someone()]
+                                 if self._founder_named_someone() else [])
+        if for_them and not self._founder_named_a_time():
+            return ("You did not say when, so I picked a time - and this meeting is with "
+                    f"{', '.join(str(a) for a in for_them[:3])}, who never agreed to it. "
+                    "Offering them real free times is what propose does; this books.")
         from datetime import datetime, timezone, timedelta
 
         try:
@@ -525,8 +680,54 @@ class SchedulingMixin:
         # These are questions, not refusals. A 3am call with Sydney is a real meeting and a
         # founder who says so twice should get it - what must not happen is one arriving
         # because nobody asked.
+        # "BOOK IT" WITH A TIME ALREADY WAITING MEANS THAT TIME. While a contact's
+        # requested hour sits unanswered, the founder saying to book something is
+        # overwhelmingly about the thing they were asked - and this tool is where that goes
+        # wrong, because it can invent every detail it is missing. Measured, answering
+        # "haan theek hai, book kar do" it produced a meeting with a person who was not in
+        # the conversation, at a time nobody named, on a date already past.
+        #
+        # Not a refusal: they are allowed to arrange something else while a hold waits. It
+        # is a question, and like the sanity check below the answer has to come from them -
+        # so this closes self-confirmation for the rest of the turn too.
+        held = self._waiting_hold()
+        if held and not args.get("confirmed"):
+            self._sanity_refused_turn = True
+            return ({"waiting_on_you": held,
+                     "instruction": (
+                         f"Nothing created. {held} is still waiting on your word. If "
+                         f"booking that is what they meant, settle it with "
+                         f"resolve(kind='meeting_time', outcome='accepted') - it books "
+                         f"that exact time and answers the contact. If they really do mean "
+                         f"a different meeting, say back what you are about to create and "
+                         f"let them tell you to go ahead.")},
+                    {"type": "event_needs_confirmation", "reason": "a time is waiting"})
+
+        # A GATE THE ASKER CAN OPEN IS NOT A GATE. `confirmed` means the founder was
+        # shown the problem and said do it anyway - but nothing stopped the model from
+        # reading its own refusal and calling straight back with confirmed=true, in the
+        # same turn, with the founder never asked. Measured: told "haan theek hai, book kar
+        # do" about a held meeting, it invented a different meeting with a different
+        # person, was refused for a date in the past, set confirmed=true itself, and put
+        # "Coffee with Ritu" on the calendar for a day that had already gone - with an
+        # invitation to a real address.
+        #
+        # The founder cannot answer in the middle of a turn, so a confirmation raised
+        # AFTER a refusal in that same turn cannot be theirs. A first call that already
+        # carries confirmed=true is untouched: that one came from something they actually
+        # said, and refusing it would cost a round trip for no reason.
+        if bool(args.get("confirmed")) and getattr(self, "_sanity_refused_turn", False):
+            return ({"error": "Nothing has been created. You were asked to check this with "
+                              "them and they have not answered yet - their answer is the "
+                              "only thing `confirmed` can mean.",
+                     "instruction": "Put the question to them in one line and wait. If "
+                                    "they say go ahead, you will be able to do it then."},
+                    {"type": "error", "tool": "schedule_event",
+                     "message": "self-confirmed after a refusal"})
+
         problem = self._event_sanity(starts_at, attendees, confirmed=bool(args.get("confirmed")))
         if problem:
+            self._sanity_refused_turn = True
             return ({"needs_confirmation": True, "reason": problem,
                      "instruction": (
                          f"Do NOT create this yet. {problem} Say it back to them in one "

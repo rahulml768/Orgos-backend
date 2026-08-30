@@ -34,7 +34,12 @@ log = get_logger(__name__)
 #: How many raw slots to generate per slot actually wanted. The busy filter removes some,
 #: and an `earliest` cut-off removes more, so asking for exactly what we need returns fewer
 #: than we need on any diary that is not empty.
-OVERSAMPLE = 6
+# Twelve, not six. Generation walks each working day from its start, so the candidate
+# pool IS the front of the day - at six, three slots came from eighteen candidates that
+# barely reached lunchtime, and _spread could only ever choose between 10:00, 10:30 and
+# 11:00. Spreading the hour needs a day to spread across. MAX_GENERATED still caps the
+# work, and every extra candidate is discarded in the same pass.
+OVERSAMPLE = 12
 
 #: Ceiling on that oversampling. Generating a hundred candidate times to hand back three is
 #: work nobody sees, and the horizon runs out long before it helps.
@@ -127,6 +132,8 @@ class AvailabilityService:
             company_id, duration_minutes=duration_minutes, count=generate,
             day_from=after.timetz().replace(tzinfo=None) if after and (after.hour or after.minute) else None,
             day_to=before.timetz().replace(tzinfo=None) if before and (before.hour or before.minute) else None,
+            # The date half of `earliest`, which until now only narrowed the results.
+            not_before=after,
             # One day means spreading across days has nothing to spread over; the variety
             # the founder wants is inside that day.
             per_day_override=generate if same_day else None)
@@ -212,15 +219,35 @@ class AvailabilityService:
         for t in sorted(free):
             by_day.setdefault(t.astimezone(tz).date(), []).append(t)
 
-        # One pass per round: the earliest unused time from each day in turn, so three
-        # options land on three days before any day offers a second.
+        # One pass per round: one time from each day in turn, so three options land on
+        # three days before any day offers a second.
+        #
+        # AND A DIFFERENT HOUR EACH TIME. Taking the earliest from every day spreads the
+        # DATES and leaves the CLOCK identical - measured, asking for six slots returned
+        # six different days, every one of them at 10:00. That is the same failure this
+        # method was written to avoid, arriving by the other road: somebody who cannot do
+        # mornings is out of all six for one reason, and the founder looks unavailable for
+        # most of a week they were free for.
+        #
+        # So each round reaches further into the day than the last: first the earliest
+        # free time, then past the first third, then past the second. Every one of them is
+        # still a real opening - this only chooses among times already known to be free.
         picked: list[datetime] = []
+        taken = 0
         while len(picked) < wanted and any(by_day.values()):
             for day in sorted(by_day):
                 if len(picked) >= wanted:
                     break
-                if by_day[day]:
-                    picked.append(by_day[day].pop(0))
+                times = by_day[day]
+                if not times:
+                    continue
+                # Depth follows the COUNT SO FAR, not the round: three slots are all found
+                # in the first pass over three different days, so a per-round rotation
+                # never advances and every offer comes back at the same hour.
+                # 1st → earliest, 2nd → a third into the day, 3rd → two thirds in.
+                at = min(len(times) - 1, (len(times) * (taken % 3)) // 3)
+                picked.append(times.pop(at))
+                taken += 1
         return sorted(picked)
 
     # ── Whether a time is free ───────────────────────────────────────────────
