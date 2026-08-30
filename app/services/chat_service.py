@@ -458,6 +458,11 @@ class ChatService:
 
     def get_sessions(self, company_id: str, *, limit: int = 20, offset: int = 0) -> dict:
         rows, total = self._sessions.get_by_company(company_id, limit=limit, offset=offset)
+        # Which of them is waiting on the founder - see `awaiting_reply`. Sent with the
+        # list rather than fetched per row, so the sidebar can mark them on first paint.
+        waiting = self._sessions.awaiting_reply([r.get("id") for r in rows])
+        for row in rows:
+            row["awaiting_you"] = str(row.get("id")) in waiting
         return {"sessions": rows, "total": total, "has_more": offset + len(rows) < total}
 
     def create_session(self, company_id: str) -> dict:

@@ -406,6 +406,15 @@ class SchedulingReplyService:
     # ── One reply ────────────────────────────────────────────────────────────
 
     def handle(self, req: dict, message: dict) -> str:
+        # THEY HAVE WRITTEN SINCE, SO THE OLD QUESTION IS DEAD. This message arrived after
+        # the hold was placed - that is the only way it reaches here - which means the hour
+        # the founder is being asked about is no longer the one being discussed. Left
+        # standing, the founder answers a question the contact has already replaced, and
+        # "yes" books a time nobody is still asking for.
+        if (req.get("status") or "") == "needs_founder":
+            self._withdraw_hold(req)
+            req = {**req, "status": "handling", "chosen_slot": None}
+
         options = [t for t in (_parse(o) for o in (req.get("options") or [])) if t]
         if not options:
             self._requests.hand_back(str(req["id"]), "the offered times could not be read")
@@ -430,6 +439,24 @@ class SchedulingReplyService:
             f"{req.get('purpose')} and I couldn't settle it: "
             f"{verdict.get('note') or 'it was not about the times'}."))
         return "handed_back"
+
+    def _withdraw_hold(self, req: dict) -> None:
+        """Take back a time-approval question the contact has overtaken. Never fatal."""
+        self._requests.patch(str(req["id"]), {"status": "handling", "chosen_slot": None})
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+
+            repo = OpenQuestionRepository()
+            for q in repo.unanswered(req["company_id"], limit=25):
+                if (q.get("subject_kind") == "scheduling_confirm"
+                        and str(q.get("subject_id")) == str(req["id"])):
+                    repo.answer(str(q["id"]), req["company_id"],
+                                "withdrawn - they wrote again with a different time")
+        except Exception as e:
+            log.debug(f"could not withdraw the hold question: {e}")
+        self._forget_snapshot(req["company_id"])
+        log.info(f"scheduling: hold withdrawn on {str(req['id'])[:8]} - the contact wrote "
+                 f"again before the founder answered")
 
     def _judge(self, req: dict, message: dict, options: list) -> dict | None:
         from app.agents.ceo.agent import _default_use_gemini, _llm_call
@@ -849,22 +876,23 @@ class SchedulingReplyService:
                 return None
 
         tz = self._zone(req.get("timezone"))
-        anchor = None
+        # A DATE IN THEIR OWN WORDS BEATS ANYTHING WE INFER. They are allowed to name a day
+        # we never offered, and when they do it is not a hint - it is the answer. This used
+        # to be consulted last, after the shortcut below had already decided, so "next week
+        # 8th sept 3:30am Tokyo time" was booked onto the 1st: every option we had sent
+        # happened to be on the 1st, and one-day-offered was read as one-day-meant. The
+        # date they wrote was sitting in the same sentence, unread.
+        anchor = self._day_they_named(
+            str(verdict.get("counter") or verdict.get("note") or ""), clock_tz or tz)
         idx = verdict.get("counter_day")
-        if isinstance(idx, int) and 0 <= idx < len(options):
+        if not anchor and isinstance(idx, int) and 0 <= idx < len(options):
             anchor = options[idx].astimezone(tz).date()
-        else:
-            # No pointer. Safe only when the offer left no ambiguity to point at - every
-            # option on one day, which is exactly the "is tomorrow free?" case.
+        if not anchor:
+            # No date, no pointer. Safe only when the offer left no ambiguity to point at -
+            # every option on one day, which is exactly the "is tomorrow free?" case.
             days = {o.astimezone(tz).date() for o in options}
             if len(days) == 1:
                 anchor = days.pop()
-        if not anchor:
-            # THEY ARE ALLOWED TO NAME A DAY WE DID NOT OFFER. Pointing at our list only
-            # works while the answer is inside it, and "how about the 8th of September" is
-            # the commonest reply there is.
-            anchor = self._day_they_named(
-                str(verdict.get("counter") or verdict.get("note") or ""), clock_tz or tz)
         if not anchor:
             return None
 

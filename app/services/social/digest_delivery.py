@@ -113,7 +113,8 @@ def owner_phone(owner_id: str) -> str:
         return ""
 
 
-def open_chat_thread(company_id: str, body: str, *, title: str) -> str | None:
+def open_chat_thread(company_id: str, body: str, *, title: str,
+                     ref: str | None = None) -> str | None:
     """A chat in the app holding what Alex wrote, so the founder can answer it there.
 
     Slack threads, the briefings table and email all reach the founder and none of them
@@ -130,7 +131,16 @@ def open_chat_thread(company_id: str, body: str, *, title: str) -> str | None:
             ChatMessageRepository, ChatSessionRepository,
         )
 
-        session = ChatSessionRepository().create_session(company_id, title=title)
+        sessions = ChatSessionRepository()
+        # THE SAME MEETING IS ONE CONVERSATION. Every update used to arrive as its own new
+        # chat, so arranging one coffee left the founder with six threads all called
+        # "Scheduling: Coffee meeting" - and the one they had actually typed in was buried
+        # under notices about it. `ref` names the thing being discussed, so the second
+        # update lands under the first, and under the founder's own message when the
+        # request was started from a chat (see `_propose_meeting`).
+        session = sessions.find_by_external_ref(company_id, ref) if ref else None
+        if not session:
+            session = sessions.create_session(company_id, title=title, external_ref=ref)
         ChatMessageRepository().add(
             session["id"], "assistant", body,
             metadata={"proactive": True, "unprompted": True})
@@ -181,7 +191,9 @@ def deliver(
 
     # The chat comes first so every other channel can carry its link. A notification the
     # founder cannot reply to is where a good plan goes to die.
-    session_id = open_chat_thread(company_id, body, title=chat_title or subject)
+    session_id = open_chat_thread(
+        company_id, body, title=chat_title or subject,
+        ref=f"{kind}:{subject_id}" if subject_id else None)
     if session_id:
         sent["chat"] = True
         sent["refs"]["chat"] = {"session_id": session_id}
@@ -235,10 +247,36 @@ def deliver(
                                          "thread_id": res.get("ts") or ""}
                 posted = True
         if not posted:
+            # THE SAME TOKEN, ON THE ORDINARY PATH TOO. Only `want_thread` digests used the
+            # bot token; everything else - the morning briefing among them - went through
+            # `notify`, which starts a thread, returns immediately and reports nothing. So
+            # `sent["slack"]` stayed False whatever happened, the caller logged a delivery
+            # that had not been confirmed, and a Slack that was posting fine and a Slack
+            # that was refusing everything produced identical output. The founder asked
+            # twice why nothing arrived; there was no line anywhere that could answer it.
+            from app.messaging.adapters.slack import post_message
+            from app.messaging.links import resolve_company_id
+            from app.messaging.adapters.slack import bot_team_id
+
+            try:
+                team = bot_team_id()
+                # A bot token speaks for one workspace: post with it only when that
+                # workspace is this company's, or one company's digest lands in another's.
+                if team and resolve_company_id("slack", team) == company_id:
+                    posted = bool(post_message(channel, header + body))
+                    if not posted:
+                        log.warning(f"Slack took the digest for {company_id[:8]} nowhere "
+                                    f"(channel={channel!r}) - bot token posted nothing.")
+            except Exception as e:
+                log.warning(f"Slack bot post failed for {company_id[:8]}: {e}")
+        if not posted:
+            # Last resort: the company's own connection, through Pipedream. Fire and
+            # forget by nature, so it is reported as attempted rather than as delivered.
             from app.services.social.slack_service import notify
             notify(company_id, header + body, channel=channel)
-        else:
-            sent["slack"] = True
+            log.info(f"digest[{company_id[:8]}]: Slack handed to the company connection - "
+                     f"delivery not confirmed")
+        sent["slack"] = posted
     except _SkipBroadcast:
         pass
     except Exception as e:

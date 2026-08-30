@@ -104,6 +104,32 @@ class SchedulingMixin:
             log.debug(f"hold lookup skipped: {e}")
             return ""
 
+    def _claim_thread_for(self, request_id: str) -> None:
+        """Mark the chat this request was started in as the one it belongs to.
+
+        Then every later update about this meeting is delivered into the conversation the
+        founder was already having, instead of arriving as a new chat beside it. Best
+        effort: a request started from a sweep or a webhook has no chat to claim, and that
+        is the ordinary case, not a failure.
+        """
+        session_id = getattr(self, "_thread_id", None)
+        if not session_id:
+            # Worth a line: it is the difference between updates arriving in the founder's
+            # own conversation and arriving as a chat of their own.
+            log.info(f"scheduling: no chat to attach {request_id[:8]} to - updates about "
+                     f"it will open their own thread")
+            return
+        try:
+            from app.repositories.chat_repository import ChatSessionRepository
+
+            repo = ChatSessionRepository()
+            existing = repo.get_session(str(session_id), self.company_id) or {}
+            # Never steal a chat that already stands for something else.
+            if existing and not (existing.get("external_ref") or "").strip():
+                repo.update(str(session_id), {"external_ref": f"scheduling:{request_id}"})
+        except Exception as e:
+            log.debug(f"could not claim the chat for {request_id}: {e}")
+
     def _recorded_zone(self) -> str | None:
         """The company's own time zone, from the recorded working week."""
         try:
@@ -359,6 +385,9 @@ class SchedulingMixin:
             return ({"error": "Could not open that scheduling conversation - nothing has "
                               "been sent."},
                     {"type": "error", "tool": "propose_meeting"})
+
+        # This chat is now the conversation about this meeting - every update lands here.
+        self._claim_thread_for(str(row["id"]))
 
         # ── The email ────────────────────────────────────────────────────────
         subject, body = self._meeting_invite_text(args.get("contact_name"), purpose,

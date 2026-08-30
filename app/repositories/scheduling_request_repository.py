@@ -131,10 +131,22 @@ class SchedulingRequestRepository(BaseRepository):
             return None
 
     def live(self, company_id: str | None = None, limit: int = 50) -> list:
-        """Offers that have been sent and not yet answered or expired."""
+        """Offers that have been sent and not yet settled or expired.
+
+        `needs_founder` is in here as well as `offered`. A thread parked on the founder is
+        still a thread the other person can write to, and while it was left out nobody read
+        what they wrote: measured, a contact replied "not available, can we do the 8th
+        instead" to a request that was waiting on the founder about a DIFFERENT hour, and
+        the sweep passed over it in silence. Worse than the silence: the founder was still
+        being asked to approve the old time, and a "yes" would have booked something the
+        contact had already moved on from.
+
+        Nothing here acts on its own - `_reply_to` only returns messages that arrived after
+        the row was last touched, so a parked thread stays parked until they write again.
+        """
         try:
             q = (self._db.table(self._table).select("*")
-                 .eq("status", "offered")
+                 .in_("status", ("offered", "needs_founder"))
                  .gt("expires_at", _iso(_now()))
                  .order("expires_at").limit(limit))
             if company_id:

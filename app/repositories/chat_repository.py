@@ -26,10 +26,53 @@ class ChatSessionRepository(BaseRepository):
         )
         return result.data or [], result.count or 0
 
+    def awaiting_reply(self, session_ids: list[str]) -> set[str]:
+        """Of these sessions, the ones whose LAST message is Alex speaking unprompted.
+
+        "Unread" needs somewhere to record having read, and there is no such column - but
+        the founder's question is not really "did I open this", it is "is something sitting
+        here waiting for me". A conversation whose last word is Alex's, said without being
+        asked, is exactly that; the moment they reply, their message is last and it stops
+        being it. No read state to keep in sync, and it means the same thing on every
+        device they open.
+
+        One query for the recent messages of all the listed sessions, not one per session:
+        a sidebar that costs twenty round trips per page load is a sidebar that gets
+        cached and goes stale.
+        """
+        ids = [str(i) for i in (session_ids or []) if i]
+        if not ids:
+            return set()
+        try:
+            rows = (self._db.table("chat_messages")
+                    .select("session_id, role, metadata, created_at")
+                    .in_("session_id", ids)
+                    .order("created_at", desc=True)
+                    .limit(max(200, len(ids) * 12)).execute()).data or []
+        except Exception as e:
+            log.warning(f"could not read chat tails: {e}")
+            return set()
+        waiting: set[str] = set()
+        seen: set[str] = set()
+        for m in rows:                      # newest first, so the first hit is the last word
+            sid = str(m.get("session_id") or "")
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            meta = m.get("metadata") or {}
+            if m.get("role") == "assistant" and (meta.get("unprompted")
+                                                 or meta.get("proactive")):
+                waiting.add(sid)
+        return waiting
+
     def get_session(self, session_id: str, company_id: str) -> dict | None:
         result = (
             self._db.table(self._table)
-            .select("id, title, created_at, updated_at, employee_id, department_id, session_kind, company_id")
+            # `external_ref` is in the list because callers decide things by it - whether a
+            # session already stands for something. Left out, it reads as absent on a row
+            # that has one, and the caller quietly does the wrong thing.
+            .select("id, title, created_at, updated_at, employee_id, department_id, "
+                    "session_kind, company_id, external_ref")
             .eq("id", session_id)
             .eq("company_id", company_id)
             .maybe_single()
