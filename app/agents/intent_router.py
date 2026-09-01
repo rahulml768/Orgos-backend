@@ -242,6 +242,31 @@ def _provider_in_connected(connected: list[str] | None, provider: str) -> bool:
     return False
 
 
+def _is_bare_spend_question(msg: str) -> bool:
+    """"What did we spend" with no channel named and no other reading available.
+
+    Deliberately narrow, and paired with a connected-list check at the call site rather
+    than trying to be clever here. Measured: "kal ka kharcha kitna tha?" was answered with
+    "Google Analytics is not connected - use the Connect card", on a workspace where
+    Google Ads IS connected and holds the only spend there is. Analytics does not hold
+    spend at all; the ad account does. Sending the founder to connect the wrong tool is
+    worse than saying nothing.
+
+    Money words only, and nothing that names another surface or asks for advice - those
+    are handled above and must not be dragged in here.
+    """
+    text = re.sub(r"\s+", " ", (msg or "").lower()).strip()
+    if not text:
+        return False
+    if re.search(r"\b(meta|facebook|instagram|fb|ig|linkedin|email|seo|organic|"
+                 r"ga4|analytics|search\s*console)\b", text):
+        return False
+    # Advice about what to spend is not a reading of what WAS spent.
+    if re.search(r"\b(chahiye|hona\s+chahiye|should|kitna\s+rakh|badha\s*(?:do|un)|kam\s*kar)\b", text):
+        return False
+    return bool(re.search(r"\b(kharch\w*|kharcha|spend|spent|cost|kitna\s+laga)\b", text))
+
+
 def _is_our_paid_google_ads_ask(msg: str) -> bool:
     """A reading of OUR paid Google Ads account - spend, waste, approvals, CPA/ROAS.
 
@@ -288,14 +313,34 @@ def _is_our_paid_google_ads_ask(msg: str) -> bool:
         r"\b(barbaad|waste[d]?)\b.*\b(paisa|money|spend|keyword)|"
         r"\b(kitne\s+campaigns|campaigns?\s+chal|health\s*check)\b|"
         r"\b(conversions?\s+zero|tracking\b.*\b(theek|set\s*up|health|laga))\b|"
-        r"\b(keywords?\b.*\b(paisa|spend|waste|barbaad)|bid\b)"
+        r"\b(keywords?\b.*\b(paisa|spend|waste|barbaad)|bid\b)|"
+        # TURNING A CAMPAIGN ON OR OFF IS AN ACCOUNT ACTION, and it kept going to the
+        # campaign manager, who plans multi-channel campaigns and cannot enable anything.
+        # Measured: "AI Agents Plus Real People campaign ko live kar do" - a campaign that
+        # exists, paused, in the connected Google Ads account - was routed to a planner and
+        # came back as an end-to-end plan for a launch nobody asked for. The word is shared
+        # between the two roles; starting or stopping spend is not.
+        r"\b(campaigns?|ads?)\b.*\b(live|enable|chalu|resume|start\s+kar|band\s+kar|"
+        r"pause|rok)\b|"
+        r"\b(live|enable|chalu|resume|pause|band)\b.*\b(campaigns?|ads?)\b"
         r")",
         text,
     ))
     if google_named:
         return True
     # CPA / ROAS / CPC of "ours" is paid-ads arithmetic even without the word ads.
-    if re.search(r"\b(cpa|roas|cpc)\b", text):
+    if re.search(r"\b(cpa|roas|cpc|cpl)\b", text):
+        return True
+    # Ads → Lead → Revenue funnel (OrgOS CRM join), not GA4 traffic.
+    if re.search(
+        r"\b(ads?|google\s*ads|ppc|paid)\b.*\b(revenue|funnel|pipeline|leads?|"
+        r"meetings?|deals?|cpl|cost\s*per\s*meeting)\b|"
+        r"\b(revenue|funnel|pipeline|cpl|cost\s*per\s*meeting)\b.*\b(ads?|google\s*ads|ppc)\b|"
+        r"\bads?\b.*\b(lead|leads|meeting|deal|revenue)\b|"
+        r"\b(kitni\s+leads?|leads?\s+aayi|revenue\s+aaya)\b.*\b(ads?|kharch|spend)\b|"
+        r"\b(ads?|kharch|spend)\b.*\b(kitni\s+leads?|leads?\s+aayi|revenue\s+aaya)\b",
+        text,
+    ):
         return True
     # Conversion count reading zero / tracking health - measured as Ads work
     # ("hamare conversions zero kyun") even with no "ads" word in the sentence.
@@ -389,8 +434,10 @@ ROLE_CATALOG: dict[str, str] = {
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
                           "the company BUYS, ad copy, spend and results. Money leaving on search is "
                           "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "
-                          "conversions read the way they do - even though the word 'keyword' is "
-                          "shared with SEO, only one of the two can spend anything",
+                          "conversions read the way they do - and the Ads→Lead→Meeting→Deal→"
+                          "Revenue funnel when the founder asks where ad spend became pipeline "
+                          "(joined to OrgOS leads via UTM, not GA4). Even though the word "
+                          "'keyword' is shared with SEO, only one of the two can spend anything",
     "meta_ads_manager": "paid ads on Meta / Facebook / Instagram - campaign setup, budgets, audiences, creative, performance",
     # ── Sales ──
     "sales_development_rep": "top of funnel - finding and QUALIFYING prospects, ideal customer profiles, researched prospect lists",
@@ -946,14 +993,22 @@ class IntentRouter:
         # Meta named → leave alone (helper). Require Google Ads connected when Meta
         # is also connected; if Meta is absent, still force Logan even when the
         # connected list timed out (empty) - otherwise chat+suggest_connect wins.
-        if _is_our_paid_google_ads_ask(message):
-            google_ok = _provider_in_connected(self._connected, "google_ads")
-            meta_ok = _provider_in_connected(self._connected, "meta_ads")
+        google_ok = _provider_in_connected(self._connected, "google_ads")
+        meta_ok = _provider_in_connected(self._connected, "meta_ads")
+        # A bare money question, and exactly one account in the company can spend. That
+        # account's owner is not a guess - it is the only place the answer exists.
+        bare_spend = (_is_bare_spend_question(message) and google_ok and not meta_ok)
+        if _is_our_paid_google_ads_ask(message) or bare_spend:
             if google_ok or not meta_ok:
                 wrong = (decision.role or "").strip().lower() in {
                     "meta_ads_manager", "marketing_analyst", "seo_specialist",
                     "campaign_manager", "demand_gen_specialist", "research_analyst",
                 }
+                funnelish = bool(re.search(
+                    r"\b(revenue|funnel|pipeline|cpl|cost\s*per\s*meeting|"
+                    r"leads?|meetings?|deals?)\b",
+                    message.lower(),
+                ))
                 if (decision.action != "delegate"
                         or wrong
                         or (decision.role or "").strip().lower() != "google_ads_manager"):
@@ -964,6 +1019,8 @@ class IntentRouter:
                         or decision.department
                         or "Marketing"
                     )
+                    # Funnel / CPL / revenue tools default to 30d — do not stall on
+                    # "which window?" (measured: CPL chat never reached Logan).
                     decision = RouteDecision(
                         action="delegate",
                         department=marketing,
@@ -972,8 +1029,12 @@ class IntentRouter:
                         source=decision.source,
                         reason="paid Google Ads reading → google_ads_manager "
                                "(Meta not named)",
-                        ask_report_window=bool(decision.ask_report_window),
+                        ask_report_window=(
+                            False if funnelish else bool(decision.ask_report_window)
+                        ),
                     )
+                elif funnelish and decision.ask_report_window:
+                    decision = replace(decision, ask_report_window=False)
 
         # The LLM chooses the role and the department independently, so it can name a real
         # specialist inside a team that never staffed that role - the delegation then fails and
@@ -1405,6 +1466,15 @@ class IntentRouter:
             "deliverable, the deliverable names the owner: whoever produces that kind of artefact "
             "owns it, and anyone who would merely ADD to it (a second format, a visual, a "
             "distribution step) is a follow-up to offer AFTER, not a fork to ask about first.\n"
+            "  WHEN ONE READING SPENDS, SEND IT TO WHOEVER OWNS THAT ACCOUNT. The rule "
+            "above is about reversible work, and most work is - a wrong owner costs a "
+            "redo. It is not reversible when the wrong reading puts money into a live "
+            "account: 'add these keywords' is a list to one owner and a bill to another, "
+            "'run the experiment' is a study to one and a live split of the budget to "
+            "another. That does NOT make it a question for the founder: it makes it work "
+            "for the person who can open the account, see what is actually there and stop "
+            "if it is wrong. Choose them. Asking instead is how 'replace our worst ad' "
+            "became a quiz on an account holding exactly one campaign.\n"
             "  Default to acting. A wrong owner on reversible work costs one redo; a question costs "
             "the user a round-trip every single time and makes them do the routing they installed "
             "this company to avoid. Choose delegate with the best-fit owner and let Alex offer the "
@@ -2176,7 +2246,19 @@ class IntentRouter:
                     task=message.strip(), source="keyword", reason="webinar brief ready",
                 )
 
-        return RouteDecision(action="chat", source="keyword", reason="llm fallback - safe chat")
+        # TOOLS STAY ON WHEN THE ROUTER IS BLIND. This line is reached only because every
+        # model was unreachable - rate limited, or the provider's quota is spent - so the
+        # request was never actually read. "Safe chat" then meant the opposite of safe:
+        # no router, no specialist AND no tools, so the answer came out of the model's own
+        # head, on a turn nobody classified. Measured while both providers were down, every
+        # message in a 38-case set came back as chat, including "facebook ads ka budget
+        # badha do".
+        #
+        # Keeping the loop on is the smaller risk: Alex can still open the company's own
+        # records and hand work over herself, which is the one thing that turns a blind
+        # turn into an honest one.
+        return RouteDecision(action="chat", source="keyword", needs_tools=True,
+                             reason="llm fallback - unclassified, tools kept on")
 
     @staticmethod
     def _recent_thread_has_deck(history: list[dict]) -> bool:

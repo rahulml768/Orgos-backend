@@ -543,16 +543,47 @@ class AccountExecutive(ContentBaseAgent):
 
         deal = out.get("deal") or {}
         moved = {}
+        offline = None
         if deal.get("lead_id"):
             moved = LeadRepository().advance_stage(
                 deal["lead_id"], self.company_id, "won" if won else "lost",
                 by=self.ROLE, note=reason[:120] or "closed won")
+            # Phase 2: gclid lead → upload won value to Google Ads. Never blocks close.
+            if won:
+                try:
+                    lead = LeadRepository().find_one(id=deal["lead_id"]) or {}
+                    from app.services.analytics.google_ads_offline_conversions import (
+                        upload_won_deal_conversion,
+                    )
+                    offline = upload_won_deal_conversion(
+                        self.company_id, lead=lead, deal=deal,
+                    )
+                except Exception as e:
+                    log.warning(f"offline conversion after close skipped: {e}")
+                    offline = {"success": False, "error": str(e)[:120]}
+
+        instruction = (
+            "Confirm plainly whether it was won or lost, and repeat the reason back "
+            "if it was lost."
+        )
+        if isinstance(offline, dict):
+            if offline.get("success"):
+                instruction += " Offline conversion uploaded to Google Ads (gclid)."
+            elif offline.get("skipped"):
+                instruction += f" Offline conversion skipped: {offline.get('reason')}."
+            elif offline.get("error") or offline.get("reason"):
+                instruction += (
+                    " Deal is closed; Google offline upload failed "
+                    f"({offline.get('error') or offline.get('reason')})."
+                )
+
         return (
             {"success": True, "deal_id": deal_id, "won": won,
              "reason": reason or None, "lead_stage_moved": moved.get("ok"),
-             "instruction": ("Confirm plainly whether it was won or lost, and repeat the "
-                             "reason back if it was lost.")},
-            {"type": "deal_closed", "won": won, "agent": self.ROLE},
+             "offline_conversion": offline,
+             "instruction": instruction},
+            {"type": "deal_closed", "won": won, "agent": self.ROLE,
+             "offline_conversion": bool(isinstance(offline, dict) and offline.get("success"))},
         )
 
     def _create_calendar_invite(self, lead: dict, when: str | None, args: dict) -> dict:

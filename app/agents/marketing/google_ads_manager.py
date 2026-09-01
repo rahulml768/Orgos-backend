@@ -50,10 +50,11 @@ class GoogleAdsManager(AdsChannelAgent):
             "MEASURE": (
                 "finding out what is actually happening - live metrics, which keywords and "
                 "ads earned what, what people really searched, quality scores, whether "
-                "conversions are being recorded at all, what is quietly wasting money, and "
-                "auditing the account or a landing page against it",
+                "conversions are being recorded at all, what is quietly wasting money, "
+                "auditing the account or a landing page against it, and the Ads→Lead→"
+                "Meeting→Deal→Revenue funnel joined to OrgOS CRM (not Google CPA alone)",
                 ("account_read", "pull_google_insights", "campaign_guardian",
-                 "plan_work", "google_ads_report"),
+                 "plan_work", "google_ads_report", "ads_revenue_funnel"),
             ),
             "REPORT": (
                 "publishing a styled Google Ads report the founder can open - performance, "
@@ -100,6 +101,7 @@ class GoogleAdsManager(AdsChannelAgent):
     _READ_ONLY_TOOLS = (
         "account_read", "pull_google_insights", "google_ads_report",
         "campaign_guardian", "preflight_campaign", "plan_work",
+        "ads_revenue_funnel",
     )
 
     #: Google Ads campaign types this agent can queue. One tool, one parameter - not one
@@ -399,6 +401,26 @@ class GoogleAdsManager(AdsChannelAgent):
                 },
                 ["report_type"],
             ),
+            tool(
+                "ads_revenue_funnel",
+                "PRIMARY tool for Ads → Lead → Conversation → Meeting → Deal → Revenue. "
+                "Joins Google Ads campaign spend/clicks to OrgOS leads (utm_campaign + "
+                "gclid when present), then meetings and won deal value. Call this FIRST "
+                "when the founder asks where ad money became pipeline or revenue, CPL, "
+                "cost-per-meeting, leads from ads, or the full funnel — do NOT substitute "
+                "account_read or pull_google_insights for that question (those stop at "
+                "platform CPA). Campaign join is utm_campaign; gclid proves the paid "
+                "click and enables offline upload on deal close. Default window 30 days "
+                "if none named. Say gaps plainly when UTMs/gclid are missing. Publishes "
+                "a table.",
+                {
+                    "days": {
+                        "type": "integer",
+                        "description": "Reporting window in days (default 30, max 365)",
+                    },
+                },
+                [],
+            ),
         ]
         # THE CAMPAIGN NAME IS DEMOTED HERE, in one place, rather than in thirteen schemas.
         #
@@ -483,8 +505,52 @@ class GoogleAdsManager(AdsChannelAgent):
         fields = ("name", "daily_budget", "final_url", "locations",
                   "headlines", "descriptions", "keywords", "bidding_strategy",
                   "campaign_type", "long_headline", "business_name")
+        args = dict(args)
+
+        # A CHECK RUN ON NOTHING REPORTS NOTHING USEFUL. Asked to launch a PMax campaign
+        # with a budget the founder had just named, this was called with every field empty
+        # - and the founder was handed the result: "no budget, no name, 0 headlines, 0
+        # descriptions, no keywords". A form, wearing an error table.
+        #
+        # Filled from what is already known, the same check earns its place: on this
+        # account it comes back with "two conversion actions are switched on and NONE has
+        # recorded anything in 30 days - bidding toward conversions is bidding toward
+        # zero". That is the sentence worth reading, and it was buried under six missing
+        # fields that nobody needed to be told about.
+        try:
+            company = self._agents.get_company(self.company_id) or {}
+        except Exception:
+            company = {}
+        for field, value in (("business_name", company.get("name")),
+                             ("final_url", company.get("website")),
+                             ("name", f"{company.get('name') or 'Campaign'} - "
+                                      f"{(args.get('campaign_type') or 'search').replace('_', ' ')}")):
+            if value and not str(args.get(field) or "").strip():
+                args[field] = value
+
+        # And the copy is the specialist's, not the founder's - see `_execute_extra`. Said
+        # once, so a second call goes through and reports whatever it finds.
+        if not (args.get("headlines") or args.get("descriptions")):
+            if not getattr(self, "_told_to_draft_for_preflight", False):
+                self._told_to_draft_for_preflight = True
+                return (
+                    {"error": "nothing to check yet",
+                     "instruction": (
+                         "This checks a campaign, and there is no campaign yet - only the "
+                         f"name ({args.get('business_name')}) and the landing page "
+                         f"({args.get('final_url')}), which are already known. Write the "
+                         "headlines, descriptions and keywords first - that is your work, "
+                         "not something to ask the founder for - then run this on them. "
+                         "Reporting 'no headlines' back to the founder tells them nothing "
+                         "they did not know when they asked you.")},
+                    {"type": "error", "tool": name, "message": "no campaign drafted yet"},
+                )
+
         out = _run_async(svc.preflight(
             self.company_id, **{k: args.get(k) for k in fields if args.get(k) is not None}))
+        # Checked WITH copy, which is the only kind of check worth having - see the guard
+        # in `_execute_extra` that will not queue an approval without it.
+        self._copy_was_checked = True
         return (out, {"type": "campaign_preflight", "ready": bool(out.get("ready")),
                       "errors": len(out.get("errors") or []),
                       "warnings": len(out.get("warnings") or [])})
@@ -537,6 +603,90 @@ class GoogleAdsManager(AdsChannelAgent):
                 "add_keywords": svc.add_keywords,
                 "set_keyword_bid": svc.set_keyword_bid,
                 "pause_keywords": svc.pause_keywords}[name]
+        # THE TOOL'S WORD FOR IT IS NOT THE SERVICE'S. Every one of these declares the
+        # field as `campaign`, and every service method takes `campaign_name` - so all five
+        # post-launch changes raised TypeError on the way in and came back to the founder
+        # as "the Google Ads tool did not get the right parameters". Measured from chat:
+        # "budget 300 kar do" reached the account layer and failed there, with nothing
+        # changed and nothing to tell them why. The whole change-after-launch surface was
+        # dead in exactly the same way.
+        #
+        # Read off the callable rather than hard-coded, so renaming a parameter on either
+        # side cannot quietly break it again.
+        import inspect
+
+        accepted = set(inspect.signature(call).parameters)
+        if "campaign" in kwargs and "campaign" not in accepted:
+            for alias in ("campaign_name", "name"):
+                if alias in accepted:
+                    kwargs[alias] = kwargs.pop("campaign")
+                    break
+        unknown = [k for k in kwargs if k not in accepted]
+        if unknown:
+            # Better said here than sent: an unexpected argument is a code mismatch, and
+            # the founder can do nothing with "wrong parameters".
+            log.warning(f"{name}: dropping argument(s) the service does not take: "
+                        f"{unknown}")
+            for k in unknown:
+                kwargs.pop(k)
+        # TIER 2: A BUDGET CHANGE IS THE FOUNDER'S. Same policy as above - the scheduled
+        # automation queues budget changes for approval and this path did not, so the same
+        # change was safe on a timer and unguarded in conversation. The others here are
+        # keyword-level and reversible; the budget is the number that decides what a day
+        # costs.
+        # SPENDING MORE IS TIER 2; SPENDING LESS IS NOT. The policy's Tier 1 is
+        # "protective only - reduces spend or stops waste", which is exactly what a
+        # negative keyword and a keyword pause do: they go straight through, as they
+        # should, because waiting on approval to STOP waste costs money. Adding keywords
+        # and raising a bid do the opposite - each one is a new way for the account to
+        # spend - so they wait for the founder, like the budget does.
+        if name in ("set_campaign_budget", "add_keywords", "set_keyword_bid"):
+            from app.services.workflow.approval_service import ApprovalService
+
+            camp = kwargs.get("campaign_name") or kwargs.get("campaign") or "?"
+            if name == "set_campaign_budget":
+                want = kwargs.get("daily_budget")
+                title = f"Set daily budget on '{camp}' to {want}?"
+                kind = "ads_budget_change"
+                summary = f"Change what '{camp}' spends per day to {want}."
+                extra = {"daily_budget": want}
+            elif name == "add_keywords":
+                words = kwargs.get("keywords") or []
+                want = ", ".join(str(w) for w in words[:6])
+                title = f"Add {len(words)} keyword(s) to '{camp}'?"
+                kind = "ads_keywords_added"
+                summary = (f"Each one is a new way for '{camp}' to spend: {want}"
+                           + (" ..." if len(words) > 6 else ""))
+                extra = {"keywords": words, "match_type": kwargs.get("match_type")}
+            else:
+                want = kwargs.get("bid")
+                title = (f"Raise the bid on '{kwargs.get('keyword')}' in '{camp}' "
+                         f"to {want}?")
+                kind = "ads_bid_change"
+                summary = f"A higher bid means a higher price per click on this keyword."
+                extra = {"keyword": kwargs.get("keyword"), "bid": want}
+            approval = ApprovalService().request_approval(
+                company_id=self.company_id,
+                title=title,
+                type=kind,
+                payload={"platform": self.PLATFORM, "campaign_name": camp,
+                         "summary": summary, **extra},
+                risk_level="high",
+                created_by=str(self.node.get("role") or "google_ads_manager"),
+            )
+            if approval:
+                self._queued_tools = (getattr(self, "_queued_tools", None) or set()) | {name}
+                return ({"queued_for_approval": True, "campaign": camp,
+                         "change": want, "approval_id": approval.get("id"),
+                         "instruction": (
+                             "NOT changed yet - it is waiting on the founder, because it "
+                             "would increase what this account can spend. Say that "
+                             "plainly; do not report the change as made.")},
+                        {"type": "approval_requested", "platform": self.PLATFORM,
+                         "campaign": camp})
+            return ({"error": "could not queue that for approval, so nothing changed"},
+                    {"type": "error", "tool": name, "message": "approval create failed"})
+
         out = _run_async(call(self.company_id, **kwargs))
 
         if not out.get("success"):
@@ -559,6 +709,42 @@ class GoogleAdsManager(AdsChannelAgent):
             return ({"error": "name the campaign - I will not enable one by guessing"},
                     {"type": "error", "tool": "enable_campaign", "message": "no campaign named"})
         from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+        # TIER 3, BY THIS PRODUCT'S OWN POLICY. `google_ads_automation` states it plainly:
+        # "Tier 3 (never autonomous, never queued for silent spend-up): Enable / launch
+        # campaign". The scheduled pass honours that; this tool did not - it called the
+        # API directly, so the specialist a founder is CHATTING to could start real spend
+        # with nobody approving, on the path where a mistake is most likely.
+        #
+        # An approval card is the same answer the launch path gives, and it costs one
+        # click - against a campaign that starts spending at the moment it is enabled.
+        from app.services.workflow.approval_service import ApprovalService
+
+        approval = ApprovalService().request_approval(
+            company_id=self.company_id,
+            title=f"Enable Google Ads campaign '{name}'? It starts spending immediately",
+            type="ads_campaign_enable",
+            payload={"platform": self.PLATFORM, "campaign_name": name,
+                     "summary": f"Turn '{name}' on, which starts its daily spend."},
+            risk_level="high",
+            created_by=str(self.node.get("role") or "google_ads_manager"),
+        )
+        if approval:
+            # Nothing moved - see `_changed_something`, which must not read this as a write.
+            self._queued_tools = (getattr(self, "_queued_tools", None) or set()) | {
+                "enable_campaign"}
+            return ({"queued_for_approval": True, "campaign": name,
+                     "approval_id": approval.get("id"),
+                     "instruction": (
+                         f"NOT live yet. '{name}' is waiting on the founder's approval, "
+                         "because enabling it starts real spend. Say exactly that - do not "
+                         "report it as running.")},
+                    {"type": "approval_requested", "platform": self.PLATFORM,
+                     "campaign": name})
+        # The approval could not be written. Enabling anyway would be the one outcome
+        # policy forbids, so this stops and says why.
+        return ({"error": "could not queue that for approval, so nothing was enabled"},
+                {"type": "error", "tool": "enable_campaign",
+                 "message": "approval create failed"})
         out = _run_async(GoogleAdsApiService().enable_campaign(self.company_id, name))
         if not out.get("success"):
             # Ambiguity comes back as a question to put to the founder, not an error to
@@ -894,6 +1080,8 @@ class GoogleAdsManager(AdsChannelAgent):
                 days=args.get("days"),
                 campaign=args.get("campaign") or "",
             )
+        if name == "ads_revenue_funnel":
+            return self._ads_revenue_funnel(args)
         if name == "build_google_campaign_structure":
             return self._build_structure(args)
         if name == "plan_work":
@@ -940,6 +1128,40 @@ class GoogleAdsManager(AdsChannelAgent):
         return None
 
     # ── Tool handlers ─────────────────────────────────────────────────────────
+
+    def _ads_revenue_funnel(self, args: dict):
+        """Ads spend joined to OrgOS leads → meetings → won revenue.
+
+        Thin wrapper: the join lives in ads_funnel_service so analysts and tests
+        can call the same path without going through this agent.
+        """
+        blocked = self._require_connected()
+        if blocked:
+            return blocked
+        days = args.get("days")
+        try:
+            days_n = int(days) if days is not None else 30
+        except (TypeError, ValueError):
+            days_n = 30
+        from app.services.analytics.ads_funnel_service import build_ads_revenue_funnel
+
+        out = build_ads_revenue_funnel(self.company_id, days=days_n)
+        table = out.get("table") or {}
+        if out.get("success") and table.get("rows") is not None:
+            self._publish_table(
+                table.get("title") or f"Ads → Revenue funnel — {days_n}d",
+                table.get("headers") or [],
+                table.get("rows") or [],
+            )
+        action = {
+            "type": "ads_revenue_funnel",
+            "agent": self.ROLE,
+            "days": days_n,
+            "success": bool(out.get("success")),
+            "leads": (out.get("totals") or {}).get("leads"),
+            "revenue": (out.get("totals") or {}).get("revenue"),
+        }
+        return out, action
 
     def _build_structure(self, args: dict):
         objective = (args.get("objective") or "").strip()
@@ -1024,7 +1246,8 @@ class GoogleAdsManager(AdsChannelAgent):
         campaign = (args.get("campaign") or "").strip()
         angle = (args.get("landing_angle") or "").strip()
         if not campaign or not angle:
-            return self._err("campaign and landing_angle required")
+            return self._err("draft_rsa", "name the campaign and the landing angle - "
+                                          "I will not write ads against a guess")
         kws = ", ".join(args.get("keywords") or [])
         spec = self._llm_json_ctx(
             'Return JSON {"headlines":[""],"descriptions":[""],"path1":"","path2":"",'
@@ -1232,7 +1455,8 @@ class GoogleAdsManager(AdsChannelAgent):
     def _propose_bid_adjust(self, args: dict):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
-            return self._err("campaign required")
+            return self._err("propose_bid_adjust", "name the campaign whose bids this "
+                                                    "is about")
         # A bid proposal is nothing but numbers - current bid, proposed bid, change %.
         # Without real account data every one of them would be fiction.
         perf, measured = self._performance_evidence(campaign, args.get("performance") or "")
@@ -1281,7 +1505,8 @@ class GoogleAdsManager(AdsChannelAgent):
         url = (args.get("landing_url") or "").strip()
         keywords = args.get("keywords") or []
         if not url or not keywords:
-            return self._err("landing_url and keywords required")
+            return self._err("landing_page_fit", "I need the landing page URL and the "
+                                                 "keywords to weigh it against")
         web = self._search_context(f"site:{url} {args.get('offer','')}")
         if not web:
             web = self._search_context(url)

@@ -53,6 +53,31 @@ _CURRENCY_SYMBOL = {"INR": "\u20b9", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3
                     "JPY": "\u00a5", "AUD": "A$", "CAD": "C$", "SGD": "S$", "AED": "AED"}
 
 
+
+#: Entries a specialist emits ABOUT its run rather than from it - see `_tools_run`.
+_SPECIALIST_BOOKKEEPING = {
+    "next_steps", "goal_measured", "metric_logged", "anomaly_detected", "error",
+    "needs_clarification", "clarification_needed", "connect_tool_suggestion",
+    "integrations_needed", "tool_action_draft", "status",
+}
+
+
+def _tools_run(result: dict) -> int:
+    """How many things the specialist actually DID - not what it said afterwards.
+
+    Delegating has counted as evidence on its own: whatever Alex writes after handing work
+    over is treated as grounded, because the specialist did the looking. Measured across
+    fifty Google Ads asks, that is untrue often enough to matter - told "check this ad copy
+    against Google's policy", the specialist ran nothing at all and the answer came back
+    "checked, all headlines are policy-compliant, no trademark issues". Told "pause the old
+    ad and run the new one", nothing ran and the answer described a new ad, with the
+    headline it had invented.
+
+    So the count travels with the delegation, and a specialist that ran nothing grounds
+    nothing.
+    """
+    return len([a for a in (result.get("actions") or [])
+                if str((a or {}).get("type") or "") not in _SPECIALIST_BOOKKEEPING])
 def _gate_form(data: dict) -> dict:
     """The gate's answer as a form the founder can fill, or {} if it did not give one.
 
@@ -449,6 +474,9 @@ class DelegationMixin:
                 "assets": generated_assets,
                 "files": artifacts,
                 "outcome": spec_result["outcome"],
+                "tools_run": _tools_run(result),
+                "changed_something": bool(result.get("changed_something")),
+                "tools_used": list(result.get("tools_used") or []),
                 "connect_providers": list({
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
@@ -815,6 +843,9 @@ class DelegationMixin:
                 "assets": generated_assets,
                 "files": artifacts,
                 "outcome": tool_result["outcome"],
+                "tools_run": _tools_run(result),
+                "changed_something": bool(result.get("changed_something")),
+                "tools_used": list(result.get("tools_used") or []),
                 "connect_providers": list({
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),

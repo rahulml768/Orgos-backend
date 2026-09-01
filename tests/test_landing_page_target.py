@@ -198,4 +198,6 @@ def test_professional_renderer_outputs_full_page_structure():
     assert "visual-lines" not in html
     assert "utm_" in html
     assert "data.utm = utm" in html
+    assert "gclid" in html
+    assert "sessionStorage" in html
     assert "Zavorik" not in html

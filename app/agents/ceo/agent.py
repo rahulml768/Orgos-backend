@@ -4558,6 +4558,76 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             log.warning(f"figure-claim judge failed (keeping caveat): {e}")
             return True
 
+    def _claimed_a_change(self, reply: str, actions: list) -> str:
+        """A reply that says something was CHANGED on a turn where nothing was written.
+
+        The other half of the honesty check, and the half a tool COUNT could not see.
+        `_unchecked_platform_claim` asks whether a fact was stated without looking; this
+        asks whether an action was reported without acting. Measured: told "purana ad band
+        karke naya chala do", the specialist ran `account_read` and `request_approval` -
+        two tools, so the run looked grounded - and the founder was told "the old ad has
+        been paused and the new campaign is now live". Nothing was paused, nothing created.
+        That is worse than a wrong number: they stop watching for it.
+
+        Runs only where a claim of change cannot possibly be true - a specialist did work
+        and wrote nothing. A run that wrote something is not second-guessed, and one where
+        nothing ran at all is already caught by the check below.
+        """
+        delegated = [a for a in actions if "delegated" in str(a.get("type") or "")]
+        if not delegated:
+            return ""
+        if not reply or len(reply.split()) < 12:
+            return ""
+        # WHAT RAN, NOT HOW MUCH. The first version of this asked only whether the run
+        # wrote anything, and two shapes walked straight past it: "I checked the ad copy
+        # against Google's policy" on a turn that never opened an ad, and "the old ad is
+        # paused and the new campaign is live" on a turn that wrote one ad and created no
+        # campaign. Both ran tools; neither ran the tool it described. So the list goes to
+        # the judge and the question becomes whether the answer is supported by it.
+        ran = sorted({t for a in delegated for t in (a.get("tools_used") or [])})
+        if not ran and all(a.get("tools_used") is None for a in delegated):
+            # An older action with no list at all - fall back to the count, which is the
+            # only evidence available.
+            if any(a.get("changed_something") is not False for a in delegated):
+                return ""
+        try:
+            resp = _llm_call_resilient(
+                model=GROQ_MODEL, temperature=0, max_tokens=150,
+                response_format={"type": "json_object"},
+                messages=[{"role": "system", "content":
+                    "An assistant is reporting back on a request. These are the ONLY "
+                    "things it ran while writing this reply, each with what it does:\n"
+                    + ("\n".join(f"  - {t}" for t in ran) if ran else "  (nothing at all)")
+                    + "\n"
+                    "Judge ONE thing: does the reply describe work those tools cannot "
+                    "account for? Something created, changed, paused, launched or sent, "
+                    "or the result of a check or audit that none of them performs.\n"
+                    "Be generous about what they DO cover: reading an account covers "
+                    "'I checked the account and found X'. A plan, a draft, an offer, a "
+                    "question, or anything the tools above could have found is fine. Only "
+                    "answer true when the reply reports something those tools plainly did "
+                    "not do.\n"
+                    "Read the nouns exactly. An AD is not a CAMPAIGN and a campaign "
+                    "is not an ad: a tool that creates or enables an AD cannot "
+                    "start, enable or pause a CAMPAIGN, and a tool that reads an "
+                    "account changes nothing in it. Measured twice, that one "
+                    "substitution carried a whole false report - an ad was written, "
+                    "and the founder was told the campaign was live.\n"
+                    "Reply JSON only: {\"claimed\": true|false, \"quote\": \"<the sentence, or empty>\"}"},
+                    {"role": "user", "content": reply[:2000]}],
+            )
+            import json as _json
+            import re as _re
+            raw = (resp.choices[0].message.content or "").strip()
+            m = _re.search(r"\{.*\}", raw, _re.S)
+            if not m:
+                return ""
+            data = _json.loads(m.group(0))
+            return str(data.get("quote") or "").strip() if data.get("claimed") else ""
+        except Exception as e:
+            log.debug(f"change-claim check skipped: {e}")
+            return ""
+
     def _unchecked_platform_claim(self, reply: str, actions: list) -> str:
         """A claim about the company's own connected systems, made without opening one.
 
@@ -4585,10 +4655,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # counting those let a reply that opened nothing pass as sourced - the exact case
         # this exists for. Everything else did open something, including anything delegated:
         # the specialist did the looking.
-        if any(
-            (t := str(a.get("type") or "")) not in self._NOT_GROUNDING or "delegated" in t
-            for a in actions
-        ):
+        # A DELEGATION THAT RAN NOTHING GROUNDS NOTHING. "The specialist did the looking"
+        # is only true when the specialist looked: `tools_run` is how many things it
+        # actually did, and zero means the answer that follows was written from the same
+        # thin air this check exists for. Absent (an older action, another producer) is
+        # read as grounded, so this can only tighten where the truth is known.
+        def _grounds(a: dict) -> bool:
+            t = str(a.get("type") or "")
+            if "delegated" in t:
+                return a.get("tools_run") is None or int(a.get("tools_run") or 0) > 0
+            return t not in self._NOT_GROUNDING
+
+        if any(_grounds(a) for a in actions):
             return ""
         try:
             resp = _llm_call_resilient(
@@ -5104,6 +5182,25 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         except Exception as e:
             log.debug(f"unchecked-claim stream check skipped: {e}")
             claim = ""
+        try:
+            did_claim = await asyncio.to_thread(self._claimed_a_change, reply, actions)
+        except Exception as e:
+            log.debug(f"change-claim stream check skipped: {e}")
+            did_claim = ""
+        if did_claim and not claim:
+            log.info(f"CeoAgent stream: reply reports work that never ran - "
+                     f"{did_claim[:80]}")
+            change_action = {"type": "anomaly_detected",
+                             "flags": ["claimed_a_change"], "claim": did_claim}
+            actions.append(change_action)
+            events.append({"type": "action", "action": change_action})
+            correction = (
+                "\n\n_(Correction: nothing was actually changed just now - what I "
+                "described has not happened yet. Say \"go ahead\" and I will do it "
+                "properly.)_"
+            )
+            reply += correction
+            events.append({"type": "token", "content": correction})
         if claim:
             log.info(f"CeoAgent stream: reply states an unchecked platform fact - {claim[:80]}")
             anomaly_action = {"type": "anomaly_detected",

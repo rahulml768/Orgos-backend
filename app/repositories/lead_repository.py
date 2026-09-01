@@ -54,7 +54,13 @@ class LeadRepository(BaseRepository):
         """Record a lead. A repeat submission from the same email updates the existing
         row rather than creating a second one - the same person filling a second form
         is more context about one lead, not two leads."""
+        from app.services.analytics.gclid_capture import (
+            merge_click_ids_into_utm, primary_gclid,
+        )
+
         email = (data.get("email") or "").strip().lower() or None
+        utm = merge_click_ids_into_utm(data.get("utm") or {}, data)
+        gclid = primary_gclid(utm, gclid=data.get("gclid"))
         record = {k: v for k, v in {
             "company_id": company_id,
             "email": email,
@@ -64,7 +70,8 @@ class LeadRepository(BaseRepository):
             "message": (data.get("message") or "").strip() or None,
             "source": (data.get("source") or "form").strip(),
             "source_detail": (data.get("source_detail") or "").strip() or None,
-            "utm": data.get("utm") or {},
+            "utm": utm,
+            "gclid": gclid or None,
         }.items() if v is not None}
 
         try:
@@ -72,13 +79,37 @@ class LeadRepository(BaseRepository):
                 existing = self.find_by_email(company_id, email)
                 if existing:
                     # Keep the earliest capture time; fill blanks, don't wipe good data
-                    # with a later form that asked for less.
+                    # with a later form that asked for less. Never overwrite a real
+                    # gclid with empty.
                     patch = {k: v for k, v in record.items()
                              if k not in ("company_id",) and (v or not existing.get(k))}
+                    if existing.get("gclid") and not patch.get("gclid"):
+                        patch.pop("gclid", None)
+                    if existing.get("utm") and isinstance(existing.get("utm"), dict):
+                        # Merge UTM: keep prior click ids / campaign if new form stripped them.
+                        merged = dict(existing["utm"])
+                        merged.update({k: v for k, v in (utm or {}).items() if v})
+                        patch["utm"] = merged
                     return self.update(existing["id"], company_id, patch)
             result = self._db.table(self._table).insert(record).execute()
             return result.data[0] if result.data else None
         except Exception as e:
+            # Column may not exist until migration 110 runs - retry without gclid.
+            if "gclid" in str(e).lower() and "gclid" in record:
+                log.warning(f"lead capture without gclid column ({e}); retrying")
+                record.pop("gclid", None)
+                try:
+                    if email:
+                        existing = self.find_by_email(company_id, email)
+                        if existing:
+                            patch = {k: v for k, v in record.items()
+                                     if k not in ("company_id",) and (v or not existing.get(k))}
+                            return self.update(existing["id"], company_id, patch)
+                    result = self._db.table(self._table).insert(record).execute()
+                    return result.data[0] if result.data else None
+                except Exception as e2:
+                    log.warning(f"lead capture failed: {e2}")
+                    return None
             log.warning(f"lead capture failed: {e}")
             return None
 

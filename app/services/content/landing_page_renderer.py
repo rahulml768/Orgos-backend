@@ -204,7 +204,24 @@ def _form_html(form: dict | None, heading: str = "", subhead: str = "") -> str:
       var value = query.get('utm_' + key);
       if (value) utm[key] = value;
     }});
+    // Phase 2: Google click ids. Persist first-touch in sessionStorage so a
+    // multi-page path still attributes after Google strips ?gclid= from the URL.
+    ['gclid','gbraid','wbraid'].forEach(function(key){{
+      var fromUrl = query.get(key);
+      if (fromUrl) {{
+        try {{ sessionStorage.setItem('orgos_' + key, fromUrl); }} catch (e) {{}}
+        utm[key] = fromUrl;
+      }} else {{
+        try {{
+          var stored = sessionStorage.getItem('orgos_' + key);
+          if (stored) utm[key] = stored;
+        }} catch (e) {{}}
+      }}
+    }});
     data.utm = utm;
+    if (utm.gclid) data.gclid = utm.gclid;
+    if (utm.gbraid) data.gbraid = utm.gbraid;
+    if (utm.wbraid) data.wbraid = utm.wbraid;
     msg.textContent = 'Sending...';
     msg.className = 'form-msg';
     fetch('/api/v1/leads/public/{company_id}', {{

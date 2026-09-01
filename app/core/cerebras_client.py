@@ -24,7 +24,13 @@ from app.core.gemini_client import _Completion, _StreamChunk
 
 log = get_logger(__name__)
 
-_CEREBRAS_URL = "https://api.cerebras.ai/v1/chat/completions"
+#: The endpoint, overridable. Cerebras' own is the default and nothing changes without
+#: CEREBRAS_URL being set - but every OpenAI-compatible host speaks this exact shape, so a
+#: spent quota (Cerebras answers 402 when the account runs dry) stops being a dead end:
+#: point this at another host and the same payloads, the same parsing and the same
+#: fallback chain keep working.
+_CEREBRAS_URL = os.getenv(
+    "CEREBRAS_URL", "https://api.cerebras.ai/v1/chat/completions").strip()
 # Overridable via CEREBRAS_MODEL in .env. gpt-oss-120b is the strongest tool-caller in
 # the account's available set (llama-4-scout is not available on this key).
 CEREBRAS_MODEL = os.getenv("CEREBRAS_MODEL", "gpt-oss-120b").strip()

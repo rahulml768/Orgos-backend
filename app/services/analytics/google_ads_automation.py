@@ -111,12 +111,56 @@ class GoogleAdsAutomation:
                     totals["tier1"] += len(out.get("tier1") or [])
                     totals["tier2"] += len(out.get("tier2") or [])
                     totals["alerts"] += len(out.get("alerts") or [])
+                    self._tell_founder(cid, c, out.get("alerts") or [])
             except Exception as e:
                 totals["errors"] += 1
                 log.warning(f"ppc automation failed for {cid}: {e}")
         if totals["ran"] or totals["tier1"] or totals["tier2"]:
             log.info(f"PPC automation: {totals}")
         return totals
+
+    def _tell_founder(self, company_id: str, company: dict, alerts: list) -> None:
+        """Put the day's findings in front of the founder. Never fatal.
+
+        These were computed every day and delivered nowhere: `main.py` took the result of
+        this pass and called `log.info` on it. Tier-2 items became approval cards the
+        founder could see, and the ALERTS - tracking silent, spend spikes, a campaign that
+        stopped serving - went to a log file on a server.
+
+        The one that made this worth fixing is tracking silence. On the workspace this was
+        written against, two conversion actions are switched on and neither has recorded
+        anything in thirty days, so every conversion-based bid is bidding toward zero. The
+        pass has known that each day for as long as it has been running. Nobody was told.
+
+        Goes out the way every other unprompted thing Alex says goes out - chat, Slack,
+        email, WhatsApp - so it lands wherever the founder already reads.
+        """
+        if not alerts:
+            return
+        try:
+            from app.services.social.digest_delivery import deliver
+
+            lines = []
+            for a in alerts[:6]:
+                where = f" [{a.get('campaign')}]" if a.get("campaign") else ""
+                lines.append(f"- {a.get('detail')}{where}")
+            more = len(alerts) - len(lines)
+            body = ("Google Ads - what today's check found:\n\n" + "\n".join(lines)
+                    + (f"\n\n...and {more} more." if more > 0 else "")
+                    + "\n\nNothing here was changed automatically. Ask me about any of "
+                      "them and I will open the account and go through it.")
+            sent = deliver(
+                company_id, company, body,
+                header=":mag: *Google Ads*\n\n",
+                subject="Google Ads: today's findings",
+                kind="ads_alerts", subject_id=company_id,
+            )
+            log.info(f"ppc alerts for {company_id[:8]}: {len(alerts)} finding(s) -> "
+                     f"{ {k: v for k, v in sent.items() if k != 'refs'} }")
+        except Exception as e:
+            # A finding that could not be delivered is worth a line; it must not stop the
+            # pass, which has already done the useful half.
+            log.warning(f"ppc alerts not delivered for {company_id[:8]}: {e}")
 
     def run_company(
         self,

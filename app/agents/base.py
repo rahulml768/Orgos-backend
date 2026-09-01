@@ -1132,7 +1132,9 @@ class EmployeeAgent:
             # Force tool use on first iteration:
             # - top-level leaf agents (no team, many tools) → must use a tool
             # - directors with a team at depth >= 1 → must delegate immediately
-            force_tool = plan_shortfall_forced or (iteration == 0 and (
+            force_next = getattr(self, "_force_next_tool", False)
+            self._force_next_tool = False
+            force_tool = force_next or plan_shortfall_forced or (iteration == 0 and (
                 (len(tools) > 5 and self.depth == 0 and not self._children) or
                 (self.depth >= 1 and self._children) or
                 (self.depth >= 1 and self._force_tool_on_delegate())
@@ -1208,8 +1210,16 @@ class EmployeeAgent:
                 missing = self._plan_shortfall()
                 if missing and not self._plan_nudged:
                     self._plan_nudged = True
+                    # AND THE NEXT CALL HAS TO BE A TOOL. Asking was not enough: measured
+                    # across fifty Google Ads requests, the planner named
+                    # `preflight_campaign` and `launch_ads_campaign` on the launch asks and
+                    # neither ever ran - the agent was told once, wrote prose the second
+                    # time, and answered as though the checks had happened. The escape
+                    # hatch is intact and in the message below: run it, or run something
+                    # else and say why this one turned out unnecessary.
+                    self._force_next_tool = True
                     log.info(f"Agent[{self.node.get('role')}] stopping with plan "
-                             f"shortfall: {missing}")
+                             f"shortfall: {missing} - requiring a tool on the next call")
                     messages.append(_msg_to_dict(msg))
                     messages.append({"role": "user", "content":
                         "You planned to run " + ", ".join(missing) + " and have not. "
@@ -1629,6 +1639,47 @@ class EmployeeAgent:
         label = _tool_activity_label(name, args)
         self._emit_orch(event="activity", message=f"{agent} ({role}): {label}")
 
+    #: Tools that read this agent's OWN connected system, set by the agents that have
+    #: one. Empty here on purpose: a researcher owns no account and searching the web
+    #: first is exactly its job.
+    _ACCOUNT_EYES: tuple = ()
+
+    def _account_first(self, name: str):
+        """Refuse the FIRST web search by an agent that has not opened its own account.
+
+        THE ACCOUNT IS NOT ON THE INTERNET. Asked whether a campaign was ready to launch -
+        a question whose answer sits in the connected account - the ads specialist ran
+        web_search eight times, never opened the account, and reported the campaign "not
+        ready" from what it read about Google Ads in general. Measured on two different
+        models, so it is the shape of the run rather than one model's habit.
+
+        Counted, not read: nothing here looks at the words of the task. What it knows is
+        that an agent which owns an account is searching the web having never once looked
+        at it. Said ONCE - benchmarks, policy wording and competitor copy are real reasons
+        to search, and the next call goes through either way.
+        """
+        if not self._ACCOUNT_EYES:
+            return None
+        if name in self._ACCOUNT_EYES:
+            self._account_opened = True
+            return None
+        if name not in ("web_search", "search_web", "deep_research"):
+            return None
+        if getattr(self, "_account_opened", False) or getattr(self, "_told_to_open_account", False):
+            return None
+        self._told_to_open_account = True
+        return (
+            {"error": "the account has not been opened yet",
+             "instruction": (
+                 "You have not looked at the account this question is about. What is in it "
+                 "- the campaigns, the budgets, the conversion setup, whether it is ready "
+                 "to launch - is a fact you can read, and the web cannot tell you any of "
+                 f"it. Run one of {', '.join(self._ACCOUNT_EYES[:4])} first. If you still "
+                 "need the outside world after that, search then and it will go through.")},
+            {"type": "error", "tool": name,
+             "message": "searched the web before opening the account"},
+        )
+
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
         """Run a tool, but never run the SAME call twice in one job.
 
@@ -1737,6 +1788,14 @@ class EmployeeAgent:
             return self._consult_teammate(args)
         if name == "open_toolkit":
             return self._open_toolkit(args)
+        first = self._account_first(name)
+        if first is not None:
+            return first
+        # What ran, kept so the answer can be checked against it - see `_result`.
+        try:
+            self._tools_used.append(name)
+        except AttributeError:
+            self._tools_used = [name]
         # Expose the live delegations accumulator to _execute_extra handlers that need it
         # (a director's decompose_task auto-dispatches its sub-tasks in parallel through it).
         self._active_delegations = delegations
@@ -3014,6 +3073,55 @@ class EmployeeAgent:
             log.warning(f"publish_landing_page_preview failed: {e}")
             return None
 
+    def _tools_used_described(self) -> list[str]:
+        """What ran, each with a few words on what it does.
+
+        The names alone were not enough for anything downstream to reason about: asked
+        whether "Logan checked the account" was supported by `account_read`, a judge with
+        only the name said no and put a correction on a true sentence. A caveat on honest
+        work is worse than no caveat at all, because it is the one that teaches people to
+        stop reading them.
+        """
+        used = list(dict.fromkeys(getattr(self, "_tools_used", None) or []))
+        if not used:
+            return []
+        purpose: dict[str, str] = {}
+        try:
+            for t in (self._tools() or []):
+                fn = (t or {}).get("function") or {}
+                name = fn.get("name")
+                desc = (fn.get("description") or "").strip()
+                if name and desc:
+                    purpose[name] = desc.split(". ")[0][:120]
+        except Exception as e:
+            log.debug(f"tool descriptions unavailable: {e}")
+        return [f"{n} - {purpose[n]}" if n in purpose else n for n in used]
+
+    def _changed_something(self) -> bool:
+        """Did this run WRITE anything, or did it only look?
+
+        The distinction the count could not make. A delegation that ran two tools reads as
+        grounded whatever it then claims - and measured, "purana ad band karke naya chala
+        do" ran `account_read` and `request_approval`, nothing else, and answered "the old
+        ad has been paused and the new campaign is now live". Two tools ran; neither of
+        them touched an ad.
+
+        Read off the agent's own declaration of what is read-only, so a tool added later is
+        treated as a write until somebody says otherwise - the safe direction.
+        """
+        used = [t for t in (getattr(self, "_tools_used", None) or [])
+                if t not in (getattr(self, "_queued_tools", None) or set())]
+        read_only = set(self._READ_ONLY_TOOLS) | {
+            "clarify", "recall", "web_search", "search_web", "deep_research",
+            "open_toolkit", "consult_teammate", "consult_department", "plan_work",
+            "save_learning", "request_approval", "read_file", "check_signals",
+        }
+        # A tool that only QUEUED an approval changed nothing yet, and counting it as a
+        # write is how "set ho gaya hai" got past the honesty check on a budget that was
+        # still waiting for the founder. Measured on the same run that got it right
+        # elsewhere: two of three budget replies said the change was made.
+        return any(t not in read_only for t in used)
+
     def _result(self, output: str, actions: list, delegations: list) -> dict:
         # Single choke point for every run() exit path → tear down the sandbox
         # here so a session is never left running (stops e2b/docker billing).
@@ -3035,6 +3143,13 @@ class EmployeeAgent:
             "role": self.node.get("role"),
             "output": clean_output,
             "actions": actions,
+            # Whether this run wrote anything, so a claim of change can be checked
+            # against it rather than against the number of tools that ran.
+            "changed_something": self._changed_something(),
+            # And WHICH tools ran, because "did anything happen" turned out to be the
+            # wrong question: a run that wrote an ad and then described a campaign it
+            # never created passed every check that only counted.
+            "tools_used": self._tools_used_described(),
             "delegations": delegations,
         }
         # Surface any images this agent generated (via the generic image_generation

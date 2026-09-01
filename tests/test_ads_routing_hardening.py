@@ -296,6 +296,8 @@ def test_paid_google_ads_ask_helper():
     # Measured 7/8 miss: Hinglish conversion-zero has no "ads" word.
     assert _is_our_paid_google_ads_ask("hamare conversions zero kyun dikha rahe hain?")
     assert _is_our_paid_google_ads_ask("why are our conversions zero")
+    assert _is_our_paid_google_ads_ask("ads se kitna revenue aaya last 30 days")
+    assert _is_our_paid_google_ads_ask("Google Ads ka CPL aur cost per meeting batao")
     # Meta named → not Google
     assert not _is_our_paid_google_ads_ask("meta ads par kitna kharch hua")
     assert not _is_our_paid_google_ads_ask("facebook ads approve hue kya")
