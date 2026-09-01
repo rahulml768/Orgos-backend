@@ -96,7 +96,7 @@ def _fake_planner(plan):
 
 
 def test_human_task_step_assigns_person_the_planner_chose(monkeypatch):
-    import app.services.task_service as task_service_module
+    import app.services.workflow.task_service as task_service_module
     from app.workflows.work_distribution import WorkPlan, Allocation
 
     created = {}
@@ -124,7 +124,7 @@ def test_human_task_step_assigns_person_the_planner_chose(monkeypatch):
 
 
 def test_human_task_step_leaves_unassigned_when_planner_cant_decide(monkeypatch):
-    import app.services.task_service as task_service_module
+    import app.services.workflow.task_service as task_service_module
     from app.workflows.work_distribution import WorkPlan
 
     created = {}

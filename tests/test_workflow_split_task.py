@@ -56,7 +56,7 @@ def test_split_task_all_ai_completes_without_pausing(monkeypatch):
 
 
 def test_split_task_mixed_ai_and_human_pauses_on_human_share(monkeypatch):
-    import app.services.task_service as task_service_module
+    import app.services.workflow.task_service as task_service_module
 
     ai_node = {"id": "node-blake", "role": "content_writer", "name": "Blake"}
 
@@ -96,7 +96,7 @@ def test_split_task_mixed_ai_and_human_pauses_on_human_share(monkeypatch):
 def test_split_task_two_real_humans_each_get_their_own_task(monkeypatch):
     """Split among TWO different real people (no AI at all) - both must get
     their own separate task, and the run should wait for both."""
-    import app.services.task_service as task_service_module
+    import app.services.workflow.task_service as task_service_module
 
     created_tasks = []
 
@@ -127,7 +127,7 @@ def test_split_task_two_real_humans_each_get_their_own_task(monkeypatch):
 def test_split_task_same_person_named_twice_gets_one_task(monkeypatch):
     """The planner naming the same real person in two allocations must still
     produce a single task for them (counts merged)."""
-    import app.services.task_service as task_service_module
+    import app.services.workflow.task_service as task_service_module
 
     created_tasks = []
 

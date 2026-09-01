@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.content_critic import (
+from app.services.content.content_critic import (
     MIN_SCORABLE_CHARS, PUBLISH_FLOOR, ContentCritic, Critique, _loads)
 
 SOURCES = ("Zavorik AI builds an AI-native operating system for hybrid human-AI teams. "
@@ -286,7 +286,7 @@ def test_a_critic_that_cannot_run_blocks_the_publish_gate(monkeypatch):
 
     tick = mt.MarketingTick()
     tick._has_published_before = lambda cid, p: True
-    import app.services.content_critic as cc
+    import app.services.content.content_critic as cc
     monkeypatch.setattr(cc, "ContentCritic",
                         lambda: (_ for _ in ()).throw(RuntimeError("down")))
     reason = tick._why_not_unattended(

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from app.agents.ceo_agent import CeoAgent
-from app.services.approval_service import ApprovalService
+from app.agents.ceo.agent import CeoAgent
+from app.services.workflow.approval_service import ApprovalService
 
 
 def test_instagram_execute_requires_image():
@@ -27,7 +27,7 @@ def test_instagram_execute_uses_photo_action_with_staged_url():
         "success": True, "summary": "Successfully created a photo post", "data": {},
     })
 
-    with patch("app.services.integration_action_service.IntegrationActionService") as IAS, \
+    with patch("app.services.integrations.integration_action_service.IntegrationActionService") as IAS, \
          patch("app.utils.provider_utils.is_provider_connected", return_value=True), \
          patch("app.repositories.integration_repository.IntegrationRepository"):
         IAS.return_value.execute = fake_exec
@@ -57,7 +57,7 @@ def test_instagram_execute_uses_photo_action_with_staged_url():
         with patch("asyncio.run", side_effect=fake_run), \
              patch("app.utils.provider_utils.is_provider_connected", return_value=True), \
              patch("app.repositories.integration_repository.IntegrationRepository"), \
-             patch("app.services.integration_action_service.IntegrationActionService") as IAS:
+             patch("app.services.integrations.integration_action_service.IntegrationActionService") as IAS:
             IAS.return_value.execute = MagicMock()
             out = svc._execute_social_post({
                 "company_id": "co-1",

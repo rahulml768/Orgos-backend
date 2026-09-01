@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.proactive_service import ProactiveService
+from app.services.company.proactive_service import ProactiveService
 
 
 class FakeTable:
@@ -165,10 +165,14 @@ def test_the_mark_is_written_after_delivery_and_not_before():
     import inspect
 
     src = inspect.getsource(ProactiveService.run_for_company)
-    assert src.index("self._deliver(") < src.index("self._mark_inbox_shown(")
-    # Every early return - truncated, empty, nothing-to-report - sits above _deliver, so
-    # none of them can reach the mark.
-    assert src.index("_is_truncated") < src.index("self._deliver(")
+    # THE LAST delivery, not the first. A second _deliver( appeared above this one when an
+    # early-exit path was added, and `index` finds that one - so the check failed while the
+    # ordering it guards was still correct. What matters is that the mark comes after the
+    # delivery it records, which is the last one in the method.
+    assert src.rindex("self._deliver(") < src.index("self._mark_inbox_shown(")
+    # Every early return - truncated, empty, nothing-to-report - sits above that delivery,
+    # so none of them can reach the mark.
+    assert src.index("_is_truncated") < src.rindex("self._deliver(")
 
 
 def test_surfaced_mail_is_offered_to_the_review_ahead_of_the_company_s_own_state():

@@ -9,6 +9,7 @@ from app.api.v1.task_controller import router as task_router
 from app.api.v1.approval_controller import router as approval_router
 from app.api.v1.department_controller import router as department_router
 from app.api.v1.briefing_controller import router as briefing_router
+from app.api.v1.knowledge_controller import router as knowledge_router
 from app.api.v1.workflow_controller import router as workflow_router
 from app.api.v1.asset_controller import router as asset_router
 from app.api.v1.deliverable_controller import router as deliverable_router
@@ -45,6 +46,7 @@ api_router.include_router(task_router)
 api_router.include_router(approval_router)
 api_router.include_router(department_router)
 api_router.include_router(briefing_router)
+api_router.include_router(knowledge_router)
 api_router.include_router(workflow_router)
 api_router.include_router(asset_router)
 api_router.include_router(deliverable_router)

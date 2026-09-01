@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.services.candidate_privacy_service import (
+from app.services.hiring.candidate_privacy_service import (
     CONSENT_VERSION, DEFAULT_RETENTION_DAYS, CandidatePrivacyService, consent_record,
 )
 

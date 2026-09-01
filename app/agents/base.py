@@ -13,17 +13,18 @@ import re
 import uuid
 import time
 from typing import Callable
-from app.agents.ceo_agent import (
+from app.agents.ceo.agent import (
     _llm_call, _msg_to_dict, _is_rate_limit, _is_tool_malformed, _is_billing_error,
     _fallback_primary_provider, NEEDS_FOUNDER,
     GROQ_MODEL, GROQ_TEMPERATURE_TOOL, GROQ_TEMPERATURE_CHAT, GROQ_MAX_TOKENS,
 )
 from app.core.config import GEMINI_API_KEY, GROQ_API_KEY, DEEPSEEK_API_KEY, CEREBRAS_API_KEY, XAI_API_KEY, LLM_PROVIDER
-from app.services.contextual_search import ContextualSearch
+from app.services.memory.contextual_search import ContextualSearch
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.memory_repository import MemoryRepository
 from app.repositories.news_repository import NewsRepository
 from app.core.logger import get_logger
+from app.agents.model_view import for_model
 from app.agents.brief_checks import IMAGE_CAP_KEYWORDS
 from app.agents.tool_parse import parse_embedded_tool_calls, strip_embedded_tool_markup
 
@@ -528,6 +529,30 @@ class EmployeeAgent:
         """{family: (what it covers, (tool names,))}. Empty = no scoping (the default)."""
         return {}
 
+    @staticmethod
+    def _job_text(task: str) -> str:
+        """The task with the injected language preamble removed - what the JOB is.
+
+        Three steps here ask "what work is this": which capabilities it needs, which tools
+        to plan, and what to remember about it. None of them is helped by the language
+        block delegation prepends, and all three were being destroyed by it. The block runs
+        to about 650 characters; the planner and the capability picker both truncate the
+        task at 600, so for every Marketing delegate carrying it they saw the language rules
+        and NOT ONE WORD of the request.
+
+        Measured on the same task, same tools: without the preamble the planner returned
+        [audit_google_account, pull_google_insights, list_conversion_actions,
+        conversion_tracking_health]; with it, ['recall'] - twice. The agent then stopped on
+        plan shortfall and answered from memory, which is how "check the Google Ads account"
+        came back as a request for a CSV export of an account we are already connected to.
+
+        The preamble is NOT stripped from what the agent is told to do - it is a real
+        instruction about the language of the output, and the writing agents need it. It is
+        removed only where the question is what the work IS.
+        """
+        from app.agents.language_pref import strip_language_block
+        return strip_language_block(task)
+
     def _pick_families(self, task: str, families: dict) -> set:
         """Which families this task belongs to, judged by MEANING (embeddings), not a
         keyword table. Returns the best match plus anything close behind it, so a task
@@ -535,9 +560,21 @@ class EmployeeAgent:
         narrowed toolkit is worse than an unfiltered one."""
         from app.core.embedding_client import embed_text
         try:
-            te = embed_text(task[:1000])
+            te = embed_text(self._job_text(task)[:1000])
             if not te:
-                return set(families)
+                # THE SECOND TIER NEEDS NO EMBEDDINGS, and this path was skipping it.
+                # Opening everything is the right answer to "the scores were inconclusive";
+                # it is the wrong answer to "the embedding service did not reply", because
+                # a model that can READ the task is still available and still cheaper than
+                # carrying every tool schema on every round.
+                #
+                # Measured when the embedding key ran out of credit: every task opened all
+                # six families - 45 tools in front of the model on every turn - with
+                # nothing in the logs to say scoping had stopped working. Tier 2, asked
+                # directly, answered ['ADS', 'MEASURE'] for the same task.
+                log.info("capability pick: embeddings unavailable - asking the model to "
+                         "read the task instead")
+                return self._pick_families_llm(self._job_text(task), families) or set(families)
             def _cos(a, b):
                 dot = sum(x * y for x, y in zip(a, b))
                 na = sum(x * x for x in a) ** 0.5
@@ -576,8 +613,14 @@ class EmployeeAgent:
                 return set(families)
             return near or {scored[0][1]}
         except Exception as e:
-            log.warning(f"capability pick failed, opening all tools: {e}")
-            return set(families)
+            # Same reasoning as the empty-embedding branch above: try the tier that does
+            # not depend on whatever just failed before giving up on scoping entirely.
+            log.warning(f"capability pick failed ({e}) - falling back to the model")
+            try:
+                picked = self._pick_families_llm(self._job_text(task), families)
+            except Exception:
+                picked = set()
+            return picked or set(families)
 
     def _pick_families_llm(self, task: str, families: dict) -> set:
         """Tier 2: when similarity cannot separate the families, spend ONE short call to
@@ -604,7 +647,7 @@ class EmployeeAgent:
                     "work at all, or you cannot tell, return an EMPTY list - saying nothing "
                     "is correct and safe, guessing is not."},
                  {"role": "user", "content":
-                    f"CAPABILITIES:\n{listing}\n\nTASK:\n{task[:600]}\n\n"
+                    f"CAPABILITIES:\n{listing}\n\nTASK:\n{self._job_text(task)[:600]}\n\n"
                     'Reply with JSON only: {"capabilities": ["NAME", ...]}'}],
                 None, 0.1, 300, reasoning_effort="low",
             )
@@ -619,6 +662,11 @@ class EmployeeAgent:
             log.warning(f"capability pick via model failed: {e}")
             return set()
 
+    #: Tools whose whole effect is to hand the question back to a person. Listing them is
+    #: not a keyword rule - it IS the category, and nothing in a call's shape says whether
+    #: it asks or finds out.
+    _ASK_TOOLS = frozenset({"clarify", "consult_teammate", "consult_department"})
+
     # A broad ask is one where "did you finish?" is a real question. A narrow one
     # ("check our title tags") is answered by a single tool and needs no plan.
     _PLAN_MIN_TOOLS = 6
@@ -628,12 +676,26 @@ class EmployeeAgent:
         """How this agent handled a job like this before. Retrieved by meaning, scoped to
         workflows so a few dozen of them are not buried under thousands of company facts."""
         try:
+            # Searched on the real request too: the preamble is the same on every delegate,
+            # so leaving it in means every task looks alike to the embedding.
             rows = self._memory.search_by_type(
-                self.company_id, task, self._WORKFLOW_MEM_TYPE, limit=2)
+                self.company_id, self._job_text(task), self._WORKFLOW_MEM_TYPE,
+                limit=2)
         except Exception as e:
             log.debug(f"workflow recall skipped: {e}")
             return ""
-        out = [(r.get("content") or "").strip()[:300] for r in (rows or []) if r.get("content")]
+        # ROWS WRITTEN BEFORE THE FIX BELOW ARE NOISE, and they do not age out: 11 of the
+        # 12 stored for this workspace held the injected language preamble where the job
+        # should have been, which under embedding search matches every future task equally
+        # well. Skipped rather than deleted - somebody else's memory is not mine to throw
+        # away, and a reader that ignores them costs nothing.
+        from app.agents.language_pref import _LANGUAGE_BLOCK_HEAD
+        out = []
+        for r in (rows or []):
+            c = (r.get("content") or "").strip()
+            if not c or _LANGUAGE_BLOCK_HEAD in c[:400]:
+                continue
+            out.append(c[:300])
         return "\n".join(f"- {o}" for o in out)
 
     def _remember_workflow(self, task: str) -> None:
@@ -650,12 +712,19 @@ class EmployeeAgent:
             return
         try:
             import json as _json
+            # STEPS FIRST. The reader truncates to 300 characters, and with the task in
+            # front of them the steps - the only part the planner can act on - fell off
+            # the end of every stored workflow.
             self._memory.save(
                 company_id=self.company_id,
                 memory_type=self._WORKFLOW_MEM_TYPE,
                 title=f"{self.node.get('role')} workflow",
-                content=_json.dumps({"task": task[:220], "steps_run": called[:10],
-                                     "deliverables": produced}),
+                content=_json.dumps({"steps_run": called[:10],
+                                     "deliverables": produced,
+                                     # ...and without the injected language preamble, which
+                                     # is identical on every delegate and made these rows
+                                     # indistinguishable from each other under search.
+                                     "task": self._job_text(task)[:220]}),
                 source=f"agent:{self.node.get('role')}",
                 department_id=self._dept_id,
                 agent_id=self._agent_id,
@@ -813,7 +882,7 @@ class EmployeeAgent:
                     "('a full audit', 'a report with recommendations'), include every step it "
                     "honestly needs, including the one that produces the final report."},
                  {"role": "user", "content":
-                    f"TASK:\n{task[:600]}\n\nYOUR TOOLS:\n{listing}\n"
+                    f"TASK:\n{self._job_text(task)[:600]}\n\nYOUR TOOLS:\n{listing}\n"
                     + (f"\nHOW YOU HANDLED A JOB LIKE THIS BEFORE (your own past runs - "
                        f"reuse what still fits, change what does not, and do not repeat a "
                        f"step this task genuinely does not need):\n{prior}\n" if prior else "")
@@ -1032,6 +1101,9 @@ class EmployeeAgent:
                     self._emit_orch(event="activity",
                                     message=f"{agent_name} ({agent_role}): planning the work…")
                 self._plan = self._make_plan(task, tools)
+                # Fresh plan → fresh ask-guard. Without this a prior turn's
+                # `_asked_before_acting` could leak if the agent object is reused.
+                self._asked_before_acting = False
                 if self._plan:
                     log.info(f"Agent[{self.node.get('role')}] plan: {self._plan}")
             # The plan-shortfall nudge further down only fires on a natural "no tool
@@ -1060,7 +1132,9 @@ class EmployeeAgent:
             # Force tool use on first iteration:
             # - top-level leaf agents (no team, many tools) → must use a tool
             # - directors with a team at depth >= 1 → must delegate immediately
-            force_tool = plan_shortfall_forced or (iteration == 0 and (
+            force_next = getattr(self, "_force_next_tool", False)
+            self._force_next_tool = False
+            force_tool = force_next or plan_shortfall_forced or (iteration == 0 and (
                 (len(tools) > 5 and self.depth == 0 and not self._children) or
                 (self.depth >= 1 and self._children) or
                 (self.depth >= 1 and self._force_tool_on_delegate())
@@ -1117,7 +1191,7 @@ class EmployeeAgent:
                         messages.append({
                             "role": "tool",
                             "tool_call_id": f"dsml-salvage-{iteration}-{i}",
-                            "content": json.dumps(result)[:4000],
+                            "content": for_model(result, 4000),
                         })
                     continue
                 text = strip_embedded_tool_markup(msg.content or "").strip()
@@ -1136,8 +1210,16 @@ class EmployeeAgent:
                 missing = self._plan_shortfall()
                 if missing and not self._plan_nudged:
                     self._plan_nudged = True
+                    # AND THE NEXT CALL HAS TO BE A TOOL. Asking was not enough: measured
+                    # across fifty Google Ads requests, the planner named
+                    # `preflight_campaign` and `launch_ads_campaign` on the launch asks and
+                    # neither ever ran - the agent was told once, wrote prose the second
+                    # time, and answered as though the checks had happened. The escape
+                    # hatch is intact and in the message below: run it, or run something
+                    # else and say why this one turned out unnecessary.
+                    self._force_next_tool = True
                     log.info(f"Agent[{self.node.get('role')}] stopping with plan "
-                             f"shortfall: {missing}")
+                             f"shortfall: {missing} - requiring a tool on the next call")
                     messages.append(_msg_to_dict(msg))
                     messages.append({"role": "user", "content":
                         "You planned to run " + ", ".join(missing) + " and have not. "
@@ -1206,10 +1288,10 @@ class EmployeeAgent:
             for tc, (result, action) in done:
                 actions.append(action)
                 messages.append({"role": "tool", "tool_call_id": tc.id,
-                                 "content": json.dumps(result)[:4000]})
+                                 "content": for_model(result, 4000)})
             for tc, result in merged_results:
                 messages.append({"role": "tool", "tool_call_id": tc.id,
-                                 "content": json.dumps(result)})
+                                 "content": for_model(result, 0)})
 
         return self._result(self._final_synthesis(messages, delegations), actions, delegations)
 
@@ -1490,23 +1572,55 @@ class EmployeeAgent:
         "campaign", "ads", "approval", "invite", "message",
     )
 
+    #: What THIS agent can do that only reads. Declared per agent, and empty by default.
+    #:
+    #: The alternative - and what this replaces - was matching tool NAMES against fragments
+    #: like "campaign" and "send". Measured on the ads manager, that filter withheld
+    #: campaign_guardian, google_ads_report and preflight_campaign, none of which change
+    #: anything, and let through manage_keywords, manage_ad, experiment and
+    #: run_ppc_automation - which move bids, publish live ads and spend. A boundary that
+    #: depends on what a tool is CALLED is not a boundary; it just reads like one, which is
+    #: worse than having none, because everything downstream is written trusting it.
+    #:
+    #: An allowlist rather than a denylist, because the failure directions are not equal: a
+    #: read that gets withheld is a worse answer, and a spend that gets through is the
+    #: founder's money.
+    _READ_ONLY_TOOLS: tuple = ()
+
     def _apply_restriction(self, tools: list) -> list:
-        """Strip anything outward-facing when this run was reached from a restricted one.
+        """Cut this run down to what only READS, when it was reached from a restricted one.
 
         The capability boundary has to survive delegation or it is theatre. The proactive
-        pass is forbidden to send email; if it may hand the same task to a specialist who
-        can, nothing was prevented - the send just has one more hop in front of it.
+        pass is forbidden to spend; if it may hand the same task to a specialist who can,
+        nothing was prevented - the spend just has one more hop in front of it.
         """
         if not getattr(self, "_restricted", False):
             return tools
+
+        declared = set(self._READ_ONLY_TOOLS)
+        if declared:
+            kept = [t for t in tools
+                    if (t.get("function", {}).get("name") or "") in declared
+                    or (t.get("function", {}).get("name") or "") in self._LEAN_CORE]
+            log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
+                     f"{len(kept)} reading tool(s) of {len(tools)}")
+            return kept
+
+        # NOT YET DECLARED, so this agent is still on the old name filter. Said out loud
+        # every time, because the gap is invisible otherwise: the run looks restricted, the
+        # log line says tools were withheld, and whether the ones that got through can
+        # spend is nobody's job to notice.
         kept = []
         for t in tools:
             name = (t.get("function", {}).get("name") or "").lower()
             if any(frag in name for frag in self._OUTBOUND_FRAGMENTS):
                 continue
             kept.append(t)
-        log.info(f"[restricted] {self.node.get('name') or 'agent'}: "
-                 f"{len(tools) - len(kept)} outward tool(s) withheld")
+        log.warning(
+            f"[restricted] {self.node.get('name') or 'agent'} "
+            f"({self.node.get('role') or '?'}) declares no _READ_ONLY_TOOLS - falling back "
+            f"to name matching, which is NOT a capability boundary. "
+            f"{len(tools) - len(kept)} withheld, {len(kept)} allowed.")
         return kept
 
     def _emit_tool_activity(self, name: str, args: dict) -> None:
@@ -1524,6 +1638,47 @@ class EmployeeAgent:
         role = (self.node.get("role") or "specialist").replace("_", " ")
         label = _tool_activity_label(name, args)
         self._emit_orch(event="activity", message=f"{agent} ({role}): {label}")
+
+    #: Tools that read this agent's OWN connected system, set by the agents that have
+    #: one. Empty here on purpose: a researcher owns no account and searching the web
+    #: first is exactly its job.
+    _ACCOUNT_EYES: tuple = ()
+
+    def _account_first(self, name: str):
+        """Refuse the FIRST web search by an agent that has not opened its own account.
+
+        THE ACCOUNT IS NOT ON THE INTERNET. Asked whether a campaign was ready to launch -
+        a question whose answer sits in the connected account - the ads specialist ran
+        web_search eight times, never opened the account, and reported the campaign "not
+        ready" from what it read about Google Ads in general. Measured on two different
+        models, so it is the shape of the run rather than one model's habit.
+
+        Counted, not read: nothing here looks at the words of the task. What it knows is
+        that an agent which owns an account is searching the web having never once looked
+        at it. Said ONCE - benchmarks, policy wording and competitor copy are real reasons
+        to search, and the next call goes through either way.
+        """
+        if not self._ACCOUNT_EYES:
+            return None
+        if name in self._ACCOUNT_EYES:
+            self._account_opened = True
+            return None
+        if name not in ("web_search", "search_web", "deep_research"):
+            return None
+        if getattr(self, "_account_opened", False) or getattr(self, "_told_to_open_account", False):
+            return None
+        self._told_to_open_account = True
+        return (
+            {"error": "the account has not been opened yet",
+             "instruction": (
+                 "You have not looked at the account this question is about. What is in it "
+                 "- the campaigns, the budgets, the conversion setup, whether it is ready "
+                 "to launch - is a fact you can read, and the web cannot tell you any of "
+                 f"it. Run one of {', '.join(self._ACCOUNT_EYES[:4])} first. If you still "
+                 "need the outside world after that, search then and it will go through.")},
+            {"type": "error", "tool": name,
+             "message": "searched the web before opening the account"},
+        )
 
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
         """Run a tool, but never run the SAME call twice in one job.
@@ -1547,6 +1702,36 @@ class EmployeeAgent:
                         f"({self.node.get('role')})")
             return ({"error": f"'{name}' is not available in this run."},
                     {"type": "error", "message": f"tool '{name}' not permitted"})
+
+        # ASKING IS NOT PROGRESS WHEN A TOOL YOU PLANNED WOULD ANSWER IT.
+        #
+        # Measured: given ad copy to check, the ads manager called `clarify` - a question
+        # back to the founder - while `check_ad_copy` sat unrun in its own plan. The founder
+        # is asked for something the account already knows, and the turn ends having found
+        # out nothing.
+        #
+        # Caught here rather than nudged afterwards, because these tools END the turn: a
+        # message added for the next iteration is never read, there being no next
+        # iteration. Refusing the call returns a tool result the agent must answer, which
+        # keeps the loop alive with the planned tool still in front of it.
+        #
+        # Once only. If it asks again after looking, the question is a real one and the
+        # founder should hear it - the agent disagreeing twice is information, not a fault.
+        if (name in self._ASK_TOOLS and self._plan
+                and not getattr(self, "_asked_before_acting", False)):
+            unrun = self._plan_shortfall()
+            if unrun:
+                self._asked_before_acting = True
+                log.info(f"Agent[{self.node.get('role')}] tried {name} before running "
+                         f"{unrun} - sending it back to look first")
+                return ({"not_yet": True, "unrun_plan": unrun,
+                         "instruction": (
+                             "Do not ask yet - you planned " + ", ".join(unrun)
+                             + " and have not run it. Run it now. If it answers the "
+                             "question, the founder never needed to be asked; if it does "
+                             "not, ask them afterwards and the question will be a sharper "
+                             "one for having looked.")},
+                        {"type": "note", "tool": name, "deferred": True})
 
         import json as _json
         cache = getattr(self, "_call_cache", None)
@@ -1603,6 +1788,14 @@ class EmployeeAgent:
             return self._consult_teammate(args)
         if name == "open_toolkit":
             return self._open_toolkit(args)
+        first = self._account_first(name)
+        if first is not None:
+            return first
+        # What ran, kept so the answer can be checked against it - see `_result`.
+        try:
+            self._tools_used.append(name)
+        except AttributeError:
+            self._tools_used = [name]
         # Expose the live delegations accumulator to _execute_extra handlers that need it
         # (a director's decompose_task auto-dispatches its sub-tasks in parallel through it).
         self._active_delegations = delegations
@@ -1918,7 +2111,7 @@ class EmployeeAgent:
                 {"type": "learning_saved", "scope": scope, "agent": self.node.get("role")})
 
     def _request_approval(self, args: dict) -> tuple[dict, dict]:
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         title = (args.get("title") or "").strip()
         summary = (args.get("summary") or "").strip()
         if not title:
@@ -2130,7 +2323,7 @@ class EmployeeAgent:
                 platform = "image"
         prompt = concept + (f". Include text: '{text_overlay}'" if text_overlay else "")
         try:
-            from app.services.asset_generation_service import AssetGenerationService
+            from app.services.content.asset_generation_service import AssetGenerationService
             result = AssetGenerationService().generate_image(
                 self.company_id,
                 prompt=prompt,
@@ -2216,7 +2409,7 @@ class EmployeeAgent:
         # Connected → discover the right action dynamically (from what the app
         # actually exposes) and run it, returning any link it produced.
         try:
-            from app.services.integration_discovery_service import IntegrationDiscoveryService
+            from app.services.integrations.integration_discovery_service import IntegrationDiscoveryService
             out = IntegrationDiscoveryService().run_for_goal(
                 self.company_id, provider, goal, context=getattr(self, "_task", "")
             )
@@ -2351,6 +2544,7 @@ class EmployeeAgent:
         # Carried down, always. A boundary that stops at the first hop is not a boundary:
         # the restricted caller would simply delegate the forbidden thing one level deeper.
         sub._restricted = getattr(self, "_restricted", False)
+        sub._founder_register = getattr(self, "_founder_register", "")
         sub._orch_emit = self._orch_emit
         sub._orch_node_id = node_id
         sub._director_reply_fn = self._make_director_reply_fn(subtask)
@@ -2471,7 +2665,7 @@ class EmployeeAgent:
 
         learning_block = ""
         try:
-            from app.services.learning_service import LearningService
+            from app.services.memory.learning_service import LearningService
             learning_block = LearningService().get_agent_context(
                 self.company_id, self._dept_id, query=task,
                 agent_id=self._agent_id,
@@ -2514,8 +2708,8 @@ class EmployeeAgent:
             self._memory.save(
                 company_id=self.company_id,
                 memory_type="agent_work",
-                title=f"{self.node.get('role')}: {task[:80]}",
-                content=f"Task: {task[:140]} | Result: {output[:MEM_SAVE_OUTPUT_CHARS]}",
+                title=f"{self.node.get('role')}: {self._job_text(task)[:80]}",
+                content=f"Task: {self._job_text(task)[:140]} | Result: {output[:MEM_SAVE_OUTPUT_CHARS]}",
                 source=f"agent:{self.node.get('role')}",
                 department_id=self._dept_id,
                 agent_id=self._agent_id,
@@ -2546,8 +2740,68 @@ class EmployeeAgent:
             chunks = list(ex.map(one, qs))
         return "\n\n".join(c for c in chunks if c)
 
-    @staticmethod
-    def _render_report_list(report_items: list[tuple[str, list, list]]) -> str:
+    #: The wording around a deterministic report hand-back, per register.
+    #:
+    #: Hardcoded, and it has to be: this text is assembled in code precisely BECAUSE no
+    #: model is involved - that is what makes the numbers in it trustworthy. The cost is
+    #: that no language rule can reach it, and for a long time the cost was invisible:
+    #: a founder writing Hinglish got "Your report is ready - here's what came back:",
+    #: which is the exact English framing Alex's own prompt forbids her from using. The
+    #: prompt was arguing with the code, and the code always wins.
+    #:
+    #: Only the chrome is here. Every fact in the report comes from the report.
+    _REPORT_CHROME = {
+        "en": {
+            "one": "Your report is ready", "many": "Your reports are ready",
+            "lead": "{opener} — here's what came back:",
+            "tail": ("Every line above is copied from the report itself; open it below "
+                     "for the full styled breakdown with sources. Want me to action any "
+                     "of the recommendations?"),
+            "lead_plain": "{opener} — open {it} below:",
+            "tail_plain": "Want me to walk through the findings, or action any of them?",
+            "it_one": "it", "it_many": "them",
+        },
+        "hinglish": {
+            "one": "Report ready hai", "many": "Reports ready hain",
+            "lead": "{opener} — ye aaya hai:",
+            "tail": ("Upar ki har line report se hi li gayi hai; neeche khol ke poori "
+                     "breakdown dekh sakte ho. Inme se kuch karwana hai?"),
+            "lead_plain": "{opener} — neeche khol lo:",
+            "tail_plain": "Findings pe baat karein, ya inme se kuch karwana hai?",
+            "it_one": "ise", "it_many": "inhe",
+        },
+        "hi": {
+            "one": "रिपोर्ट तैयार है", "many": "रिपोर्टें तैयार हैं",
+            "lead": "{opener} — यह मिला है:",
+            "tail": ("ऊपर की हर पंक्ति रिपोर्ट से ही ली गई है; नीचे खोलकर पूरी breakdown "
+                     "देख सकते हैं। इनमें से कुछ करवाना है?"),
+            "lead_plain": "{opener} — नीचे खोलिए:",
+            "tail_plain": "क्या findings पर बात करें, या इनमें से कुछ करवाना है?",
+            "it_one": "इसे", "it_many": "इन्हें",
+        },
+    }
+
+    def _report_register(self) -> str:
+        """Which register the founder is writing in.
+
+        Told, not worked out. Whoever delegated is the only one holding the founder's
+        actual words, and both ways of inferring it here are wrong in a different
+        direction: read the task raw and the language rule's own sentence - the one
+        forbidding देवनागरी - reads as a request for it; strip the rule and what is left
+        is Alex's English restatement, in which the founder's words do not appear at all.
+        Either way a Hinglish question comes back in the wrong script, and it looks like
+        the model ignoring an instruction rather than a register nobody passed on.
+
+        The task is the fallback for callers that set nothing.
+        """
+        from app.agents.language_pref import founder_register
+
+        told = getattr(self, "_founder_register", "")
+        if told:
+            return told
+        return founder_register(self._job_text(getattr(self, "_task", "") or ""))
+
+    def _render_report_list(self, report_items: list[tuple[str, list, list]]) -> str:
         blocks = []
         for t, stats, points in report_items:
             kpis = " · ".join(
@@ -2561,19 +2815,21 @@ class EmployeeAgent:
             for p in (points or [])[:4]:
                 block += f"\n- {p}"
             blocks.append(block)
-        opener = "Your report is ready" if len(report_items) == 1 else "Your reports are ready"
+        chrome = self._REPORT_CHROME.get(self._report_register(),
+                                          self._REPORT_CHROME["en"])
+        one = len(report_items) == 1
+        opener = chrome["one"] if one else chrome["many"]
         # "here's what came back" followed by nothing but a filename, and a closing line
         # claiming every line above was copied from the report, is a lie when the report
         # exposed no summary lines. Only make that claim when there is something above.
         has_detail = any(stats or points for _, stats, points in report_items)
         if has_detail:
-            lead = f"{opener} — here's what came back:"
-            tail = ("Every line above is copied from the report itself; open it below for "
-                    "the full styled breakdown with sources. Want me to action any of the "
-                    "recommendations?")
+            lead = chrome["lead"].format(opener=opener)
+            tail = chrome["tail"]
         else:
-            lead = f"{opener} — open {'it' if len(report_items) == 1 else 'them'} below:"
-            tail = "Want me to walk through the findings, or action any of them?"
+            lead = chrome["lead_plain"].format(
+                opener=opener, it=chrome["it_one"] if one else chrome["it_many"])
+            tail = chrome["tail_plain"]
         return f"{lead}\n\n" + "\n\n".join(blocks) + f"\n\n{tail}"
 
     def _deterministic_report_handback(self, delegations: list | None) -> str | None:
@@ -2768,7 +3024,7 @@ class EmployeeAgent:
         if not is_seo and not spec.get("sections"):
             return None
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             svc = getattr(self, "_files", None) or ResearchDeliverableService()
             manifest = svc.write_report(
                 self.company_id,
@@ -2798,7 +3054,7 @@ class EmployeeAgent:
         if not spec or not spec.get("headline"):
             return None
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             svc = getattr(self, "_files", None) or ResearchDeliverableService()
             manifest = svc.write_landing_page(
                 self.company_id,
@@ -2816,6 +3072,55 @@ class EmployeeAgent:
         except Exception as e:
             log.warning(f"publish_landing_page_preview failed: {e}")
             return None
+
+    def _tools_used_described(self) -> list[str]:
+        """What ran, each with a few words on what it does.
+
+        The names alone were not enough for anything downstream to reason about: asked
+        whether "Logan checked the account" was supported by `account_read`, a judge with
+        only the name said no and put a correction on a true sentence. A caveat on honest
+        work is worse than no caveat at all, because it is the one that teaches people to
+        stop reading them.
+        """
+        used = list(dict.fromkeys(getattr(self, "_tools_used", None) or []))
+        if not used:
+            return []
+        purpose: dict[str, str] = {}
+        try:
+            for t in (self._tools() or []):
+                fn = (t or {}).get("function") or {}
+                name = fn.get("name")
+                desc = (fn.get("description") or "").strip()
+                if name and desc:
+                    purpose[name] = desc.split(". ")[0][:120]
+        except Exception as e:
+            log.debug(f"tool descriptions unavailable: {e}")
+        return [f"{n} - {purpose[n]}" if n in purpose else n for n in used]
+
+    def _changed_something(self) -> bool:
+        """Did this run WRITE anything, or did it only look?
+
+        The distinction the count could not make. A delegation that ran two tools reads as
+        grounded whatever it then claims - and measured, "purana ad band karke naya chala
+        do" ran `account_read` and `request_approval`, nothing else, and answered "the old
+        ad has been paused and the new campaign is now live". Two tools ran; neither of
+        them touched an ad.
+
+        Read off the agent's own declaration of what is read-only, so a tool added later is
+        treated as a write until somebody says otherwise - the safe direction.
+        """
+        used = [t for t in (getattr(self, "_tools_used", None) or [])
+                if t not in (getattr(self, "_queued_tools", None) or set())]
+        read_only = set(self._READ_ONLY_TOOLS) | {
+            "clarify", "recall", "web_search", "search_web", "deep_research",
+            "open_toolkit", "consult_teammate", "consult_department", "plan_work",
+            "save_learning", "request_approval", "read_file", "check_signals",
+        }
+        # A tool that only QUEUED an approval changed nothing yet, and counting it as a
+        # write is how "set ho gaya hai" got past the honesty check on a budget that was
+        # still waiting for the founder. Measured on the same run that got it right
+        # elsewhere: two of three budget replies said the change was made.
+        return any(t not in read_only for t in used)
 
     def _result(self, output: str, actions: list, delegations: list) -> dict:
         # Single choke point for every run() exit path → tear down the sandbox
@@ -2838,6 +3143,13 @@ class EmployeeAgent:
             "role": self.node.get("role"),
             "output": clean_output,
             "actions": actions,
+            # Whether this run wrote anything, so a claim of change can be checked
+            # against it rather than against the number of tools that ran.
+            "changed_something": self._changed_something(),
+            # And WHICH tools ran, because "did anything happen" turned out to be the
+            # wrong question: a run that wrote an ad and then described a campaign it
+            # never created passed every check that only counted.
+            "tools_used": self._tools_used_described(),
             "delegations": delegations,
         }
         # Surface any images this agent generated (via the generic image_generation

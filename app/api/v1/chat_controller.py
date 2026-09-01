@@ -210,7 +210,7 @@ async def execute_action(
     # message nobody received as approval of it.
     if result.get("success"):
         try:
-            from app.services.playbook_service import PlaybookService
+            from app.services.workflow.playbook_service import PlaybookService
             offer = PlaybookService().record_approval(
                 company_id, provider=body.provider, action_name=body.action_name,
                 props=body.props, playbook_id=body.playbook_id,

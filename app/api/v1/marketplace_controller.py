@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success, error
-from app.services.marketplace_service import MarketplaceService
+from app.services.integrations.marketplace_service import MarketplaceService
 
 router = APIRouter(prefix="/marketplace", tags=["marketplace"])
 

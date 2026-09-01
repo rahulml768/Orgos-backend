@@ -9,7 +9,7 @@ are tested here, because both survive a code review and neither survives a user.
 import types
 from datetime import datetime, timedelta, timezone
 
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 def _iso(days_ago: float) -> str:

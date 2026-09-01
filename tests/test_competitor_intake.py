@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from app.services import competitor_intake as ci
-from app.services.competitor_intake import CompetitorIntake
+from app.services.content import competitor_intake as ci
+from app.services.content.competitor_intake import CompetitorIntake
 
 
 def _svc() -> CompetitorIntake:
@@ -120,7 +120,7 @@ def test_an_empty_competitor_list_is_stated_in_the_prompt_not_left_silent():
     """Silence read as "not mentioned" rather than "none": asked who our competitors were
     with an empty list, Alex returned a five-row table of "Competitor A" through
     "Competitor E" with strengths and weaknesses - placeholders formatted as findings."""
-    from app.agents.ceo_agent import build_system_prompt
+    from app.agents.ceo.agent import build_system_prompt
 
     company = {"name": "Nucleo", "website": "https://nucleo.com"}
     empty = build_system_prompt(company, [], [], search_config={})

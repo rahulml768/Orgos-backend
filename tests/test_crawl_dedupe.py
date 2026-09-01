@@ -1,6 +1,6 @@
 """One page fetched twice is not two pages, and not a duplicate of itself."""
 
-from app.services.seo_report_builder import _psi_issue_rows
+from app.services.seo.seo_report_builder import _psi_issue_rows
 
 
 def test_the_same_page_reached_two_ways_is_counted_once(monkeypatch):
@@ -8,7 +8,7 @@ def test_the_same_page_reached_two_ways_is_counted_once(monkeypatch):
     redirect resolves, so it was fetched twice and appeared twice - which made its title
     and meta description duplicates of themselves, and the audit reported duplicate title
     tags and duplicate meta descriptions on a site that has neither."""
-    from app.services import seo_audit_service as mod
+    from app.services.seo import seo_audit_service as mod
 
     svc = mod.SeoAuditService()
     monkeypatch.setattr(svc, "_robots", lambda base: {"exists": True, "sitemaps": []})

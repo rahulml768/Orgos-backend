@@ -20,7 +20,7 @@ import pytest
 
 from datetime import datetime, timedelta, timezone
 
-from app.agents.ceo_agent import TOOLS, CeoAgent, build_system_prompt
+from app.agents.ceo.agent import TOOLS, CeoAgent, build_system_prompt
 from app.integrations import registry
 
 #: Relative, not written down. A hardcoded date is a test that passes until the day it
@@ -47,7 +47,7 @@ def test_a_natively_connected_provider_is_recognised():
 def test_a_native_connection_is_refused_by_the_tools_layer():
     """Better a true sentence than "account not found" for a working calendar."""
     import inspect
-    from app.services.integration_action_service import IntegrationActionService
+    from app.services.integrations.integration_action_service import IntegrationActionService
     src = inspect.getsource(IntegrationActionService.execute)
 
     assert "registry.is_native" in src
@@ -90,7 +90,7 @@ def test_a_disconnected_calendar_is_a_fixable_state_not_a_failure(monkeypatch):
             return {"error": "Google Calendar is not connected", "code": "NOT_CONNECTED"}
 
     monkeypatch.setattr(
-        "app.services.google_calendar_sync_service.GoogleCalendarSyncService", _Svc)
+        "app.services.scheduling.google_calendar_sync_service.GoogleCalendarSyncService", _Svc)
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
 
@@ -103,7 +103,7 @@ def test_a_disconnected_calendar_is_a_fixable_state_not_a_failure(monkeypatch):
 def test_the_unsupervised_pass_cannot_book_meetings():
     """The proactive review runs with nobody watching. Putting a meeting on the founder's
     calendar - and possibly inviting people to it - is not a read-only act."""
-    from app.services.proactive_service import SAFE_TOOLS
+    from app.services.company.proactive_service import SAFE_TOOLS
     assert "schedule_event" not in SAFE_TOOLS
 
 

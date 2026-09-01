@@ -12,7 +12,7 @@ holds, so it goes to a person untouched.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.declined_invite_service import DeclinedInviteService
+from app.services.scheduling.declined_invite_service import DeclinedInviteService
 
 SOON = datetime.now(timezone.utc) + timedelta(days=3)
 
@@ -51,8 +51,8 @@ class _Requests:
 
 def _svc(monkeypatch, rows, *, cancel_ok=True, avail=None, requests=None, marked=()):
     import app.repositories.scheduling_request_repository as req_mod
-    import app.services.calendar_service as cal_mod
-    import app.services.google_calendar_sync_service as sync_mod
+    import app.services.scheduling.calendar_service as cal_mod
+    import app.services.scheduling.google_calendar_sync_service as sync_mod
 
     cancelled, deleted, told = [], [], []
 
@@ -203,7 +203,7 @@ def test_a_meeting_already_handled_is_not_handled_again(monkeypatch):
 def test_sync_now_records_whether_they_are_coming():
     import inspect
 
-    from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+    from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
 
     src = inspect.getsource(GoogleCalendarSyncService._absorb)
     assert "attendee_status" in src and "responseStatus" in src

@@ -51,6 +51,35 @@ def resolve_connected_integration(repo, company_id: str, provider: str) -> tuple
     if row and row.get("status") == "connected":
         return canonical, row
 
+    # SPELLING IS NOT IDENTITY. `normalize_provider` turns spaces and hyphens into
+    # underscores, so "Google Ads" and "google-ads" both land on google_ads - but
+    # "googleads", written with nothing between the words, does not, and there is no reason
+    # a model should prefer one over the other.
+    #
+    # Measured: asked to raise a keyword bid, Alex passed "googleads", this returned no row,
+    # and the founder was shown a "connect Google Ads" card for an account that has been
+    # connected all along. Telling somebody their live integration is missing is the worst
+    # kind of wrong answer - it is confidently false AND it stops the work.
+    #
+    # Matched by squashing both sides rather than by adding another alias: aliases are a
+    # list somebody has to keep extending for every new spelling, and the next one will be
+    # missing too.
+    # Squash BOTH sides. Guarding this on "the input had underscores" was the bug in the
+    # first version of this fix: "googleads" has none, so the check skipped the very
+    # spelling it was written for.
+    squashed = canonical.replace("_", "").lower()
+    if squashed:
+        try:
+            for existing in (repo.get_by_company(company_id) or []):
+                name = str(existing.get("provider") or "")
+                if (name.replace("_", "").lower() == squashed
+                        and existing.get("status") == "connected"):
+                    return name, existing
+        except Exception:
+            # A lookup that fails must not claim the provider is missing - fall through to
+            # the normal answer rather than inventing a disconnection.
+            pass
+
     if is_email_provider(provider) or is_email_provider(canonical):
         gmail_row = repo.get_by_company_and_provider(company_id, "gmail")
         if gmail_row and gmail_row.get("status") == "connected":

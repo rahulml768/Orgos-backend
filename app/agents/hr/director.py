@@ -16,8 +16,8 @@ import json
 from datetime import datetime, timezone
 
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
-from app.services.approval_service import ApprovalService
-from app.services.hiring_service import HiringService
+from app.services.workflow.approval_service import ApprovalService
+from app.services.hiring.hiring_service import HiringService
 from app.db.client import supabase
 from app.core.logger import get_logger
 
@@ -61,11 +61,11 @@ class HRDirector(EmployeeAgent):
         except Exception:
             pass
 
-        from app.services.hire_human_bootstrap import (
+        from app.services.hiring.hire_human_bootstrap import (
             bootstrap_human_hire,
             is_human_hire_settled_task,
         )
-        from app.services.hire_listing_draft import (
+        from app.services.hiring.hire_listing_draft import (
             is_hire_listing_edit_instruction,
             is_hire_pipeline_continue,
             is_hire_terms_continue,
@@ -350,7 +350,7 @@ class HRDirector(EmployeeAgent):
                 {"type": "requisitions_listed", "count": len(slim), "agent": self.ROLE})
 
     def _screening_accuracy(self, args: dict):
-        from app.services.screening_accuracy_service import ScreeningAccuracyService
+        from app.services.hiring.screening_accuracy_service import ScreeningAccuracyService
 
         res = ScreeningAccuracyService().review(self.company_id)
         res["instruction"] = (
@@ -432,7 +432,7 @@ class HRDirector(EmployeeAgent):
 
         target_id = self._resolve_department_id(args.get("target_department") or "")
         spec = {"mission": mission} if mission else {}
-        from app.services.ats_skills_screen import parse_screening_skills_blob, normalize_skills
+        from app.services.hiring.ats_skills_screen import parse_screening_skills_blob, normalize_skills
         skills = parse_screening_skills_blob(args.get("screening_skills"))
         if not skills:
             # Legacy string lists from an older scope turn.
@@ -562,7 +562,7 @@ class HRDirector(EmployeeAgent):
 
     def _task_chose_human_track(self) -> bool:
         """True when this turn already carries the owner's HUMAN choice (Alex relay)."""
-        from app.services.hire_human_bootstrap import is_human_hire_settled_task
+        from app.services.hiring.hire_human_bootstrap import is_human_hire_settled_task
         return is_human_hire_settled_task(self._task or "")
 
     def _should_wait_for_owner_terms(self) -> bool:
@@ -766,7 +766,7 @@ class HRDirector(EmployeeAgent):
                     {"type": "error", "tool": "confirm_hire_track"})
         if track == "human":
             # Use the real classmethod even when tests stub HiringService for writes.
-            from app.services.hiring_service import HiringService as _HS
+            from app.services.hiring.hiring_service import HiringService as _HS
             if _HS.missing_human_terms(req):
                 from app.agents.hr.hire_terms_form import hire_terms_intake_action
                 self._awaiting_owner_terms = True
@@ -805,7 +805,7 @@ class HRDirector(EmployeeAgent):
             "stacks unless the need explicitly asks for them. SEO need → SEO skills; "
             "sales need → sales skills. Do not invent salary or budget; "
             "if comp is needed mark it in prose as 'needs research'.")
-        from app.services.ats_skills_screen import parse_screening_skills_blob
+        from app.services.hiring.ats_skills_screen import parse_screening_skills_blob
         parsed = parse_screening_skills_blob(raw) or {}
         mission = ""
         prose = raw
@@ -912,7 +912,7 @@ class HRDirector(EmployeeAgent):
                     {"type": "error", "tool": "plan_hiring"})
         if track == "human":
             # Real classmethod - tests often stub HiringService for get_requisition only.
-            from app.services.hiring_service import HiringService as _HS
+            from app.services.hiring.hiring_service import HiringService as _HS
             missing = _HS.missing_human_terms(req)
             if missing:
                 return ({"error": "owner_terms_required", "missing": missing,

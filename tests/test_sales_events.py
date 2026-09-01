@@ -64,7 +64,7 @@ def test_an_attempt_is_counted_before_the_work_not_after():
     """A worker that dies mid-event must not leave a row looking untouched - it would be
     retried forever with nothing to show why."""
     from app.repositories.sales_event_repository import SalesEventRepository
-    from app.services.sales_event_worker import SalesEventWorker
+    from app.services.outreach.sales_event_worker import SalesEventWorker
 
     assert "attempts + 1" in inspect.getsource(SalesEventRepository.claim)
     run = inspect.getsource(SalesEventWorker.run_once)
@@ -75,7 +75,7 @@ def test_an_attempt_is_counted_before_the_work_not_after():
 def test_the_worker_calls_no_agent():
     """An agent that writes back to a human comes next, and is built on top of this - so if a
     duplicate reply ever goes out, we already know it was not the plumbing."""
-    from app.services import sales_event_worker as w
+    from app.services.outreach import sales_event_worker as w
 
     src = inspect.getsource(w)
     for forbidden in ("agent_for", "llm_json", "_llm", "OutreachSpecialist"):
@@ -85,7 +85,7 @@ def test_the_worker_calls_no_agent():
 def test_a_reply_moves_the_lead_and_the_conversation_does_not():
     """Two statuses, one writer each. They drift the moment the conversation starts setting
     the stage."""
-    from app.services.sales_event_worker import SalesEventWorker
+    from app.services.outreach.sales_event_worker import SalesEventWorker
 
     src = inspect.getsource(SalesEventWorker._handle)
     assert 'advance_stage(lead["id"], company_id, "replied"' in src
@@ -97,7 +97,7 @@ def test_an_unfiled_unsubscribe_is_loud():
     """The one failure with a legal consequence. A bounce for an unknown lead can be ignored;
     an opt-out cannot."""
     from app.repositories.sales_event_repository import FAILED, IGNORED
-    from app.services.sales_event_worker import SalesEventWorker
+    from app.services.outreach.sales_event_worker import SalesEventWorker
 
     src = inspect.getsource(SalesEventWorker._handle)
     unsub = src[src.index("UNSUBSCRIBED"):src.index("REPLY_RECEIVED")]
@@ -109,7 +109,7 @@ def test_an_unfiled_unsubscribe_is_loud():
 def test_a_lead_is_never_matched_by_company_name():
     """A provider hands back whatever we gave it. Matching a human reply to the wrong company
     is worse than not matching it at all."""
-    from app.services.sales_event_worker import SalesEventWorker
+    from app.services.outreach.sales_event_worker import SalesEventWorker
 
     src = inspect.getsource(SalesEventWorker._lead_for)
     assert "find_by_email" in src

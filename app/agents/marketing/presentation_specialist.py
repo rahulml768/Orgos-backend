@@ -92,7 +92,7 @@ class PresentationSpecialist(ContentBaseAgent):
                 for i in range(1, 7)
             ]
 
-        from app.services.asset_generation_service import AssetGenerationService
+        from app.services.content.asset_generation_service import AssetGenerationService
         svc = AssetGenerationService()
         for slide in slides[:10]:
             if self._slide_asset_count() >= 10:

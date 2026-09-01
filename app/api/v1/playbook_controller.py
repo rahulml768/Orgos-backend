@@ -52,7 +52,7 @@ def save_playbook(body: SavePlaybookRequest,
     says so. It is never derived from anything.
     """
     company_id = auth["session"]["active_company_id"]
-    from app.services.playbook_service import PlaybookService
+    from app.services.workflow.playbook_service import PlaybookService
     row = PlaybookService().save_from_props(
         company_id, name=body.name, provider=body.provider,
         action_name=body.action_name, props=body.template, auto_send=body.auto_send)
@@ -60,7 +60,7 @@ def save_playbook(body: SavePlaybookRequest,
         return success(data={"saved": False,
                              "message": f"“{body.name}” already exists - pick another name."})
     try:
-        from app.agents.ceo_agent import _invalidate_snapshot
+        from app.agents.ceo.agent import _invalidate_snapshot
         _invalidate_snapshot(company_id)
     except Exception as e:
         log.debug(f"snapshot not invalidated after playbook save: {e}")
@@ -83,7 +83,7 @@ def set_auto_send(playbook_id: str, body: AutoSendRequest,
     if not row:
         return success(data={"updated": False, "message": "That playbook no longer exists."})
     try:
-        from app.agents.ceo_agent import _invalidate_snapshot
+        from app.agents.ceo.agent import _invalidate_snapshot
         _invalidate_snapshot(company_id)
     except Exception as e:
         log.debug(f"snapshot not invalidated after auto-send change: {e}")
@@ -98,7 +98,7 @@ def delete_playbook(playbook_id: str,
     from app.repositories.playbook_repository import PlaybookRepository
     ok = PlaybookRepository().delete(playbook_id, company_id)
     try:
-        from app.agents.ceo_agent import _invalidate_snapshot
+        from app.agents.ceo.agent import _invalidate_snapshot
         _invalidate_snapshot(company_id)
     except Exception as e:
         log.debug(f"snapshot not invalidated after playbook delete: {e}")

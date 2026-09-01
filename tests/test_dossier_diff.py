@@ -1,7 +1,7 @@
 """Competitor dossier: what counts as a change, and what may be cited."""
 
 import app.agents.marketing  # noqa: F401  - resolve the package before the service imports it
-from app.services.research_deliverable_service import ResearchDeliverableService as Svc
+from app.services.analytics.research_deliverable_service import ResearchDeliverableService as Svc
 
 
 class _Finding:
@@ -86,7 +86,7 @@ def test_the_backends_own_ai_summary_never_becomes_citable_evidence():
 def test_alert_header_separates_confirmed_changes_from_coverage_differences():
     """"12 changes since the last dossier" asserted twelve things happened; six were
     pricing facts this run simply did not reach."""
-    from app.services.report_renderer import _alerts as render
+    from app.services.analytics.report_renderer import _alerts as render
 
     html = render([
         {"kind": "changed", "headline": "Starter costs $32", "section": "Pricing"},
@@ -205,7 +205,7 @@ def test_official_evidence_is_untouched():
 
 
 def test_prior_work_renders_as_our_own_report_not_as_third_party():
-    from app.services.report_renderer import _ORIGIN
+    from app.services.analytics.report_renderer import _ORIGIN
 
     assert _ORIGIN["prior_work"][0] == "Our earlier report"
     assert _ORIGIN["prior_work"][0] != _ORIGIN["third_party"][0]

@@ -99,7 +99,7 @@ def _print_posts(label, posts):
 def main():
     from app.agents.marketing.content_writer import ContentWriter
     from app.agents.marketing.social_media_manager import SocialMediaManager
-    from app.services.content_critic import ContentCritic
+    from app.services.content.content_critic import ContentCritic
 
     topic = "rebuilding Zavorik's reputation on social — why AI employees beat empty chatbots"
 
@@ -194,12 +194,12 @@ def main():
             scheduled["payload"] = kwargs.get("payload")
             return {"id": "approval-probe-1", "title": kwargs.get("title")}
 
-    import app.services.approval_service as aps
+    import app.services.workflow.approval_service as aps
     _real = aps.ApprovalService
     aps.ApprovalService = FakeApproval  # type: ignore
     try:
         # Also stub calendar
-        import app.services.calendar_service as cal
+        import app.services.scheduling.calendar_service as cal
         class FakeCal:
             def create_item(self, *a, **k):
                 return {"id": "cal-1", "metadata": {}}

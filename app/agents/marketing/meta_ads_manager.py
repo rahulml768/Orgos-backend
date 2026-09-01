@@ -22,8 +22,10 @@ class MetaAdsManager(AdsChannelAgent):
             "BUILD": (
                 "designing a new campaign before any spend - the campaign structure, the "
                 "ad creatives, the audience targeting spec, and the placement budget split",
+                # launch_ads_campaign closes this family - see the note in the Google
+                # manager: a base tool that belongs to no family never reaches the turn.
                 ("build_meta_campaign_structure", "draft_meta_creatives",
-                 "design_meta_audience", "meta_placement_plan"),
+                 "design_meta_audience", "meta_placement_plan", "launch_ads_campaign"),
             ),
             "OPTIMIZE": (
                 "improving a running account from real data - pull live metrics, audit "
@@ -34,7 +36,9 @@ class MetaAdsManager(AdsChannelAgent):
         }
 
     def _extra_tools(self) -> list:
-        return [
+        # super() carries launch_ads_campaign - see AdsChannelAgent for why the
+        # specialist, not only the director, has to be able to finish the job.
+        return super()._extra_tools() + [
             tool(
                 "pull_meta_insights",
                 "Pull LIVE Meta (Facebook/Instagram) metrics: spend, conversions, CPA, ROAS, "
@@ -123,6 +127,9 @@ class MetaAdsManager(AdsChannelAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        shared = super()._execute_extra(name, args)
+        if shared is not None:
+            return shared
         if name == "pull_meta_insights":
             return self._pull_platform_insights(args, tool_name="meta_insights_pulled")
         if name == "build_meta_campaign_structure":

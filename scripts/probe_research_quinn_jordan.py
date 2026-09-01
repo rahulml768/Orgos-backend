@@ -123,9 +123,9 @@ def _decompose(task: str):
 
 def main():
     from app.agents.marketing.schemas import parse_report
-    from app.services.research_deliverable_service import ResearchDeliverableService
-    from app.services.content_critic import ContentCritic
-    import app.services.research_deliverable_service as rmod
+    from app.services.analytics.research_deliverable_service import ResearchDeliverableService
+    from app.services.content.content_critic import ContentCritic
+    import app.services.analytics.research_deliverable_service as rmod
     import tempfile
 
     # ── 1) Live-ish report publish: HTML + Excel ───────────────────────────

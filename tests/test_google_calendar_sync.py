@@ -9,8 +9,8 @@ import asyncio
 
 import pytest
 
-from app.services.calendar_service import CalendarService
-from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+from app.services.scheduling.calendar_service import CalendarService
+from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
 
 
 class FakeItems:
@@ -263,7 +263,7 @@ class FakeIntegrations:
 
 
 def _oauth(config=None):
-    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    from app.services.scheduling.google_calendar_oauth_service import GoogleCalendarOAuthService
 
     svc = GoogleCalendarOAuthService.__new__(GoogleCalendarOAuthService)
     svc._integrations = FakeIntegrations(config)
@@ -322,7 +322,7 @@ def test_never_connected_and_stopped_working_are_different_errors():
 def test_alex_is_told_about_it_without_being_asked():
     """Nobody thinks to ask 'is my calendar still connected?' - they find out weeks later
     when a meeting they expected was never there. So it rides in the snapshot."""
-    from app.agents.ceo_agent import build_system_prompt
+    from app.agents.ceo.agent import build_system_prompt
 
     prompt = build_system_prompt(
         company={"name": "Acme", "industry": "SaaS"},
@@ -337,7 +337,7 @@ def test_alex_is_told_about_it_without_being_asked():
 
 
 def test_a_healthy_workspace_gets_no_such_warning():
-    from app.agents.ceo_agent import build_system_prompt
+    from app.agents.ceo.agent import build_system_prompt
 
     prompt = build_system_prompt(
         company={"name": "Acme", "industry": "SaaS"},
@@ -352,7 +352,7 @@ def test_choosing_a_slot_creates_the_google_event_and_returns_the_link(monkeypat
     """This is the moment a video interview gets an address. Offering five times and
     booking the one they picked, then leaving them with nothing to join, would be a
     strange place to stop."""
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     svc = InterviewInviteService.__new__(InterviewInviteService)
     svc._cands = type("C", (), {"get_by_id": staticmethod(
@@ -361,7 +361,7 @@ def test_choosing_a_slot_creates_the_google_event_and_returns_the_link(monkeypat
     created = {}
 
     monkeypatch.setattr(
-        "app.services.google_calendar_oauth_service.GoogleCalendarOAuthService.connected",
+        "app.services.scheduling.google_calendar_oauth_service.GoogleCalendarOAuthService.connected",
         lambda self, company_id: True)
 
     async def fake_meeting(self, company_id, **kw):
@@ -370,11 +370,11 @@ def test_choosing_a_slot_creates_the_google_event_and_returns_the_link(monkeypat
                 "hangoutLink": "https://meet.google.com/abc-defg-hij"}
 
     monkeypatch.setattr(
-        "app.services.google_calendar_sync_service.GoogleCalendarSyncService.create_meeting",
+        "app.services.scheduling.google_calendar_sync_service.GoogleCalendarSyncService.create_meeting",
         fake_meeting)
 
     items = []
-    monkeypatch.setattr("app.services.calendar_service.CalendarService.create_item",
+    monkeypatch.setattr("app.services.scheduling.calendar_service.CalendarService.create_item",
                         lambda self, company_id, data: items.append(data) or {"id": "cal1"})
 
     from datetime import datetime, timezone
@@ -394,14 +394,14 @@ def test_choosing_a_slot_creates_the_google_event_and_returns_the_link(monkeypat
 
 def test_a_workspace_without_google_still_books_the_slot(monkeypatch):
     """The choice is the candidate's. It must survive us having no calendar connected."""
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     svc = InterviewInviteService.__new__(InterviewInviteService)
     svc._cands = type("C", (), {"get_by_id": staticmethod(lambda cid: {"id": "c1"})})()
     monkeypatch.setattr(
-        "app.services.google_calendar_oauth_service.GoogleCalendarOAuthService.connected",
+        "app.services.scheduling.google_calendar_oauth_service.GoogleCalendarOAuthService.connected",
         lambda self, company_id: False)
-    monkeypatch.setattr("app.services.calendar_service.CalendarService.create_item",
+    monkeypatch.setattr("app.services.scheduling.calendar_service.CalendarService.create_item",
                         lambda self, company_id, data: {"id": "cal1"})
 
     from datetime import datetime, timezone

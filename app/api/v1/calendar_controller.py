@@ -87,7 +87,7 @@ def delete_calendar_item(
 @router.get("/google/status")
 def google_calendar_status(auth: dict = Depends(get_current_user_with_session)):
     """Whether it is connected, whose account, and when it last reconciled."""
-    from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
+    from app.services.scheduling.google_calendar_oauth_service import GoogleCalendarOAuthService
 
     return success(data=GoogleCalendarOAuthService().status(
         auth["session"]["active_company_id"]))
@@ -103,7 +103,7 @@ async def google_calendar_sync(
     Safe to run repeatedly: rows are matched on the provider's own event id, so a second
     press reconciles rather than duplicating.
     """
-    from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+    from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
 
     result = await GoogleCalendarSyncService().sync(
         auth["session"]["active_company_id"],
@@ -120,7 +120,7 @@ async def google_calendar_disconnect(auth: dict = Depends(get_current_user_with_
     Meetings this workspace created are LEFT in Google - other people hold them in their
     own calendars, and some have accepted. Only imported copies are removed here.
     """
-    from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+    from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
 
     result = await GoogleCalendarSyncService().disconnect(
         auth["session"]["active_company_id"])

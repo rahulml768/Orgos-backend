@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 
 from app.services.distribution.base import JobPost
 from app.services.distribution.linkedin import LinkedInPageAdapter
-from app.services.talent_pool_alerts import TalentPoolAlerts
+from app.services.hiring.talent_pool_alerts import TalentPoolAlerts
 from app.services.team_report_service import COLUMNS, TeamReportService
 
 

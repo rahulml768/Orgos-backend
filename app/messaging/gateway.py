@@ -101,7 +101,7 @@ class MessagingGateway:
                 return
 
             status = "approved" if decision == "approve" else "rejected"
-            from app.services.approval_service import ApprovalService
+            from app.services.workflow.approval_service import ApprovalService
             # No RBAC gate here: the click already came from an authenticated member of the
             # workspace this company owns. Production can map the Slack identity to a Zavorik AI
             # user for finer control; for now the workspace boundary is the authority.
@@ -205,7 +205,7 @@ class MessagingGateway:
                           "send it back for approval. Nothing goes out until you approve.")
                 return
 
-            from app.services.approval_service import ApprovalService
+            from app.services.workflow.approval_service import ApprovalService
             result = ApprovalService().review_approval(
                 approval_id, company, status,
                 feedback=f"via WhatsApp by {who}", reviewer_id=None, rbac=None,
@@ -273,7 +273,7 @@ class MessagingGateway:
         """
         try:
             from app.repositories.open_question_repository import OpenQuestionRepository
-            from app.services.digest_delivery import owner_phone
+            from app.services.social.digest_delivery import owner_phone
 
             phone = owner_phone(owner_id)
             if not phone:
@@ -449,7 +449,7 @@ class MessagingGateway:
         try:
             from app.repositories.open_question_repository import OpenQuestionRepository
             OpenQuestionRepository().answer(question["id"], company["id"], answer)
-            from app.agents.ceo_agent import _invalidate_snapshot
+            from app.agents.ceo.agent import _invalidate_snapshot
             _invalidate_snapshot(company["id"])
         except Exception as e:
             log.warning(f"messaging: could not close open question: {e}")
@@ -473,7 +473,7 @@ class MessagingGateway:
         being fine once the answer could be "here is your report", because the report
         itself is in there.
         """
-        from app.agents.ceo_agent import CeoAgent
+        from app.agents.ceo.agent import CeoAgent
 
         agent = CeoAgent(company["id"])
         agent._on_progress = self._progress_bridge(msg)
@@ -521,7 +521,7 @@ class MessagingGateway:
         company we resolved for this sender, never from the artifact's url, so a malformed
         or crafted url resolves to nothing rather than to somebody else's report.
         """
-        from app.services import deliverable_files
+        from app.services.content import deliverable_files
 
         company_id = company.get("id")
         sent: set[str] = set()

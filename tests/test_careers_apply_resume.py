@@ -1,6 +1,6 @@
 """Post-apply hiring behaviour: resume validation, pipeline landing, receipt mail."""
 
-from app.services.candidate_document_service import (
+from app.services.hiring.candidate_document_service import (
     CandidateDocumentService,
     validate_resume_bytes,
 )
@@ -43,10 +43,10 @@ def test_empty_resume_refused():
 
 def test_save_refuses_fake_pdf(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "app.services.candidate_document_service._STORAGE_ROOT", tmp_path,
+        "app.services.hiring.candidate_document_service._STORAGE_ROOT", tmp_path,
     )
     monkeypatch.setattr(
-        "app.services.candidate_document_service._ensure_bucket",
+        "app.services.hiring.candidate_document_service._ensure_bucket",
         lambda: (_ for _ in ()).throw(RuntimeError("no remote")),
     )
     svc = CandidateDocumentService()
@@ -59,7 +59,7 @@ def test_save_refuses_fake_pdf(tmp_path, monkeypatch):
 
 def test_save_stores_real_pdf_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "app.services.candidate_document_service._STORAGE_ROOT", tmp_path,
+        "app.services.hiring.candidate_document_service._STORAGE_ROOT", tmp_path,
     )
 
     class _FakeBucket:
@@ -80,13 +80,13 @@ def test_save_stores_real_pdf_bytes(tmp_path, monkeypatch):
 
 
 def test_extract_reads_plain_text():
-    from app.services.candidate_document_service import extract_resume_text
+    from app.services.hiring.candidate_document_service import extract_resume_text
     assert extract_resume_text("note.txt", b"Five years of SEO and Google Analytics.") \
         .startswith("Five years")
 
 
 def test_evidence_ignores_file_metadata_alone():
-    from app.services.hiring_tick_service import HiringTick
+    from app.services.hiring.hiring_tick_service import HiringTick
     empty = HiringTick._evidence({
         "profile": {
             "email": "a@b.com",

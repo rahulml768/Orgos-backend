@@ -1,6 +1,6 @@
 """Repeating an alt is not the same as it being generic."""
 
-from app.services.seo_report_builder import build_seo_audit_bundle
+from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
 
 def _facts(alts):

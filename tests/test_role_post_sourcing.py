@@ -9,7 +9,7 @@ elsewhere. The loop runs on the door that is open.
 import pytest
 
 from app.agents.hr.specialists import TalentSourcer
-from app.services.role_post_service import RolePostService
+from app.services.hiring.role_post_service import RolePostService
 
 
 @pytest.fixture(autouse=True)

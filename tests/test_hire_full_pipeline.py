@@ -38,13 +38,13 @@ def _base_req(**extra):
 
 
 def test_full_pipeline_human_to_publish(monkeypatch):
-    from app.services.hire_human_bootstrap import (
+    from app.services.hiring.hire_human_bootstrap import (
         bootstrap_human_hire,
         is_human_hire_settled_task,
         is_human_track_chip,
         reconstruct_human_hire_task,
     )
-    from app.services.hire_listing_draft import (
+    from app.services.hiring.hire_listing_draft import (
         apply_listing_edit,
         draft_job_listing,
         is_hire_listing_edit_instruction,
@@ -85,12 +85,12 @@ def test_full_pipeline_human_to_publish(monkeypatch):
                 "role_spec": kw.get("role_spec") or {},
             }
 
-    monkeypatch.setattr("app.services.hire_human_bootstrap.HiringService", FakeOpenHS)
+    monkeypatch.setattr("app.services.hiring.hire_human_bootstrap.HiringService", FakeOpenHS)
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap._hr_department_id", lambda c: "hr1",
+        "app.services.hiring.hire_human_bootstrap._hr_department_id", lambda c: "hr1",
     )
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap._dept_id_by_name", lambda c, n: "mkt1",
+        "app.services.hiring.hire_human_bootstrap._dept_id_by_name", lambda c, n: "mkt1",
     )
 
     boot = bootstrap_human_hire("co1", task, created_by="Harper")
@@ -134,10 +134,10 @@ def test_full_pipeline_human_to_publish(monkeypatch):
                 return store["req"]
 
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._pick_requisition",
+        "app.services.hiring.hire_listing_draft._pick_requisition",
         lambda *a, **k: store["req"],
     )
-    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakeDraftHS)
+    monkeypatch.setattr("app.services.hiring.hire_listing_draft.HiringService", FakeDraftHS)
 
     class DraftResp:
         class message:
@@ -195,13 +195,13 @@ def test_full_pipeline_human_to_publish(monkeypatch):
     assert is_hire_pipeline_continue("Publish this listing") is True
 
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._connected_providers", lambda *_: [],
+        "app.services.hiring.hire_listing_draft._connected_providers", lambda *_: [],
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._linkedin_connected", lambda *_: False,
+        "app.services.hiring.hire_listing_draft._linkedin_connected", lambda *_: False,
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._careers_publish_meta",
+        "app.services.hiring.hire_listing_draft._careers_publish_meta",
         lambda *_: {
             "company_slug": "acme",
             "job_slug": "seo-analyst-marketing",
@@ -210,7 +210,7 @@ def test_full_pipeline_human_to_publish(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "app.services.hire_listing_draft._verify_public_job", lambda *_: True,
+        "app.services.hiring.hire_listing_draft._verify_public_job", lambda *_: True,
     )
 
     class FakePubHS(FakeDraftHS):
@@ -229,7 +229,7 @@ def test_full_pipeline_human_to_publish(monkeypatch):
         def pipeline(self, *_):
             return {"total": 0, "candidates_by_stage": {}}
 
-    monkeypatch.setattr("app.services.hire_listing_draft.HiringService", FakePubHS)
+    monkeypatch.setattr("app.services.hiring.hire_listing_draft.HiringService", FakePubHS)
 
     pub_reply, pub_actions = start_sourcing_grounded("co1", "Publish this listing")
     types = [a.get("type") for a in pub_actions]
@@ -270,7 +270,7 @@ def test_harper_and_quinn_short_circuits_cover_pipeline(monkeypatch):
         "app.core.token_context.set_agent_ctx", lambda *a, **k: None, raising=False,
     )
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap.bootstrap_human_hire",
+        "app.services.hiring.hire_human_bootstrap.bootstrap_human_hire",
         lambda *a, **k: {
             "reply": "Fill the form.",
             "hire_terms_intake": {
@@ -301,7 +301,7 @@ def test_harper_and_quinn_short_circuits_cover_pipeline(monkeypatch):
     s._children = []
     monkeypatch.setattr(TalentSourcer, "_save_memory", lambda *a, **k: None)
     monkeypatch.setattr(
-        "app.services.hire_listing_draft.apply_listing_edit",
+        "app.services.hiring.hire_listing_draft.apply_listing_edit",
         lambda *a, **k: (
             "Updated listing mohali 20k with more ownership bullets.",
             [

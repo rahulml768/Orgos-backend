@@ -5,7 +5,7 @@ from app.schemas.task_schema import CreateTaskRequest, UpdateTaskRequest
 from app.core.container import container
 from app.core.dependencies import get_current_user_with_session
 from app.core.response import success, error
-from app.services.task_attachment_service import TaskAttachmentService
+from app.services.workflow.task_attachment_service import TaskAttachmentService
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 _attachments = TaskAttachmentService()

@@ -12,8 +12,7 @@ from typing import Any
 from app.agents.base import EmployeeAgent, tool, llm, GROQ_TEMPERATURE_CHAT
 from app.agents.marketing.research_engine import ResearchEngine
 from app.agents.marketing.schemas import ComparisonMatrixReport, CompetitorDossierReport
-from app.services.research_deliverable_service import ResearchDeliverableService
-from app.services.competitor_domain_resolver import CompetitorDomainResolver
+from app.services.content.competitor_domain_resolver import CompetitorDomainResolver
 from app.repositories.integration_repository import IntegrationRepository
 from app.utils.provider_utils import is_provider_connected
 from app.core.logger import get_logger
@@ -29,6 +28,23 @@ class ResearchAnalyst(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # IMPORTED HERE, NOT AT MODULE LEVEL, and it is not a style choice.
+        #
+        # research_deliverable_service imports marketing.schemas, which runs
+        # marketing/__init__, which imports this module, which imported the service - a
+        # cycle. It resolved silently as long as something imported the agents package
+        # FIRST, which the running app always does, so everything worked.
+        #
+        # Everything except the one caller that reaches the service directly: the
+        # proactive review's gather of "what we've produced lately". That import landed
+        # mid-cycle, raised, and was caught and logged at debug as "recent work gather
+        # skipped" - so the daily review ran every morning with the entire shelf of the
+        # company's own finished work missing from its signals, and reported on the inbox
+        # because the inbox was all it could see.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._deliverables = ResearchDeliverableService()
         self._integrations = IntegrationRepository()
         self._artifacts: list[dict] = []
@@ -390,7 +406,7 @@ class ResearchAnalyst(EmployeeAgent):
         url = (args.get("url") or "").strip()
         if not url:
             return {"error": "url required"}, {"type": "error", "tool": "youtube_transcript"}
-        from app.services.social_research_service import youtube_transcript
+        from app.services.content.social_research_service import youtube_transcript
         res = youtube_transcript(url)
         if not res.get("success"):
             return ({"success": False, "error": res.get("error"),
@@ -408,7 +424,7 @@ class ResearchAnalyst(EmployeeAgent):
         query = (args.get("query") or "").strip()
         if not query:
             return {"error": "query required"}, {"type": "error", "tool": "reddit_search"}
-        from app.services.social_research_service import reddit_search
+        from app.services.content.social_research_service import reddit_search
         res = reddit_search(query, subreddit=(args.get("subreddit") or ""),
                             sort=(args.get("sort") or "relevance"),
                             limit=int(args.get("limit") or 10))
@@ -438,7 +454,7 @@ class ResearchAnalyst(EmployeeAgent):
         url = (args.get("url") or "").strip()
         if not url:
             return {"error": "url required"}, {"type": "error", "tool": "reddit_thread"}
-        from app.services.social_research_service import reddit_thread
+        from app.services.content.social_research_service import reddit_thread
         res = reddit_thread(url, top_comments=int(args.get("top_comments") or 15))
         if not res.get("success"):
             act = ({"type": "connect_tool_suggestion", "provider": "reddit",
@@ -461,7 +477,7 @@ class ResearchAnalyst(EmployeeAgent):
         params = {k: args[k] for k in
                   ("column", "group_by", "agg", "op", "value", "n", "ascending", "top")
                   if args.get(k) is not None}
-        from app.services.spreadsheet_service import analyze
+        from app.services.analytics.spreadsheet_service import analyze
         res = analyze(file_id, operation, params)
         if not res.get("success"):
             return ({"success": False, "error": res.get("error"),
@@ -477,7 +493,7 @@ class ResearchAnalyst(EmployeeAgent):
         url = (args.get("url") or "").strip()
         if not url:
             return {"error": "url required"}, {"type": "error", "tool": "scrape_website"}
-        from app.services.web_content_service import scrape_url
+        from app.services.content.web_content_service import scrape_url
         res = scrape_url(url)
         if not res.get("success"):
             return ({"success": False, "error": res.get("error"),
@@ -496,7 +512,7 @@ class ResearchAnalyst(EmployeeAgent):
         url = (args.get("url") or "").strip()
         if not url:
             return {"error": "url required"}, {"type": "error", "tool": "read_pdf"}
-        from app.services.web_content_service import read_pdf
+        from app.services.content.web_content_service import read_pdf
         res = read_pdf(url)
         if not res.get("success"):
             return ({"success": False, "error": res.get("error"),
@@ -730,7 +746,7 @@ class ResearchAnalyst(EmployeeAgent):
                      "message": "No CRM connected. Connect HubSpot/Salesforce/Zoho to push leads."},
                     {"type": "connect_tool_suggestion", "provider": "hubspot",
                      "reason": "to push gathered leads into your CRM", "agent": self.ROLE})
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Push {len(leads)} leads to {provider.replace('_',' ').title()}",
@@ -950,7 +966,7 @@ class ResearchAnalyst(EmployeeAgent):
                     {"type": "error", "tool": "find_contacts_at_company"})
 
         import asyncio
-        from app.services.prospect_enrichment_service import ProspectEnrichmentService
+        from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService
         svc = ProspectEnrichmentService()
 
         limit = min(int(args.get("limit") or 3), 10)

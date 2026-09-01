@@ -133,7 +133,7 @@ class LinkedInPageAdapter(JobBoardAdapter):
 
     def _run(self, company_id: str, props: dict) -> dict:
         """Call the action from sync code, whether or not a loop is already running."""
-        from app.services.integration_action_service import IntegrationActionService
+        from app.services.integrations.integration_action_service import IntegrationActionService
 
         coro = IntegrationActionService().execute(company_id, PROVIDER, ACTION, props)
         try:

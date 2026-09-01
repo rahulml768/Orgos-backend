@@ -10,7 +10,7 @@ who skipped an optional field.
 
 import pytest
 
-from app.services.hiring_service import _parse_years
+from app.services.hiring.hiring_service import _parse_years
 
 
 @pytest.mark.parametrize("raw,expected", [

@@ -1,6 +1,6 @@
 """The heading outline, not just how many of each there are."""
 
-from app.services.seo_report_builder import build_seo_audit_bundle
+from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
 
 def _facts(order):

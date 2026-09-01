@@ -10,9 +10,7 @@ is what Sales later works.
 """
 
 from __future__ import annotations
-
 import json
-
 from app.agents.base import tool
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
@@ -500,7 +498,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not offer or not audience:
             return self._err("write_landing_page", "offer and audience required")
 
-        from app.services.landing_page_target import (
+        from app.services.content.landing_page_target import (
             build_target_context,
             format_target_evidence,
             hosts_match,
@@ -655,7 +653,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         result: dict = {"accent": None, "font_family": None, "dark": None}
         if website:
             try:
-                from app.services.brand_visuals import extract_brand_visuals
+                from app.services.content.brand_visuals import extract_brand_visuals
                 result = extract_brand_visuals(website)
             except Exception as e:
                 log.warning(f"brand_visuals extraction failed: {e}")
@@ -1203,7 +1201,7 @@ class DemandGenSpecialist(ContentBaseAgent):
         if not page:
             return self._err("publish_landing_page", "could not save the draft")
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Publish landing page: {title[:70]}",

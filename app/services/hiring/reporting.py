@@ -56,7 +56,7 @@ class ReportingService(HiringModule):
                 prior[row["listing_id"]] = prior.get(row["listing_id"], 0) + 1
 
         from app.services.hiring.process import HiringProcessService
-        from app.services.score_explainer import compact_score_reason
+        from app.services.hiring.score_explainer import compact_score_reason
 
         by_stage: dict[str, list] = {}
         for c in cands:
@@ -127,7 +127,7 @@ class ReportingService(HiringModule):
         Read from what was recorded at the time, so an old screen keeps explaining itself
         with the checklist it actually ran against.
         """
-        from app.services.score_explainer import explain_score
+        from app.services.hiring.score_explainer import explain_score
 
         cand = self._cands.get_by_id(candidate_id)
         if not cand:

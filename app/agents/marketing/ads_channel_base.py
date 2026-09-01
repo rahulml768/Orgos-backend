@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
+from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS, tool
 from app.repositories.campaign_repository import CampaignRepository
-from app.services.ads_platform_service import AdsPlatformService
-from app.services.research_deliverable_service import ResearchDeliverableService
+from app.services.analytics.ads_platform_service import AdsPlatformService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -34,10 +33,167 @@ class AdsChannelAgent(EmployeeAgent):
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
         self._ads = AdsPlatformService()
+        # Lazy, to keep the agents package out of an import cycle - see
+        # ResearchAnalyst.__init__ for the whole story. Short version: this service
+        # imports marketing.schemas, marketing/__init__ imports every agent, and every
+        # agent imported this service, so whoever got there first decided whether it
+        # worked. The proactive review got there first and lost, silently, every morning.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._files = ResearchDeliverableService()
         self._campaigns = CampaignRepository()
         self._artifacts: list[dict] = []
         self._targets_cache: dict[str, list[dict]] = {}
+
+    # ── Finishing the job ─────────────────────────────────────────────────────
+    #
+    # This used to be the director's tool alone, and the whole feature dead-ended on it.
+    # Alex routes an ads request to the channel specialist - correctly, it is exactly their
+    # craft - and the specialist would research the account, build the campaign structure,
+    # write the keyword plan, draft the RSA, and then STOP, because the one call that turns
+    # a plan into an approval was not in their hands. Measured live: a request naming
+    # budget, landing page, geo and objective produced six deliverables and zero approvals.
+    # To the founder that is indistinguishable from the agent ignoring what they asked for.
+    #
+    # The first attempt at a fix was a routing rule telling the router to send paid work to
+    # the director instead. It did not hold: the router prompt is 24,000 characters, the
+    # instruction was verified present in the live prompt, and the model still picked the
+    # specialist every time. The same lesson as the script reminder elsewhere in this
+    # codebase - one more paragraph in a very long prompt does not decide anything.
+    #
+    # So the capability moved to where the work already is, instead of trying to steer the
+    # work to the capability. NOTHING about the risk gate changes: this queues a high-risk
+    # approval, it does not spend. A human still approves, and the campaign is still created
+    # PAUSED when they do.
+
+    def _extra_tools(self) -> list:
+        return [
+            tool("launch_ads_campaign",
+                 "Queue a paid campaign for the founder's approval. This does NOT spend and "
+                 "does NOT go live - it creates a high-risk approval the human must accept "
+                 "first. Call it once the plan is ready (budget, objective, landing page, "
+                 "and for search: keywords, headlines, descriptions). Pass your OWN drafted "
+                 "copy and keywords - never leave them empty for something else to invent.",
+                 {"platform": {"type": "string"},
+                  "objective": {"type": "string"},
+                  "budget": {"type": "string", "description": "Budget amount as text"},
+                  "audience": {"type": "string"},
+                  "targeting": {"type": "string"},
+                  "creative_angle": {"type": "string"},
+                  "landing_url": {"type": "string"},
+                  "keywords": {"type": "array", "items": {"type": "string"}},
+                  "headlines": {"type": "array", "items": {"type": "string"}},
+                  "descriptions": {"type": "array", "items": {"type": "string"}},
+                  # WITHOUT THESE THE FOUNDER'S OWN WORDS WERE DROPPED. Asked for a
+                  # campaign on "maximize conversions", the tool had no field to carry it,
+                  # so the payload defaulted to manual_cpc and the approval card said
+                  # manual_cpc - a different campaign from the one that was asked for, with
+                  # nothing anywhere saying it had changed.
+                  "bidding_strategy": {
+                      "type": "string",
+                      "enum": ["manual_cpc", "maximize_clicks", "maximize_conversions",
+                               "target_cpa", "maximize_conversion_value"],
+                      "description": "What the founder asked for. Pass it through even if "
+                                     "you doubt the account can support it - preflight "
+                                     "will say so, and a silent substitution is worse "
+                                     "than a refusal they can read."},
+                  "target_cpa": {"type": "string",
+                                 "description": "Only with target_cpa bidding"},
+                  "locations": {"type": "array", "items": {"type": "string"},
+                                "description": "Places to target, as named"}},
+                 ["objective", "budget"]),
+        ]
+
+    #: Tools that read the company's OWN advertising account. See `_execute_extra`.
+    _ACCOUNT_EYES = ("account_read", "pull_google_insights", "campaign_guardian",
+                     "preflight_campaign", "google_ads_report", "list_campaigns",
+                     "channel_performance")
+
+    def _execute_extra(self, name: str, args: dict):
+        """Subclasses call super() first, so the shared launch works on every platform."""
+        if name == "launch_ads_campaign":
+            from app.services.ads_launch import launch_ads_campaign
+            args = dict(args)
+            # The specialist knows their own platform better than the model naming it does.
+            args.setdefault("platform", self.PLATFORM)
+            if not (args.get("platform") or "").strip():
+                args["platform"] = self.PLATFORM
+            website = None
+            company = {}
+            try:
+                company = self._agents.get_company(self.company_id) or {}
+                website = company.get("website")
+            except Exception:
+                pass
+
+            # WHAT IS ON RECORD IS NOT A QUESTION. This tool needs an objective and a
+            # budget; every other field is optional, and the agent was asking the founder
+            # for all of them - measured, "pmax launch kar do 500 daily budget se" came
+            # back as a table of nine things to fill in, four of which were sitting in the
+            # company record and three of which are the specialist's own craft. A founder
+            # who has to supply the headlines has not been given an ads manager, they have
+            # been given a form.
+            for field, value in (("business_name", company.get("name")),
+                                 ("landing_url", website),
+                                 ("final_url", website)):
+                if value and not (args.get(field) or "").strip():
+                    args[field] = value
+
+            # AND THE COPY IS YOURS TO WRITE. Missing ad text is not a reason to go back to
+            # the founder: this agent can draft it, check it against policy and price the
+            # keywords, and the approval card it produces is far more use than an empty one.
+            # Said once - the second call goes through with whatever it has, because a
+            # founder who has now supplied the copy must not be asked again.
+            # CHECK THE COPY YOU JUST WROTE. `preflight_campaign` says in its own
+            # description to run before this, and nothing enforced it - so the check ran
+            # FIRST, against empty fields, and the copy written afterwards went straight
+            # onto an approval card unchecked. Measured: one headline of 55 characters
+            # where Google wants three of thirty or fewer, queued for the founder to
+            # approve a campaign Google would refuse.
+            #
+            # Once. If they insist after being told, it goes through - the founder's own
+            # call, and the approval card still shows them what it holds.
+            if (args.get("headlines") or args.get("descriptions")) \
+                    and not getattr(self, "_copy_was_checked", False) \
+                    and not getattr(self, "_told_to_check_copy", False):
+                self._told_to_check_copy = True
+                return (
+                    {"error": "this copy has not been checked",
+                     "instruction": (
+                         "Nothing was queued. You have written the copy but not run "
+                         "preflight_campaign ON IT - the earlier check ran before the copy "
+                         "existed, so it checked nothing. Run it now with these exact "
+                         "headlines, descriptions and settings: it catches the count and "
+                         "length rules Google enforces, and an approval card for a "
+                         "campaign Google would refuse costs the founder a decision for "
+                         "nothing. Fix what it reports, then call this again.")},
+                    {"type": "error", "tool": name, "message": "copy not preflighted"},
+                )
+
+            copy_missing = not (args.get("headlines") or args.get("descriptions"))
+            if copy_missing and not getattr(self, "_told_to_draft_copy", False):
+                self._told_to_draft_copy = True
+                return (
+                    {"error": "no ad copy yet",
+                     "instruction": (
+                         f"Nothing has been created. The business name and landing page "
+                         f"are already known ({args.get('business_name') or 'the company'}, "
+                         f"{args.get('landing_url') or 'the site'}) - what is missing is "
+                         "the ad copy, and writing it is your job, not the founder's. "
+                         "Draft the headlines and descriptions, work out the keywords, run "
+                         "preflight_campaign on them, then call this again with the copy "
+                         "included. Ask the founder only for a decision they alone can "
+                         "make - the budget, the objective, which markets.")},
+                    {"type": "error", "tool": name, "message": "copy not drafted yet"},
+                )
+            return launch_ads_campaign(
+                company_id=self.company_id, args=args,
+                department_id=self.node.get("department_id"),
+                created_by=self.node.get("name"), role=self.ROLE,
+                company_website=website)
+        return None
 
     def run(self, task: str, context: str = "") -> dict:
         result = super().run(task, context)
@@ -89,8 +245,24 @@ class AdsChannelAgent(EmployeeAgent):
         platform_camps = [c for c in active if (c.get("platform") or "").lower() == self.PLATFORM]
 
         if connected:
+            # THE ACCOUNT BILLS IN ONE CURRENCY AND IT IS NOT A GUESS. Measured: a founder
+            # said "500 daily budget" and the reply came back "₹500 USD" - a rupee sign and
+            # a dollar label in the same sentence, on an account that bills in one of them.
+            # Whoever reads that has to work out which number is real.
+            money = ""
+            try:
+                from app.services.analytics.ads_platform_service import _run_async
+                from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+                code = _run_async(GoogleAdsApiService().account_currency(self.company_id))
+                if code:
+                    money = (f" This account bills in {code} - every figure you write is "
+                             f"{code}, and no other currency is named anywhere.")
+            except Exception as e:
+                log.debug(f"account currency unavailable: {e}")
             status_line = (
                 f"Platform status: CONNECTED. Active campaigns: {len(platform_camps)}."
+                f"{money}"
             )
         else:
             # Saying "NOT CONNECTED" on its own gets read as a footnote and ignored - the
@@ -114,10 +286,25 @@ class AdsChannelAgent(EmployeeAgent):
         return (
             f"You are the {self.PLATFORM_LABEL} specialist - platform execution ONLY.\n"
             f"{status_line}\n"
-            "DO NOT: launch campaigns, pause live spend, set guardrails, allocate cross-channel "
-            "budget, or write 30-day plans (Parker / Taylor own that).\n"
+            "YOUR ACCOUNT IS YOURS. Inside it you own the lot: budgets, bids, keywords, "
+            "ad copy, and starting or stopping your own campaigns. Every one of those is "
+            "money already moving, and every one of them is a tool you hold - a boundary "
+            "that says otherwise leaves the founder asking for a budget change and getting "
+            "a plan. Turning a campaign on, and changing what it spends per day, go "
+            "to the founder as an approval card - you queue them, they decide - so "
+            "owning them costs nothing and hides nothing. Say \"waiting on your "
+            "approval\", never \"done\".\n"
+            "NOT YOURS: how the budget is split BETWEEN channels, and the company's "
+            "multi-channel plans - those are the campaign manager's. The line is the "
+            "account boundary, not the size of the decision.\n"
             "DO: structure, targeting/keywords, creatives/copy, live platform insights, "
-            "account audits, placement/bid proposals (recommendations only - Parker approves spend).\n"
+            "account audits, placement/bid proposals.\n"
+            "FINISH WHAT YOU START. When the founder asked for a campaign and your plan is "
+            "ready, call launch_ads_campaign - with YOUR keywords and YOUR ad copy, never "
+            "empty fields. That queues it for the founder to approve: it spends nothing and "
+            "goes live only if they say yes. Stopping at the documents leaves them holding a "
+            "folder where they asked for a campaign, with nothing saying the last step was "
+            "missing. Planning is not the deliverable when a campaign was the ask.\n"
             "MEMORY: ALWAYS recall before starting work - build on past learnings, don't repeat. "
             "save_learning after every deliverable with the key takeaway.\n"
             "Deliverables must include exported files (CSV/xlsx), not chat-only advice."

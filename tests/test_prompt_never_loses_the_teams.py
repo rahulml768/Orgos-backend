@@ -9,7 +9,7 @@ The router already carried this exact fix, with a comment explaining it. Its sib
 did not.
 """
 
-from app.agents.ceo_agent import CeoAgent
+from app.agents.ceo.agent import CeoAgent
 
 
 def _agent(returns, cached=("Marketing", "Sales", "HR & People")):

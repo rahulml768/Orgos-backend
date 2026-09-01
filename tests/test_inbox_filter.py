@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbox_filter_service import InboxFilter
+from app.services.inbox.inbox_filter_service import InboxFilter
 
 FILTER = InboxFilter()
 
@@ -153,7 +153,7 @@ def test_nothing_here_ever_says_surface_or_hold():
 def test_no_verdict_is_reached_by_a_vocabulary():
     """No banned-words list, no "sounds like marketing". Those go stale the week they are
     written and a sender routes around them without changing anything that matters."""
-    src = open("app/services/inbox_filter_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/inbox_filter_service.py", encoding="utf-8").read()
     for word in ("unsubscribe now", "sale", "offer", "newsletter", "webinar", "discount"):
         assert word not in src.lower(), f"a vocabulary crept in: {word!r}"
 

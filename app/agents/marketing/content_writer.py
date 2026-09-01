@@ -283,7 +283,7 @@ class ContentWriter(ContentBaseAgent):
         Returns {} on failure - the blog still writes, just without the competitive shape.
         """
         try:
-            from app.services.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
+            from app.services.seo.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
             from app.core.http_client import get_client
         except Exception:
             return {}
@@ -895,7 +895,7 @@ class ContentWriter(ContentBaseAgent):
         image_path = (args.get("og_image_path") or "").strip() or None
         if not image_path and args.get("generate_image"):
             try:
-                from app.services.asset_generation_service import AssetGenerationService
+                from app.services.content.asset_generation_service import AssetGenerationService
                 result = AssetGenerationService().generate_image(
                     self.company_id,
                     prompt=f"Header image for an article titled '{title}'. "
@@ -930,7 +930,7 @@ class ContentWriter(ContentBaseAgent):
         if not post:
             return self._err("publish_blog_post", "could not save the draft")
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Publish blog post: {title[:70]}",

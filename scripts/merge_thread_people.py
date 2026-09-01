@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def main() -> None:
     from app.db.client import supabase
     from app.repositories.graph_repository import GraphRepository
-    from app.services.inbox_memory_ingest import InboxMemoryIngest
+    from app.services.inbox.inbox_memory_ingest import InboxMemoryIngest
 
     apply = "--apply" in sys.argv
     graph = GraphRepository()

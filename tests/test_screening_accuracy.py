@@ -5,7 +5,7 @@ to build it. The failure it hides is the one that matters: a filter that quietly
 good people low does not look broken from the inside - it looks like a quiet week.
 """
 
-from app.services.screening_accuracy_service import (
+from app.services.hiring.screening_accuracy_service import (
     MIN_DECISIONS, ScreeningAccuracyService)
 
 

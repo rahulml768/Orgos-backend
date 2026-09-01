@@ -6,7 +6,7 @@ from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.integration_repository import IntegrationRepository
 from app.repositories.briefing_repository import BriefingRepository
 from app.repositories.company_repository import CompanyRepository
-from app.services.ads_platform_service import AdsPlatformService
+from app.services.analytics.ads_platform_service import AdsPlatformService
 from app.utils.provider_utils import is_provider_connected
 from app.core.logger import get_logger
 
@@ -196,7 +196,7 @@ class CampaignGuardian:
 
     def _escalate(self, company_id: str, owner: str | None, campaign_name: str, content: str) -> None:
         try:
-            from app.services.slack_service import notify
+            from app.services.social.slack_service import notify
             from app.core.config import SLACK_BRIEFING_CHANNEL
             notify(company_id, content, channel=SLACK_BRIEFING_CHANNEL)
         except Exception as e:

@@ -17,8 +17,8 @@ feedback is about the one thing in front of them, and a store of five true rules
 forty that were nearly true.
 """
 
-import app.services.rule_extraction as mod
-from app.services.rule_extraction import MAX_RULE_CHARS, _names_somebody, extract_rule
+import app.services.memory.rule_extraction as mod
+from app.services.memory.rule_extraction import MAX_RULE_CHARS, _names_somebody, extract_rule
 
 
 def _model(monkeypatch, rule):
@@ -31,7 +31,7 @@ def _model(monkeypatch, rule):
                 content = json.dumps({"rule": rule, "why": "x"})
         choices = [c0]
 
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     monkeypatch.setattr(ceo, "_llm_call", lambda *a, **k: Resp)
 
@@ -62,7 +62,7 @@ def test_feedback_too_short_to_have_said_why_never_reaches_the_model(monkeypatch
     """'no' is a rejection, not a reason - and asking a model to generalise from it is
     asking it to make something up."""
     called = []
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     monkeypatch.setattr(ceo, "_llm_call",
                         lambda *a, **k: called.append(1) or (_ for _ in ()).throw(
@@ -77,7 +77,7 @@ def test_feedback_too_short_to_have_said_why_never_reaches_the_model(monkeypatch
 def test_a_model_that_did_not_answer_teaches_nothing(monkeypatch):
     """A rule that cannot be checked is worse than none: it shapes everything written
     afterwards and nobody connects the two."""
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     def boom(*a, **k):
         raise RuntimeError("down")
@@ -137,7 +137,7 @@ def test_a_rejection_record_is_not_written_to_preferences():
     system prompt on every single turn."""
     import inspect
 
-    from app.services.learning_service import LearningService
+    from app.services.memory.learning_service import LearningService
 
     src = inspect.getsource(LearningService._save_lesson)
     assert "_preferences.add" not in src
@@ -146,7 +146,7 @@ def test_a_rejection_record_is_not_written_to_preferences():
 def test_the_generalisable_half_is_what_gets_stored():
     import inspect
 
-    from app.services.learning_service import LearningService
+    from app.services.memory.learning_service import LearningService
 
     src = inspect.getsource(LearningService.capture_approval_rejection)
     assert "extract_rule" in src

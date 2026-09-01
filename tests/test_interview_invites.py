@@ -8,7 +8,7 @@ a state anything could see.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.interview_invite_service import InterviewInviteService
+from app.services.hiring.interview_invite_service import InterviewInviteService
 
 
 def _at(hours):

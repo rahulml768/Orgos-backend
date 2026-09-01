@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from app.agents import ceo_agent
-from app.agents.ceo_agent import build_system_prompt
+from app.agents.ceo import agent as ceo_agent
+from app.agents.ceo.agent import build_system_prompt
 
 ROSTER = frozenset({"Reese", "Blake", "Quinn", "Jordan", "Sage"})
 COMPANY = {"name": "Nucleo", "website": "https://nucleo.com"}

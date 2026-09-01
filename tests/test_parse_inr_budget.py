@@ -1,7 +1,7 @@
 """Budget / USD parsing used by ads launch + create."""
 
 from app.utils.money import parse_usd, parse_inr
-from app.services.google_ads_api_service import GoogleAdsApiService
+from app.services.analytics.google_ads_api_service import GoogleAdsApiService
 
 
 def test_parse_usd_currency_strings():

@@ -13,7 +13,7 @@ has to honour.
 
 from datetime import datetime, timedelta, timezone
 
-from app.agents.ceo_agent import CeoAgent
+from app.agents.ceo.agent import CeoAgent
 
 BASE = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -59,7 +59,7 @@ class _Avail:
                 "calendar_checked": not self._partial}
 
     def filter_busy(self, company_id, times, duration):
-        from app.services.availability_service import _parse
+        from app.services.scheduling.availability_service import _parse
 
         parsed = [_parse(t) for t in times]
         free = [t for t in parsed if t.isoformat() not in self._busy]
@@ -74,7 +74,7 @@ def _agent(monkeypatch, *, requests=None, avail=None, send="draft"):
     permission fired), or error (nothing left).
     """
     import app.repositories.scheduling_request_repository as req_mod
-    import app.services.availability_service as avail_mod
+    import app.services.scheduling.availability_service as avail_mod
 
     reqs = requests or _Requests()
     monkeypatch.setattr(req_mod, "SchedulingRequestRepository", lambda: reqs)

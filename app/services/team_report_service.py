@@ -341,7 +341,7 @@ class TeamReportService:
     @staticmethod
     def _owner_email(company: dict) -> str:
         """The founder's address, through the same helper every other digest uses."""
-        from app.services.digest_delivery import owner_email
+        from app.services.social.digest_delivery import owner_email
 
         return owner_email((company or {}).get("owner_id") or "")
 

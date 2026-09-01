@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.services.bias_audit_service import (
+from app.services.company.bias_audit_service import (
     IMPACT_RATIO_FLOOR, MIN_GROUP_FOR_RATE, BiasAuditService,
 )
 

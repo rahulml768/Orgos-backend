@@ -21,7 +21,7 @@ telling a founder that their own teammate is a client asking about pricing.
 
 from __future__ import annotations
 
-from app.services.gmail_inbox_sync import GmailInboxSync
+from app.services.inbox.gmail_inbox_sync import GmailInboxSync
 
 SYNC = GmailInboxSync()
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from app.agents.hr.base_hr_specialist import HRSpecialist
 from app.agents.hr.prompts import GROUNDED_RECORDS, SOURCING_BY_TRACK, SYNTH_RECRUITER_EMAIL, compose
 from app.agents.hr.tooling import hr_tool, prop, tools
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 
 # Wiki/doc apps are not a sourcing channel. Quinn used to invent a Notion
@@ -20,7 +20,7 @@ class TalentSourcer(HRSpecialist):
 
     def run(self, task: str, context: str = "") -> dict:
         """Form-continue → draft; button continues → grounded sourcing (no invented US pay)."""
-        from app.services.hire_listing_draft import (
+        from app.services.hiring.hire_listing_draft import (
             apply_listing_edit,
             draft_job_listing,
             hire_listing_next_steps_action,
@@ -318,8 +318,8 @@ class TalentSourcer(HRSpecialist):
         """Publish the role to the company page. An ordinary post, not a job listing."""
         import asyncio
 
-        from app.services.integration_action_service import IntegrationActionService
-        from app.services.role_post_service import RolePostService
+        from app.services.integrations.integration_action_service import IntegrationActionService
+        from app.services.hiring.role_post_service import RolePostService
 
         rid = (args.get("requisition_id") or "").strip()
         text = (args.get("post_text") or "").strip()
@@ -362,7 +362,7 @@ class TalentSourcer(HRSpecialist):
     def _read_role_interest(self, args: dict):
         """Who commented, and the reply that turns a comment into an application."""
         from app.repositories.company_repository import CompanyRepository
-        from app.services.role_post_service import RolePostService
+        from app.services.hiring.role_post_service import RolePostService
 
         rid = (args.get("requisition_id") or "").strip()
         req = self._hiring.get_requisition(rid) if rid else None

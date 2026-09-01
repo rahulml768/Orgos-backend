@@ -759,7 +759,7 @@ class SeoSpecialist(ContentBaseAgent):
         kw_note = ""
         if page.lower().startswith(("http://", "https://")) or "." in page.split("/")[0]:
             try:
-                from app.services.seo_audit_service import SeoAuditService
+                from app.services.seo.seo_audit_service import SeoAuditService
                 import json as _json
                 svc = SeoAuditService()
                 target = page if page.lower().startswith("http") else "https://" + page
@@ -895,7 +895,7 @@ class SeoSpecialist(ContentBaseAgent):
         focus = args.get("focus") or "both"
 
         # REAL performance data (Google PageSpeed Insights - free, no OAuth).
-        from app.services.pagespeed_service import PageSpeedService
+        from app.services.seo.pagespeed_service import PageSpeedService
         psi = PageSpeedService().analyze_both(url)
         psi_ok = "error" not in psi
         psi_evidence = ""
@@ -929,7 +929,7 @@ class SeoSpecialist(ContentBaseAgent):
                   "what the site does - report that and drop the inference."
             )
 
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         import json as _json
         try:
             facts = SeoAuditService().gather(url)
@@ -937,7 +937,7 @@ class SeoSpecialist(ContentBaseAgent):
             # which images shift layout). Where they disagree the measurement wins, and it
             # has to win HERE - before the model reads the facts - or it faithfully reports
             # the overruled guess and the report contradicts itself.
-            from app.services.seo_report_builder import reconcile_with_measurement
+            from app.services.seo.seo_report_builder import reconcile_with_measurement
             facts = reconcile_with_measurement(facts, psi if psi_ok else None)
         except Exception as e:
             log.warning(f"seo fact gather failed: {e}")
@@ -957,7 +957,7 @@ class SeoSpecialist(ContentBaseAgent):
                    " Check the spelling and that the site is live, then run it again."))
         # Signals the report builder turns into findings itself are withheld here, or the
         # same fault is reported twice in different words and different numbers.
-        from app.services.seo_report_builder import facts_for_model
+        from app.services.seo.seo_report_builder import facts_for_model
         crawl_evidence = (
             "\n\nCRAWLED FACTS (fetched from the live site just now - this is what it "
             "really serves):\n" + _json.dumps(facts_for_model(facts), indent=1)[:6000] +
@@ -1001,7 +1001,7 @@ class SeoSpecialist(ContentBaseAgent):
                         f"critical={sum(1 for i in issues if i.get('severity')=='critical')}")
 
         # Two-level reporting: Executive first; Deep Dive saved for on-demand publish.
-        from app.services.seo_report_builder import build_seo_audit_bundle, diff_audits
+        from app.services.seo.seo_report_builder import build_seo_audit_bundle, diff_audits
         bundle = build_seo_audit_bundle(url, facts if not facts.get("error") else {},
                                         psi if psi_ok else None, issues)
         host = url.replace("https://", "").replace("http://", "").rstrip("/")
@@ -1012,7 +1012,7 @@ class SeoSpecialist(ContentBaseAgent):
         # so a founder who had fixed twelve things got a report that looked exactly like
         # the one that told them to.
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             prior = ResearchDeliverableService().find_latest_seo_sidecar(self.company_id, url)
             changes = diff_audits((prior or {}).get("executive_preview"), exec_preview)
             if changes:
@@ -1102,7 +1102,7 @@ class SeoSpecialist(ContentBaseAgent):
     def _seo_audit_deep_dive(self, args: dict):
         """Publish Report 2 (Deep Dive) from the sidecar saved by site_audit, with the
         content scorecard and E-E-A-T folded in as a section."""
-        from app.services.research_deliverable_service import ResearchDeliverableService
+        from app.services.analytics.research_deliverable_service import ResearchDeliverableService
         svc = getattr(self, "_files", None) or ResearchDeliverableService()
         report_id = (args.get("report_id") or "").strip() or None
         url_hint = (args.get("url") or "").strip() or None
@@ -1173,7 +1173,7 @@ class SeoSpecialist(ContentBaseAgent):
 
     def _seo_audit_spec(self, url: str, facts: dict, psi: dict | None, issues: list) -> dict:
         """Compat wrapper - full deep-dive HTML spec (used by older callers/tests)."""
-        from app.services.seo_report_builder import build_seo_audit_bundle
+        from app.services.seo.seo_report_builder import build_seo_audit_bundle
         return build_seo_audit_bundle(url, facts or {}, psi, issues or [])["deep_dive_spec"]
 
     def _serp_analysis(self, args: dict):
@@ -1191,7 +1191,7 @@ class SeoSpecialist(ContentBaseAgent):
         # than what a page like that usually looks like.
         measured = []
         try:
-            from app.services.seo_audit_service import SeoAuditService
+            from app.services.seo.seo_audit_service import SeoAuditService
             svc = SeoAuditService()
             seen: set[str] = set()
             for m in re.finditer(r"https?://[^\s\)\]\"'>]+", web or ""):
@@ -1317,7 +1317,7 @@ class SeoSpecialist(ContentBaseAgent):
         # A pass/fail checklist is a claim that each item was inspected, so this has to
         # fetch. Built on a web search alone it emitted verdicts on robots.txt, sitemaps
         # and canonicals it had never requested, and "pass" reads as verified.
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         import json as _json
         try:
             facts = SeoAuditService().gather(url)
@@ -1355,7 +1355,7 @@ class SeoSpecialist(ContentBaseAgent):
         # and mobile LCP was 4.4s. Whichever tool the founder happens to name, the same
         # facts have to yield the same findings, or the two reports disagree about one site.
         try:
-            from app.services.seo_report_builder import build_seo_audit_bundle
+            from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
             measured = [
                 i for i in build_seo_audit_bundle(url, facts, None, [])["issues"]
@@ -1444,7 +1444,7 @@ class SeoSpecialist(ContentBaseAgent):
         had barely seen: E-E-A-T called it short of depth, the entity pass missed most of
         its subjects, and the refresh scan called it thin. Googlebot renders JavaScript and
         reads all of it, so this has to as well."""
-        from app.services.seo_audit_service import _text, _NONTEXT, _hydration_text
+        from app.services.seo.seo_audit_service import _text, _NONTEXT, _hydration_text
         from app.core.http_client import get_client
         try:
             target = url if url.lower().startswith("http") else "https://" + url
@@ -1473,7 +1473,7 @@ class SeoSpecialist(ContentBaseAgent):
         every site-wide tool shares, so 'what pages do we have' means the same thing to
         all of them."""
         from urllib.parse import urlparse
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         facts = SeoAuditService().gather(url, max_pages=1)
         if facts.get("error"):
             return "", []
@@ -1515,7 +1515,7 @@ class SeoSpecialist(ContentBaseAgent):
                              "Need the keywords to track (the domain defaults to our own site).")
         location = args.get("location") or ""
 
-        from app.services.serp_rank_service import SerpRankService
+        from app.services.seo.serp_rank_service import SerpRankService
         from app.repositories.rank_repository import RankRepository
         from app.core.tavily_client import web_search as tavily_search
         serp = SerpRankService()
@@ -1530,7 +1530,7 @@ class SeoSpecialist(ContentBaseAgent):
         gsc_pos: dict[str, float] = {}
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             rep = asyncio.run(AnalyticsReportsService().search_console_report(
                 self.company_id, days=28, dimensions=["query"], row_limit=250,
                 site_hint=domain,
@@ -1616,7 +1616,7 @@ class SeoSpecialist(ContentBaseAgent):
         # marked rather than dropped: silently shrinking the list hides that the model
         # produced names it could not stand behind.
         try:
-            from app.services.seo_audit_service import SeoAuditService
+            from app.services.seo.seo_audit_service import SeoAuditService
             svc = SeoAuditService()
             for o in opps[:15]:
                 site = (o.get("site") or "").strip()
@@ -1662,8 +1662,8 @@ class SeoSpecialist(ContentBaseAgent):
         # from a real one on the page.
         crawled = []
         try:
-            from app.services.seo_audit_service import SeoAuditService
-            from app.services.pagespeed_service import PageSpeedService
+            from app.services.seo.seo_audit_service import SeoAuditService
+            from app.services.seo.pagespeed_service import PageSpeedService
             svc, psi_svc = SeoAuditService(), PageSpeedService()
             for c in competitors[:3]:
                 if "." not in c:
@@ -1775,7 +1775,7 @@ class SeoSpecialist(ContentBaseAgent):
         if not page_urls:
             return self._err("keyword_map", f"Could not crawl {url} to map keywords onto its pages.")
 
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         from app.core.embedding_client import embed_text
         svc = SeoAuditService()
         pages = []
@@ -2002,7 +2002,7 @@ class SeoSpecialist(ContentBaseAgent):
             return err
         max_pages = min(int(args.get("max_pages") or 15), 25)
 
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         from app.core.embedding_client import embed_text
         svc = SeoAuditService()
         facts = svc.gather(url, max_pages=1)
@@ -2096,7 +2096,7 @@ class SeoSpecialist(ContentBaseAgent):
         site = self._known_domain()
         if site:
             try:
-                from app.services.seo_audit_service import SeoAuditService
+                from app.services.seo.seo_audit_service import SeoAuditService
                 p = SeoAuditService()._page(site)
                 got = " ".join(x for x in [(p.get("title") or ""),
                                            (p.get("meta_description") or "")] if x)
@@ -2213,7 +2213,7 @@ class SeoSpecialist(ContentBaseAgent):
             return ""
         known: set[str] = set()
         try:
-            from app.services.research_deliverable_service import _STORAGE_ROOT
+            from app.services.analytics.research_deliverable_service import _STORAGE_ROOT
             import json as _json
             root = _STORAGE_ROOT / self.company_id
             for d in (root.iterdir() if root.is_dir() else []):
@@ -2295,7 +2295,7 @@ class SeoSpecialist(ContentBaseAgent):
         # 2. SEO work produced this week (the shelf, filtered to this agent's output).
         produced = []
         try:
-            from app.services.research_deliverable_service import ResearchDeliverableService
+            from app.services.analytics.research_deliverable_service import ResearchDeliverableService
             for d in ResearchDeliverableService().list_recent(self.company_id, limit=40):
                 if (d.get("created") or "") >= week_ago.date().isoformat():
                     produced.append({"title": d.get("title"), "date": d.get("created")})
@@ -2306,8 +2306,8 @@ class SeoSpecialist(ContentBaseAgent):
         health = {}
         if domain:
             try:
-                from app.services.seo_audit_service import SeoAuditService
-                from app.services.pagespeed_service import PageSpeedService
+                from app.services.seo.seo_audit_service import SeoAuditService
+                from app.services.seo.pagespeed_service import PageSpeedService
                 facts = SeoAuditService().gather(domain, max_pages=3)
                 if not facts.get("error"):
                     home = next((p for p in facts.get("pages", []) if p.get("status") == 200), {})
@@ -2326,7 +2326,7 @@ class SeoSpecialist(ContentBaseAgent):
         gsc = {}
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             rep = asyncio.run(AnalyticsReportsService().search_console_report(
                 self.company_id, days=7, dimensions=["query"], row_limit=10, site_hint=domain))
             if rep.get("resolved") and not rep.get("failure"):
@@ -2391,7 +2391,7 @@ class SeoSpecialist(ContentBaseAgent):
             )
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
 
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT
         from app.core.http_client import get_client
         from urllib.parse import urlparse
         import re as _re
@@ -2421,7 +2421,7 @@ class SeoSpecialist(ContentBaseAgent):
         rank_source = "not tracked"
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             rep = asyncio.run(AnalyticsReportsService().search_console_report(
                 self.company_id, days=28, dimensions=["query"], row_limit=250, site_hint=url))
             if rep.get("resolved") and not rep.get("failure"):
@@ -2506,7 +2506,7 @@ class SeoSpecialist(ContentBaseAgent):
         """The concrete, checkable things that decide whether a page competes - read off
         the real HTML so the diagnosis reasons over facts, not impressions."""
         import re as _re
-        from app.services.seo_audit_service import _line as _hline
+        from app.services.seo.seo_audit_service import _line as _hline
         schema = page.get("jsonld_types") or []
         # Every heading on the page, not the crawler's eight-item sample.
         #
@@ -2575,7 +2575,7 @@ class SeoSpecialist(ContentBaseAgent):
         if not url or not kw:
             return self._err("diagnose_content", "url and keyword required")
 
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
         from app.core.http_client import get_client
         import re as _re, json as _json
         svc = SeoAuditService()
@@ -2619,7 +2619,7 @@ class SeoSpecialist(ContentBaseAgent):
         rank = {}
         try:
             import asyncio
-            from app.services.analytics_reports_service import AnalyticsReportsService
+            from app.services.analytics.analytics_reports_service import AnalyticsReportsService
             rep = asyncio.run(AnalyticsReportsService().search_console_report(
                 self.company_id, days=28, dimensions=["query"], row_limit=250, site_hint=url))
             if rep.get("resolved") and not rep.get("failure"):
@@ -3119,12 +3119,12 @@ class SeoSpecialist(ContentBaseAgent):
             text = self._fetch_page_text(url, cap=12000)
             if not text:
                 return {"error": f"Could not read {url} to score it."}
-            from app.services.seo_audit_service import SeoAuditService
+            from app.services.seo.seo_audit_service import SeoAuditService
             page_signals = SeoAuditService()._page(url if url.startswith("http") else "https://" + url)
         if not text or len(text) < 120:
             return {"error": "Need a URL or a body of text (120+ chars) to score."}
 
-        from app.services.content_quality import craft_signals
+        from app.services.content.content_quality import craft_signals
         q = self._quality
         grammar = q.grammar_check(text)
         gram_issues = grammar.get("issues", 0)
@@ -3235,7 +3235,7 @@ class SeoSpecialist(ContentBaseAgent):
         path = urlparse(url if url.startswith("http") else "https://" + url).path or "/"
 
         import asyncio
-        from app.services.analytics_reports_service import AnalyticsReportsService
+        from app.services.analytics.analytics_reports_service import AnalyticsReportsService
         svc = AnalyticsReportsService()
 
         # GA4 - views, engagement, conversions for this page path.
@@ -3360,7 +3360,7 @@ class SeoSpecialist(ContentBaseAgent):
         except Exception as e:
             log.debug(f"refresh rank read failed: {e}")
 
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         svc = SeoAuditService()
         assessed = []
         for u in page_urls:
@@ -3491,7 +3491,7 @@ class SeoSpecialist(ContentBaseAgent):
         if not url or not kw:
             return self._err("optimize_content", "url and target_keyword required")
 
-        from app.services.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
+        from app.services.seo.seo_audit_service import SeoAuditService, _H2, _text, _NONTEXT
         from app.core.http_client import get_client
         import re as _re
         svc = SeoAuditService()
@@ -3604,7 +3604,7 @@ class SeoSpecialist(ContentBaseAgent):
                              f"Only found {len(page_urls)} page on {url}. Need a crawlable set to "
                              "map topics - check the sitemap resolves to this domain.")
 
-        from app.services.seo_audit_service import SeoAuditService
+        from app.services.seo.seo_audit_service import SeoAuditService
         svc = SeoAuditService()
         ours = []
         for u in page_urls:
@@ -3679,7 +3679,7 @@ class SeoSpecialist(ContentBaseAgent):
         base = url
         if url:
             base, page_urls = self._own_pages(url, 18)
-            from app.services.seo_audit_service import SeoAuditService
+            from app.services.seo.seo_audit_service import SeoAuditService
             svc = SeoAuditService()
             for u in page_urls:
                 p = svc._page(u)
@@ -3689,7 +3689,7 @@ class SeoSpecialist(ContentBaseAgent):
         comp_pages = []
         for c in competitors:
             _, cu = self._own_pages(c, 12)
-            from app.services.seo_audit_service import SeoAuditService
+            from app.services.seo.seo_audit_service import SeoAuditService
             svc = SeoAuditService()
             for u in cu[:12]:
                 cp = svc._page(u)
@@ -3744,7 +3744,7 @@ class SeoSpecialist(ContentBaseAgent):
         if not url:
             return self._err("ecommerce_seo_audit", "url required (a product or category page)")
         page_type = (args.get("page_type") or "").strip().lower()
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT
         from app.core.http_client import get_client
         import re as _re
         try:
@@ -3817,7 +3817,7 @@ class SeoSpecialist(ContentBaseAgent):
         url, err = self._resolve_url(args)
         if err:
             return err
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT
         from app.core.http_client import get_client
         try:
             target = url if url.lower().startswith("http") else "https://" + url
@@ -3870,7 +3870,7 @@ class SeoSpecialist(ContentBaseAgent):
         if err:
             return err
         target_q = args.get("target_query") or ""
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT, _H2
         from app.core.http_client import get_client
         try:
             target = url if url.lower().startswith("http") else "https://" + url
@@ -4088,7 +4088,7 @@ class SeoSpecialist(ContentBaseAgent):
         competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:3]
         topic = args.get("topic") or ""
 
-        from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+        from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT
         from app.core.http_client import get_client
         svc = SeoAuditService()
 

@@ -79,7 +79,7 @@ def _competitors(company_id: str, answer: str) -> dict:
     """Names the founder gave. The only route in - we do not invent competitors, so
     closing the question without this leaves the brand profile positioned against nobody."""
     try:
-        from app.services.competitor_intake import CompetitorIntake
+        from app.services.content.competitor_intake import CompetitorIntake
 
         out = CompetitorIntake().record_from_answer(company_id, answer)
         if out.get("recorded"):
@@ -105,7 +105,7 @@ def _approval_edit(company_id: str, question: dict, answer: str) -> dict:
     if not approval_id:
         return {"routed": False, "reason": "no approval on the question"}
     try:
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         updated = ApprovalService().revise_approval(
             approval_id, company_id, instruction=answer)
     except Exception as e:
@@ -153,7 +153,7 @@ def _yes_no(answer: str) -> bool | None:
     # that worked this morning. A single-provider call turns "the founder said yes" into
     # "unclear" for the rest of the day, and they get asked the same question until they
     # give up on the feature.
-    from app.agents.ceo_agent import _llm_call, GROQ_MODEL
+    from app.agents.ceo.agent import _llm_call, GROQ_MODEL
 
     for attempt in (
         lambda: _llm_call(False, model=GROQ_MODEL, messages=messages,
@@ -205,7 +205,7 @@ def _scheduling_confirm(company_id: str, question: dict, answer: str) -> dict:
     yes = verdict
 
     try:
-        from app.services.scheduling_reply_service import SchedulingReplyService
+        from app.services.scheduling.scheduling_reply_service import SchedulingReplyService
         svc = SchedulingReplyService()
         return (svc.confirm_out_of_hours(company_id, request_id) if yes
                 else svc.decline_out_of_hours(company_id, request_id))
@@ -218,7 +218,7 @@ def _reply_address(company_id: str, answer: str) -> dict:
     """Which address a reply may be sent from. Recorded on the connected account, so the
     next customer who writes to the same mailbox does not produce the same question."""
     try:
-        from app.services.reply_identity_service import ReplyIdentityService
+        from app.services.inbox.reply_identity_service import ReplyIdentityService
 
         out = ReplyIdentityService().record_from_answer(company_id, answer)
         if out.get("recorded"):

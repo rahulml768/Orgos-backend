@@ -14,7 +14,7 @@ three-hour workshop blocked almost none of its own length.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.interview_invite_service import InterviewInviteService
+from app.services.hiring.interview_invite_service import InterviewInviteService
 
 BASE = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -27,9 +27,9 @@ def _patched(monkeypatch, rows=None, freebusy=None, connected=False):
     Google's answer. Both are patched on their modules because `_busy_blocks` imports
     them inside the call.
     """
-    import app.services.calendar_service as cal_mod
-    import app.services.google_calendar_oauth_service as oauth_mod
-    import app.services.google_calendar_sync_service as sync_mod
+    import app.services.scheduling.calendar_service as cal_mod
+    import app.services.scheduling.google_calendar_oauth_service as oauth_mod
+    import app.services.scheduling.google_calendar_sync_service as sync_mod
 
     class Calendar:
         def list_range(self, company_id, start, end):
@@ -160,7 +160,7 @@ def test_no_calendar_connected_reads_the_mirror_and_admits_it(monkeypatch):
 
 def test_a_calendar_that_cannot_be_read_at_all_blocks_nothing(monkeypatch):
     """An unreadable diary must not silently become a fully booked one."""
-    import app.services.calendar_service as cal_mod
+    import app.services.scheduling.calendar_service as cal_mod
 
     class Broken:
         def list_range(self, *a, **k):
@@ -194,7 +194,7 @@ class _Prefs:
 
 def _avail(monkeypatch, slots=None, prefs_error=None, rows=None, freebusy=None,
            connected=False):
-    from app.services.availability_service import AvailabilityService
+    from app.services.scheduling.availability_service import AvailabilityService
 
     _patched(monkeypatch, rows=rows, freebusy=freebusy, connected=connected)
     return AvailabilityService(prefs=_Prefs(slots=slots, error=prefs_error))

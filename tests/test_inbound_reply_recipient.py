@@ -10,7 +10,7 @@ Measured on the connected mailbox: 15 of the surfaced messages were exactly that
 
 from __future__ import annotations
 
-from app.services.inbound_reply_service import recipient
+from app.services.inbox.inbound_reply_service import recipient
 
 
 def test_a_declared_reply_address_wins_over_the_sender():
@@ -45,7 +45,7 @@ def test_a_row_with_no_address_is_refused_before_a_draft_is_written():
     sending to reply_to is how a row passes the guard and then goes somewhere else."""
     import inspect
 
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     src = inspect.getsource(InboundReplyService._not_for_drafting)
     assert "recipient(row)" in src
@@ -57,7 +57,7 @@ def test_the_approval_names_the_address_the_reply_will_actually_go_to():
     one they were shown."""
     import inspect
 
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     src = inspect.getsource(InboundReplyService._raise_approval)
     assert "to = recipient(row)" in src

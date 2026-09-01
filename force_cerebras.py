@@ -13,7 +13,7 @@ from app.core import cerebras_client, groq_client
 
 
 def install() -> None:
-    import app.agents.ceo_agent as ceo
+    import app.agents.ceo.agent as ceo
 
     # 1. The explicit `_llm_call(False, GROQ_MODEL, ...)` sites.
     real = ceo._llm_call

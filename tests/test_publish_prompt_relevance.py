@@ -6,7 +6,7 @@ it published automatically - the draft is ready either way". There was no draft,
 is not a post, and the setup it asked for was for a step nobody had reached.
 """
 
-from app.agents.ceo_agent import (
+from app.agents.ceo.agent import (
     _has_publishable_draft,
     _filter_publish_connect_suggestions,
 )

@@ -15,7 +15,7 @@ knew about React and Kubernetes and nothing whatsoever about nursing or freight.
 
 import pytest
 
-from app.services.ats_skills_screen import (
+from app.services.hiring.ats_skills_screen import (
     _initialisms, ats_verdict, match_skills, normalize_skills, resolve_ats_policy,
 )
 

@@ -67,7 +67,7 @@ def build_ga4_report(agent, days: int = 30):
     """Full live GA4 report - executive KPIs, sessions trend, traffic sources, top
     pages, geography, devices, new-vs-returning, top events. Real data or an honest
     not-connected / no-data path."""
-    from app.services.analytics_reports_service import AnalyticsReportsService
+    from app.services.analytics.analytics_reports_service import AnalyticsReportsService
     svc = AnalyticsReportsService()
     cid = agent.company_id
 
@@ -279,7 +279,7 @@ def build_gsc_report(agent, days: int = 28):
     """Full live GSC organic report - clicks, impressions, CTR, average position, top
     queries and pages, geography, devices, search appearance, the trend, and winning
     vs declining keywords. Real data or an honest not-connected / new-domain path."""
-    from app.services.analytics_reports_service import AnalyticsReportsService
+    from app.services.analytics.analytics_reports_service import AnalyticsReportsService
     svc = AnalyticsReportsService()
     cid = agent.company_id
 

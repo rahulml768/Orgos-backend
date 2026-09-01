@@ -21,7 +21,7 @@ from __future__ import annotations
 import pytest
 
 from app.messaging.adapters.whatsapp_format import to_whatsapp
-from app.services import slack_service
+from app.services.social import slack_service
 
 
 _TABLE = (
@@ -91,7 +91,7 @@ def test_the_pipedream_fallback_converts_to_mrkdwn(monkeypatch):
             posted.update(params)
             return {"success": True}
 
-    import app.services.integration_action_service as ias
+    import app.services.integrations.integration_action_service as ias
     monkeypatch.setattr(ias, "IntegrationActionService", _Action)
 
     slack_service._send_blocking("co1", "## Status\n**Revenue** is up\n- one", "general")

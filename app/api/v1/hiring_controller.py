@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from app.core.dependencies import authed_with, get_current_user_with_session  # noqa: F401
 from app.core.response import success, error
 from app.core.logger import get_logger
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 from app.repositories.entitlement_repository import EntitlementRepository
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.requisition_repository import RequisitionRepository
@@ -129,7 +129,7 @@ def bias_audit(
     """Selection rates by group at each automated decision point, with the four-fifths
     impact ratio. Groups too small to measure are reported as counts with no rate -
     a percentage over eleven people is noise wearing a decimal point."""
-    from app.services.bias_audit_service import BiasAuditService
+    from app.services.company.bias_audit_service import BiasAuditService
     return success(data=BiasAuditService().report(
         _company(auth), days=days, requisition_id=requisition_id))
 
@@ -155,7 +155,7 @@ def repair_intake(
 @router.get("/retention")
 def retention_policy(auth: dict = Depends(authed_with("hiring.audit"))):
     """How long candidate data is kept here, and who is currently past that."""
-    from app.services.candidate_privacy_service import CandidatePrivacyService
+    from app.services.hiring.candidate_privacy_service import CandidatePrivacyService
     svc = CandidatePrivacyService()
     company_id = _company(auth)
     return success(data={**svc.policy(company_id), "due": svc.due_for_erasure(company_id)})
@@ -164,7 +164,7 @@ def retention_policy(auth: dict = Depends(authed_with("hiring.audit"))):
 @router.post("/retention/sweep")
 def retention_sweep(auth: dict = Depends(authed_with("hiring.data.erase"))):
     """Erase everyone past the retention clock. Irreversible; safe to run repeatedly."""
-    from app.services.candidate_privacy_service import CandidatePrivacyService
+    from app.services.hiring.candidate_privacy_service import CandidatePrivacyService
     return success(data=CandidatePrivacyService().sweep(_company(auth)),
                    message="Retention sweep complete")
 
@@ -179,7 +179,7 @@ def erase_candidate(
     Irreversible. The stage they reached and their scores survive as an anonymous
     tombstone, so fairness reporting published earlier does not change retroactively.
     """
-    from app.services.candidate_privacy_service import CandidatePrivacyService
+    from app.services.hiring.candidate_privacy_service import CandidatePrivacyService
     result = CandidatePrivacyService().erase(
         _company(auth), candidate_id, reason="request",
         requested_by=(auth.get("user") or {}).get("email") or "owner")
@@ -200,7 +200,7 @@ def hiring_analytics(
 ):
     """Funnel, time-to-hire and source effectiveness - measured, never estimated.
     Every figure carries the sample it came from."""
-    from app.services.hiring_analytics_service import HiringAnalyticsService
+    from app.services.hiring.hiring_analytics_service import HiringAnalyticsService
     return success(data=HiringAnalyticsService().report(_company(auth), requisition_id))
 
 
@@ -424,7 +424,7 @@ def preview_talent_pool_alert(
     auth: dict = Depends(authed_with("hiring.view")),
 ):
     """Who this role would be sent to, and who it would skip, before anything is sent."""
-    from app.services.talent_pool_alerts import TalentPoolAlerts
+    from app.services.hiring.talent_pool_alerts import TalentPoolAlerts
 
     result = TalentPoolAlerts().send(_company(auth), requisition_id, dry_run=True)
     if result.get("error"):
@@ -441,7 +441,7 @@ def send_talent_pool_alert(
     auth: dict = Depends(authed_with("hiring.publish")),
 ):
     """Tell past applicants - not anyone mid-process, not anyone erased - about this role."""
-    from app.services.talent_pool_alerts import TalentPoolAlerts
+    from app.services.hiring.talent_pool_alerts import TalentPoolAlerts
 
     company_id = _company(auth)
     company = _companies.find_one(id=company_id) or {}
@@ -661,7 +661,7 @@ def _ai_notice_for(company: dict, slug: str) -> dict | None:
     Served with the job rather than behind its own click, because "before use" is the
     only timing the law accepts and the application form is on this page.
     """
-    from app.services.ai_notice_service import notice_for_role
+    from app.services.content.ai_notice_service import notice_for_role
     try:
         req = RequisitionRepository().get_by_slug(company["id"], slug)
         return notice_for_role(req, company_name=company.get("name")) if req else None
@@ -759,7 +759,7 @@ async def _read_application(request: Request) -> tuple[dict, tuple[str, bytes] |
         return fields, None, f"Résumé must be under {_MAX_RESUME_BYTES // (1024 * 1024)} MB"
     if not data:
         return fields, None, None
-    from app.services.candidate_document_service import validate_resume_bytes
+    from app.services.hiring.candidate_document_service import validate_resume_bytes
     bad = validate_resume_bytes(upload.filename or "resume", data)
     if bad:
         # Refuse BEFORE creating a candidate so a bad attachment doesn't leave a
@@ -862,7 +862,7 @@ async def apply_to_public_job(
     if result.get("candidate_id"):
         def _screen_now(company_id: str = company["id"]) -> None:
             try:
-                from app.services.hiring_tick_service import HiringTick
+                from app.services.hiring.hiring_tick_service import HiringTick
                 out = HiringTick().run_for_company(company_id)
                 if out.get("screened") or out.get("held") or out.get("failed"):
                     log.info(f"post-apply hiring screen: {out}")
@@ -1009,7 +1009,7 @@ def offer_interview_times(
     auth: dict = Depends(authed_with("hiring.manage")),
 ):
     """Offer a candidate some times and let them pick one."""
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     res = InterviewInviteService().offer(
         _company(auth), candidate_id, times=body.times,
@@ -1024,7 +1024,7 @@ def offer_interview_times(
 @router.get("/public/interview/{token}")
 def view_interview_invite(token: str = Path(...)):
     """What the invitation shows. No auth by design - the token is the whole address."""
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     res = InterviewInviteService().view(token)
     if res.get("error"):
@@ -1038,7 +1038,7 @@ class ChooseSlotRequest(BaseModel):
 
 @router.post("/public/interview/{token}/choose")
 def choose_interview_slot(body: ChooseSlotRequest, token: str = Path(...)):
-    from app.services.interview_invite_service import InterviewInviteService
+    from app.services.hiring.interview_invite_service import InterviewInviteService
 
     res = InterviewInviteService().choose(token, body.slot)
     if res.get("error"):
@@ -1081,7 +1081,7 @@ def download_resume(
     if not isinstance(stored, dict) or not stored.get("name"):
         return error("No résumé on this application", code="NOT_FOUND", status_code=404)
 
-    from app.services.candidate_document_service import CandidateDocumentService, mime_for
+    from app.services.hiring.candidate_document_service import CandidateDocumentService, mime_for
     data = CandidateDocumentService.read_bytes(cand["company_id"], candidate_id, stored)
     if not data:
         return error(
@@ -1152,7 +1152,7 @@ class FeedbackRequest(BaseModel):
 
 
 def _interviews():
-    from app.services.interview_service import InterviewService
+    from app.services.hiring.interview_service import InterviewService
     return InterviewService()
 
 
@@ -1222,7 +1222,7 @@ class OfferResponseRequest(BaseModel):
 
 
 def _offers():
-    from app.services.offer_service import OfferService
+    from app.services.hiring.offer_service import OfferService
     return OfferService()
 
 

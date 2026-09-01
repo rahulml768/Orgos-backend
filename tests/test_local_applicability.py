@@ -1,6 +1,6 @@
 """Local SEO is graded only for a business that serves a place."""
 
-from app.services.seo_report_builder import build_seo_audit_bundle
+from app.services.seo.seo_report_builder import build_seo_audit_bundle
 
 
 def _facts(**local):

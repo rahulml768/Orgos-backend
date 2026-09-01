@@ -10,7 +10,7 @@ something back is one person reading it themselves, and the cost of the other mi
 no ceiling.
 """
 
-from app.services.meeting_audience import (
+from app.services.scheduling.meeting_audience import (
     FOUNDER_ONLY, NOBODY, TEAM, classify, company_domains, may_broadcast,
 )
 
@@ -96,7 +96,7 @@ def test_junk_in_the_attendee_list_is_ignored_not_trusted():
 
 def _prep(monkeypatch, attendees):
     """MeetingPrepService with only the audience question wired for real."""
-    from app.services.meeting_prep_service import MeetingPrepService
+    from app.services.scheduling.meeting_prep_service import MeetingPrepService
 
     svc = MeetingPrepService.__new__(MeetingPrepService)
     svc._owner_email = lambda company: OWNER
@@ -112,7 +112,7 @@ def test_the_followup_gate_reads_the_invite(monkeypatch):
 
 
 def test_a_row_with_no_metadata_does_not_broadcast(monkeypatch):
-    from app.services.meeting_prep_service import MeetingPrepService
+    from app.services.scheduling.meeting_prep_service import MeetingPrepService
 
     svc = MeetingPrepService.__new__(MeetingPrepService)
     svc._owner_email = lambda company: OWNER
@@ -122,13 +122,13 @@ def test_a_row_with_no_metadata_does_not_broadcast(monkeypatch):
 
 def test_broadcast_false_skips_slack_and_nothing_else(monkeypatch):
     """The founder still gets a private meeting everywhere they read things alone."""
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
 
     posted = []
     monkeypatch.setattr(dd, "open_chat_thread", lambda *a, **k: "s1")
     monkeypatch.setattr(dd, "owner_email", lambda owner_id: "")
     monkeypatch.setattr(dd, "owner_phone", lambda owner_id: "")
-    import app.services.slack_service as slack
+    import app.services.social.slack_service as slack
     monkeypatch.setattr(slack, "notify", lambda *a, **k: posted.append(a))
 
     sent = dd.deliver("co1", {"name": "Zavorik", "owner_id": ""}, "body",

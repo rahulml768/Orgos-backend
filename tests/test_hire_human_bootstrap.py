@@ -1,6 +1,6 @@
 """After Human is chosen, show the hire-terms form — never free-text ask."""
 
-from app.services.hire_human_bootstrap import (
+from app.services.hiring.hire_human_bootstrap import (
     _need_and_quote,
     _title_from_need,
     bootstrap_human_hire,
@@ -30,7 +30,7 @@ def test_native_track_not_treated_as_human():
 
 
 def test_human_track_chip():
-    from app.services.hire_human_bootstrap import is_human_track_chip, reconstruct_human_hire_task
+    from app.services.hiring.hire_human_bootstrap import is_human_track_chip, reconstruct_human_hire_task
     history = [
         {"role": "user", "content": "i need to hire an seo analyst for marketing team"},
         {"role": "assistant", "content": "Should this be a human, a native AI agent, or a paid external agent?"},
@@ -53,7 +53,7 @@ def test_title_from_hire_need():
 
 def test_bootstrap_emits_form(monkeypatch):
     opened = {}
-    from app.services.hiring_service import HiringService as RealHS
+    from app.services.hiring.hiring_service import HiringService as RealHS
 
     class FakeHS:
         role_match_key = staticmethod(RealHS.role_match_key)
@@ -71,11 +71,11 @@ def test_bootstrap_emits_form(monkeypatch):
                     "role_spec": kw.get("role_spec") or {}}
 
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap.HiringService", FakeHS)
+        "app.services.hiring.hire_human_bootstrap.HiringService", FakeHS)
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap._hr_department_id", lambda c: "hr1")
+        "app.services.hiring.hire_human_bootstrap._hr_department_id", lambda c: "hr1")
     monkeypatch.setattr(
-        "app.services.hire_human_bootstrap._dept_id_by_name", lambda c, n: "mkt1")
+        "app.services.hiring.hire_human_bootstrap._dept_id_by_name", lambda c, n: "mkt1")
 
     out = bootstrap_human_hire(
         "co1",

@@ -3,7 +3,7 @@ for real prune/delete against the DB (marked, self-cleaning)."""
 import uuid
 import pytest
 
-from app.services.memory_maintenance import MemoryMaintenance, PRUNE_TYPES
+from app.services.memory.memory_maintenance import MemoryMaintenance, PRUNE_TYPES
 
 
 # ── Tier 2 dedupe logic (pure, no DB) ──

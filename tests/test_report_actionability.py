@@ -7,8 +7,8 @@ page they were about to open had even been looked at.
 
 import re
 
-from app.services.seo_report_builder import build_seo_audit_bundle, _fact_issue
-from app.services.seo_report_html import render_seo_monday_html
+from app.services.seo.seo_report_builder import build_seo_audit_bundle, _fact_issue
+from app.services.seo.seo_report_html import render_seo_monday_html
 
 
 def _page(url, **over):
@@ -178,7 +178,7 @@ def test_an_unlocated_observation_is_not_labelled_measured():
     """"Observed during live crawl of X (20 pages)" records that a crawl ran, not that
     anything was seen. Printed under "Measured:", it turned a model's guess about resources
     that "might reside" under a disallowed path into a finding with evidence behind it."""
-    from app.services.seo_report_builder import _is_placeholder_evidence
+    from app.services.seo.seo_report_builder import _is_placeholder_evidence
 
     assert _is_placeholder_evidence("Observed during live crawl of x.com (20 pages).")
     assert _is_placeholder_evidence("Confirmed from live crawl facts in this audit run.")
@@ -327,7 +327,7 @@ def test_the_composite_pagespeed_score_is_not_a_third_penalty():
     cost the category three penalties: the composite, the LCP finding, and the note naming
     which element owns the LCP. The number already appears in the Core Web Vitals card and
     as the category's starting score."""
-    from app.services.seo_report_builder import _psi_issue_rows
+    from app.services.seo.seo_report_builder import _psi_issue_rows
 
     with_vitals = _psi_issue_rows({"performance_score": 75, "lcp": "4.5 s", "cls": "0.3",
                                    "tbt": "40 ms", "field_cls": 30})

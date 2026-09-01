@@ -11,7 +11,7 @@ import types
 
 import pytest
 
-from app.services.interview_service import InterviewService
+from app.services.hiring.interview_service import InterviewService
 
 CAND = {"id": "cand1", "company_id": "c1", "requisition_id": "r1"}
 

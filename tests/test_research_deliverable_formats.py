@@ -1,11 +1,11 @@
 """Research table + dossier deliverables must include HTML and Excel."""
 
 from app.agents.marketing.schemas import parse_report
-from app.services.research_deliverable_service import ResearchDeliverableService
+from app.services.analytics.research_deliverable_service import ResearchDeliverableService
 
 
 def test_write_table_publishes_html_and_xlsx(tmp_path, monkeypatch):
-    import app.services.research_deliverable_service as mod
+    import app.services.analytics.research_deliverable_service as mod
     monkeypatch.setattr(mod, "_STORAGE_ROOT", tmp_path)
     svc = ResearchDeliverableService()
     manifest = svc.write_table(
@@ -21,7 +21,7 @@ def test_write_table_publishes_html_and_xlsx(tmp_path, monkeypatch):
 
 
 def test_dossier_publish_has_html_and_findings_xlsx(tmp_path, monkeypatch):
-    import app.services.research_deliverable_service as mod
+    import app.services.analytics.research_deliverable_service as mod
     monkeypatch.setattr(mod, "_STORAGE_ROOT", tmp_path)
     report = parse_report("competitor_dossier", {
         "competitor": "Ahrefs",

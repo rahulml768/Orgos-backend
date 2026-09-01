@@ -31,20 +31,20 @@ def _run_bg(fn, company_id: str) -> None:
 
 @router.post("/run")
 def run_proactive(auth: dict = Depends(get_current_user_with_session)):
-    """Run the daily proactive check-in now. Result posts to Slack + email + in-app."""
+    """Run Alex's update now. Result posts to Slack + email + in-app."""
     company_id = auth["session"]["active_company_id"]
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     _run_bg(ProactiveService().run_for_company, company_id)
     return success(data={"status": "started",
-                         "message": "Proactive check-in running - the result will arrive in "
-                                    "Slack, your inbox, and the in-app briefing shortly."})
+                         "message": "Alex’s update is running — it’ll land in Slack, your "
+                                    "inbox, and the app shortly."})
 
 
 @router.post("/weekly")
 def run_weekly(auth: dict = Depends(get_current_user_with_session)):
     """Run the weekly review now. Result posts to Slack + email + in-app."""
     company_id = auth["session"]["active_company_id"]
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     _run_bg(ProactiveService().run_weekly_for_company, company_id)
     return success(data={"status": "started",
                          "message": "Weekly review running - it pulls a full standup + goals + "
@@ -61,7 +61,7 @@ def run_meeting_prep(auth: dict = Depends(get_current_user_with_session)):
     window is a normal, silent outcome.
     """
     company_id = auth["session"]["active_company_id"]
-    from app.services.meeting_prep_service import MeetingPrepService
+    from app.services.scheduling.meeting_prep_service import MeetingPrepService
     svc = MeetingPrepService()
     _run_bg(lambda cid, **_: svc.brief_upcoming(cid), company_id)
     return success(data={"status": "started",
@@ -75,7 +75,7 @@ def run_meeting_prep(auth: dict = Depends(get_current_user_with_session)):
 def run_meeting_followup(auth: dict = Depends(get_current_user_with_session)):
     """Nudge on meetings that have just finished."""
     company_id = auth["session"]["active_company_id"]
-    from app.services.meeting_prep_service import MeetingPrepService
+    from app.services.scheduling.meeting_prep_service import MeetingPrepService
     svc = MeetingPrepService()
     _run_bg(lambda cid, **_: svc.follow_up_finished(cid), company_id)
     return success(data={"status": "started",

@@ -386,7 +386,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         if not text:
             return self._err("check_brand_compliance", "text required")
         if text.lower().startswith(("http://", "https://")):
-            from app.services.seo_audit_service import _text as _strip, _NONTEXT
+            from app.services.seo.seo_audit_service import _text as _strip, _NONTEXT
             from app.core.http_client import get_client
             try:
                 r = get_client().get(text, timeout=15, headers={"User-Agent": "Mozilla/5.0 (compatible; Zavorik-Brand/1.0)"},
@@ -428,7 +428,7 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         channel = args.get("channel") or "general"
 
         # Measured layer.
-        from app.services.content_quality import craft_signals
+        from app.services.content.content_quality import craft_signals
         q = self._quality
         craft = craft_signals(copy)
         ai_score = q.ai_score(copy)

@@ -6,7 +6,7 @@ from app.agents.base import EmployeeAgent, llm, GROQ_TEMPERATURE_CHAT
 from app.agents.hr.prompts import GROUNDED_RECORDS, SYNTH_DEFAULT, compose
 from app.agents.hr.tooling import SHARED_READ
 from app.core.logger import get_logger
-from app.services.hiring_service import HiringService
+from app.services.hiring.hiring_service import HiringService
 
 log = get_logger(__name__)
 

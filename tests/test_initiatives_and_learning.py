@@ -20,10 +20,10 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from app.agents.ceo_agent import _HANDLER_TOOLS, _iso_date, build_system_prompt
+from app.agents.ceo.agent import _HANDLER_TOOLS, _iso_date, build_system_prompt
 from app.repositories.initiative_repository import _days_until
-from app.services import playbook_text
-from app.services.proactive_service import (
+from app.services.workflow import playbook_text
+from app.services.company.proactive_service import (
     SAFE_TOOLS, STALE_STEP_DAYS, _REVIEW_PROMPT, _days_since,
 )
 
@@ -51,7 +51,7 @@ def test_the_review_reads_initiatives_before_anything_else():
     """Order is the point, not decoration. Every other block describes today; this one
     says what today is supposed to be leading to, and the model reads top-down."""
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     src = inspect.getsource(ProactiveService._signals)
 
     assert "_initiatives" in src
@@ -197,7 +197,7 @@ def test_their_reason_is_carried_not_just_the_verdict():
 
 def test_the_review_is_told_what_they_already_refused():
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     src = inspect.getsource(ProactiveService._signals)
     assert "_already_refused" in src
 
@@ -215,7 +215,7 @@ def test_recording_a_suggestion_refuses_a_repeat_at_the_point_of_writing():
     """The prompt is a request; this is the record. A model that skimmed past the
     already-refused block still gets stopped, and gets told why they said no."""
     import inspect
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     src = inspect.getsource(CeoAgent._record_suggestion)
     assert "already_refused" in src and "their_reason" in src
 
@@ -224,7 +224,7 @@ def test_where_a_suggestion_came_from_is_derived_not_asked_for():
     """A `source` argument would be filled with whatever sounded right. The restricted
     toolset is the fact that actually distinguishes an unattended pass."""
     import inspect
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     src = inspect.getsource(CeoAgent._record_suggestion)
     assert '_tools_override' in src
     assert '"proactive"' in src
@@ -234,7 +234,7 @@ def test_reflection_finally_sees_how_its_own_suggestions_landed():
     """Reflection could read the company's memory forever and learn nothing about Alex's
     own judgement, because what he proposed and how it was answered lived nowhere."""
     import inspect
-    from app.services.reflection_service import ReflectionService
+    from app.services.memory.reflection_service import ReflectionService
     src = inspect.getsource(ReflectionService._gather)
     assert "SuggestionRepository" in src
     assert "TURNED DOWN" in src and "TAKEN UP" in src
@@ -261,7 +261,7 @@ def test_none_of_the_new_tools_can_reach_outside_the_company():
     """Every one of them writes a row and reaches nobody - which is why they are safe to
     hand an unattended pass at all."""
     import inspect
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     for name in ("_start_initiative", "_update_initiative",
                  "_record_suggestion", "_resolve_suggestion"):
         src = inspect.getsource(getattr(CeoAgent, name))
@@ -291,7 +291,7 @@ def test_an_initiative_cannot_be_started_twice_under_the_same_name():
     """Two records would split the steps between them, and the review would read one
     half-finished effort as two barely-started ones."""
     import inspect
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     src = inspect.getsource(CeoAgent._start_initiative)
     assert "find_by_name" in src and "already" in src
 

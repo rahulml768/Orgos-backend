@@ -29,7 +29,7 @@ from app.workflows.types import (
 from app.workflows.phases import build_phases_for_run, current_phase_id
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.workflow_repository import WorkflowRepository
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -80,7 +80,7 @@ def _audit(
     actor_name: str | None = None,
 ) -> None:
     try:
-        from app.services.audit_service import AuditService
+        from app.services.company.audit_service import AuditService
         AuditService().log(
             company_id,
             action_type,
@@ -764,7 +764,7 @@ class WorkflowEngine:
                 entity_type="workflow_run", entity_id=run_id,
             )
             try:
-                from app.services.learning_service import LearningService
+                from app.services.memory.learning_service import LearningService
                 LearningService().capture_workflow_completion(
                     company_id, {**run, "state": state}, template, state,
                 )
@@ -848,7 +848,7 @@ class WorkflowEngine:
 
         # 3. Slack + the founder's channel, so it lands even outside the app.
         try:
-            from app.services.slack_service import notify
+            from app.services.social.slack_service import notify
             notify(company_id, message)
         except Exception as e:
             log.debug(f"deliverable slack notify skipped: {e}")
@@ -890,7 +890,7 @@ class WorkflowEngine:
 
     def _guardrail_check(self, company_id: str, run: dict) -> dict:
         try:
-            from app.services.guardrail_service import GuardrailService
+            from app.services.company.guardrail_service import GuardrailService
             return GuardrailService().check_workflow_continue(company_id, run)
         except Exception as e:
             log.warning(f"guardrail check failed: {e}")
@@ -1346,7 +1346,7 @@ class WorkflowEngine:
         )
         chosen = plan.humans[0] if plan.humans else None
 
-        from app.services.task_service import TaskService
+        from app.services.workflow.task_service import TaskService
         task_data = {
             "title": task_text[:200],
             "description": task_text,
@@ -1413,7 +1413,7 @@ class WorkflowEngine:
                 "output": output[:_OUTPUT_CAP], "summary": output[:800],
             }
 
-        from app.services.task_service import TaskService
+        from app.services.workflow.task_service import TaskService
         task_ids: list[str] = []
         for user_id, (name, count) in human_allocs.items():
             human_task_text = f"Do {count} of the following: {task_text}"

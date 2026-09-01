@@ -118,7 +118,7 @@ def main():
     from app.agents.marketing.content_writer import ContentWriter
     from app.agents.marketing.research_analyst import ResearchAnalyst
     from app.agents.marketing.director import MarketingDirector
-    from app.services.content_critic import ContentCritic
+    from app.services.content.content_critic import ContentCritic
 
     # ── 1) Architecture ────────────────────────────────────────────────────
     section("1) DOES MORGAN GO THROUGH CONTENT CRITIQUE?")

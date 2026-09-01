@@ -56,7 +56,11 @@ async def capture_public_lead(
         "message": body.get("message"),
         "source": body.get("source") or "form",
         "source_detail": body.get("source_detail") or body.get("page"),
-        "utm": {k: v for k, v in (body.get("utm") or {}).items() if v},
+        "utm": body.get("utm") or {},
+        # Click ids may arrive top-level (hidden fields) or inside utm — capture merges both.
+        "gclid": body.get("gclid") or body.get("gbraid") or body.get("wbraid"),
+        "gbraid": body.get("gbraid"),
+        "wbraid": body.get("wbraid"),
     })
     if not lead:
         return error("Could not save that", code="CAPTURE_FAILED", status_code=500)
@@ -67,7 +71,7 @@ async def capture_public_lead(
     # and the person filling the form never waits on someone else's API.
     try:
         import asyncio
-        from app.services.lead_sync_service import LeadSyncService
+        from app.services.outreach.lead_sync_service import LeadSyncService
         asyncio.create_task(LeadSyncService().push(company_id, lead))
     except Exception as e:
         log.warning(f"CRM push not started for lead {lead.get('id')}: {e}")

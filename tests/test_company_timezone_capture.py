@@ -92,7 +92,7 @@ def test_creation_persists_it():
     columns, and one missing name is a value accepted by the API and dropped in silence."""
     import inspect
 
-    from app.services.onboarding_service import OnboardingService
+    from app.services.company.onboarding_service import OnboardingService
 
     src = inspect.getsource(OnboardingService.create_company)
     assert '"timezone": data.get("timezone")' in src
@@ -101,7 +101,7 @@ def test_creation_persists_it():
 def test_the_profile_update_persists_it():
     import inspect
 
-    from app.services.company_service import CompanyService
+    from app.services.company.company_service import CompanyService
 
     src = inspect.getsource(CompanyService.save_profile)
     assert '"timezone"' in src

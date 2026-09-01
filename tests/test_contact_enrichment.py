@@ -9,7 +9,7 @@ never fed: send_outreach_email had nobody to send to.
 import inspect
 
 from app.agents.sales.sdr import SalesDevelopmentRep
-from app.services.prospect_enrichment_service import ProspectEnrichmentService
+from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService
 
 
 def test_a_contact_lands_on_the_company_lead_not_a_new_row():

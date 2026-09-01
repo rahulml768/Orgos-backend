@@ -56,6 +56,26 @@ class MeetingRepository(BaseRepository):
             log.warning(f"meetings unreadable: {e}")
             return []
 
+    def for_leads(self, company_id: str, lead_ids: list[str], limit: int = 2000) -> list:
+        """Meetings belonging to the given leads - used by Ads→Revenue attribution."""
+        ids = [str(i) for i in (lead_ids or []) if i]
+        if not ids:
+            return []
+        try:
+            # PostgREST .in_ caps reasonably; chunk if a company ever floods the window.
+            out: list = []
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                rows = (self._db.table(self._table).select("*")
+                        .eq("company_id", company_id)
+                        .in_("lead_id", chunk)
+                        .limit(limit).execute()).data or []
+                out.extend(rows)
+            return out
+        except Exception as e:
+            log.warning(f"meetings-for-leads unreadable: {e}")
+            return []
+
     def set_status(self, meeting_id: str, company_id: str, status: str) -> bool:
         try:
             self._db.table(self._table).update({"status": status, "updated_at": _now()}) \
@@ -101,6 +121,25 @@ class DealRepository(BaseRepository):
                     .order("created_at", desc=True).execute()).data or []
         except Exception as e:
             log.warning(f"deals unreadable: {e}")
+            return []
+
+    def for_leads(self, company_id: str, lead_ids: list[str], limit: int = 2000) -> list:
+        """Deals for many leads in one (chunked) read - Ads→Revenue attribution."""
+        ids = [str(i) for i in (lead_ids or []) if i]
+        if not ids:
+            return []
+        try:
+            out: list = []
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                rows = (self._db.table(self._table).select("*")
+                        .eq("company_id", company_id)
+                        .in_("lead_id", chunk)
+                        .limit(limit).execute()).data or []
+                out.extend(rows)
+            return out
+        except Exception as e:
+            log.warning(f"deals-for-leads unreadable: {e}")
             return []
 
     def close(self, deal_id: str, company_id: str, *, won: bool,

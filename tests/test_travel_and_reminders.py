@@ -15,7 +15,7 @@ already been bitten twice by the second one.
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.meeting_reminder_service import MeetingReminderService, reminder_text
+from app.services.scheduling.meeting_reminder_service import MeetingReminderService, reminder_text
 from app.services.travel_ingest_service import TravelIngest
 
 SOON = datetime.now(timezone.utc) + timedelta(days=5)
@@ -37,7 +37,7 @@ def _item(**over):
 
 
 def _svc(monkeypatch, written=None):
-    import app.services.calendar_service as cal_mod
+    import app.services.scheduling.calendar_service as cal_mod
 
     made = written if written is not None else []
 
@@ -168,7 +168,7 @@ def test_it_offers_a_way_out():
 
 def _rem(monkeypatch, attendees, *, meta=None, company=None):
     import app.repositories.company_repository as co_mod
-    import app.services.digest_delivery as dd
+    import app.services.social.digest_delivery as dd
 
     monkeypatch.setattr(co_mod.CompanyRepository, "get_by_id",
                         lambda self, i: company or {"name": "Zavorik",

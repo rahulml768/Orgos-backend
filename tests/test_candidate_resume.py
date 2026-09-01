@@ -9,12 +9,12 @@ import types
 
 import pytest
 
-from app.services import candidate_document_service as cds
-from app.services.candidate_document_service import (
+from app.services.hiring import candidate_document_service as cds
+from app.services.hiring.candidate_document_service import (
     CandidateDocumentService, ResumeTooLarge, ResumeTypeRefused, safe_name,
 )
-from app.services import hiring_service as hs
-from app.services.hiring_service import HiringService
+from app.services.hiring import hiring_service as hs
+from app.services.hiring.hiring_service import HiringService
 
 
 @pytest.fixture(autouse=True)

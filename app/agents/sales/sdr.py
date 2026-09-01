@@ -419,7 +419,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         import asyncio
 
         from app.repositories.lead_repository import LeadRepository
-        from app.services.prospect_enrichment_service import ProspectEnrichmentService
+        from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService
 
         svc = ProspectEnrichmentService()
         provider = svc.available_provider(self.company_id)

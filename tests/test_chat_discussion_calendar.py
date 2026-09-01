@@ -6,8 +6,8 @@ import pytest
 
 from app.services.employee_chat_service import EmployeeChatService
 from app.services.discussion_service import DiscussionService
-from app.services.calendar_service import CalendarService
-from app.services import integration_gate as ig
+from app.services.scheduling.calendar_service import CalendarService
+from app.services.integrations import integration_gate as ig
 
 
 @pytest.fixture
@@ -161,7 +161,7 @@ def test_infer_platforms_skips_draft_only():
 
 def test_enforce_blocks_live_claim_when_not_connected(monkeypatch):
     monkeypatch.setattr(
-        "app.services.integration_gate.is_provider_connected",
+        "app.services.integrations.integration_gate.is_provider_connected",
         lambda *a, **k: False,
     )
     bad = "so the campaign is live now"
@@ -175,7 +175,7 @@ def test_enforce_blocks_live_claim_when_not_connected(monkeypatch):
 
 def test_grounded_confirmation_blocks_launch_without_integration(monkeypatch):
     monkeypatch.setattr(
-        "app.services.integration_gate.is_provider_connected",
+        "app.services.integrations.integration_gate.is_provider_connected",
         lambda *a, **k: False,
     )
     convo = "Ready to launch the campaign on Meta?"
@@ -186,7 +186,7 @@ def test_grounded_confirmation_blocks_launch_without_integration(monkeypatch):
 
 def test_enforce_allows_when_execution_proof_exists(monkeypatch):
     monkeypatch.setattr(
-        "app.services.integration_gate.is_provider_connected",
+        "app.services.integrations.integration_gate.is_provider_connected",
         lambda *a, **k: True,
     )
     bad = "the campaign is live now"

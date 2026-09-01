@@ -1,6 +1,6 @@
 """Feature B - CEO can edit workflow run inputs when approving."""
 
-from app.services.workflow_service import WorkflowService
+from app.services.workflow.workflow_service import WorkflowService
 
 
 class _FakeRepo:

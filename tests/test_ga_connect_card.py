@@ -6,12 +6,12 @@ from unittest.mock import MagicMock, patch
 
 
 def test_ceo_analytics_report_emits_connect_card_when_disconnected():
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
 
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "co-1"
 
-    with patch("app.services.analytics_reports_service.AnalyticsReportsService") as Svc:
+    with patch("app.services.analytics.analytics_reports_service.AnalyticsReportsService") as Svc:
         Svc.return_value.ga4_report = MagicMock(
             return_value={"connected": False},
         )
@@ -45,9 +45,14 @@ def test_build_ga4_report_emits_connect_card_when_disconnected():
 
 
 def test_alex_prompt_connect_card_is_universal_not_ga_only():
-    from app.agents import ceo_agent as mod
+    from app.agents.ceo import agent as mod
 
-    text = open(mod.__file__, encoding="utf-8").read()
+    # Alex is split across a package now, and this rule lives in her system prompt -
+    # so read the whole package rather than one file. A test that greps one module for
+    # a sentence breaks every time the sentence moves, which says nothing about the rule.
+    import pathlib
+    pkg = pathlib.Path(mod.__file__).parent
+    text = "\n".join(f.read_text(encoding="utf-8") for f in sorted(pkg.glob("*.py")))
     assert "EVERY required integration" in text or "every other required integration" in text.lower()
     assert "credentials form" in text.lower() or "credentials questionnaire" in text.lower()
     assert "Do NOT push the Connect button proactively" not in text

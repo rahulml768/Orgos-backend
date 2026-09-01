@@ -1,7 +1,7 @@
 """SEO rank tracking + SERP lookup. Pure/mocked: no network, no DB, no key."""
 
-import app.services.serp_rank_service as srm
-from app.services.serp_rank_service import SerpRankService, _domain
+import app.services.seo.serp_rank_service as srm
+from app.services.seo.serp_rank_service import SerpRankService, _domain
 from app.agents.marketing.seo_specialist import SeoSpecialist
 
 
@@ -87,7 +87,7 @@ def test_serpapi_falls_back_on_error(monkeypatch):
 # common file - read as a site-wide block and the audit reported crawlable pages as blocked.
 
 def _ctx(disallow, allow):
-    import app.services.seo_report_builder as m
+    import app.services.seo.seo_report_builder as m
     cls = next(o for n in dir(m) if isinstance(o := getattr(m, n), type)
                and hasattr(o, "robots_blocks"))
     ctx = cls.__new__(cls)

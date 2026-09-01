@@ -22,7 +22,13 @@ DEFAULT_TTL_DAYS = 7
 #: not persistence, it is a bot nobody can turn off, sent under the founder's name.
 MAX_ROUNDS = 3
 
-OPEN_STATUSES = ("pending_send", "offered")
+# `handling` is open too: a sweep is mid-decision on it. Leaving it out would make an
+# offer look closed for the seconds a sweep holds it, and `propose_meeting` would
+# cheerfully send the same person a second set of times.
+# `needs_founder` is open too - a time is on the table, waiting on the founder.
+# Left out, `open_for` reported no live thread and the same contact could be sent
+# a second set of times underneath the one still being decided.
+OPEN_STATUSES = ("pending_send", "offered", "handling", "needs_founder")
 
 
 def _now() -> datetime:
@@ -125,10 +131,22 @@ class SchedulingRequestRepository(BaseRepository):
             return None
 
     def live(self, company_id: str | None = None, limit: int = 50) -> list:
-        """Offers that have been sent and not yet answered or expired."""
+        """Offers that have been sent and not yet settled or expired.
+
+        `needs_founder` is in here as well as `offered`. A thread parked on the founder is
+        still a thread the other person can write to, and while it was left out nobody read
+        what they wrote: measured, a contact replied "not available, can we do the 8th
+        instead" to a request that was waiting on the founder about a DIFFERENT hour, and
+        the sweep passed over it in silence. Worse than the silence: the founder was still
+        being asked to approve the old time, and a "yes" would have booked something the
+        contact had already moved on from.
+
+        Nothing here acts on its own - `_reply_to` only returns messages that arrived after
+        the row was last touched, so a parked thread stays parked until they write again.
+        """
         try:
             q = (self._db.table(self._table).select("*")
-                 .eq("status", "offered")
+                 .in_("status", ("offered", "needs_founder"))
                  .gt("expires_at", _iso(_now()))
                  .order("expires_at").limit(limit))
             if company_id:
@@ -137,6 +155,43 @@ class SchedulingRequestRepository(BaseRepository):
         except Exception as e:
             log.warning(f"scheduling: could not list live offers: {e}")
             return []
+
+    def claim(self, request_id: str) -> bool:
+        """Take this offer to work on, and say whether we got it.
+
+        TWO RUNS CANNOT BOOK THE SAME MEETING. The sweep reads the live offers, then for
+        each one reads the reply and acts - and between those two steps another sweep can
+        start. Both see `offered`, both read the same acceptance, and both put it in the
+        diary: measured, one reply produced TWO identical calendar events and the contact
+        received two invitations for the same coffee.
+
+        The claim is the update itself. `status` is filtered in the WHERE clause, so the
+        database decides the winner: the first caller changes a row and gets it back, the
+        second matches nothing and is told to leave it alone. No lock to leak and nothing
+        to clean up if a run dies - a claimed row is simply one that is being handled, and
+        the outcome it lands on is a closing status either way.
+        """
+        try:
+            got = (self._db.table(self._table)
+                   .update({"status": "handling"})
+                   .eq("id", request_id).eq("status", "offered")
+                   .execute().data) or []
+            return bool(got)
+        except Exception as e:
+            log.warning(f"scheduling: could not claim {request_id}: {e}")
+            return False
+
+    def release(self, request_id: str) -> None:
+        """Put an unfinished offer back, so the next sweep picks it up again.
+
+        Used when the reply was not readable yet - no answer in the inbox, or the model was
+        unavailable. Those are "try again later", not outcomes.
+        """
+        try:
+            (self._db.table(self._table).update({"status": "offered"})
+             .eq("id", request_id).eq("status", "handling").execute())
+        except Exception as e:
+            log.warning(f"scheduling: could not release {request_id}: {e}")
 
     def pending_send(self, limit: int = 25) -> list:
         """Offers written but not yet in anybody's inbox, across all companies.

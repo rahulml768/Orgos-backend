@@ -14,7 +14,7 @@ means, and its output is recorded as interview evidence.
 from __future__ import annotations
 
 from app.core.logger import get_logger
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 from app.services.hiring.common import HiringModule, merge_scorecard, now_iso
 
 log = get_logger(__name__)
@@ -114,7 +114,7 @@ class InterviewService(HiringModule):
         cand = self._cands.get_by_id(candidate_id)
         if not cand:
             return None
-        from app.services.calendar_service import CalendarService
+        from app.services.scheduling.calendar_service import CalendarService
         from app.services.hiring.process import HiringProcessService
 
         # Which round this is. A booking that does not say leaves the panel guessing, and
@@ -190,8 +190,8 @@ class InterviewService(HiringModule):
         """
         import asyncio
 
-        from app.services.google_calendar_oauth_service import GoogleCalendarOAuthService
-        from app.services.google_calendar_sync_service import GoogleCalendarSyncService
+        from app.services.scheduling.google_calendar_oauth_service import GoogleCalendarOAuthService
+        from app.services.scheduling.google_calendar_sync_service import GoogleCalendarSyncService
 
         if not GoogleCalendarOAuthService().connected(company_id):
             return {}
@@ -231,7 +231,7 @@ class InterviewService(HiringModule):
         endpoint = (listing or {}).get("endpoint") or {}
         if not ((endpoint.get("url") or "").strip()):
             return {"ran": False}
-        from app.services.marketplace_service import probe_agent_endpoint
+        from app.services.integrations.marketplace_service import probe_agent_endpoint
         ok, result = probe_agent_endpoint(endpoint, name=cand.get("name") or "candidate",
                                           role="external_agent", task=task)
         return {"ran": True, "ok": ok, ("output" if ok else "error"): result,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-from app.services.approval_service import ApprovalService
-from app.services.google_ads_api_service import GoogleAdsApiService
+from app.services.workflow.approval_service import ApprovalService
+from app.services.analytics.google_ads_api_service import GoogleAdsApiService
 
 
 def test_budget_micros_monthly_split():
@@ -107,7 +107,7 @@ def test_execute_ads_campaign_routes_google(monkeypatch):
             return None
 
     monkeypatch.setattr(
-        "app.services.guardrail_service.GuardrailService",
+        "app.services.company.guardrail_service.GuardrailService",
         lambda: _G(),
     )
 
@@ -129,11 +129,16 @@ def test_create_search_campaign_builds_mutate(monkeypatch):
         return "1234567890"
 
     captured = {}
+    calls = []
 
     async def _call(self, company_id, method, path, body=None, login_customer_id=None):
-        captured["path"] = path
-        captured["body"] = body
-        captured["login"] = login_customer_id
+        calls.append(path)
+        # The create is followed by a read-back that verifies the campaign against Google,
+        # so the LAST call is no longer the mutate. Keep the mutate's own body.
+        if path.endswith("googleAds:mutate"):
+            captured["path"] = path
+            captured["body"] = body
+            captured["login"] = login_customer_id
         return 200, {
             "mutateOperationResponses": [
                 {"campaignBudgetResult": {"resourceName": "customers/1234567890/campaignBudgets/1"}},
@@ -159,6 +164,9 @@ def test_create_search_campaign_builds_mutate(monkeypatch):
     assert res["success"] is True
     assert res["campaign_id"] == "42"
     assert captured["path"].endswith("googleAds:mutate")
+    # and the campaign was actually read back afterwards, not merely reported
+    assert any(p.endswith("googleAds:searchStream") for p in calls)
+    assert "verified" in res
     ops = captured["body"]["mutateOperations"]
     kinds = [next(iter(o)) for o in ops]
     assert "campaignBudgetOperation" in kinds

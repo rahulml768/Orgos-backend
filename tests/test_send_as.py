@@ -27,7 +27,7 @@ import asyncio
 
 import pytest
 
-from app.services.integration_action_service import IntegrationActionService, _sender_in
+from app.services.integrations.integration_action_service import IntegrationActionService, _sender_in
 
 PIPEDREAM_ROW = {"id": "i-1", "provider": "gmail", "status": "connected",
                  "connection_id": "c-1", "account_ref": "", "config": {}}
@@ -127,7 +127,7 @@ def test_the_send_as_list_is_read_rather_than_asked_for():
 def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
     """A pending alias is one Gmail refuses at send time. Recording it turns a question the
     founder could have answered into a failure they meet after approving a reply."""
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
         lambda company_id, account_ref=None: [("rahul@zavorik.com", True),
@@ -153,7 +153,7 @@ def test_only_addresses_gmail_will_accept_are_recorded(monkeypatch):
 def test_an_address_the_founder_named_by_hand_is_not_overwritten(monkeypatch):
     """Gmail's list does not know about a shared mailbox they forward from. Replacing the
     list with Gmail's would re-ask a question they have already answered."""
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
         lambda company_id, account_ref=None: [("rahul@zavorik.com", True)]))
@@ -179,7 +179,7 @@ def test_gmail_is_asked_before_the_founder_is(monkeypatch):
     the address is on file for every message that ever comes to it."""
     import inspect
 
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     src = inspect.getsource(ReplyIdentityService.resolve)
     assert src.index("refresh_addresses") < src.index("self._ask("), (
@@ -189,7 +189,7 @@ def test_gmail_is_asked_before_the_founder_is(monkeypatch):
 # ── Threading: the same problem one level up ────────────────────────────────────
 
 def _call(payload, primary, monkeypatch):
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
 
     monkeypatch.setattr(ApprovalService, "_primary_address", staticmethod(lambda cid: primary))
     return ApprovalService._inbound_send_call(
@@ -237,7 +237,7 @@ def test_a_thread_is_only_matched_on_message_id():
     customer, looks deliberate, and is delivered before anyone can catch it."""
     import inspect
 
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     src = inspect.getsource(InboundReplyService._search_thread)
     assert "rfc822msgid" in src
@@ -249,7 +249,7 @@ def test_a_missed_lookup_is_not_retried_forever():
     the attempt that is a network call per draft, for a thread that was never there."""
     import inspect
 
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     assert "thread_lookedup" in inspect.getsource(InboundReplyService._thread_id)
 
@@ -258,9 +258,9 @@ def test_the_inbound_reply_actually_names_the_address(monkeypatch):
     """Step 5 works out `reply_from` and writes it onto the email and onto the approval.
     If the send does not carry it, all of that is a stored value nothing reads - which is
     what it was."""
-    import app.services.inbound_reply_service as reply_mod
-    import app.services.integration_action_service as actions_mod
-    from app.services.approval_service import ApprovalService
+    import app.services.inbox.inbound_reply_service as reply_mod
+    import app.services.integrations.integration_action_service as actions_mod
+    from app.services.workflow.approval_service import ApprovalService
 
     sent: dict = {}
 

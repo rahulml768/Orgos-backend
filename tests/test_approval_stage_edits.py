@@ -2,7 +2,7 @@
 a manager's edits carry forward as the baseline the CEO reviews, and the CEO's
 own edits win on top when both touch the same field."""
 
-from app.services.approval_service import ApprovalService
+from app.services.workflow.approval_service import ApprovalService
 
 
 class _FakeApprovalRepo:
@@ -87,9 +87,9 @@ def test_ceo_edit_combines_with_manager_edit(monkeypatch):
     }
     svc = _make_service(approval)
 
-    # Monkeypatch the lazy `from app.services.workflow_service import WorkflowService`
+    # Monkeypatch the lazy `from app.services.workflow.workflow_service import WorkflowService`
     # inside review_approval by patching the module it's imported from.
-    import app.services.workflow_service as wf_module
+    import app.services.workflow.workflow_service as wf_module
     monkeypatch.setattr(wf_module, "WorkflowService", _FakeWorkflowService)
 
     svc.review_approval(

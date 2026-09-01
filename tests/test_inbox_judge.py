@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbox_judge_service import RULE_EVIDENCE, InboxJudge
+from app.services.inbox.inbox_judge_service import RULE_EVIDENCE, InboxJudge
 
 JUDGE = InboxJudge()
 
@@ -47,7 +47,7 @@ def test_it_is_not_asked_to_rank_importance():
     """Important is subjective and varies per founder; a model asked it will invent a
     hierarchy for somebody else's business and be wrong invisibly. The question that
     generalises is whether anything is being ASKED of them."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "Do NOT rank by importance" in mod._SYSTEM
     assert "it needs them to do or decide something" in mod._SYSTEM
@@ -61,7 +61,7 @@ def test_it_is_asked_who_the_request_is_waiting_on_not_just_whether_one_exists()
     all of it - measured, that surfaced fifteen Basecamp messages where a client was asking
     a question of the colleague who serves them, and the owner was only watching. Real
     question, real person waiting, wrong reader."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "BUT WAITING ON WHOM" in mod._SYSTEM
     # And the safeguard survives the sharper question: unaddressed mail stays theirs.
@@ -72,7 +72,7 @@ def test_the_model_is_told_whose_mailbox_it_is_reading():
     """Without it, "asked of whom" is unanswerable and the model can only fall back to
     "is anything being asked" - which is the failure above. Read per row rather than per
     batch because two mailboxes are connected and a batch can span both."""
-    from app.services.inbox_judge_service import InboxJudge
+    from app.services.inbox.inbox_judge_service import InboxJudge
 
     out = InboxJudge._as_prompt([
         {"id": "e-1", "forwarded_by": "rahul.mittal@nucleoanalytics.com",
@@ -93,7 +93,7 @@ def test_it_is_told_not_to_name_a_relationship_it_cannot_see():
     and one message does not say which. Measured: reasons came back reading "client asks for
     confirmation" for threads whose other end was a teammate - a fact nobody established,
     put in front of the founder in the digest, where it reads as though we knew."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "DO NOT NAME A RELATIONSHIP YOU CANNOT SEE" in mod._SYSTEM
     # And the prompt must not hand it the word back as a worked example, which is where the
@@ -105,7 +105,7 @@ def test_it_is_told_not_to_name_a_relationship_it_cannot_see():
 def test_hold_is_defined_as_nothing_to_do_not_as_unimportant():
     """Otherwise a signed contract or a payment landing gets held for being calm - and
     those are exactly what a founder wants to see even with nothing to do about them."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "HOLD IS NOT 'UNIMPORTANT'" in mod._SYSTEM
 
@@ -113,7 +113,7 @@ def test_hold_is_defined_as_nothing_to_do_not_as_unimportant():
 def test_uncertainty_surfaces():
     """The two mistakes are not equal, and the prompt has to say so: a wrongly surfaced
     message costs seconds, a wrongly held one costs a customer or an outage."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "WHEN YOU CANNOT TELL, SURFACE IT" in mod._SYSTEM
 
@@ -121,7 +121,7 @@ def test_uncertainty_surfaces():
 def test_machine_sent_is_not_the_question():
     """Measured: a Render alert about this product's own backend, a breach notice and four
     OTPs were all machine-sent and all worth showing."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "being machine-sent has nothing to do with whether it matters" in mod._SYSTEM
 
@@ -129,7 +129,7 @@ def test_machine_sent_is_not_the_question():
 def test_a_person_writing_through_a_tool_is_still_a_person():
     """The case the business mailbox is full of - a client's comment arrives wrapped in a
     Basecamp notification, and the wrapper is not the message."""
-    from app.services import inbox_judge_service as mod
+    from app.services.inbox import inbox_judge_service as mod
 
     assert "the notification wrapper does not change that" in mod._SYSTEM
 

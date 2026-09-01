@@ -25,7 +25,7 @@ import pytest
 
 from app.repositories import briefing_repository
 from app.repositories.briefing_repository import BriefingRepository
-from app.services.monitoring_service import MonitoringService
+from app.services.company.monitoring_service import MonitoringService
 
 
 # ── The nag must not impersonate a briefing ──────────────────────────────────
@@ -153,7 +153,7 @@ def test_a_new_day_gets_a_fresh_alert(monkeypatch):
 def test_the_day_key_is_the_companys_day(monkeypatch):
     """Keyed on the server's UTC day, a nag written at 23:00 in Kolkata marks itself
     against tomorrow and fires again a few hours later."""
-    from app.services import company_clock
+    from app.services.company import company_clock
 
     monkeypatch.setattr(company_clock, "company_timezone",
                         lambda cid, company=None: "Asia/Kolkata")

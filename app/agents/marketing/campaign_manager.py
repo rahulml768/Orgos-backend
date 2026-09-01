@@ -19,11 +19,10 @@ Design notes:
 from __future__ import annotations
 
 from app.agents.base import EmployeeAgent, tool
-from app.services.research_deliverable_service import ResearchDeliverableService
 from app.repositories.okr_repository import OkrRepository
 from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.company_repository import CompanyRepository
-from app.services.ads_platform_service import AdsPlatformService
+from app.services.analytics.ads_platform_service import AdsPlatformService
 from app.services.campaign_guardian import evaluate_guardrails
 from app.core.logger import get_logger
 
@@ -38,6 +37,15 @@ class CampaignManager(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # Lazy, to keep the agents package out of an import cycle - see
+        # ResearchAnalyst.__init__ for the whole story. Short version: this service
+        # imports marketing.schemas, marketing/__init__ imports every agent, and every
+        # agent imported this service, so whoever got there first decided whether it
+        # worked. The proactive review got there first and lost, silently, every morning.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._files = ResearchDeliverableService()
         self._okrs = OkrRepository()
         self._campaigns = CampaignRepository()
@@ -363,7 +371,7 @@ class CampaignManager(EmployeeAgent):
             return self._err("launch_campaign",
                              "platform, objective and budget required "
                              "(budget like 500 or $500 USD)")
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         landing = args.get("landing_url") or args.get("final_url")
         if not landing:
             try:

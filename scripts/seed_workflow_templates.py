@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed Marketing workflow templates into workflow_templates (idempotent upsert)."""
 
-from app.services.workflow_service import WorkflowService
+from app.services.workflow.workflow_service import WorkflowService
 
 
 def main() -> None:

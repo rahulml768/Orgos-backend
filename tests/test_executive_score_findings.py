@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.services.seo_report_html import (
+from app.services.seo.seo_report_html import (
     _score_shortfall_findings,
     render_seo_monday_html,
 )

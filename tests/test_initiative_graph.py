@@ -21,8 +21,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.services import initiative_graph as g
-from app.services.proactive_service import _days_since
+from app.services.workflow import initiative_graph as g
+from app.services.company.proactive_service import _days_since
 
 TODAY = date(2026, 8, 7)
 
@@ -277,7 +277,7 @@ def test_items_with_no_usable_date_are_left_out():
 
 def test_the_review_is_given_the_risks_and_the_ladder():
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     src = inspect.getsource(ProactiveService._signals)
     assert "_at_risk" in src and "_plan_ladder" in src
 
@@ -286,7 +286,7 @@ def test_risk_arrives_before_the_flat_horizon():
     """The computed finding should be read before the raw list of dates it was computed
     from, or the model re-derives it by eye and gets it wrong."""
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     src = inspect.getsource(ProactiveService._signals)
     assert src.index("_at_risk") < src.index("_horizon")
 
@@ -295,7 +295,7 @@ def test_the_model_is_told_not_to_re_argue_a_computed_risk():
     """It is handed the risk and asked what to DO - never whether it is real. A model
     invited to second-guess arithmetic will eventually talk itself out of a true finding."""
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     src = inspect.getsource(ProactiveService._at_risk)
     assert "not inferred" in src and "do not re-argue" in src
 
@@ -303,7 +303,7 @@ def test_the_model_is_told_not_to_re_argue_a_computed_risk():
 def test_the_fix_is_aimed_at_the_cause_not_the_thing_at_risk():
     """The date at the end cannot move until the step in front of it does."""
     import inspect
-    from app.services.proactive_service import ProactiveService
+    from app.services.company.proactive_service import ProactiveService
     assert "on the CAUSE" in inspect.getsource(ProactiveService._at_risk)
 
 
@@ -320,7 +320,7 @@ def test_a_dependency_is_named_by_title_because_ids_do_not_exist_yet():
 def test_the_tool_warns_that_sequence_is_not_dependency():
     """A false edge manufactures a risk that does not exist, which is worse than a missing
     one: it spends the founder's attention on a delay that was never real."""
-    from app.agents.ceo_agent import _HANDLER_TOOLS
+    from app.agents.ceo.agent import _HANDLER_TOOLS
     spec = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "start_initiative")
     assert "CANNOT START" in spec["description"]
@@ -331,7 +331,7 @@ def test_the_tool_warns_that_sequence_is_not_dependency():
 def test_dependencies_and_dates_can_be_added_after_the_fact(field):
     """Nobody knows the whole shape on day one; the edge that matters usually becomes
     clear later."""
-    from app.agents.ceo_agent import _HANDLER_TOOLS
+    from app.agents.ceo.agent import _HANDLER_TOOLS
     spec = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "update_initiative")
     assert field in spec["parameters"]["properties"]

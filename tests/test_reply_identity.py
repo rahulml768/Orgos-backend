@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.reply_identity_service import ReplyIdentityService, addresses_in
+from app.services.inbox.reply_identity_service import ReplyIdentityService, addresses_in
 
 COMPANY = "co-1"
 ROW = {"id": "e-1", "company_id": COMPANY, "kind": "request",
@@ -138,7 +138,7 @@ def test_the_question_is_about_the_address_not_the_email():
     address and the founder was asked the same question twice, word for word. The question
     is not about the email - it is about the address, and the answer is the same for every
     message that ever comes to it."""
-    from app.services.reply_identity_service import question_subject_id
+    from app.services.inbox.reply_identity_service import question_subject_id
 
     assert question_subject_id("info@zavorik.com") == question_subject_id("INFO@Zavorik.com ")
     assert question_subject_id("info@zavorik.com") != question_subject_id("rahul@zavorik.com")
@@ -218,5 +218,5 @@ def test_what_is_stored_is_a_claim_and_the_file_says_so():
     """The founder saying they can send as info@ does not make Gmail agree. The send will
     fail loudly if not - which is the right way round, because quietly replying from the
     wrong address looks like it worked."""
-    src = open("app/services/reply_identity_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/reply_identity_service.py", encoding="utf-8").read()
     assert "CLAIM, NOT A PROOF" in src

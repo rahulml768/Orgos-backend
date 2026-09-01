@@ -90,57 +90,59 @@ async def _heartbeat_loop():
 
     # Built once, and independently - see _service. What is off is said here, at boot,
     # rather than as the same warning every thirty minutes forever.
-    news = _service("news", "app.services.news_service", "NewsService")
-    memory = _service("memory maintenance", "app.services.memory_maintenance",
+    news = _service("news", "app.services.social.news_service", "NewsService")
+    memory = _service("memory maintenance", "app.services.memory.memory_maintenance",
                       "MemoryMaintenance")
     guardian = _service("campaign guardian", "app.services.campaign_guardian",
                         "CampaignGuardian")
-    monitoring = _service("org monitoring", "app.services.monitoring_service",
+    ppc_auto = _service("ppc automation", "app.services.analytics.google_ads_automation",
+                        "GoogleAdsAutomation")
+    monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
-    proactive = _service("proactive review", "app.services.proactive_service",
+    proactive = _service("proactive review", "app.services.company.proactive_service",
                          "ProactiveService")
-    recall = _service("conversation recall", "app.services.conversation_recall_service",
+    recall = _service("conversation recall", "app.services.memory.conversation_recall_service",
                       "ConversationRecallService")
-    hiring = _service("hiring", "app.services.hiring_tick_service", "HiringTick")
+    hiring = _service("hiring", "app.services.hiring.hiring_tick_service", "HiringTick")
     marketing = _service("marketing", "app.services.marketing_tick_service", "MarketingTick")
     inbound_triage = _service("inbound triage",
-                              "app.services.inbound_triage_service",
+                              "app.services.inbox.inbound_triage_service",
                               "InboundTriageService")
     inbound_extract = _service("inbound extract",
-                               "app.services.inbound_extract_service",
+                               "app.services.inbox.inbound_extract_service",
                                "InboundExtractService")
     reply_identity = _service("reply identity",
-                              "app.services.reply_identity_service",
+                              "app.services.inbox.reply_identity_service",
                               "ReplyIdentityService")
     inbound_reply = _service("inbound reply",
-                             "app.services.inbound_reply_service",
+                             "app.services.inbox.inbound_reply_service",
                              "InboundReplyService")
     scheduling_replies = _service("scheduling replies",
-                                  "app.services.scheduling_reply_service",
+                                  "app.services.scheduling.scheduling_reply_service",
                                   "SchedulingReplyService")
-    chase = _service("chase-ups", "app.services.chase_service", "ChaseService")
-    declines = _service("declined invites", "app.services.declined_invite_service",
+    chase = _service("chase-ups", "app.services.outreach.chase_service", "ChaseService")
+    declines = _service("declined invites", "app.services.scheduling.declined_invite_service",
                         "DeclinedInviteService")
     travel = _service("travel bookings", "app.services.travel_ingest_service",
                       "TravelIngest")
-    reminders = _service("meeting reminders", "app.services.meeting_reminder_service",
+    reminders = _service("meeting reminders", "app.services.scheduling.meeting_reminder_service",
                          "MeetingReminderService")
-    gmail_inbox = _service("gmail inbox", "app.services.gmail_inbox_sync",
+    gmail_inbox = _service("gmail inbox", "app.services.inbox.gmail_inbox_sync",
                            "GmailInboxSync")
-    inbox_filter = _service("inbox filter", "app.services.inbox_filter_service",
+    inbox_filter = _service("inbox filter", "app.services.inbox.inbox_filter_service",
                             "InboxFilter")
-    inbox_judge = _service("inbox judge", "app.services.inbox_judge_service",
+    inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
                            "InboxJudge")
-    inbox_memory = _service("inbox memory", "app.services.inbox_memory_ingest",
+    inbox_memory = _service("inbox memory", "app.services.inbox.inbox_memory_ingest",
                             "InboxMemoryIngest")
-    calendar_memory = _service("calendar memory", "app.services.calendar_memory_ingest",
+    calendar_memory = _service("calendar memory", "app.services.scheduling.calendar_memory_ingest",
                                "CalendarMemoryIngest")
-    approval_sla = _service("approval SLA", "app.services.approval_sla_service", "ApprovalSLA")
-    meetings = _service("meeting prep", "app.services.meeting_prep_service",
+    approval_sla = _service("approval SLA", "app.services.workflow.approval_sla_service", "ApprovalSLA")
+    meetings = _service("meeting prep", "app.services.scheduling.meeting_prep_service",
                         "MeetingPrepService")
-    replies = _service("candidate replies", "app.services.candidate_reply_service",
+    replies = _service("candidate replies", "app.services.hiring.candidate_reply_service",
                        "CandidateReplyService")
-    competitors = _service("competitor intake", "app.services.competitor_intake",
+    competitors = _service("competitor intake", "app.services.content.competitor_intake",
                            "CompetitorIntake")
     last_news_slot = -1
     last_maint_date = None
@@ -207,6 +209,14 @@ async def _heartbeat_loop():
 
             # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──
             await _step("campaign guardian", guardian, "guard_all_companies")
+
+            # ── Google Ads PPC automation: Tier-1 protective mutates + Tier-2 approvals ──
+            # Once per company local day (same briefing-hour gate as proactive). Never
+            # enables/launches campaigns or does major budget increases.
+            ppc = await _step("ppc automation", ppc_auto, "run_for_all_companies",
+                              BRIEFING_HOUR, timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if ppc.get("tier1") or ppc.get("tier2") or ppc.get("alerts"):
+                log.info(f"PPC automation tick: {ppc}")
 
             # ── Org monitoring: workflow runtime, stale approvals, failure budgets ──
             mon = await _step("org monitoring", monitoring, "monitor_all_companies") or {}
@@ -494,11 +504,29 @@ app.add_exception_handler(Exception, _global_exception_handler)
 app.include_router(api_router)
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {"name": "Zavorik AI", "version": "1.0.0", "status": "running"}
 
 
-@app.get("/health")
+#: HEAD as well as GET, and the reason is worth keeping: this route is what holds the
+#: whole scheduler up.
+#:
+#: Every timed job - the morning briefing, the proactive review, the news sweep - runs
+#: inside this process, in a loop that only ticks while the process is alive. On Render's
+#: free tier the service is stopped after ~15 minutes without a request, so something has
+#: to knock on the door. That something is an uptime monitor, and uptime monitors send
+#: HEAD, not GET: it is the cheap way to ask "are you there" without downloading a body.
+#:
+#: Registered GET-only, this answered those knocks with 405 Method Not Allowed. Measured:
+#: the monitor read Down for ONE MONTH AND THIRTEEN DAYS at 0.000% uptime, and because a
+#: monitor that is already failing gets checked less and less often, the gaps between
+#: knocks grew past Render's idle timeout. The service was asleep at 9am, the loop never
+#: ticked, and no briefing was written - for six weeks, while a red dashboard nobody was
+#: reading said so the whole time.
+#:
+#: FastAPI answers HEAD for a GET route only when told to; it does not fall back on its
+#: own. So it is said here, on both routes a monitor might reasonably be pointed at.
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"success": True}

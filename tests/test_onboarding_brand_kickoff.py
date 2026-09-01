@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from app.services.onboarding_service import OnboardingService
+from app.services.company.onboarding_service import OnboardingService
 
 
 def test_kickoff_calls_brand_strategy_after_crawl():
@@ -25,8 +25,8 @@ def test_kickoff_calls_brand_strategy_after_crawl():
         assert cid == "co-1"
         return {"ok": True}
 
-    with patch("app.agents.ceo_agent.CeoAgent", FakeCeo), \
-         patch("app.services.company_knowledge_service.refresh",
+    with patch("app.agents.ceo.agent.CeoAgent", FakeCeo), \
+         patch("app.services.memory.company_knowledge_service.refresh",
                return_value={"ok": True}), \
          patch.object(OnboardingService, "_ensure_brand_strategy", side_effect=fake_ensure):
         # Run the worker synchronously by patching Thread

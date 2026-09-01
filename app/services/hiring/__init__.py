@@ -7,6 +7,13 @@
     careers       What the public can see, and what they can send us.
     reporting     Reading all of it back, without changing any of it.
 
+Alongside that split live the pipeline's own services - screening, resumes, candidate
+correspondence, interviews, offers, the public role post, and the analytics over all of
+it. They were sitting loose in app/services next to a hundred unrelated files; they are
+one domain, and a heavily regulated one (what a candidate may be told, what may be kept
+about them, whether a score can be explained), so they belong beside the pipeline they
+serve rather than scattered through a drawer.
+
 Import the module you need. `HiringService` composes all six for callers that cross
 several at once, and for everything written before the split.
 """

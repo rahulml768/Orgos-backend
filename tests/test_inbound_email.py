@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbound_email_service import (
+from app.services.inbox.inbound_email_service import (
     InboundEmail, InboundEmailService, Rejected, normalise_address, token_from_address,
 )
 

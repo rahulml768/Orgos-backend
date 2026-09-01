@@ -35,11 +35,11 @@ class PipedreamProvider(ToolProvider):
 
     async def begin_connect(self, company_id: str, provider: str,
                             *, origin: str = "", return_to: str = "") -> dict:
-        from app.services.integration_service import IntegrationService
+        from app.services.integrations.integration_service import IntegrationService
         return await IntegrationService().create_connect_token(company_id, provider)
 
     async def list_actions(self, provider: str) -> list[dict]:
-        from app.services.integration_service import IntegrationService
+        from app.services.integrations.integration_service import IntegrationService
         return await IntegrationService().list_provider_actions(provider)
 
     async def execute(self, company_id: str, provider: str, action: str, props: dict,
@@ -50,7 +50,7 @@ class PipedreamProvider(ToolProvider):
                 f"“{action}” isn’t wired up for Pipedream yet.",
                 detail=f"unmapped capability {action}",
             )
-        from app.services.integration_action_service import IntegrationActionService
+        from app.services.integrations.integration_action_service import IntegrationActionService
         # The existing service re-resolves the integration and re-checks permissions. That
         # is one redundant read on a path that makes a network call anyway, and it keeps
         # this a pure wrapper - the day Pipedream is deleted, nothing of its policy is

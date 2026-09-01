@@ -14,7 +14,7 @@
 -- ON DELETE SET NULL, not CASCADE: a deleted company must not delete the person.
 -- =====================================
 
-alter table users_profile
+alter table users_profile 
     add column if not exists last_active_company_id uuid
         references companies(id) on delete set null;
 

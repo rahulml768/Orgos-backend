@@ -162,7 +162,7 @@ class CareersService(HiringModule):
                     }
                 return {"applied": True, "duplicate": True}
 
-        from app.services.candidate_privacy_service import consent_record
+        from app.services.hiring.candidate_privacy_service import consent_record
 
         links = [str(u).strip()[:300] for u in (application.get("links") or [])
                  if str(u or "").strip()][:5]

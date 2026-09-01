@@ -1,6 +1,6 @@
 """Hire form / listing / sourcing must not go through Phase-2 rewrite."""
 
-from app.agents.ceo_agent import (
+from app.agents.ceo.agent import (
     _hire_terminal_deliverable,
     _is_hire_ui_terminal,
 )

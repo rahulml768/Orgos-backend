@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbound_reply_service import InboundReplyService
-from app.services.inbound_triage_service import ANSWERS, _answer_by
+from app.services.inbox.inbound_reply_service import InboundReplyService
+from app.services.inbox.inbound_triage_service import ANSWERS, _answer_by
 
 REFUSE = InboundReplyService._not_for_drafting
 

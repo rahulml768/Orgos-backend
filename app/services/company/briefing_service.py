@@ -1,0 +1,623 @@
+"""
+Briefing Service - Alex's proactive heartbeat.
+
+Compiles a company's current state (overdue tasks, open follow-ups, pending
+approvals, stale work) into a short daily briefing written in Alex's voice.
+Used by the scheduler (auto, daily) and the manual /briefings/generate endpoint.
+"""
+
+from app.repositories.briefing_repository import BriefingRepository
+from app.repositories.task_repository import TaskRepository
+from app.repositories.commitment_repository import CommitmentRepository
+from app.repositories.approval_repository import ApprovalRepository
+from app.repositories.company_repository import CompanyRepository
+from app.repositories.okr_repository import OkrRepository
+from app.core.logger import get_logger
+
+log = get_logger(__name__)
+
+
+class BriefingService:
+
+    def __init__(self):
+        self._briefings = BriefingRepository()
+        self._tasks = TaskRepository()
+        self._commitments = CommitmentRepository()
+        self._approvals = ApprovalRepository()
+        self._companies = CompanyRepository()
+        self._okrs = OkrRepository()
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    def get_latest(self, company_id: str) -> dict | None:
+        briefing = self._briefings.get_latest(company_id)
+        if briefing:
+            self._briefings.mark_opened(briefing["id"])
+        return briefing
+
+    def generate(self, company_id: str, user_id: str, force: bool = False) -> dict | None:
+        """Build + persist a briefing. Returns the saved row (or None on failure)."""
+        data = self._gather(company_id)
+
+        # Skip empty briefings on the auto path - nothing worth pinging about.
+        if not force and not data["has_content"]:
+            # ...except once. A workspace signed up yesterday has no tasks, no approvals
+            # and nothing overdue, so this returned None every morning and the founder's
+            # first week was silence - from the product whose whole promise is that
+            # somebody is minding the shop. It is also the week they decide whether this
+            # is real. The signals for that briefing already exist and were going unread:
+            # the crawl of their own site knows what it fails to state, and there is a
+            # question waiting on them. Sent ONCE, never as a daily drip - see
+            # _starter_signals.
+            starter = self._starter_signals(company_id, data)
+            if not starter:
+                return None
+            data = {**data, "starter": starter, "has_content": True}
+
+        content = self._compose(company_id, data)
+        saved = self._briefings.save(
+            company_id=company_id,
+            user_id=user_id,
+            content=content,
+            approvals_count=data["pending_approvals"],
+            tasks_count=data["open_tasks"],
+        )
+        if saved:
+            log.info(f"Briefing generated: company={company_id}")
+            # Marked only on a save, so a failed send is retried tomorrow rather than
+            # spending the one starter briefing on nothing.
+            if data.get("starter"):
+                self._mark_starter_sent(company_id)
+            # The morning briefing went to Slack and NOWHERE else - no email, no WhatsApp,
+            # no chat thread to answer it in. So a founder whose workspace has no Slack link
+            # (or whose Slack link is to a different workspace than the bot token's) received
+            # the briefing precisely nowhere, and slack_service.notify returns without a word
+            # in that case. That is the whole of "the daily brief never arrives".
+            #
+            # Routed through the shared fan-out now, the same one the proactive digest uses,
+            # so a channel cannot be missing from one kind of unprompted mail and present in
+            # the other. save_in_app=False because the row above IS the in-app copy.
+            try:
+                from app.services.social.digest_delivery import deliver, titled
+
+                # _gather's company lookup is best-effort and can come back empty; the
+                # fan-out needs an owner_id or it silently drops email AND WhatsApp.
+                co = dict(data.get("company") or {})
+                co.setdefault("owner_id", user_id)
+                took = deliver(
+                    company_id, co, content,
+                    header=f":sunrise: *{titled(co, 'morning briefing')}*\n\n",
+                    subject=titled(co, "morning briefing"),
+                    kind="daily", want_thread=True, save_in_app=False,
+                    chat_title="Morning briefing",
+                )
+                log.info(f"Briefing delivered: company={company_id} "
+                         f"{ {k: v for k, v in took.items() if k != 'refs'} }")
+            except Exception as e:
+                log.warning(f"Briefing delivery failed for {company_id}: {e}")
+        return saved
+
+    def generate_for_all_companies(self, briefing_hour: int | None = None) -> int:
+        """Scheduler entry point - one briefing per company that hasn't had one today.
+
+        The hour is checked per company, not once for everybody: the server runs on UTC,
+        and a "morning" briefing sent on the server's morning reaches Asia/Kolkata in the
+        afternoon and California in the middle of the night.
+        """
+        count = 0
+        try:
+            companies = self._companies.get_all()
+        except Exception as e:
+            log.warning(f"Briefing scheduler: could not list companies: {e}")
+            return 0
+
+        for c in companies:
+            cid = c.get("id")
+            owner = c.get("owner_id")
+            if not cid or not owner:
+                continue
+            if briefing_hour is not None:
+                from app.services.company.company_clock import is_past_local_hour
+
+                if not is_past_local_hour(cid, briefing_hour, company=c):
+                    continue
+            if self._briefings.exists_today(cid):
+                continue
+            try:
+                if self.generate(cid, owner):
+                    count += 1
+            except Exception as e:
+                log.warning(f"Briefing scheduler: failed for company {cid}: {e}")
+        if count:
+            log.info(f"Briefing scheduler: generated {count} briefing(s)")
+        return count
+
+    # ── Internals ─────────────────────────────────────────────────────────────
+
+    def _gather(self, company_id: str) -> dict:
+        overview = {}
+        try:
+            overview = self._tasks.get_overview(company_id)
+        except Exception as e:
+            log.warning(f"Briefing gather tasks failed: {e}")
+
+        overdue = overview.get("overdue", []) or []
+        stale = overview.get("stale", []) or []
+        by_status = overview.get("by_status", {}) or {}
+        open_tasks = by_status.get("pending", 0) + by_status.get("in_progress", 0) + len(overdue)
+
+        try:
+            commitments = self._commitments.get_open(company_id)
+        except Exception:
+            commitments = []
+
+        try:
+            pending_approvals = self._approvals.count_pending(company_id)
+        except Exception:
+            pending_approvals = 0
+
+        try:
+            company = self._companies.get_by_id(company_id) or {}
+        except Exception:
+            company = {}
+
+        try:
+            okrs = self._okrs.get_okrs(company_id)
+        except Exception:
+            okrs = []
+
+        # What Alex asked and is still waiting to hear back on. Deliberately NOT part of
+        # has_content: a question is a reason to mention something in a briefing that is
+        # going out anyway, not a reason to send one every morning until they answer -
+        # that is the nagging the open_questions table exists to prevent.
+        try:
+            from app.repositories.open_question_repository import OpenQuestionRepository
+
+            questions = OpenQuestionRepository().unanswered(company_id)
+        except Exception:
+            questions = []
+
+        try:
+            from app.repositories.department_repository import DepartmentRepository
+
+            departments = DepartmentRepository().get_by_company(company_id) or []
+        except Exception:
+            departments = []
+
+        meetings = self._todays_meetings(company_id, company)
+
+        # A day with meetings in it is worth a briefing even when every task is clear -
+        # otherwise the one morning the founder most needs their schedule is the morning
+        # this decides there is nothing to say.
+        has_content = bool(
+            overdue or commitments or pending_approvals or stale or open_tasks > 0
+            or meetings,
+        )
+        return {
+            "overdue": overdue,
+            "stale": stale,
+            "commitments": commitments,
+            "pending_approvals": pending_approvals,
+            "open_tasks": open_tasks,
+            "by_status": by_status,
+            "company": company,
+            "okrs": okrs,
+            "questions": questions,
+            "departments": departments,
+            "meetings": meetings,
+            "has_content": has_content,
+        }
+
+    def _todays_meetings(self, company_id: str, company: dict | None) -> list[dict]:
+        """What is on the calendar for the rest of the founder's day.
+
+        TODAY IS THEIR TODAY. Measured in the company's own timezone, not the server's: a
+        briefing that fires at 09:00 in Kolkata and reads a UTC day would start its window
+        at 05:30 local and end it at 05:29 the next morning - so the last meetings of the
+        evening would be filed under tomorrow and never mentioned.
+
+        FROM NOW, NOT FROM MIDNIGHT. A schedule that opens with two meetings that already
+        happened is a schedule the founder has to filter, and the briefing exists to save
+        exactly that work.
+
+        WHAT COUNTS AS A MEETING is `MeetingPrepService`'s test, reused rather than
+        rewritten - an all-day marker is not something you walk into, and an event whose
+        only attendee is the founder is focus time. Two definitions of "a meeting" in one
+        product is two answers to "what's on today", and the founder would meet both.
+        """
+        try:
+            from datetime import time
+
+            from app.services.company.company_clock import local_now
+            from app.services.scheduling.meeting_prep_service import MeetingPrepService
+
+            now = local_now(company_id, company=company)
+            end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+            prep = MeetingPrepService()
+            owner = prep._owner_email(company or {})
+            rows = prep._meetings_between(company_id, now, end)
+            return [r for r in rows if prep._is_real_meeting(r, owner)][:8]
+        except Exception as e:
+            # A calendar that cannot be read must not cost the whole briefing.
+            log.warning(f"Briefing gather meetings failed: {e}")
+            return []
+
+    #: The one-shot marker. Same shape the proactive pass uses for its daily marker - a
+    #: dated row rather than a flag column, so no migration and no new table.
+    _STARTER_MARKER = "briefing_starter_sent"
+
+    def _starter_signals(self, company_id: str, data: dict) -> list[str]:
+        """What is worth saying to a company that has not started working yet.
+
+        Strictly things already on file, gathered by something else, and currently read by
+        nobody: the fact sheet the signup crawl wrote about their own site (which records
+        what the site does NOT state - the questions their customers ask), and whatever
+        Alex is waiting on them to answer. No new crawls, no model call, nothing invented.
+
+        Returns [] when there is nothing real to say, or when this has been sent before.
+        The bar for unprompted mail on day one is that it tells them something they did
+        not know; a cheerful welcome that says nothing teaches them to ignore the next one.
+        """
+        if self._starter_already_sent(company_id):
+            return []
+
+        lines: list[str] = []
+        company = data.get("company") or {}
+
+        # The crawl writes "<heading>: NOT STATED" for anything the site is silent on -
+        # our own format, so this reads it rather than guessing at prose. Those gaps are
+        # the most useful thing we know on day one: a pricing page that states no price is
+        # a question every visitor has to email to ask.
+        gaps = [
+            line.lstrip("- ").split(":")[0].strip()
+            for line in (company.get("knowledge") or "").splitlines()
+            if line.strip().rstrip(".").upper().endswith("NOT STATED")
+        ]
+        if gaps:
+            lines.append(
+                f"THEIR OWN SITE DOES NOT STATE: {', '.join(gaps[:6])} - taken from the "
+                f"crawl of {company.get('website') or 'their site'} at signup. Every one "
+                "of these is something a buyer has to ask before they can decide."
+            )
+
+        if not (data.get("departments") or []):
+            lines.append(
+                "NO TEAMS INSTALLED YET - nothing is running on its own. Alex can still "
+                "research, analyse and write on his own; a team is what makes that "
+                "repeat without being asked."
+            )
+
+        # Open questions are not added here - _structured_summary carries them for every
+        # briefing. But they do count towards whether this one is worth sending.
+        substantive = bool(gaps or data.get("questions"))
+        # One thing they did not know is a briefing; "no teams installed" on its own is a
+        # settings screen, and mailing that on day one teaches them to ignore the next.
+        return lines if substantive else []
+
+    def _starter_already_sent(self, company_id: str) -> bool:
+        try:
+            from app.repositories.memory_repository import MemoryRepository
+
+            return bool(MemoryRepository().get_by_type(company_id, self._STARTER_MARKER, limit=1))
+        except Exception:
+            # Unreadable marker: assume sent. Sending a second welcome is worse than
+            # sending none, and the ordinary briefing takes over the moment work exists.
+            return True
+
+    def _mark_starter_sent(self, company_id: str) -> None:
+        try:
+            from datetime import datetime, timezone
+            from app.repositories.memory_repository import MemoryRepository
+
+            MemoryRepository().save(
+                company_id, self._STARTER_MARKER, title=None,
+                content=datetime.now(timezone.utc).date().isoformat(), source="briefing")
+        except Exception as e:
+            log.debug(f"starter briefing marker skipped: {e}")
+
+    def _compose(self, company_id: str, data: dict) -> str:
+        """Write the briefing. Try Alex's LLM voice; fall back to a clean template."""
+        structured = self._structured_summary(data)
+        prior = self._prior_briefing_excerpt(company_id)
+        llm_text = (self._llm_briefing(structured, prior=prior)
+                    if data["has_content"] else None)
+        return llm_text or self._template_briefing(data)
+
+    def _prior_briefing_excerpt(self, company_id: str) -> str:
+        """Most recent morning briefing already sent - novelty ground truth."""
+        try:
+            rows = self._briefings.list_recent(company_id, limit=8)
+        except Exception:
+            return ""
+        for row in rows:
+            if (row.get("kind") or "daily") != "daily":
+                continue
+            body = (row.get("content") or "").strip()
+            if not body:
+                continue
+            return body if len(body) <= 1600 else body[:1600] + "…"
+        return ""
+
+    @staticmethod
+    def _meeting_line(row: dict, company: dict) -> str:
+        """`14:30 - Pricing review - with rachel@bettercup.com.au`.
+
+        The TIME is the point, so it leads, and it is rendered in the company's zone - the
+        stored value is UTC and "meeting at 09:00" written to a founder in Kolkata about a
+        14:30 call is worse than not telling them at all.
+
+        WHO comes from the attendee list rather than the title. A calendar title is whatever
+        the organiser typed, and half of them say "Intro call" - which answers nothing on a
+        morning with three of them.
+        """
+        from app.services.company.company_clock import company_timezone
+
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        when = ""
+        try:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+
+            stamp = str(row.get("scheduled_at") or "")
+            if stamp:
+                dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                zone = company_timezone(company.get("id") or "", company=company)
+                if zone:
+                    dt = dt.astimezone(ZoneInfo(zone))
+                when = dt.strftime("%H:%M")
+        except Exception:
+            # A time we cannot read is left out rather than guessed - the title and the
+            # attendees still say what it is, and a wrong time sends someone to the wrong
+            # hour with complete confidence.
+            when = ""
+
+        title = str(row.get("title") or "Meeting").strip()[:70]
+        people = [a for a in (meta.get("attendees") or [])
+                  if str(a or "").strip()
+                  and str(a).strip().lower() not in BriefingService._our_addresses(company)]
+        with_who = f" - with {', '.join(people[:3])}" if people else ""
+        return f"{when + ' - ' if when else ''}{title}{with_who}"
+
+    @staticmethod
+    def _our_addresses(company: dict) -> set[str]:
+        """Every address that is US, so "with ..." names the other side only.
+
+        NOT just the owner's profile email, which is the assumption this replaces. Measured
+        on the connected workspace: the profile carries a personal gmail while every meeting
+        invites the work address on the company domain - so the founder was listed as an
+        attendee of their own meetings, and read "with rahul@..., rachel@..." about a call
+        they are obviously on.
+
+        `known_addresses` is the list the reply path already maintains for deciding which
+        address an email may be sent FROM, which makes it the same question asked once: what
+        does this company answer to. Falls back to the profile email when nothing is
+        connected yet.
+        """
+        found = set()
+        cid = str(company.get("id") or "")
+        if cid:
+            try:
+                from app.services.inbox.reply_identity_service import ReplyIdentityService
+                found = {a.lower() for a in ReplyIdentityService().known_addresses(cid) if a}
+            except Exception as e:
+                log.debug(f"briefing: known addresses lookup skipped: {e}")
+        try:
+            from app.services.scheduling.meeting_prep_service import MeetingPrepService
+            owner = (MeetingPrepService()._owner_email(company) or "").strip().lower()
+            if owner:
+                found.add(owner)
+        except Exception:
+            pass
+        return found
+
+    def _structured_summary(self, data: dict) -> str:
+        parts: list[str] = []
+
+        company = data.get("company") or {}
+        ctx: list[str] = []
+        if company.get("name"):
+            ctx.append(f"Company: {company['name']}")
+        if company.get("industry"):
+            ctx.append(f"Industry: {company['industry']}")
+        if company.get("description"):
+            ctx.append(f"About: {str(company['description'])[:300]}")
+        if ctx:
+            parts.append(" | ".join(ctx))
+
+        # Strategy first - the briefing should read against goals, not just task counts.
+        for o in (data.get("okrs") or [])[:3]:
+            tf = f" [{o.get('timeframe')}]" if o.get("timeframe") else ""
+            line = f"GOAL: {o.get('title')}{tf} - {o.get('progress', 0)}% overall"
+            for k in (o.get("key_results") or [])[:4]:
+                target = k.get("target_value")
+                current = k.get("current_value")
+                unit = k.get("unit") or ""
+                metric = (
+                    f" (at {current} of {target} {unit})".replace("  ", " ").rstrip()
+                    if target is not None else ""
+                )
+                line += f"\n  - {k.get('description')}{metric} - {k.get('progress', 0)}%"
+            parts.append(line)
+
+        # The schedule ahead of the task list: a founder reading this at 09:00 can still
+        # move their morning, and cannot move a task that was already overdue yesterday.
+        if data.get("meetings"):
+            lines = [self._meeting_line(m, data.get("company") or {})
+                     for m in data["meetings"]]
+            parts.append("TODAY'S MEETINGS ({}):\n{}".format(
+                len(data["meetings"]), "\n".join(f"  - {l}" for l in lines if l)))
+
+        if data["overdue"]:
+            items = "; ".join(
+                f"{t.get('title')} ({t.get('days_overdue', 0)}d overdue)"
+                for t in data["overdue"][:5]
+            )
+            parts.append(f"OVERDUE TASKS ({len(data['overdue'])}): {items}")
+        if data["commitments"]:
+            items = "; ".join(c.get("description", "") for c in data["commitments"][:5])
+            parts.append(f"OPEN FOLLOW-UPS ({len(data['commitments'])}): {items}")
+        if data["pending_approvals"]:
+            parts.append(f"PENDING APPROVALS: {data['pending_approvals']}")
+        if data["open_tasks"] and not data["overdue"]:
+            parts.append(f"OPEN TASKS IN PROGRESS: {data['open_tasks']}")
+        if data["stale"]:
+            items = "; ".join(
+                f"{t.get('title')} ({t.get('age_days', 0)}d old)"
+                for t in data["stale"][:5]
+            )
+            parts.append(f"STALE TASKS ({len(data['stale'])}): {items}")
+        # Answered questions close themselves, so anything still here is genuinely blocked
+        # on the founder - the briefing is the right place to raise it once more.
+        for q in (data.get("questions") or [])[:2]:
+            parts.append(f"WAITING ON THEM: {q.get('question', '')}")
+        parts.extend(data.get("starter") or [])
+        return "\n".join(parts)
+
+    _BRIEFING_SYSTEM = (
+        "You are Alex, Chief of Staff at this company, writing the founder's morning "
+        "briefing. This is the first thing they read today, so it has to be worth the "
+        "60 seconds - you are their operator, not a task counter.\n\n"
+        "The state below is everything you know: the company, its active goals and how "
+        "far along each one is, plus what is overdue, stale, waiting on approval, or "
+        "still open. Read ACROSS it, don't just list it. A count is not an insight - "
+        '"3 tasks overdue" is what a dashboard says; what a chief of staff says is which '
+        "of those actually threatens something that matters, and why.\n\n"
+        "So: lead with the one thing that most deserves their attention today, and say "
+        "why it matters in the same breath - tie it to a goal, a number, or a deadline "
+        "wherever the state lets you. If daily work has drifted away from a goal that is "
+        "stalling, name that. If something has been sitting untouched long enough that it "
+        "is quietly dead, say so and suggest dropping it. Then cover the rest briefly. "
+        "Close with ONE concrete next action you'd take first.\n\n"
+        "Ground every claim in the state given. Never invent a number, a deadline, a "
+        "customer, or a fact that is not there - if the state doesn't say it, you don't "
+        "know it. If there is genuinely nothing urgent, say that plainly and point at the "
+        "most useful thing to do with the open room; do not manufacture alarm.\n\n"
+        "WRITE IT IN LABELLED PARTS. This used to say 'no headers, 4-6 short lines', and "
+        "the model obeyed - which is how every briefing arrived as one paragraph. The "
+        "headings are not decoration: the founder's email builds its layout from them, the "
+        "subject line counts what needs them from them, and the app groups by them. A "
+        "briefing written as prose does not degrade to a plainer one, it degrades to a "
+        "FALSE one - measured, four in five went out titled 'nothing needs you' over a body "
+        "naming two waiting approvals.\n\n"
+        "EACH HEADING IS WRAPPED IN ASTERISKS, exactly like *Needs you* - on its own line, "
+        "nothing else on it. The asterisks are what the email and the app match on; a "
+        "heading written as plain text, or as 'Needs you -', is not read as a heading at "
+        "all and the whole briefing falls back to being one block. Then a dash in front of "
+        "each item under it.\n\n"
+        "Use only the parts you actually have something for, each on its own line, in this "
+        "order:\n"
+        "  *Today* - the schedule, if there is one. Times as given, who each meeting is "
+        "with. Nothing else belongs here.\n"
+        "  *Needs you* - things only THEY can do: a decision, an approval, a fact nobody "
+        "else has. Never your own work.\n"
+        "  *At risk* - what is quietly going wrong: a goal stalling, something overdue long "
+        "enough to be dead, a deadline that will not hold.\n"
+        "  *Next* - what YOU are doing about it. Every line has you or a specialist as its "
+        "subject.\n"
+        "Then one closing line, unlabelled, naming the single thing you would do first.\n"
+        "  IT CANNOT BE TELLING THEM SOMETHING. You are talking to them right now - this "
+        "briefing IS that. 'I'll send you the pending approvals', 'I'll message you the "
+        "list', 'I'll remind you later' all name a step that is already finished by the "
+        "time they read it, and they land as an assistant promising to do the one thing it "
+        "has just done. Name work: the draft you will write, the thing you will look up, "
+        "the person you will chase. If the honest answer is that everything waits on them, "
+        "say that instead - 'nothing moves until the competitor names land' is a true "
+        "closing line and a useful one.\n\n"
+        "Skip any part you have nothing real for. An empty heading is worse than no "
+        "heading - it teaches them the structure is decoration and the whole thing gets "
+        "skimmed from the third day on.\n\n"
+        "YOU ARE WRITING TO THEM, NOT ABOUT THEM. Address them as 'you'. A line telling "
+        "somebody else to contact the founder - 'send a quick Slack to the founder asking "
+        "for X' - is addressed to a colleague and delivered to its own subject.\n\n"
+        "PLAIN WORDS. Consultant vocabulary - go-to-market motion, linchpin, "
+        "differentiated narrative, acquisition targets, alignment - describes work without "
+        "saying anything about it. Name the actual thing: which page, which customer, which "
+        "number, what changed. If a sentence would survive being pasted into another "
+        "company's briefing unedited, it is telling this founder nothing.\n\n"
+        "Voice: warm, direct, senior. Short lines, one idea each - a dash in front of each "
+        "item under a heading. No 'Subject:', no sign-off, no emoji."
+    )
+
+    def _llm_briefing(self, structured: str, *, prior: str = "") -> str | None:
+        if not structured.strip():
+            return None
+        try:
+            # Same primary model the live chat uses - the briefing is a flagship
+            # surface and was previously written by the smallest model in the stack.
+            from app.agents.ceo.agent import _llm_call, _default_use_gemini
+            user = f"Today's state:\n{structured}\n\n"
+            if prior:
+                user += (
+                    "YESTERDAY'S BRIEFING (already sent):\n"
+                    f"{prior}\n\n"
+                    "Do NOT rewrite the same morning. Lead with what changed or got worse "
+                    "since yesterday. If the state is essentially unchanged, say that in "
+                    "one short line under *At risk* or *Today* and do not repeat the same "
+                    "overdue/stale list in the same words. Write the briefing.\n"
+                )
+            else:
+                user += "Write the briefing.\n"
+            resp = _llm_call(
+                _default_use_gemini(),
+                grok_fast=True,
+                messages=[
+                    {"role": "system", "content": self._BRIEFING_SYSTEM},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.55,
+                # Raised with the labelled parts. At 450 a briefing that opens with a
+                # schedule and three headings runs out of budget mid-list, and a truncated
+                # digest ends without the part that says what needs the founder - which is
+                # the one part the subject line and the app both read.
+                max_tokens=900,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            return text or None
+        except Exception as e:
+            log.warning(f"Briefing LLM compose failed, using template: {e}")
+            return None
+
+    def _template_briefing(self, data: dict) -> str:
+        """Deterministic fallback when the LLM is unavailable. Same voice, no invention."""
+        lines: list[str] = ["Here's where things stand today."]
+
+        behind = [
+            o for o in (data.get("okrs") or [])
+            if isinstance(o.get("progress"), int) and o["progress"] < 50
+        ]
+        if behind:
+            o = behind[0]
+            lines.append(
+                f"On goals: \"{o.get('title')}\" is at {o.get('progress', 0)}%"
+                + (f" for {o.get('timeframe')}" if o.get("timeframe") else "")
+                + " - worth a look at whether this week's work is actually moving it."
+            )
+
+        if data["overdue"]:
+            lines.append(f"{len(data['overdue'])} item(s) are overdue - start here:")
+            for t in data["overdue"][:3]:
+                lines.append(f"  - {t.get('title')} ({t.get('days_overdue', 0)}d overdue)")
+        if data["pending_approvals"]:
+            lines.append(
+                f"{data['pending_approvals']} approval(s) are blocked waiting on you - "
+                "nothing ships until you clear them."
+            )
+        if data["open_tasks"] and not data["overdue"] and not data["pending_approvals"]:
+            lines.append(f"{data['open_tasks']} task(s) are in progress across your teams.")
+        if data["commitments"]:
+            lines.append(f"Still open from earlier ({len(data['commitments'])}):")
+            for c in data["commitments"][:3]:
+                lines.append(f"  - {c.get('description')}")
+        if data["stale"]:
+            lines.append(
+                f"{len(data['stale'])} task(s) haven't moved in a while - "
+                "worth deciding whether they're still real."
+            )
+
+        if len(lines) == 1:
+            lines.append("Nothing urgent, nothing overdue - a good day to work on the goals rather than the inbox.")
+        elif data["overdue"]:
+            lines.append("I'd clear the overdue items first, then the approvals.")
+        elif data["pending_approvals"]:
+            lines.append("I'd clear the approvals first - they're blocking other people's work.")
+        return "\n".join(lines)

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.services.resume_parser import (
+from app.services.hiring.resume_parser import (
     date_ranges, parse_resume, total_experience_years,
 )
 
@@ -117,7 +117,7 @@ def test_the_result_says_which_half_produced_the_named_fields():
 def test_a_failed_model_call_still_returns_the_arithmetic(monkeypatch):
     """Screening must not lose the parts that never needed a model because the model
     was rate-limited."""
-    monkeypatch.setattr("app.services.resume_parser._llm_fields", lambda text: {})
+    monkeypatch.setattr("app.services.hiring.resume_parser._llm_fields", lambda text: {})
     parsed = parse_resume(_CV)
     assert parsed["total_experience_years"] == 5.0
     assert parsed["skills"] == []
@@ -127,7 +127,7 @@ def test_model_output_is_capped_and_cleaned(monkeypatch):
     """A parse that returns forty employers has misread a client list; storing it would
     make the board unreadable."""
     monkeypatch.setattr(
-        "app.services.resume_parser._llm_fields",
+        "app.services.hiring.resume_parser._llm_fields",
         lambda text: {
             "current_title": "x" * 500,
             "skills": ["Python", "python", "  ", "SQL"] + [f"skill{i}" for i in range(80)],
@@ -147,7 +147,7 @@ def test_model_output_is_capped_and_cleaned(monkeypatch):
 
 def test_rows_with_neither_a_title_nor_an_employer_are_dropped(monkeypatch):
     monkeypatch.setattr(
-        "app.services.resume_parser._llm_fields",
+        "app.services.hiring.resume_parser._llm_fields",
         lambda text: {"employment_history": [{"summary": "did things"},
                                              {"title": "Analyst", "employer": "Acme"}]})
     parsed = parse_resume(_CV)

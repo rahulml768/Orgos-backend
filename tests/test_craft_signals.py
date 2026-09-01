@@ -16,7 +16,7 @@ did not. Thresholds here are measured off those drafts, not guessed.
 
 import pytest
 
-from app.services.content_quality import _CONTRACTION, ai_likeness, craft_signals
+from app.services.content.content_quality import _CONTRACTION, ai_likeness, craft_signals
 
 BOT = (
     "We build custom websites for performance and conversion. Every project starts with "

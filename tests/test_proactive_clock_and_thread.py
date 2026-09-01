@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.services import company_clock
-from app.services.digest_delivery import open_chat_thread
-from app.services.proactive_service import ProactiveService
+from app.services.company import company_clock
+from app.services.social.digest_delivery import open_chat_thread
+from app.services.company.proactive_service import ProactiveService
 
 
 # ── Whose clock ──────────────────────────────────────────────────────────────

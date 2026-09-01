@@ -7,7 +7,7 @@ never losing one.
 
 import email as emaillib
 
-from app.services.candidate_reply_service import CandidateReplyService
+from app.services.hiring.candidate_reply_service import CandidateReplyService
 
 
 def _svc(candidate=None, record_returns=True):

@@ -129,7 +129,7 @@ def row_for(name: str, case: dict) -> dict:
 
 
 def main() -> None:
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     class _Probe(InboundReplyService):
         """The real drafter with the two writes removed. Nothing else is stubbed - the

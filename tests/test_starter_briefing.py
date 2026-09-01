@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from app.services.briefing_service import BriefingService
+from app.services.company.briefing_service import BriefingService
 
 KNOWLEDGE = (
     "From https://nucleo.com (auto-extracted):\n"

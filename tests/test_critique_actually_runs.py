@@ -290,7 +290,7 @@ def test_the_gate_is_wired_into_the_loop():
 # by 45% for a retail client in the first month'". There is no retail client. That leaves
 # the writer two moves - invent one, or sit at 4.5 forever - and it took the first.
 
-from app.services.content_critic import _proof_available_line
+from app.services.content.content_critic import _proof_available_line
 
 PRE_LAUNCH = ("Zavorik. Software that staffs your company with AI employees. Marketing and "
               "HR are live; Sales is built but not shipped and you are not charged for it. "
@@ -333,5 +333,5 @@ def test_nothing_known_is_treated_as_nothing_to_vouch_for():
 def test_it_is_wired_into_the_judge():
     import inspect
 
-    from app.services.content_critic import ContentCritic
+    from app.services.content.content_critic import ContentCritic
     assert "_proof_available_line" in inspect.getsource(ContentCritic._judge)

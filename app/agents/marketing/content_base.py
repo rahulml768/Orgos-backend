@@ -9,8 +9,7 @@ from __future__ import annotations
 import re
 
 from app.agents.base import EmployeeAgent, MEM_SNIPPET_CHARS
-from app.services.research_deliverable_service import ResearchDeliverableService
-from app.services.content_quality import ContentQuality
+from app.services.content.content_quality import ContentQuality
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -379,6 +378,15 @@ class ContentBaseAgent(EmployeeAgent):
 
     def __init__(self, company_id: str, node: dict, *, depth: int = 0):
         super().__init__(company_id, node, depth=depth)
+        # Lazy, to keep the agents package out of an import cycle - see
+        # ResearchAnalyst.__init__ for the whole story. Short version: this service
+        # imports marketing.schemas, marketing/__init__ imports every agent, and every
+        # agent imported this service, so whoever got there first decided whether it
+        # worked. The proactive review got there first and lost, silently, every morning.
+        from app.services.analytics.research_deliverable_service import (
+            ResearchDeliverableService,
+        )
+
         self._files = ResearchDeliverableService()
         self._quality = ContentQuality()
         self._artifacts: list[dict] = []
@@ -589,7 +597,7 @@ class ContentBaseAgent(EmployeeAgent):
         not cost the deliverable it was judging.
         """
         try:
-            from app.services.content_critic import ContentCritic
+            from app.services.content.content_critic import ContentCritic
 
             # The company's own name is what the substitution test needs: swap it for a
             # competitor's and see whether the post is still true.
@@ -800,7 +808,7 @@ class ContentBaseAgent(EmployeeAgent):
         an "AI Workforce Platform: The Zavorik Advantage". Whoever knows the target says so.
         """
         try:
-            from app.services.landing_page_target import hosts_match
+            from app.services.content.landing_page_target import hosts_match
 
             if not (url or "").strip():
                 return False
@@ -817,7 +825,7 @@ class ContentBaseAgent(EmployeeAgent):
         source of truth and must not contaminate the deliverable.
         """
         try:
-            from app.services.landing_page_target import extract_url_from_text
+            from app.services.content.landing_page_target import extract_url_from_text
 
             task_url = extract_url_from_text(getattr(self, "_task", "") or "")
             return self._is_foreign_site(task_url) if task_url else False
@@ -1303,7 +1311,7 @@ class ContentBaseAgent(EmployeeAgent):
         # A rewrite that dropped the tail isn't a de-fabricated draft, it's an amputated
         # one. Keep the fabrications and report them - losing 500 words to hide a number
         # is a worse trade than flagging the number.
-        from app.services.content_quality import ContentQuality
+        from app.services.content.content_quality import ContentQuality
         if ContentQuality.looks_truncated(text, out):
             log.error(
                 f"fabrication gate: rewrite truncated ({len(out)} vs {len(text)} chars) - "
@@ -1648,7 +1656,7 @@ class ContentBaseAgent(EmployeeAgent):
     def _get_team_assets(self, query: str = "", platform: str = "", limit: int = 5) -> list[dict]:
         """Retrieve stored visual assets from the Creative Designer's library."""
         try:
-            from app.services.asset_generation_service import AssetGenerationService
+            from app.services.content.asset_generation_service import AssetGenerationService
             svc = AssetGenerationService()
             return svc.find_assets(
                 self.company_id, query=query, platform=platform, limit=limit)
@@ -1700,7 +1708,7 @@ class ContentBaseAgent(EmployeeAgent):
         if not slots:
             return []
         try:
-            from app.services.calendar_service import CalendarService
+            from app.services.scheduling.calendar_service import CalendarService
             return CalendarService().ingest_agent_slots(
                 self.company_id,
                 self._dept_id,

@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 import pytest
 
-from app.services.inbound_extract_service import (
+from app.services.inbox.inbound_extract_service import (
     extract_from_attachment, extract_from_body, first_address,
 )
 
@@ -170,7 +170,7 @@ def test_the_attachment_is_preferred_over_the_body():
     """When both exist the file is the truth and the body is a rendering of it."""
     import inspect
 
-    from app.services.inbound_extract_service import InboundExtractService
+    from app.services.inbox.inbound_extract_service import InboundExtractService
 
     src = inspect.getsource(InboundExtractService.extract)
     assert src.index("extract_from_attachment") < src.index("extract_from_body")
@@ -192,7 +192,7 @@ def test_extraction_does_not_ask_anything():
     """It knows the address was unreadable; it does NOT know which addresses the founder
     can send from, so the best question it could form is "which address?" with no options.
     ReplyIdentityService knows both, asks once, and names the choices."""
-    src = open("app/services/inbound_extract_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/inbound_extract_service.py", encoding="utf-8").read()
     assert "open_question" not in src
 
 
@@ -201,7 +201,7 @@ def test_extracted_from_is_always_written():
     row, and the sweep reads the second one forever."""
     import inspect
 
-    from app.services.inbound_extract_service import InboundExtractService
+    from app.services.inbox.inbound_extract_service import InboundExtractService
 
     assert '"extracted_from": source' in inspect.getsource(InboundExtractService.extract)
 
@@ -210,5 +210,5 @@ def test_no_model_is_used_here():
     """Deliberate, and the opposite of triage. A pattern finds the header or finds
     nothing; a model asked for headers always returns some, and a confidently wrong
     original_to sends the reply from the wrong mailbox."""
-    src = open("app/services/inbound_extract_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/inbound_extract_service.py", encoding="utf-8").read()
     assert "_llm_call" not in src and "llm_json" not in src

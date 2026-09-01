@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.services import meeting_prep_service as mps
-from app.services.meeting_prep_service import MeetingPrepService
+from app.services.scheduling import meeting_prep_service as mps
+from app.services.scheduling.meeting_prep_service import MeetingPrepService
 
 OWNER = "founder@ourco.com"
 COMPANY = {"id": "c1", "owner_id": "u1", "name": "OurCo"}
@@ -90,7 +90,7 @@ def sent(monkeypatch):
     """Capture everything that would have gone to Slack / inbox / the app."""
     out = []
     monkeypatch.setattr(
-        "app.services.digest_delivery.deliver",
+        "app.services.social.digest_delivery.deliver",
         lambda cid, company, body, **kw: out.append({"body": body, **kw}) or {},
     )
     return out

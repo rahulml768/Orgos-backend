@@ -1,6 +1,6 @@
 """Tests for the auto-learning loop."""
 
-from app.services.learning_service import LearningService
+from app.services.memory.learning_service import LearningService
 
 
 class _FakeMemory:
@@ -72,7 +72,7 @@ def test_summarize_outcome_fallback_without_llm(monkeypatch):
     def _boom(*a, **k):
         raise RuntimeError("no llm")
 
-    monkeypatch.setattr("app.services.learning_service.get_groq", _boom)
+    monkeypatch.setattr("app.services.memory.learning_service.get_groq", _boom)
     text = svc._summarize_outcome(
         {"inputs": {"goal": "Grow on Instagram"}},
         {"name": "Social launch"},

@@ -252,7 +252,7 @@ class OutreachSpecialist(ContentBaseAgent):
         # set up once, by hand. A founder handed five polished emails with no idea what to
         # do with them will assume the sequence is running, and find out three weeks later
         # that nothing was ever sent.
-        from app.services.outreach_send_service import OutreachSendService
+        from app.services.outreach.outreach_send_service import OutreachSendService
 
         route = OutreachSendService().route(self.company_id)
         platform = route.get("provider") if route.get("route") == "sequence" else None
@@ -559,7 +559,7 @@ class OutreachSpecialist(ContentBaseAgent):
         elif lead and lead.get("email_verified") is False:
             deliverability = "a verifier said this address is NOT deliverable"
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Send outreach email to {to}: {subject[:60]}",
@@ -668,7 +668,7 @@ class OutreachSpecialist(ContentBaseAgent):
 
     def _outreach_route(self, args: dict):
         """How mail would actually leave here - asked before promising to send."""
-        from app.services.outreach_send_service import OutreachSendService
+        from app.services.outreach.outreach_send_service import OutreachSendService
         route = OutreachSendService().route(self.company_id)
         return (
             {"success": True, **route,
@@ -692,7 +692,7 @@ class OutreachSpecialist(ContentBaseAgent):
                              "a campaign id is required - the platform's campaign controls the "
                              "sending schedule and follow-ups")
 
-        from app.services.outreach_send_service import OutreachSendService
+        from app.services.outreach.outreach_send_service import OutreachSendService
         route = OutreachSendService().route(self.company_id)
         if route.get("route") != "sequence":
             return (
@@ -707,7 +707,7 @@ class OutreachSpecialist(ContentBaseAgent):
                  "agent": self.ROLE},
             )
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         approval = ApprovalService().request_approval(
             company_id=self.company_id,
             title=f"Add {to} to {route['provider']} campaign {campaign_id}",
@@ -761,7 +761,7 @@ class OutreachSpecialist(ContentBaseAgent):
         verified_only = args.get("verified_only")
         verified_only = True if verified_only is None else bool(verified_only)
 
-        from app.services.outreach_send_service import OutreachSendService
+        from app.services.outreach.outreach_send_service import OutreachSendService
         route = OutreachSendService().route(self.company_id)
         if route.get("route") != "sequence":
             return (
@@ -815,7 +815,7 @@ class OutreachSpecialist(ContentBaseAgent):
             self.company_id, name=f"{route['provider']} campaign {campaign_id}",
             provider=route["provider"], provider_campaign_id=campaign_id, status="active")
 
-        from app.services.approval_service import ApprovalService
+        from app.services.workflow.approval_service import ApprovalService
         people = [{"to": r["email"], "name": r.get("name"),
                    "company_name": r.get("company_name"), "lead_id": r["id"],
                    "verified": r.get("email_verified")} for r in ready]

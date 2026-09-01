@@ -1,4 +1,4 @@
-from app.services.competitor_domain_resolver import (
+from app.services.content.competitor_domain_resolver import (
     _match_profile_domains,
     _normalize_host,
     _root_domain,
@@ -36,7 +36,7 @@ def test_discovery_only_keeps_the_competitors_own_domains(monkeypatch):
     ['saleshive.com', 'capterra.com'] with ahrefs.com absent entirely - every query was then
     scoped site:saleshive.com and a B2B sales blog was reported as an OFFICIAL Ahrefs source.
     """
-    import app.services.competitor_domain_resolver as mod
+    import app.services.content.competitor_domain_resolver as mod
 
     raw = [
         {"url": "https://saleshive.com/blog/ahrefs-guide", "score": 0.8},
@@ -58,7 +58,7 @@ def test_discovery_only_keeps_the_competitors_own_domains(monkeypatch):
 def test_no_own_domain_found_means_no_whitelist(monkeypatch):
     """Empty is the honest answer - the dossier then runs an unwhitelisted factual search
     instead of trusting whatever third-party pages ranked."""
-    import app.services.competitor_domain_resolver as mod
+    import app.services.content.competitor_domain_resolver as mod
 
     monkeypatch.setattr(mod, "tavily_search", lambda *a, **k: [
         {"url": "https://saleshive.com/blog/ahrefs-guide", "score": 0.9},

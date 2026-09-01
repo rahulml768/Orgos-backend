@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.db.base_repository import BaseRepository
 from app.core.logger import get_logger
-from app.services import playbook_text
+from app.services.workflow import playbook_text
 
 log = get_logger(__name__)
 
@@ -102,6 +102,31 @@ class SuggestionRepository(BaseRepository):
     def pending(self, company_id: str, limit: int = 20) -> list:
         return self._within_window(company_id, "pending", limit)
 
+    def ignored(self, company_id: str, limit: int = 20) -> list:
+        return self._within_window(company_id, "ignored", limit)
+
+    def do_not_repeat(self, company_id: str, limit: int = 20) -> list:
+        """Suggestions that must not be re-raised in the same shape.
+
+        `rejected` alone was not enough: a founder who ignored (or never answered) the
+        same SEO pitch three mornings in a row was still seeing it rewritten daily,
+        because silence aged into `ignored` and then fell out of the anti-repeat list.
+        Pending ones are included too - they are already on the founder's plate.
+        """
+        seen: set[str] = set()
+        out: list = []
+        for row in (self.rejected(company_id, limit=limit)
+                    + self.ignored(company_id, limit=limit)
+                    + self.pending(company_id, limit=limit)):
+            key = (row.get("skeleton") or row.get("suggestion") or "").strip().lower()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+            if len(out) >= limit:
+                break
+        return out
+
     def already_refused(self, company_id: str, candidate: str) -> dict | None:
         """The past refusal this proposal repeats, if there is one.
 
@@ -113,7 +138,7 @@ class SuggestionRepository(BaseRepository):
         want = playbook_text.skeleton(candidate or "")
         if not want:
             return None
-        for row in self.rejected(company_id, limit=40):
+        for row in self.do_not_repeat(company_id, limit=40):
             if playbook_text.is_same_shape(want, row.get("skeleton") or ""):
                 return row
         return None

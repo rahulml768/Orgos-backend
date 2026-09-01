@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.integration_service import IntegrationService
+from app.services.integrations.integration_service import IntegrationService
 
 
 class _Repo:
@@ -207,7 +207,7 @@ def test_disconnecting_without_naming_an_account_still_means_all_of_them():
     something new and smaller than they say."""
     import inspect
 
-    from app.services.integration_service import IntegrationService
+    from app.services.integrations.integration_service import IntegrationService
 
     src = inspect.getsource(IntegrationService.disconnect_integration)
     assert "account_ref: str | None = None" in src
@@ -237,7 +237,7 @@ def test_the_send_as_list_is_written_to_the_account_it_was_read_from(monkeypatch
     """Second Gmail, first Gmail's row. `find_by_address` would then answer with an account
     that cannot send as that address, which is the failure one layer down from the one this
     file is about."""
-    from app.services.reply_identity_service import ReplyIdentityService
+    from app.services.inbox.reply_identity_service import ReplyIdentityService
 
     monkeypatch.setattr(ReplyIdentityService, "_send_as_from_gmail", staticmethod(
         lambda company_id, account_ref=None: [("rahul@nucleoanalytics.com", True)]))

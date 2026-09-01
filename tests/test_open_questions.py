@@ -120,7 +120,7 @@ def wired(monkeypatch):
                         lambda self, company, text, msg, question=None:
                         state["asked"].append({"text": text, "question": question})
                         or ("Logged.", []))
-    monkeypatch.setattr("app.agents.ceo_agent._invalidate_snapshot", lambda cid: None)
+    monkeypatch.setattr("app.agents.ceo.agent._invalidate_snapshot", lambda cid: None)
     return state
 
 
@@ -204,7 +204,7 @@ def test_framing_without_a_question_is_the_ordinary_chat_frame():
 # ── Alex's prompt: the general path, any channel ──────────────────────────────
 
 def _prompt(**over):
-    from app.agents.ceo_agent import build_system_prompt
+    from app.agents.ceo.agent import build_system_prompt
     args = dict(company={"name": "OurCo"}, connected_integrations=[], departments=[])
     args.update(over)
     return build_system_prompt(**args)
@@ -238,7 +238,7 @@ def test_no_questions_means_no_block():
 
 
 def test_the_tool_exists_and_wants_their_actual_words():
-    from app.agents.ceo_agent import _HANDLER_TOOLS
+    from app.agents.ceo.agent import _HANDLER_TOOLS
     tool = next(t["function"] for t in _HANDLER_TOOLS
                 if t["function"]["name"] == "resolve_open_question")
     assert set(tool["parameters"]["required"]) == {"question_id", "answer"}
@@ -248,5 +248,5 @@ def test_the_tool_exists_and_wants_their_actual_words():
 def test_the_unsupervised_pass_cannot_close_questions():
     """The proactive review runs with no one watching. Closing a question the founder
     never answered would erase the only record that we are still waiting."""
-    from app.services.proactive_service import SAFE_TOOLS
+    from app.services.company.proactive_service import SAFE_TOOLS
     assert "resolve_open_question" not in SAFE_TOOLS

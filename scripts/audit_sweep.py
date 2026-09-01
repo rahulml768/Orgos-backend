@@ -22,9 +22,9 @@ from dotenv import load_dotenv
 
 load_dotenv(pathlib.Path(__file__).resolve().parents[1] / ".env")
 
-from app.services.seo_audit_service import SeoAuditService
-from app.services.seo_report_builder import build_seo_audit_bundle
-from app.services.seo_report_html import render_seo_monday_html
+from app.services.seo.seo_audit_service import SeoAuditService
+from app.services.seo.seo_report_builder import build_seo_audit_bundle
+from app.services.seo.seo_report_html import render_seo_monday_html
 
 # Chosen for STRUCTURAL variety, not for being well known - the bugs this catches are in
 # how a site is put together. A sitemap index, a sitemap of relative paths, JS-only

@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.approval_service import ApprovalService
-from app.services.inbound_reply_service import APPROVAL_TYPE, InboundReplyService
+from app.services.workflow.approval_service import ApprovalService
+from app.services.inbox.inbound_reply_service import APPROVAL_TYPE, InboundReplyService
 
 COMPANY = "co-1"
 ROW = {
@@ -180,7 +180,7 @@ def test_what_could_not_be_answered_travels_with_the_draft():
 # prompt has to be checked - there is no assertion for "this reads like the founder".
 
 def test_the_prompt_forbids_inventing_what_is_not_on_file():
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "Do not invent." in mod._SYSTEM
     assert "no ranges" in mod._SYSTEM
@@ -195,7 +195,7 @@ def test_the_prompt_forbids_agreeing_on_the_owners_behalf():
     agreed deadline is a promise the founder learns about when the customer holds them to
     it.
     """
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "Do not agree to anything." in mod._SYSTEM
     assert "Only the owner can commit their business" in mod._SYSTEM
@@ -209,7 +209,7 @@ def test_the_prompt_says_what_to_write_when_it_cannot_answer():
     A refusal to invent has to come with something to write instead, or being careful and
     being useless are the same output.
     """
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "WHAT TO WRITE WHEN YOU CANNOT ANSWER" in mod._SYSTEM
     # The distinction that makes the sentence possible: promising to come back is the
@@ -222,7 +222,7 @@ def test_the_prompt_bans_opening_with_what_they_already_know():
     what they had just sent. It is the default an LLM reaches for when it has nothing, and
     no politeness rescues it - the reader has learned nothing by the end of the sentence.
     """
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "FIRST SENTENCE MUST CARRY SOMETHING THEY DO NOT ALREADY HAVE" in mod._SYSTEM
 
@@ -236,7 +236,7 @@ def test_the_prompt_lets_it_apologise():
     and withholding one from someone who has chased three times is what turns an annoyed
     customer into a former one.
     """
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "APOLOGISING IS NOT A COMMITMENT" in mod._SYSTEM
 
@@ -249,7 +249,7 @@ def test_the_prompt_reads_the_whole_fact_line():
     A customer waiting, and a founder answering by hand, for something written on their own
     website - the most expensive kind of caution.
     """
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "read the whole line" in mod._SYSTEM
 
@@ -258,7 +258,7 @@ def test_the_reply_is_written_in_the_founders_own_voice():
     """"We have noted your report. The issue is being reviewed." Passive, corporate, and
     from a company rather than a person - which is exactly what a founder's customers do
     not get from them anywhere else."""
-    from app.services import inbound_reply_service as mod
+    from app.services.inbox import inbound_reply_service as mod
 
     assert "first person" in mod._SYSTEM
 
@@ -272,7 +272,7 @@ def test_the_customers_own_words_travel_with_the_approval():
     """
     s = _Reply()
     s.draft(ROW)
-    payload_source = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
+    payload_source = open("app/services/inbox/inbound_reply_service.py", encoding="utf-8").read()
     assert '"customer_wrote"' in payload_source
 
     written = InboundReplyService._customer_wrote(ROW)
@@ -363,7 +363,7 @@ def test_nothing_in_the_drafting_service_can_send():
     which is what was actually meant, and does not have to be relaxed again the next time
     the draft needs to look something up.
     """
-    src = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/inbound_reply_service.py", encoding="utf-8").read()
     for forbidden in ("email.send", "gmail-send-email", "GMAIL_SEND_EMAIL",
                       "email.reply_to_thread", "GMAIL_REPLY_TO_THREAD",
                       "smtplib", "FastMail"):
@@ -376,14 +376,14 @@ def test_the_draft_only_ever_reads():
     one we did not."""
     import re
 
-    src = open("app/services/inbound_reply_service.py", encoding="utf-8").read()
+    src = open("app/services/inbox/inbound_reply_service.py", encoding="utf-8").read()
     used = set(re.findall(r'"(email\.[a-z_]+)"', src))
     assert used <= {"email.find"}, f"drafting reached for something that is not a read: {used}"
 
 
 def test_the_approval_type_is_the_one_the_executor_dispatches_on():
     """One string, two files. If they drift, approving does nothing and reports success."""
-    src = open("app/services/approval_service.py", encoding="utf-8").read()
+    src = open("app/services/workflow/approval_service.py", encoding="utf-8").read()
     assert f'type_ == "{APPROVAL_TYPE}"' in src
 
 
@@ -400,8 +400,8 @@ class _FakeActions:
 
 def _send(payload, result, monkeypatch):
     """Run the executor with the network and the database replaced."""
-    import app.services.integration_action_service as actions_mod
-    import app.services.inbound_reply_service as reply_mod
+    import app.services.integrations.integration_action_service as actions_mod
+    import app.services.inbox.inbound_reply_service as reply_mod
 
     fake = _FakeActions(result)
     monkeypatch.setattr(actions_mod, "IntegrationActionService", lambda: fake)
@@ -466,14 +466,14 @@ def test_the_founders_edits_are_what_gets_sent():
     """The founder rewriting the body IS the review. Without body/subject on the list that
     copies edited_inputs onto the payload, their edit is stored and Alex's original draft
     goes out - on an email that cannot be recalled."""
-    src = open("app/services/approval_service.py", encoding="utf-8").read()
+    src = open("app/services/workflow/approval_service.py", encoding="utf-8").read()
     assert '"subject", "body", "to",' in src
 
 
 def test_a_rejected_reply_is_not_written_again():
     """The founder turning a reply down and getting the same reply back is the product
     arguing with them."""
-    src = open("app/services/approval_service.py", encoding="utf-8").read()
+    src = open("app/services/workflow/approval_service.py", encoding="utf-8").read()
     assert "mark_rejected" in src
 
 
@@ -522,7 +522,7 @@ def test_the_approval_does_not_expire():
 def test_a_missing_answers_flag_holds_the_draft():
     import inspect
 
-    from app.services.inbound_reply_service import InboundReplyService
+    from app.services.inbox.inbound_reply_service import InboundReplyService
 
     src = inspect.getsource(InboundReplyService)
     assert 'written.get("answers") is not True' in src

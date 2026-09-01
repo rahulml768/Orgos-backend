@@ -5,7 +5,7 @@ on one unresponsive teammate."""
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.monitoring_service import MonitoringService
+from app.services.company.monitoring_service import MonitoringService
 
 
 class _FakeTaskRepo:
@@ -113,7 +113,7 @@ def test_first_reminder_also_escalates_to_owner(monkeypatch):
             calls["assist"].append(task_id)
             return "Here's a draft."
 
-    monkeypatch.setattr("app.services.task_service.TaskService", _FakeTaskService)
+    monkeypatch.setattr("app.services.workflow.task_service.TaskService", _FakeTaskService)
 
     roster = [{
         "department_id": "dept-1", "user_id": "user-jordan",
@@ -150,7 +150,7 @@ def test_second_reminder_does_not_re_escalate_to_owner(monkeypatch):
         def request_assistance(self, task_id, company_id):
             return None
 
-    monkeypatch.setattr("app.services.task_service.TaskService", _FakeTaskService)
+    monkeypatch.setattr("app.services.workflow.task_service.TaskService", _FakeTaskService)
 
     roster = [{
         "department_id": "dept-1", "user_id": "user-jordan",

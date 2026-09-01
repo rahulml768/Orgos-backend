@@ -20,8 +20,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.services import approval_sla_service as sla_mod
-from app.services.approval_sla_service import (
+from app.services.workflow import approval_sla_service as sla_mod
+from app.services.workflow.approval_sla_service import (
     MAX_ESCALATIONS, PUBLISH_TYPES, ApprovalSLA, expiry_for, ttl_hours_for)
 from app.services.marketing_tick_service import (
     MIN_BODY_CHARS, MarketingTick)
@@ -51,7 +51,7 @@ def test_a_social_post_expires_sooner_than_a_landing_page():
 
 def test_raising_a_publish_approval_stamps_an_expiry(monkeypatch):
     seen = {}
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
 
     svc = ApprovalService()
     monkeypatch.setattr(svc, "_approvals", type("R", (), {
@@ -256,7 +256,7 @@ def test_two_posts_do_not_land_on_one_channel_at_one_minute():
 
 def test_placement_uses_the_companys_clock(monkeypatch):
     """A slot on the server's hour means a post aimed at their morning goes out at night."""
-    from app.services import company_clock
+    from app.services.company import company_clock
 
     monkeypatch.setattr(company_clock, "company_timezone",
                         lambda cid, company=None: "Asia/Kolkata")
@@ -319,7 +319,7 @@ def test_every_safety_gate_can_be_satisfied(monkeypatch):
     no specific, no view, nothing only this company could say. The critic held it, which was
     the critic being right and the test being wrong.
     """
-    import app.services.content_critic as cc
+    import app.services.content.content_critic as cc
 
     monkeypatch.setattr(cc.ContentCritic, "review",
                         lambda self, *a, **kw: cc.Critique(cc.PUBLISH_FLOOR + 1))
@@ -340,7 +340,7 @@ def test_vacuous_copy_is_held_even_when_every_safety_gate_passes(monkeypatch):
     deterministically in test_content_critic.py, and calibrated over 40 samples in
     scripts/calibrate_content_critic.py.
     """
-    import app.services.content_critic as cc
+    import app.services.content.content_critic as cc
 
     monkeypatch.setattr(cc.ContentCritic, "review", lambda self, *a, **kw: cc.Critique(
         cc.PUBLISH_FLOOR - 1, findings=["nothing here anyone could disagree with"],
@@ -376,7 +376,7 @@ def test_a_held_variant_set_raises_exactly_one_approval(monkeypatch):
     svc._calendar.update_item = staticmethod(
         lambda iid, cid, patch: updated.append((iid, patch)) or {"id": iid})
 
-    import app.services.approval_service as asvc
+    import app.services.workflow.approval_service as asvc
     monkeypatch.setattr(asvc.ApprovalService, "request_approval",
                         lambda self, *a, **kw: asked.append((a, kw)) or {"id": "ap1"})
 
@@ -397,7 +397,7 @@ def test_a_held_variant_set_raises_exactly_one_approval(monkeypatch):
 def test_a_partial_multi_channel_publish_is_reported_as_partial(monkeypatch):
     """LinkedIn going live must not be reported as posted everywhere, and one channel
     refusing must not discard the one that worked."""
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
 
     svc = ApprovalService()
     monkeypatch.setattr(
@@ -419,7 +419,7 @@ def test_a_partial_multi_channel_publish_is_reported_as_partial(monkeypatch):
 def test_publishing_reuses_the_approved_post_executor(monkeypatch):
     """An unattended publish and an approved one must not drift apart."""
     calls = []
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
     monkeypatch.setattr(ApprovalService, "_execute_social_post",
                         lambda self, p: calls.append(p) or {"status": "published"})
 
@@ -436,7 +436,7 @@ def test_publishing_reuses_the_approved_post_executor(monkeypatch):
 
 def test_a_refused_publish_is_not_recorded_as_published(monkeypatch):
     calls = []
-    from app.services.approval_service import ApprovalService
+    from app.services.workflow.approval_service import ApprovalService
     monkeypatch.setattr(ApprovalService, "_execute_social_post",
                         lambda self, p: {"status": "not_published", "error": "no permission"})
 

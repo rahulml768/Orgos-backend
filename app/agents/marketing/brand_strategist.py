@@ -543,7 +543,7 @@ class BrandStrategist(ContentBaseAgent):
         if not url:
             return {}
         try:
-            from app.services.seo_audit_service import SeoAuditService, _text, _NONTEXT
+            from app.services.seo.seo_audit_service import SeoAuditService, _text, _NONTEXT
             from app.core.http_client import get_client
             svc = SeoAuditService()
             target = url if url.lower().startswith("http") else "https://" + url

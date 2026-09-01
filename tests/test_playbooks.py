@@ -20,8 +20,8 @@ read.
 
 import pytest
 
-from app.agents.ceo_agent import _HANDLER_TOOLS, build_system_prompt
-from app.services import playbook_text as text
+from app.agents.ceo.agent import _HANDLER_TOOLS, build_system_prompt
+from app.services.workflow import playbook_text as text
 from app.utils.action_permissions import is_action_blocked, is_action_pre_approved
 
 
@@ -119,7 +119,7 @@ def test_a_missing_variable_is_reported_not_blanked():
 def test_an_unfilled_playbook_would_be_caught_by_the_placeholder_gate():
     """Belt and braces: even if a playbook were saved with a hole, the same gate that
     guards a freshly written message guards this one."""
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     agent = CeoAgent.__new__(CeoAgent)
     filled, _ = text.fill("Hi {{name}}", {})
     assert agent._has_placeholder_data({"body": filled}) is True
@@ -217,7 +217,7 @@ class _Books:
 
 
 def _service(monkeypatch, past_skeletons):
-    from app.services.playbook_service import PlaybookService
+    from app.services.workflow.playbook_service import PlaybookService
     svc = PlaybookService.__new__(PlaybookService)
     svc._sends = _Sends([{"skeleton": s} for s in past_skeletons])
     svc._playbooks = _Books()
@@ -273,7 +273,7 @@ def test_a_pre_approved_action_is_sent_not_just_labelled(monkeypatch):
     """The first version of this emitted a "tool_action_auto" action and stopped. Nothing
     on the backend executed it and the chat UI had never heard of it, so "Allow" decided
     correctly and then sent nothing - exactly the half-wired setting it was meant to fix."""
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
     sent = {}
@@ -295,7 +295,7 @@ def test_a_pre_approved_action_is_sent_not_just_labelled(monkeypatch):
 
 def test_a_failed_automatic_send_is_said_out_loud(monkeypatch):
     """The worst outcome here: they were never asked, so they have no reason to check."""
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
     monkeypatch.setattr(agent, "_send_now",
@@ -311,7 +311,7 @@ def test_a_failed_automatic_send_is_said_out_loud(monkeypatch):
 
 def test_an_automatic_send_says_why_it_needed_no_confirmation(monkeypatch):
     """Otherwise it reads as something happening behind their back."""
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     agent = CeoAgent.__new__(CeoAgent)
     agent.company_id = "c1"
     monkeypatch.setattr(agent, "_send_now", lambda *a, **k: {"success": True})
@@ -327,7 +327,7 @@ def test_an_automatic_send_is_not_evidence_for_more_automation():
     """It went out under a standing permission, not a fresh human yes. Counting it would
     let automatic sends bootstrap further automatic sends."""
     import inspect
-    from app.agents.ceo_agent import CeoAgent
+    from app.agents.ceo.agent import CeoAgent
     src = inspect.getsource(CeoAgent._auto_send_result)
     assert "record_approval" not in src
     assert "NOT recorded as evidence" in src
