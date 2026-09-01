@@ -79,6 +79,26 @@ _POST_ACTION_RE = re.compile(
 )
 
 
+# Whether the post being talked about ALREADY EXISTS. Read off the determiner rather than
+# a list of verbs, because the verbs are the part that varies without limit ("adapt",
+# "reshape", "roll out", "push", "turn into a carousel") while the grammar does not: naming
+# a thing with "our", "this" or "the" points at one that is already there, and "a"/"an"
+# or a bare noun introduces one that is not. That difference decides who owns the work -
+# writing copy is Blake's, and reshaping copy that exists is Quinn's - so reading it off
+# structure keeps the check from going stale every time somebody phrases the request a new
+# way.
+_EXISTING_POST_RE = re.compile(
+    r"\b(our|my|the|this|that|these|those|its|their)\b[^.?!]{0,40}?"
+    r"\b(post|posts|reel|story|caption|announcement|copy|draft|content)\b",
+    re.IGNORECASE,
+)
+
+
+def refers_to_existing_copy(task: str) -> bool:
+    """True when the request points at copy that already exists, rather than asking for new."""
+    return bool(_EXISTING_POST_RE.search(task or ""))
+
+
 def platform_post_implies_visual(task: str) -> bool:
     """Instagram feed/reel/story cannot be text-only — a designer is required.
 

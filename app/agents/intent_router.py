@@ -217,9 +217,9 @@ WINDOWED_ROLES: frozenset[str] = frozenset({
 
 ROLE_CATALOG: dict[str, str] = {
     # ── Marketing ──
-    "content_writer": "text copy - blogs, posts, captions, ebooks, scripts, any written content. NOT landing pages (those are demand_gen_specialist)",
+    "content_writer": "text copy we PUBLISH - blogs, posts, captions, ebooks, scripts. NOT landing pages (those are demand_gen_specialist). NOT a reply to a comment or DM: answering a real person under our own post is community work, judged on their words and our history with them, and it belongs to social_media_manager however much it looks like writing",
     "seo_specialist": "SEO - keywords, meta tags, on-page optimization, search rankings, site audits",
-    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy",
+    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy. An INFLUENCER shortlist is not a prospect list: it is judged on audience, engagement and fit with how we already post, which is read off the social accounts - social_media_manager owns it",
     "marketing_analyst": "OUR OWN performance numbers over a period - Google Analytics, Search Console, traffic and channel reports. NOT research about other companies (that is research_analyst)",
     "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
     "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
@@ -229,7 +229,7 @@ ROLE_CATALOG: dict[str, str] = {
     "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
-    "social_media_manager": "organic social - platform adaptation, posting calendars, scheduling and publishing posts",
+    "social_media_manager": "organic social END TO END - platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, keywords, ad copy, performance",
     "meta_ads_manager": "paid ads on Meta / Facebook / Instagram - campaign setup, budgets, audiences, creative, performance",
     # ── Sales ──
@@ -246,7 +246,7 @@ ROLE_CATALOG: dict[str, str] = {
     # Legacy slugs still stored on older companies' agent rows; workflows/validator.py maps
     # them onto the canonical roles above. Kept so those rows still describe a craft.
     "email_ops": "email - sequences, newsletters, drip campaigns, email copy",
-    "social_manager": "scheduling / publishing a post to social platforms",
+    "social_manager": "organic social end to end - scheduling / publishing posts, listening (mentions, comments, complaints), and the social operating decisions (hashtags, cadence, trends, influencers, organic performance)",
 }
 # ^ Used TWO ways: as the whole roles table when a company has no agent rows, and - more
 # often - as the preferred DESCRIPTION for a live role in _roles_from_agents(). A role
@@ -966,6 +966,24 @@ class IntentRouter:
             "    Do NOT propose_workflow or delegate for pure advice questions.\n"
             "    A POLITE REQUEST IS NOT A QUESTION: 'can you write the post' wants the post, not "
             "an opinion about posts. Chat is for wanting to KNOW, not wanting something DONE.\n"
+            "    AND A NAMED ARTEFACT IS WORK, however strategic it sounds. The trap is the "
+            "SUBJECT, not the verb: 'advice / strategy' above describes what the user wants BACK - "
+            "an opinion - and it does not cover a request for a THING, even when that thing is a "
+            "thinking document. A playbook, a calendar, a rollout plan, a hashtag strategy, an "
+            "influencer shortlist, a queue, copy adapted for a platform, a drafted reply - each "
+            "names something the user expects to receive and keep, so each is delegate. Ask "
+            "yourself what lands in their hands when the turn ends. If it is a document a "
+            "specialist would produce, it is work; if it is your view of their situation, it is "
+            "chat. Getting this wrong is expensive and silent: on chat nothing steers the turn, so "
+            "Alex writes the playbook himself from general knowledge in ten seconds, and it looks "
+            "finished while ignoring the accounts, the brand profile and the work already on file "
+            "that the specialist's own tools would have read.\n"
+            "    A QUESTION QUOTED INSIDE A REQUEST IS NOT THE REQUEST. 'Reply to this "
+            "comment: how much does this cost?' asks for a reply to be written to somebody "
+            "else; the price question belongs to the stranger who asked it, not to the "
+            "founder, and answering it here leaves that person still waiting. Route on what "
+            "the founder wants DONE with the quoted words, never on the quoted words "
+            "themselves - that is delegate, to whoever owns the channel it came in on.\n"
             "    This ALSO covers greetings, small talk, thanks, and acknowledgements in ANY "
             "language or spelling (e.g. a bare 'hi', 'namaste', 'hola', 'oi', 'thx', 'ok cool') "
             "- when the message carries no work request, it is chat.\n"
@@ -1746,8 +1764,16 @@ class IntentRouter:
         role_key = (role or "").strip().lower().replace("-", "_").replace(" ", "_")
         probe = (task or reason or "")
         from app.agents.marketing.director import _SOCIAL_POST_RE
-        from app.agents.brief_checks import platform_post_implies_visual
-        if role_key in _SOLO_SOCIAL and _SOCIAL_POST_RE.search(probe):
+        from app.agents.brief_checks import (platform_post_implies_visual,
+                                             refers_to_existing_copy)
+        # CREATING is what Quinn cannot do alone; adapting, scheduling and rolling out
+        # copy that exists is precisely her job, and the comment above says so. The guard
+        # could not tell the two apart, because matching a platform next to the word
+        # "post" catches "adapt our launch post for Instagram" just as readily as "write a
+        # LinkedIn post" - so every request to reshape existing copy was pushed to the
+        # director, and the adapt tools it was meant to protect never ran.
+        if role_key in _SOLO_SOCIAL and _SOCIAL_POST_RE.search(probe) \
+                and not refers_to_existing_copy(probe):
             log.info("router: social post create → Marketing director (not solo Quinn)")
             role = None
         elif role_key == "content_writer" and platform_post_implies_visual(probe):

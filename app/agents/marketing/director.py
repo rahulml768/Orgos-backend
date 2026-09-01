@@ -290,7 +290,10 @@ class MarketingDirector(EmployeeAgent):
         "seo_specialist": "Owns organic search - keyword research, technical/on-page audits, content gap analysis. Not landing pages themselves.",
         "creative_designer": "Produces real image/graphic FILES - ad creatives, blog headers, social images. Not full landing pages (that's demand_gen_specialist) - only standalone visual assets.",
         "marketing_analyst": "Broad traffic/analytics reporting - GA4, Search Console and cross-campaign performance. Demand-gen asset optimization, landing-page funnel drop-offs, A/B plans, and captured-lead source attribution belong to demand_gen_specialist.",
-        "social_media_manager": "Adapts content to each social platform's format and manages the posting queue.",
+        "social_media_manager": ("Owns organic social end to end: adapts content to each platform, "
+                                 "manages the posting queue and calendar, listens (mentions, "
+                                 "comments, complaints) and decides hashtags, cadence, trends and "
+                                 "influencers from the accounts and posting history."),
         "brand_strategist": "Defines company positioning, category, and messaging pillars - the strategic foundation other writers build on.",
         "brand_voice_specialist": "Owns tone/voice consistency - the style guide, and reviewing copy against it.",
         "campaign_manager": "Plans and coordinates a full campaign's budget/channels - the orchestrator across ad channels, not a single asset.",
@@ -367,7 +370,16 @@ class MarketingDirector(EmployeeAgent):
             "    content_writer AND social_media_manager together. Blake drafts the copy;\n"
             "    Quinn adapts it to that platform (hook, length, hashtags, format) and\n"
             "    queues it. A platform post is NOT done until Quinn has shaped it.\n"
-            "  scheduling/publishing/posting calendar → social_media_manager\n\n"
+            "  scheduling/publishing/posting calendar → social_media_manager\n"
+            "  anything else about OUR SOCIAL PRESENCE → social_media_manager, alone:\n"
+            "    hashtags, posting cadence, social trends worth riding, influencers to\n"
+            "    approach, who mentioned us, comments and complaints waiting on our posts,\n"
+            "    how our organic social is performing. Quinn reads the accounts and the\n"
+            "    posting history; nobody else on this team can see either, so sending these\n"
+            "    to a writer or the brand voice specialist returns confident generic advice\n"
+            "    that ignores what we actually posted. Asking for it as a 'hashtag strategy'\n"
+            "    or an 'influencer strategy' does not make it brand strategy - it is social\n"
+            "    work with a strategic-sounding name, and it stays with Quinn.\n\n"
             "STRATEGY PATH (campaigns, ads, budget):\n"
             "  1) market_research / competitor_scan first\n"
             "  2) Decide channel mix\n"
@@ -795,6 +807,19 @@ class MarketingDirector(EmployeeAgent):
             "    single audit, and never quietly leave one out because the other is bigger. If a\n"
             "    report and an audit are both asked for, BOTH appear in your sub-tasks or you\n"
             "    have failed the founder.\n"
+            "  - AND INVENT NOTHING THEY DID NOT ASK FOR. The rule above is one half of the\n"
+            "    job and this is the other, because only one of them has been failing: told to\n"
+            "    drop nothing, the safe-looking move is to add, and adding has no cost written\n"
+            "    anywhere - so a request to publish an announcement we have ALREADY WRITTEN\n"
+            "    across our own channels came back as ten sub-tasks including paid ads, SEO,\n"
+            "    email and a brand strategy. Every one of those was defensible on its own and\n"
+            "    together they are a different, larger and more expensive project than the one\n"
+            "    that was asked for. Before each sub-task, point at the words that asked for\n"
+            "    it. If you cannot, it does not exist. In particular: no paid channel unless\n"
+            "    they asked to PAY to reach people, no strategy step unless they asked what to\n"
+            "    do rather than to do it, and no channel they did not name. A near-miss here is\n"
+            "    not free - each invented sub-task spends a specialist, delays the answer, and\n"
+            "    buries the thing they actually wanted inside work they did not want.\n"
             "  - Decompose ONLY the actual production work the founder asked for. Do NOT add a\n"
             "    sub-task for combining, synthesising, packaging, formatting or 'creating a\n"
             "    polished deliverable' from the other sub-tasks' outputs - that is YOUR job as\n"

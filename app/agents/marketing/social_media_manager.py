@@ -416,6 +416,29 @@ class SocialMediaManager(ContentBaseAgent):
         fn = handlers.get(name)
         return fn(args) if fn else None
 
+    def _subject(self, args: dict, *keys: str) -> str:
+        """The thing this tool is about, from the arguments or else from the task itself.
+
+        Several of these tools open by refusing when a scene-setting argument is missing -
+        the goal of a strategy, the niche of a trend scan, the topic for hashtags. Those
+        refusals were written for a caller that had wandered off, but the caller here is a
+        model that has just been handed the request in words, and when it names the subject
+        in the task and not in the argument the tool stops dead. What the founder sees is
+        not an error: it is Alex quietly falling back to a search of existing files and
+        answering in two lines, which reads as the tool having nothing to say.
+
+        The task is always present and always says what the work is about, so it is a
+        better default than a dead end. This is only for the soft, scene-setting arguments.
+        The ones that identify a specific object in the world - the post being scanned, the
+        comment being answered, the copy being published - keep their guard: inventing those
+        from the task would act on the wrong thing, which is worse than refusing.
+        """
+        for k in keys:
+            v = (args.get(k) or "").strip()
+            if v:
+                return v
+        return (self._task or "").strip()
+
     def _social_report(self, args: dict):
         """Grounded in real posting activity from the calendar - counts of what went out and
         what's scheduled, by platform and status. Reach/followers/engagement-rate come from
@@ -635,7 +658,7 @@ class SocialMediaManager(ContentBaseAgent):
     # ── Strategy / community / trends / influencers ─────────────────────────────
 
     def _social_strategy(self, args: dict):
-        goal = (args.get("goal") or "").strip()
+        goal = self._subject(args, "goal")
         if not goal:
             return self._err("social_strategy", "goal required")
         audience = args.get("audience") or ""
@@ -693,7 +716,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _trend_analyzer(self, args: dict):
-        niche = (args.get("niche") or "").strip()
+        niche = self._subject(args, "niche")
         if not niche:
             return self._err("trend_analyzer", "niche required")
         platform = args.get("platform") or ""
@@ -738,7 +761,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _influencer_discovery(self, args: dict):
-        niche = (args.get("niche") or "").strip()
+        niche = self._subject(args, "niche")
         if not niche:
             return self._err("influencer_discovery", "niche required")
         platform = args.get("platform") or ""
@@ -876,7 +899,7 @@ class SocialMediaManager(ContentBaseAgent):
         return (result, actions)
 
     def _posting_queue(self, args: dict):
-        campaign = (args.get("campaign") or "").strip()
+        campaign = self._subject(args, "campaign")
         if not campaign:
             return self._err("posting_queue", "campaign required")
         count = args.get("posts_count") or "6"
@@ -909,7 +932,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _hashtag_strategy(self, args: dict):
-        topic = (args.get("topic") or "").strip()
+        topic = self._subject(args, "topic")
         if not topic:
             return self._err("hashtag_strategy", "topic required")
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]
@@ -941,7 +964,7 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _engagement_playbook(self, args: dict):
-        goal = (args.get("goal") or "").strip()
+        goal = self._subject(args, "goal")
         if not goal:
             return self._err("engagement_playbook", "goal required")
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]

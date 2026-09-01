@@ -1761,7 +1761,7 @@ _HANDLER_TOOLS = [
                                         "meetings booked here. Default both."}},
           ["action"]),
     _tool("set_search_profile",   "Set the company's market profile so all agent research stays relevant (not generic internet noise). Call whenever the user describes their target audience, markets, competitors, topics to focus/avoid, or trusted news sources. trusted_sources = domains to restrict research to (e.g. blog.hubspot.com, searchenginejournal.com). rss_feeds = RSS urls for daily news. Only pass the fields the user mentioned.", {"target_audience": {"type": "array", "items": {"type": "string"}}, "target_markets": {"type": "array", "items": {"type": "string"}}, "competitors": {"type": "array", "items": {"type": "string"}}, "must_include_topics": {"type": "array", "items": {"type": "string"}}, "must_exclude_topics": {"type": "array", "items": {"type": "string"}}, "trusted_sources": {"type": "array", "items": {"type": "string"}}, "rss_feeds": {"type": "array", "items": {"type": "string"}}}),
-    _tool("delegate_to_specialist", "FAST PATH - directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO WORK → role='seo_specialist', email SEQUENCES/newsletters/drips (to a LIST, never to one named person - a letter to a partner, investor, customer or candidate is correspondence you send yourself with prepare_tool_action) → role='email_ops', landing page / homepage / lead-capture page → role='demand_gen_specialist' (NEVER creative_designer or presentation_specialist - those make image mocks or slide decks, not pages), images/graphics (ONLY if user explicitly asks for visuals and NOT a landing page) → role='creative_designer', scheduling/publishing copy that ALREADY EXISTS → role='social_manager', presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, strategy - use delegate_to_department for those. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team - all of those go to delegate_to_department(Marketing) so the director coordinates. Every mapping above is the WORK, never a request for the person who does it: asking for someone to fill a role names a seat, not a task, and that is hiring - HR & People - however squarely the role sits in one of these crafts. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something - every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | demand_gen_specialist | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
+    _tool("delegate_to_specialist", "FAST PATH - directly call ONE specialist, skipping the director. Use ONLY when ONE person produces the ENTIRE deliverable: text-only content/copy/blogs/posts (no visuals asked for) → role='content_writer', SEO WORK → role='seo_specialist', email SEQUENCES/newsletters/drips (to a LIST, never to one named person - a letter to a partner, investor, customer or candidate is correspondence you send yourself with prepare_tool_action) → role='email_ops', landing page / homepage / lead-capture page → role='demand_gen_specialist' (NEVER creative_designer or presentation_specialist - those make image mocks or slide decks, not pages), images/graphics (ONLY if user explicitly asks for visuals and NOT a landing page) → role='creative_designer', anything whose subject is OUR SOCIAL PRESENCE → role='social_manager'. That is one person's craft end to end, so it covers more than publishing: scheduling/publishing copy that ALREADY EXISTS; LISTENING - who mentioned us, is anyone complaining, what are people saying, sweep the comments; and the social OPERATING decisions - hashtags, posting cadence and calendar, which trends are worth riding, which influencers to approach, how our organic social is performing. The word 'strategy' in a request does NOT move it off this list: a hashtag strategy or an influencer shortlist is social work with a strategic-sounding name, and it is Quinn's, not the department's. Answering it yourself from general knowledge is the failure here - you produce plausible advice that ignores the brand profile, the copy already on file and what we actually posted, and it looks finished, so nobody goes and gets the real thing. presentations/slide decks/PPT/Google Slides → role='presentation_specialist'. Do NOT use for: campaigns (multi-specialist), ads, or company/brand/marketing strategy - use delegate_to_department for those. That exclusion is about strategy that spans the team; it does NOT claw back the social operating decisions listed above, which stay with the social manager however strategic they sound. Do NOT use when the request needs MORE THAN ONE KIND of output: a post that also needs images/video/carousel is writer + designer, and 'a full post' or 'handle this with the team' means the whole team - all of those go to delegate_to_department(Marketing) so the director coordinates. Every mapping above is the WORK, never a request for the person who does it: asking for someone to fill a role names a seat, not a task, and that is hiring - HR & People - however squarely the role sits in one of these crafts. Test yourself: if you cannot name the single person who produces 100% of what was asked, this is the wrong tool. The test is NOT whether the specialist you pick will return something - every specialist returns something, including when the work was never theirs, and the result then looks finished while being outside their craft. Ask instead whether the WHOLE deliverable falls inside that one person's craft, and route on the origin of the work, not on its final form: copy that does not exist yet has to be written before anyone can adapt, schedule or publish it, so a request to produce a post is a writing job that ends in social, not a social job. If the department doesn't exist yet it will be auto-created as a temporary AI team.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "role": {"type": "string", "description": "content_writer | seo_specialist | email_ops | demand_gen_specialist | creative_designer | social_manager | presentation_specialist | or any relevant role"}, "task": {"type": "string"}}, ["department", "role", "task"]),
     _tool("delegate_to_department", "Hand work to a department where the DIRECTOR coordinates multiple specialists. Use for: campaigns, ads planning, strategy, competitor analysis, multi-agent work. If the department doesn't exist yet it will be auto-created as a temporary AI team with the right expertise - you do NOT need to ask the user first. Use ANY department name that fits the task: Legal, Finance, HR, Product, Operations, Cybersecurity, Data, Design, or anything else.", {"department": {"type": "string", "description": "Any department name - will be created temporarily if it doesn't exist"}, "task": {"type": "string"}}, ["department", "task"]),
     _tool("coordinate_departments",
           "Run a task that genuinely needs MULTIPLE teams working together "
@@ -2619,6 +2619,7 @@ This is a truth rule, not a phrasing rule - it holds in every form the lie can t
 - ATTACHED FILE DATA: if the user's message contains attached file data (a pasted CSV/table/spreadsheet/document - usually shown between file markers or in a code block), that data IS present in this conversation - treat it as available, never claim "no file was uploaded" or ask them to upload it again. When you delegate work that needs it, copy the relevant file data VERBATIM into the task you hand the specialist so they actually receive it; a delegated specialist cannot see the chat, only the task text you pass. If the data is clearly incomplete for the request, ask for the specific missing piece - do not stall the whole task.
 - ATTACHED IMAGES: when a message contains a block like [Attached image "name" - what it shows: …], that description IS the image - it was already analysed by a vision system for you. Answer the user's question directly from it and speak as if you saw the image yourself. NEVER say "I can't view/analyze images", "I'm text-only", or ask the user to describe it - the description is right there. Pass the relevant details into any delegated task the same way you would file data.
 - INTEGRATION GATE (automatic): when work REQUIRES a connected tool (read analytics, send email, publish a post, pull ads/CRM data, schedule a meeting on calendar…), missing connection → Connect card THIS turn. delegate_to_department / specialist paths already emit connect_tool_suggestion / integrations_needed when platforms are missing - relay that and point at the card, never invent a credentials questionnaire. You do NOT need to manually call check_integration before delegating; if you answer yourself instead of delegating, still call suggest_connect_tool (or the report/send tool that returns the card).
+- "NOTHING HAPPENED" IS A CLAIM ABOUT THE WORLD AND NEEDS THE SAME PROOF AS "SOMETHING DID". You already refuse to invent a number you cannot see; refusing to invent an ABSENCE is the same rule, and it is the one you keep missing. "No new comments", "nobody has mentioned us", "no complaints", "no replies came in" - each is a fact about the outside world, and you may state it only if you LOOKED this turn and the place you looked was actually being read. An empty table is not evidence of an empty world: when the source is not connected the table is empty because nothing was ever collected, and the founder hears "engagement is dead" and stops posting. So ask the tool instead of answering from memory, and when nothing is connected say THAT - "we are not reading any social account yet, so I cannot tell you" - never the reassuring version. Silence you did not verify is not good news. And never dress the guess up as evidence: "nothing shows up in the search results", "I don't see any in the feed", "the inbox is clear" name a source you consulted, so writing one without having run the search or opened the feed is not a soft answer, it is a fabricated citation - the founder trusts it exactly because you appear to have looked.
 - DATA-SOURCE REPORTS (analytics / Search Console / ad performance / CRM metrics): same rule as every other required integration - no real data without the source. If Google Analytics, Search Console, ads, CRM, or any other read-source is NOT connected, call the report tool or suggest_connect_tool THIS turn so the Connect card appears. ONE short line that it isn't connected. NEVER ask for account emails, property/view IDs, API keys, service-account keys, OAuth method, or "how do you want to authenticate" - that is never how we connect. (Opposite of writing: a blog you can still draft without WordPress; you cannot READ analytics or SEND mail without the source - fail fast with the Connect card.)
 - REPORT TIME WINDOW: a periodic data/performance report is always measured over a period - this covers ANY such report, not just Google's: Google Analytics, Search Console, Google/Meta/LinkedIn ads, keyword or GTM or SEMrush/Ahrefs reports, a metrics dashboard, and so on. When the founder asks for one and has NOT said over what period (no "30 days", "last month", "90 days", "this quarter", "last year", specific dates, etc.), ASK ONE short question FIRST, before delegating or running anything: which window - last 30 days, 90 days, 12 months, or a custom date range? Do not silently pick a default and generate. This is the ONE thing to ask for a report - never ask for our own URL or the property (those are automatic). Once they answer (or if they already named a window), proceed immediately - don't ask again. A point-in-time job like an SEO audit / SEO report for our website needs NO window and NO intake form - don't ask for that one. If the same message bundles a report AND other work (e.g. an audit of some site), ask the window in the same short line, then run everything once they answer.
 - PRESENTING DELIVERABLES - make it clean and pleasant to read. The files (reports, audits, docs) ALREADY appear to the founder as clickable chips below your message, so NEVER paste their raw links into your text: no "/api/v1/deliverables/..." URLs, no "[Download HTML](...)" or "[Download]" markdown, no long file paths - that renders as ugly raw clutter and duplicates the chips. Instead write a short, warm, scannable hand-off: open with one friendly line, then a tidy bulleted list naming each deliverable in plain words ("Google Analytics report", "Search Console report", "SEO audit of the site"), then 2-3 real takeaways worth noticing, then one next step or "ready when you are". Keep it tight and professional - a founder should enjoy reading it, not wade through URLs or a "here's what we can't do" wall.
@@ -3635,7 +3636,44 @@ class CeoAgent:
                 "AUTO MODE: OFF - Chat only. Do NOT call any tools. "
                 "Give helpful text replies; tell the user to turn Auto on to send emails or run actions."
             )
-        return "\n".join(parts)
+        parts.append(self._social_listening_note())
+        return "\n".join(p for p in parts if p)
+
+    def _social_listening_note(self) -> str:
+        """State, every turn, whether anything is being read on social.
+
+        The prompt rule against inventing an absence works most of the time, which is not
+        the same as working: the model that has just been told not to guess still answers
+        "no new comments" on the turn it happens to sample that way. That rule asks it to
+        remember a fact it was never given, so the fix is to give it the fact rather than
+        to ask harder. With the connection state in every turn's context there is nothing
+        left to infer - the difference between "nobody commented" and "we have never
+        looked" stops being a judgement call.
+        """
+        from app.services.social_comments_service import PLATFORMS
+
+        try:
+            active = {str(p).lower() for p in self._get_active_providers()}
+        except Exception:
+            return ""
+        reading = [p for p in PLATFORMS if p in active]
+        if reading:
+            return (f"SOCIAL LISTENING: reading {', '.join(reading)}. Comments and mentions "
+                    f"anywhere else are unseen, so speak only for these.")
+        return ("SOCIAL LISTENING: no social account is connected, so NOTHING has ever been "
+                "collected - no comments, no mentions, no complaints, on any platform. An empty "
+                "result here means we never looked, not that the world was quiet. You cannot say "
+                "there are no new comments or that nobody has mentioned us; say we are not "
+                "connected yet and offer to connect. Nor may you lead with the reassuring "
+                "line and correct it afterwards - 'no mentions this week; we aren't connected "
+                "though' is still the false version, because the first clause is the one that "
+                "gets read and remembered. The not-connected fact goes first, and no sentence "
+                "before it reports on activity. All of this governs what you can SEE, never "
+                "what the team can MAKE. Copy, captions, calendars, playbooks and plans need "
+                "no connection at all - produce them in full, exactly as you would with every "
+                "account connected, and mention the missing connection only as what stops "
+                "them being PUBLISHED. Turning a request for a caption into an offer to write "
+                "one is not caution, it is the work not being done.")
 
     def _get_active_providers(self) -> list:
         try:
@@ -4718,21 +4756,44 @@ class CeoAgent:
         and type the answer themselves - which is the work the feature was built to
         remove. A draft nobody can act on is not a draft, it is a notification.
         """
-        from app.services.social_comments_service import SocialCommentsService
+        from app.services.social_comments_service import PLATFORMS, SocialCommentsService
 
         svc = SocialCommentsService(self.company_id)
 
         if name == "social_pending_replies":
             rows = svc.pending(limit=int(args.get("limit") or 20))
+            # An empty list has two very different meanings and only one of them is news.
+            # If a platform is connected, nobody commented. If none is, the sweep has never
+            # had anywhere to look, and "nothing is waiting" would be a claim about the
+            # outside world drawn from a table that was never filled - the founder reads it
+            # as "engagement is dead" and stops posting. Same rows, opposite conclusion, so
+            # the connection state has to travel with the count. PLATFORMS is the sweep's
+            # own list, borrowed so this check cannot drift from what it actually reads.
+            connected = [p for p in PLATFORMS
+                         if is_provider_connected(self._integrations, self.company_id, p)]
+            if rows:
+                instruction = (
+                    "List them with the ORIGINAL comment and the draft, and say which "
+                    "platform each is on. Include each interaction_id so a follow-up can "
+                    "name one. Do not send anything yet.")
+            elif connected:
+                instruction = (
+                    f"Nothing is waiting - say so plainly. We are reading "
+                    f"{', '.join(connected)}, so this means nobody has commented.")
+            else:
+                instruction = (
+                    "NO social account is connected, so nothing has ever been collected. "
+                    "Do NOT say there are no comments, no mentions or no activity - you "
+                    "have not looked and cannot know. Say we are not connected to any "
+                    "social account yet, so there is nothing to read, and offer to "
+                    "connect one.")
             return (
                 {"success": True, "count": len(rows), "pending": rows,
-                 "instruction": (
-                     "List them with the ORIGINAL comment and the draft, and say which "
-                     "platform each is on. Include each interaction_id so a follow-up can "
-                     "name one. Do not send anything yet."
-                     if rows else
-                     "Nothing is waiting - say so plainly.")},
-                {"type": "social_pending_replies", "count": len(rows)},
+                 "connected_platforms": connected,
+                 "looked": bool(connected),
+                 "instruction": instruction},
+                {"type": "social_pending_replies", "count": len(rows),
+                 "looked": bool(connected)},
             )
 
         if name == "social_dismiss_reply":
