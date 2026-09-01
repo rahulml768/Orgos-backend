@@ -44,6 +44,72 @@ MAX_COMMENTS = 50
 #: the classifier - it is what stops a misclassification becoming forty of them.
 MAX_AUTO_REPLIES = 15
 
+#: How much of the comment batch fits in one classification prompt. Not a truncation
+#: point any more - a budget the batcher works to, so nothing is dropped for being last.
+_CLASSIFY_PAYLOAD_CHARS = 6000
+
+
+def _batched(items: list[dict], budget: int) -> list[list[dict]]:
+    """Split into groups whose JSON fits the budget, keeping order.
+
+    One oversized item still goes out alone rather than being dropped: a single very long
+    comment is exactly the kind that carries a real question, and a batch of one is a
+    worse prompt but an answer, where skipping it is silence.
+    """
+    out: list[list[dict]] = []
+    batch: list[dict] = []
+    size = 2                                        # the enclosing brackets
+    for item in items:
+        # +2 for the ", " json.dumps writes between list entries. Counting one was
+        # enough to push a full batch past the budget it was measured against.
+        cost = len(json.dumps(item, default=str)) + 2
+        if batch and size + cost > budget:
+            out.append(batch)
+            batch, size = [], 2
+        batch.append(item)
+        size += cost
+    if batch:
+        out.append(batch)
+    return out
+
+
+#: Where each platform hides the person. Nested first, because a nested object is the one
+#: place an id is reliably an ID: `{"from": {"id": "17841…"}}` identifies an account,
+#: while a bare `"username"` is a handle a person can change tomorrow.
+_AUTHOR_OBJECT_KEYS = ("from", "author", "user", "actor", "sender", "commenter")
+_AUTHOR_ID_KEYS = ("id", "urn", "user_id", "actor_urn", "author_id")
+_AUTHOR_FALLBACK_KEYS = ("author_id", "from_id", "user_id", "actor", "author_urn")
+
+
+def _author_of(item: dict) -> str:
+    """The platform's own id for whoever wrote this, or "" when it did not say.
+
+    Extraction dropped this field entirely, which quietly cost three separate things: no
+    way to tell two comments by one person from two people, no key to attach a lead to,
+    and a campaign-trigger DM addressed to `author or id` that fell through to the
+    COMMENT's id and was therefore sent to nobody.
+
+    An ID is wanted, never a display name: names repeat, change, and are not addressable.
+    Returning "" when only a name is on offer is deliberate - an empty author means "we
+    cannot tell these people apart", which every caller already handles, whereas a name
+    would silently merge two strangers who share one.
+    """
+    for key in _AUTHOR_OBJECT_KEYS:
+        node = item.get(key)
+        if isinstance(node, dict):
+            for id_key in _AUTHOR_ID_KEYS:
+                val = str(node.get(id_key) or "").strip()
+                if val:
+                    return val[:200]
+        elif isinstance(node, str) and node.strip():
+            # A bare string here is the platform handing back an id directly.
+            return node.strip()[:200]
+    for key in _AUTHOR_FALLBACK_KEYS:
+        val = str(item.get(key) or "").strip()
+        if val:
+            return val[:200]
+    return ""
+
 
 class SocialCommentsService:
     """Read comments, decide what is safe, reply to those, hand the rest over."""
@@ -369,7 +435,22 @@ class SocialCommentsService:
 
     def _record(self, platform: str, kind: str, item: dict, verdict: dict,
                 action: str) -> None:
-        """Write down what we saw, what we made of it, and what we did."""
+        """Write down what we saw, what we made of it, and what we did.
+
+        The text is taken from the message, and from the verdict's echo of it when the
+        message could not be matched. Callers build `item` by looking the model's
+        `comment_id` up in the batch they sent, and a model that returns that id with a
+        stray space or quote around it produces a MISS - an empty dict - which used to be
+        written as a row with no text at all. That is worse than dropping it: the row
+        exists, so the sweep counts the message as handled and never fetches it again,
+        and whatever was in it is gone for good. A DM saying "sure, rahul@gmail.com" is
+        exactly the message that cannot afford to vanish, so the echo is the safety net.
+        """
+        text = (item.get("text") or verdict.get("comment") or "")
+        if not item.get("text") and verdict.get("comment"):
+            log.warning(f"{platform} {kind} {str(item.get('id'))[:40]}: message not matched "
+                        f"by id - recording the classifier's echo instead")
+        item = {**item, "text": text}
         try:
             from app.db.client import supabase
             supabase.table("social_interactions").upsert({
@@ -378,6 +459,12 @@ class SocialCommentsService:
                 "kind": kind,
                 "external_id": str(item.get("id") or "")[:200],
                 "post_id": str(item.get("post_id") or "")[:200] or None,
+                # The column has existed since 089 and nothing ever filled it, so every
+                # row on file says the author is unknown. The sweep has always had this -
+                # it hands the same value to _send_dm one branch away - it simply was not
+                # written down, which left no way to tell two comments by one person from
+                # two people, and no key to attach a lead to.
+                "author": str(item.get("author") or "")[:200] or None,
                 "text": (item.get("text") or "")[:2000],
                 "sentiment": (verdict.get("sentiment") or "")[:40] or None,
                 "tags": verdict.get("tags") or [],
@@ -577,8 +664,21 @@ class SocialCommentsService:
         to be creative about facts. `safe` has to be earned - the default is that a human
         looks - and anything needing a fact we have not supplied is unsafe by definition,
         however warm the comment is.
+
+        Comments are sent in BATCHES that fit the payload rather than being truncated to
+        it. Truncating looked harmless and was not: fifty comments are fetched, about
+        thirty-nine fit in six thousand characters, and the last eleven were cut out of
+        the prompt. A comment with no verdict is never recorded, so it is fetched again on
+        the next pass, cut again, and costs a model call every thirty minutes forever
+        without ever being answered - and on a busy post the one carrying an email is as
+        likely to be in the cut as anywhere else.
         """
-        payload = json.dumps(comments, default=str)[:6000]
+        if len(json.dumps(comments, default=str)) > _CLASSIFY_PAYLOAD_CHARS:
+            out: list[dict] = []
+            for batch in _batched(comments, _CLASSIFY_PAYLOAD_CHARS):
+                out.extend(self._classify(platform, post, batch))
+            return out
+        payload = json.dumps(comments, default=str)
         prompt = (
             "These are real comments on one of our own social posts. For EACH, decide "
             "whether it can be answered without a human reading it first, and draft the "
@@ -660,6 +760,7 @@ class SocialCommentsService:
                             "id": str(item.get("id") or item.get("urn") or ""),
                             "text": str(item.get("text") or item.get("message")
                                         or item.get("caption") or ""),
+                            "author": _author_of(item),
                         })
                     else:
                         walk(item, depth + 1)

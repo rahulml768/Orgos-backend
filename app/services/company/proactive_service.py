@@ -514,32 +514,62 @@ class ProactiveService:
 
     @staticmethod
     def _sweep_comments(company_id: str) -> dict:
-        """Read and answer comments on our own posts, once a day.
+        """What the community pass did today, read back for the digest.
 
-        The safe ones go out unattended; anything a person should read first comes back
-        with a draft and lands in the digest. Which is which is decided per comment, not
-        per platform - see SocialCommentsService.
+        This used to BE the sweep, running once a day inside this review. It is not any
+        more: comments and DMs are answered by CommunityPass on the heartbeat, because a
+        stranger asking what something costs should not wait until tomorrow morning for a
+        reply. What is left here is the reporting half.
+
+        And it has to read the DAY, not a return value. If this called the sweep again it
+        would answer nothing - the pass has already handled everything - and the digest
+        would tell the founder their community was silent on a day it was not. So the
+        numbers come from the interactions table, which is where every pass writes what
+        it did.
         """
+        from datetime import datetime, timedelta, timezone
+
+        empty = {"replied": [], "waiting": [], "dm_replied": [], "dm_waiting": [],
+                 "dms_sent": [], "spam": [], "not_connected": []}
         try:
-            from app.services.social.social_comments_service import SocialCommentsService
-            svc = SocialCommentsService(company_id)
-            out = svc.sweep()
-            dms = svc.sweep_dms()
-            out["dm_replied"] = dms.get("replied") or []
-            out["dm_waiting"] = dms.get("waiting") or []
-            if any(out.get(k) for k in ("replied", "waiting", "dms_sent", "spam",
-                                        "dm_replied", "dm_waiting")):
-                log.info(
-                    f"proactive[{company_id[:8]}]: social - "
-                    f"{len(out['replied'])} comments answered, "
-                    f"{len(out['waiting'])} waiting, "
-                    f"{len(out.get('dms_sent') or [])} campaign DMs, "
-                    f"{len(out.get('spam') or [])} spam flagged, "
-                    f"{len(out['dm_replied'])} DMs answered")
-            return out
+            from app.db.client import supabase
+
+            since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+            rows = (supabase.table("social_interactions")
+                    .select("platform,kind,action,text,reply,tags,lead_id,created_at")
+                    .eq("company_id", company_id)
+                    .gte("created_at", since)
+                    .order("created_at", desc=True)
+                    .limit(200).execute().data) or []
         except Exception as e:
-            log.warning(f"comment sweep skipped for {company_id}: {e}")
-            return {"replied": [], "waiting": [], "not_connected": []}
+            log.warning(f"community read failed for {company_id}: {e}")
+            return empty
+
+        out = dict(empty)
+        for r in rows:
+            # `comment` is what the digest prints; the table calls the same thing `text`.
+            item = {**r, "comment": r.get("text") or ""}
+            action, kind = (r.get("action") or ""), (r.get("kind") or "comment")
+            if action == "replied":
+                out["dm_replied" if kind == "dm" else "replied"].append(item)
+            elif action == "waiting":
+                out["dm_waiting" if kind == "dm" else "waiting"].append(item)
+            elif action == "dm_sent":
+                out["dms_sent"].append(item)
+            elif action == "flagged_spam":
+                out["spam"].append(item)
+        out["leads_linked"] = [r for r in rows if r.get("lead_id")]
+        if any(out.get(k) for k in ("replied", "waiting", "dms_sent", "spam",
+                                    "dm_replied", "dm_waiting")):
+            log.info(
+                f"proactive[{company_id[:8]}]: social today - "
+                f"{len(out['replied'])} comments answered, "
+                f"{len(out['waiting'])} waiting, "
+                f"{len(out['dms_sent'])} DMs sent, "
+                f"{len(out['spam'])} spam flagged, "
+                f"{len(out['dm_replied'])} DMs answered, "
+                f"{len(out['leads_linked'])} linked to a lead")
+        return out
 
     def run_for_company(self, company_id: str, *, company: dict | None = None,
                         force: bool = False) -> dict:

@@ -103,7 +103,19 @@ class SocialMediaManager(ContentBaseAgent):
         if connected:
             parts = [f"connected: {', '.join(connected)}"]
         else:
-            parts = ["no social accounts connected - connect LinkedIn or Meta for IG/FB"]
+            # Not connected describes the LIVE feed and says nothing about the record.
+            # Said alone it was read as "there is nothing", and a founder asking who
+            # commented about pricing was told we could not know - while the comment sat
+            # in the table, tagged, with a lead already built from it. The count is what
+            # stops that: it is either zero, and the plain answer is right, or it is not,
+            # and the work is there to be reported.
+            parts = ["no social accounts connected - nothing NEW can arrive until one is; "
+                     "connect LinkedIn or Meta for IG/FB"]
+            waiting = self._interactions_on_file()
+            if waiting:
+                parts.append(f"BUT {waiting} comment/DM record(s) already on file from "
+                             f"earlier - report those when asked rather than saying we "
+                             f"have nothing")
         try:
             rows = self._cached_mem("social_hint", lambda: self._memory.search(
                 self.company_id, "social posts LinkedIn Instagram", limit=1))
@@ -112,6 +124,23 @@ class SocialMediaManager(ContentBaseAgent):
         except Exception:
             pass
         return ", ".join(parts)
+
+    def _interactions_on_file(self) -> int:
+        """How many comments and DMs are recorded, whatever is connected today.
+
+        Cheap and deliberately blunt: the only thing the caller needs is whether the
+        record is empty, because that is the difference between "we have nothing" being
+        true and being a way of hiding work that was already done.
+        """
+        try:
+            from app.db.client import supabase
+
+            rows = (supabase.table("social_interactions").select("id")
+                    .eq("company_id", self.company_id)
+                    .limit(50).execute().data) or []
+            return len(rows)
+        except Exception:
+            return 0
 
     def _extra_llm_context(self, recall_query: str) -> str:
         # Social posts and community replies are customer-facing, so they carry the company

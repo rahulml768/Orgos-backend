@@ -34,6 +34,10 @@ log = get_logger(__name__)
 _MIN_BUDGET = 2000
 _BUDGET_BY_EFFORT = {"low": 2000, "medium": 6000, "high": 16000}
 
+#: What Groq will actually accept for reasoning_effort. Anything else is a 400, checked
+#: before quota - so a wrong value fails on a healthy account and reads like an outage.
+_GROQ_EFFORTS = frozenset({"none", "default", "low", "medium", "high"})
+
 #: What Groq last said it had left this minute, read from its own rate-limit headers.
 _TPM = {"remaining": None, "reset_at": 0.0, "blocked_until": 0.0}
 
@@ -104,7 +108,15 @@ def _prepare(kwargs: dict) -> dict:
     # Guarded on the family, not applied unconditionally: a non-reasoning model rejects
     # reasoning_effort outright, and someone will point GROQ_MODEL back at one.
     if "gpt-oss" in str(kwargs.get("model", "")):
-        kwargs["reasoning_effort"] = kwargs.get("reasoning_effort") or "low"
+        # Groq accepts none/default/low/medium/high and 400s on anything else - and it
+        # validates the parameter before it checks quota, so an unsupported value fails
+        # even on a healthy account. The agent's tool-picking turn asks for "minimal",
+        # which is a real level on other providers and not one here, so every streaming
+        # turn returned "I'm having trouble right now" with no tool call and no clue why.
+        # Mapped rather than rejected: the caller wanted the cheapest thinking there is,
+        # and "low" is what that means on this provider.
+        effort = str(kwargs.get("reasoning_effort") or "low").lower()
+        kwargs["reasoning_effort"] = effort if effort in _GROQ_EFFORTS else "low"
         floor = _BUDGET_BY_EFFORT.get(str(kwargs["reasoning_effort"]).lower(), _MIN_BUDGET)
         if (kwargs.get("max_tokens") or 0) < floor:
             kwargs["max_tokens"] = floor
@@ -112,17 +124,40 @@ def _prepare(kwargs: dict) -> dict:
 
 
 def _stand_in(kwargs: dict):
-    """The configured primary, when Groq has nothing left. None if there isn't a real one.
+    """The configured primary, when Groq has nothing left. None if there isn't one at all.
 
     Returns a response in Groq's own shape - it is the same OpenAI schema, and the same
     gpt-oss-120b on Cerebras, so the caller cannot tell and does not need to.
+
+    ANY configured primary is allowed to answer, not only a reasoning one. This used to
+    refuse unless LLM_PROVIDER was in _REASONING_PROVIDERS, and that set exists to size a
+    token budget - it was never a list of who may stand in. Measured consequence: with
+    Groq's daily quota gone and a perfectly healthy Gemini configured as the primary,
+    every routing call raised instead of asking Gemini, and the router fell back to
+    keyword matching that sends "build a 5-email onboarding sequence" to chat. A weaker
+    model answering is worse than the best model answering and enormously better than an
+    exception, which is what the caller actually got.
+
+    The one provider still refused is Groq itself: standing in for Groq with Groq is the
+    call that just failed.
     """
     try:
         from app.agents.ceo.agent import _llm_call, LLM_PROVIDER, _REASONING_PROVIDERS
-        if LLM_PROVIDER == "groq" or LLM_PROVIDER not in _REASONING_PROVIDERS:
-            return None                          # no comparable stand-in configured
+        if LLM_PROVIDER == "groq":
+            return None                          # standing in for itself is not a fallback
         kwargs.pop("model", None)
-        log.info(f"groq out of tokens this minute - using {LLM_PROVIDER}")
+        if LLM_PROVIDER not in _REASONING_PROVIDERS:
+            # _prepare adds reasoning_effort for gpt-oss, and its own comment says a
+            # non-reasoning model rejects it outright - which is exactly what happened
+            # the first time this stood in with Gemini: a 400 on every agent turn, so
+            # widening the stand-in had swapped one dead path for another.
+            kwargs.pop("reasoning_effort", None)
+            # Worth saying out loud - the answer may be shaped differently from what a
+            # reasoning model would have returned, and this line is what explains it.
+            log.info(f"groq unavailable - standing in with {LLM_PROVIDER} "
+                     f"(not a reasoning model)")
+        else:
+            log.info(f"groq out of tokens this minute - using {LLM_PROVIDER}")
         return _llm_call(True, None, **kwargs)
     except Exception as e:
         log.debug(f"stand-in provider unavailable: {e}")

@@ -97,6 +97,8 @@ async def _heartbeat_loop():
                         "CampaignGuardian")
     ppc_auto = _service("ppc automation", "app.services.analytics.google_ads_automation",
                         "GoogleAdsAutomation")
+    community = _service("community pass", "app.services.social.community_pass",
+                         "CommunityPass")
     monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
     proactive = _service("proactive review", "app.services.company.proactive_service",
@@ -206,6 +208,15 @@ async def _heartbeat_loop():
                                          "cleanup_old", 30)
                     if pruned:
                         log.info(f"News retention: pruned {pruned} old article(s)")
+
+            # ── Community: comments, DMs and the leads they turn into - every tick ──
+            # Not on the briefing hour. Someone asking what something costs is a lead
+            # with a shelf life of hours, and answering them tomorrow morning is the
+            # same as not answering. Idempotent by construction: the sweep skips every
+            # comment it has already handled, so a quiet tick reads and stops.
+            comm = await _step("community pass", community, "run_for_all_companies") or {}
+            if comm.get("leads") or comm.get("asked"):
+                log.info(f"Community tick: {comm}")
 
             # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──
             await _step("campaign guardian", guardian, "guard_all_companies")

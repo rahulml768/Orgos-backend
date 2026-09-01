@@ -72,11 +72,13 @@ class LeadRepository(BaseRepository):
             "source_detail": (data.get("source_detail") or "").strip() or None,
             "utm": utm,
             "gclid": gclid or None,
+            "social_ref": (data.get("social_ref") or "").strip() or None,
         }.items() if v is not None}
+        social_ref = record.get("social_ref")
 
         try:
-            if email:
-                existing = self.find_by_email(company_id, email)
+            if email or social_ref:
+                existing = self._existing_lead(company_id, email, social_ref)
                 if existing:
                     # Keep the earliest capture time; fill blanks, don't wipe good data
                     # with a later form that asked for less. Never overwrite a real
@@ -85,6 +87,16 @@ class LeadRepository(BaseRepository):
                              if k not in ("company_id",) and (v or not existing.get(k))}
                     if existing.get("gclid") and not patch.get("gclid"):
                         patch.pop("gclid", None)
+                    # A lead that already has a social identity keeps it. This row was
+                    # found by EMAIL, so the same person has now been seen on a second
+                    # platform - which is one lead with two identities, and only one of
+                    # them fits in the column. Overwriting would also hand this lead a key
+                    # another row may already hold, and the unique index would refuse the
+                    # whole update. First identity wins, for the same reason first-touch
+                    # wins on gclid.
+                    if existing.get("social_ref") and \
+                            patch.get("social_ref") != existing["social_ref"]:
+                        patch.pop("social_ref", None)
                     if existing.get("utm") and isinstance(existing.get("utm"), dict):
                         # Merge UTM: keep prior click ids / campaign if new form stripped them.
                         merged = dict(existing["utm"])
@@ -94,13 +106,20 @@ class LeadRepository(BaseRepository):
             result = self._db.table(self._table).insert(record).execute()
             return result.data[0] if result.data else None
         except Exception as e:
-            # Column may not exist until migration 110 runs - retry without gclid.
-            if "gclid" in str(e).lower() and "gclid" in record:
-                log.warning(f"lead capture without gclid column ({e}); retrying")
-                record.pop("gclid", None)
+            # Columns may not exist until migrations 110 / 111 run - drop whichever one
+            # the database complained about and retry. A workspace that has not migrated
+            # yet still captures the lead; it just captures it without that field, which
+            # is the difference between a degraded capture and a lost one.
+            missing = [c for c in ("gclid", "social_ref")
+                       if c in str(e).lower() and c in record]
+            if missing:
+                log.warning(f"lead capture without {', '.join(missing)} ({e}); retrying")
+                for col in missing:
+                    record.pop(col, None)
+                retry_ref = record.get("social_ref")
                 try:
-                    if email:
-                        existing = self.find_by_email(company_id, email)
+                    if email or retry_ref:
+                        existing = self._existing_lead(company_id, email, retry_ref)
                         if existing:
                             patch = {k: v for k, v in record.items()
                                      if k not in ("company_id",) and (v or not existing.get(k))}
@@ -108,10 +127,40 @@ class LeadRepository(BaseRepository):
                     result = self._db.table(self._table).insert(record).execute()
                     return result.data[0] if result.data else None
                 except Exception as e2:
-                    log.warning(f"lead capture failed: {e2}")
-                    return None
-            log.warning(f"lead capture failed: {e}")
+                    return self._recover_duplicate(company_id, email, social_ref,
+                                                   record, e2)
+            return self._recover_duplicate(company_id, email, social_ref, record, e)
+
+    def _recover_duplicate(self, company_id: str, email: str | None,
+                           social_ref: str | None, record: dict,
+                           err: Exception) -> dict | None:
+        """A unique violation means somebody else won the race, not that the lead is lost.
+
+        Two passes can read "no such lead" at the same moment and both insert; the
+        database is what stops the second one, and until now the second one simply
+        returned None and threw the capture away. With the community pass running every
+        thirty minutes and the daily review still able to fire, that is a real collision
+        and the lost row is a real customer.
+
+        So on a duplicate, read the row the winner just wrote and merge into it - which is
+        exactly what this capture would have done had it read a moment later.
+        """
+        text = str(err).lower()
+        if "23505" not in text and "duplicate key" not in text and "unique" not in text:
+            log.warning(f"lead capture failed: {err}")
             return None
+        existing = self._existing_lead(company_id, email, social_ref)
+        if not existing:
+            log.warning(f"lead capture hit a duplicate but the row is not readable: {err}")
+            return None
+        patch = {k: v for k, v in record.items()
+                 if k not in ("company_id",) and (v or not existing.get(k))}
+        # Never move a social identity off a lead that already has one: the constraint
+        # that just fired may be someone else's, and overwriting would take their key.
+        if existing.get("social_ref") and patch.get("social_ref") != existing["social_ref"]:
+            patch.pop("social_ref", None)
+        log.info(f"lead capture merged into existing row after a duplicate ({email or social_ref})")
+        return self.update(existing["id"], company_id, patch)
 
     def find_by_email(self, company_id: str, email: str) -> dict | None:
         try:
@@ -123,6 +172,44 @@ class LeadRepository(BaseRepository):
         except Exception as e:
             log.warning(f"lead lookup failed: {e}")
             return None
+
+    def find_by_social_ref(self, company_id: str, ref: str) -> dict | None:
+        """The same person on the same platform, by "<platform>:<author>".
+
+        The second identity a lead can have. A form lead is one person because the email
+        says so; a social lead has no email to say it, and without this the same commenter
+        becomes a new row on every post they touch.
+        """
+        ref = (ref or "").strip()
+        if not ref:
+            return None
+        try:
+            rows = (self._db.table(self._table).select("*")
+                    .eq("company_id", company_id)
+                    .eq("social_ref", ref)
+                    .limit(1).execute()).data or []
+            return rows[0] if rows else None
+        except Exception as e:
+            # Pre-migration-111 workspaces have no such column; that is not an error, it
+            # just means nothing can match yet.
+            log.debug(f"social_ref lookup unavailable: {e}")
+            return None
+
+    def _existing_lead(self, company_id: str, email: str | None,
+                       social_ref: str | None) -> dict | None:
+        """The row this capture should update, by whichever identity we actually have.
+
+        Email first: it is the stronger claim, it survives a platform change, and a person
+        who gives an address after commenting is the same person as the form fill from
+        yesterday. The social ref is the fallback, never an override.
+        """
+        if email:
+            found = self.find_by_email(company_id, email)
+            if found:
+                return found
+        if social_ref:
+            return self.find_by_social_ref(company_id, social_ref)
+        return None
 
     def list_for_company(self, company_id: str, *, status: str | None = None,
                          limit: int = 200) -> list:
