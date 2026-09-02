@@ -26,6 +26,7 @@ import re
 from typing import Any
 
 from app.core.logger import get_logger
+from app.core.money import money
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.integration_repository import IntegrationRepository
 from app.repositories.memory_repository import MemoryRepository
@@ -247,8 +248,13 @@ class GoogleAdsAutomation:
                     if health.get(k) is not None
                 }}))
 
+        # What this account bills in - resolved once, then carried into every rule
+        # that states a figure. These lines go out by Slack, email and WhatsApp each
+        # morning, and until now every one of them said dollars about rupees.
+        cur = _run_async(svc.account_currency(company_id)) or ""
+
         # Rules 8–10 + guardian findings → alerts / Tier-2
-        self._anomaly_alerts(camps, short_by, long_by, alerts)
+        self._anomaly_alerts(camps, short_by, long_by, alerts, cur)
         self._guardian_alerts(findings, alerts, blind)
 
         # Rule 3 — negatives (Tier 1)
@@ -259,13 +265,13 @@ class GoogleAdsAutomation:
         self._plan_keyword_pauses(company_id, svc, keywords, brand_tokens, blind,
                                   actions, dry_run)
         self._plan_campaign_pauses(company_id, camps, brand_tokens, blind,
-                                   actions, dry_run)
+                                   actions, dry_run, cur)
 
         # Rules 5–6 — bid up / budget (Tier 2); major budget up → Tier 3 block
         if not blind:
             self._plan_bid_ups(company_id, keywords, actions, dry_run)
             self._plan_budget_changes(company_id, camps, actions, tier3_blocked,
-                                      dry_run)
+                                      dry_run, cur)
 
         # Execute planned actions under caps
         for act in actions:
@@ -388,7 +394,7 @@ class GoogleAdsAutomation:
 
     def _plan_campaign_pauses(
         self, company_id: str, camps: list, brand_tokens: set[str],
-        blind: bool, actions: list, dry_run: bool,
+        blind: bool, actions: list, dry_run: bool, cur: str = "",
     ) -> None:
         if blind:
             return
@@ -407,7 +413,7 @@ class GoogleAdsAutomation:
                 "rule": "spend_without_conversions",
                 "action": "pause_campaign",
                 "campaign": name,
-                "reason": (f"${spend:.2f} spent over ~{LOOKBACK_AUDIT}d with 0 conversions "
+                "reason": (f"{money(spend, cur)} spent over ~{LOOKBACK_AUDIT}d with 0 conversions "
                            "and tracking is recording elsewhere — pause recommended."),
                 "data": {
                     "spend": spend, "clicks": c.get("clicks"),
@@ -469,7 +475,7 @@ class GoogleAdsAutomation:
 
     def _plan_budget_changes(
         self, company_id: str, camps: list, actions: list,
-        tier3_blocked: list, dry_run: bool,
+        tier3_blocked: list, dry_run: bool, cur: str = "",
     ) -> None:
         for c in camps:
             name = (c.get("name") or "").strip()
@@ -493,7 +499,8 @@ class GoogleAdsAutomation:
                     tier3_blocked.append({
                         "rule": "major_budget_increase",
                         "campaign": name,
-                        "detail": f"Would raise ${budget:g} → ${new_budget:g} (≥50%) — Tier 3, never auto.",
+                        "detail": (f"Would raise {money(budget, cur, decimals=0)} → "
+                                   f"{money(new_budget, cur, decimals=0)} (≥50%) — Tier 3, never auto."),
                     })
                     continue
                 if self._deduped(company_id, f"budgetup:{name}"):
@@ -529,7 +536,7 @@ class GoogleAdsAutomation:
                         "campaign": name,
                         "daily_budget": new_budget,
                         "was_budget": budget,
-                        "reason": (f"Spend ${spend:.2f} vs value ${value:.2f} "
+                        "reason": (f"Spend {money(spend, cur)} vs value {money(value, cur)} "
                                    f"(>{BUDGET_DOWN_CPA_MULT:g}x). Propose budget cut."),
                         "data": {"was": budget, "proposed": new_budget,
                                  "spend": spend, "value": value, "cpa": cpa},
@@ -538,6 +545,7 @@ class GoogleAdsAutomation:
 
     def _anomaly_alerts(
         self, camps: list, short_by: dict, long_by: dict, alerts: list,
+        cur: str = "",
     ) -> None:
         for c in camps:
             name = (c.get("name") or "").strip()
@@ -552,7 +560,7 @@ class GoogleAdsAutomation:
                     and spend_s >= expected_short * SPEND_SPIKE_MULT):
                 alerts.append(self._alert(
                     "spend_spike", name,
-                    f"${spend_s:.2f} in {LOOKBACK_SHORT}d vs ~${expected_short:.2f} expected "
+                    f"{money(spend_s, cur)} in {LOOKBACK_SHORT}d vs ~{money(expected_short, cur)} expected "
                     f"from {LOOKBACK_LONG}d pace — investigate before changing bids.",
                     data={"spend_short": spend_s, "expected": round(expected_short, 2),
                           "spend_long": spend_l}))

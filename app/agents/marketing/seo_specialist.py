@@ -726,14 +726,14 @@ class SeoSpecialist(ContentBaseAgent):
         rows = [[k.get("keyword"), k.get("intent"), k.get("difficulty"),
                  k.get("volume_estimate"), k.get("serp_features"), k.get("cluster"),
                  k.get("notes")] for k in kws]
-        self._publish_table(
+        manifest = self._publish_table(
             f"Keyword research - {topic}",
             ["keyword", "intent", "difficulty", vol_header, "serp_features", "cluster", "notes"],
             rows,
         )
         self._auto_save(f"Keyword research for '{topic}': {len(kws)} keywords, "
                         f"clusters={len(set(k.get('cluster','') for k in kws))}")
-        instr = ("Present the full keyword table. Name exported files. " + (
+        instr = ("Present the full keyword table. " + self._files_line(manifest) + " " + (
             "The volumes are REAL (DataForSEO) - state them as data." if real_source else
             "Volumes are directional ESTIMATES - say so; real numbers need a keyword tool."))
         return (

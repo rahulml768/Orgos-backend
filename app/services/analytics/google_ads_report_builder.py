@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextvars import ContextVar
 
 from app.core.logger import get_logger
+from app.core.money import money
+from app.services.analytics.ads_platform_service import _run_async
 
 log = get_logger(__name__)
 
@@ -28,6 +31,11 @@ REPORT_TYPES = (
     "budget",
     "conversions",
     "account_health",
+    # Both added because the account itself asked for them: three of the eight above
+    # return zero rows on a Performance Max account and always will, and nothing here
+    # could answer "what did my agents change in my ad account".
+    "asset_groups",
+    "changes",
 )
 
 _DEFAULT_DAYS = {
@@ -39,14 +47,34 @@ _DEFAULT_DAYS = {
     "budget": 7,
     "conversions": 30,
     "account_health": 30,
+    "asset_groups": 30,
+    # Google keeps 30 days of change history; two weeks is the window a founder asks
+    # about ("what happened this fortnight") and it keeps the table readable.
+    "changes": 14,
 }
 
 
+#: The currency of the account THIS report is being built for. A ContextVar rather than a
+#: parameter because fifty-one call sites format money and none of them needed to know
+#: which account they were in - and rather than a module global because two companies can
+#: be building a report at the same moment, and the one thing worse than an unlabelled
+#: figure is one wearing another account's currency.
+_REPORT_CURRENCY: ContextVar[str] = ContextVar("_REPORT_CURRENCY", default="")
+
+
 def _money(v) -> str:
+    """A money figure in the currency the account is actually billed in.
+
+    This said "$" for every account that ever ran a report. On the workspace it was
+    written against - which bills in rupees - the founder opened a styled report saying
+    their daily budget was $101.35. It is ₹101.35. Nothing was converting anything; the
+    symbol was simply hard-coded, and it made every report on this account wrong by about
+    ninety times in the reader's head.
+    """
     if v is None:
         return "—"
     try:
-        return f"${float(v):,.2f}"
+        return money(float(v), _REPORT_CURRENCY.get())
     except (TypeError, ValueError):
         return "—"
 
@@ -549,7 +577,7 @@ def _spec_budget(days: int, camps: list) -> tuple:
         {"icon": "📈", "heading": "Overspending / at cap", "status": "warning",
          "items": [{"label": c.get("name"), "status": "warning",
                     "detail": f"{_pct(c.get('budget_utilization_pct'))} of period budget used"}
-                   for c in over] or [{"label": "None",
+                   for c in over] or [{"label": "Nothing at cap",
                                        "detail": "No campaign at ≥95% utilization.",
                                        "status": "pass"}]},
         {"icon": "📉", "heading": "Underspending", "status": "info",
@@ -703,6 +731,170 @@ def _spec_account_health(days: int, health: dict, findings: list, camps: list,
     return spec, ["Check", "Status", "Detail"], rows
 
 
+#: How Google names a change, and how a person would say it.
+_CHANGE_WORDS = {
+    "CAMPAIGN": "campaign", "CAMPAIGN_BUDGET": "budget",
+    "CAMPAIGN_CRITERION": "campaign targeting", "AD_GROUP": "ad group",
+    "AD_GROUP_CRITERION": "keyword", "AD_GROUP_AD": "ad",
+    "AD_GROUP_BID_MODIFIER": "bid adjustment", "ASSET": "asset",
+    "ASSET_SET": "asset set", "FEED": "feed", "FEED_ITEM": "feed item",
+    "CAMPAIGN_ASSET": "campaign asset", "AD_GROUP_ASSET": "ad group asset",
+    "CUSTOMER_ASSET": "account asset",
+}
+_VIA_WORDS = {
+    "GOOGLE_ADS_API": "through OrgOS",
+    "GOOGLE_ADS_UI": "by hand in Google Ads",
+    "GOOGLE_ADS_EDITOR": "in Google Ads Editor",
+    "GOOGLE_ADS_SCRIPTS": "by a Google Ads script",
+    "GOOGLE_ADS_MOBILE_APP": "in the Google Ads mobile app",
+    "GOOGLE_ADS_RECOMMENDATIONS": "by a Google recommendation",
+    "GOOGLE_ADS_AUTOMATED_RULE": "by an automated rule",
+    "SEARCH_ADS_360": "in Search Ads 360",
+}
+
+
+def _spec_changes(days: int, hist: dict) -> tuple:
+    """Who changed what in this account, and through what.
+
+    The point of this page is not the list - it is the split. An account touched only
+    through OrgOS behaves the way this system believes it does; one also being edited by
+    hand explains a metric that moved for a reason nothing here recorded. So the count by
+    route is the headline, and the changes are the evidence under it.
+    """
+    events = hist.get("events") or []
+    by_us = int(hist.get("by_us") or 0)
+    by_hand = int(hist.get("by_hand") or 0)
+
+    rows = []
+    items = []
+    for e in events:
+        what = _CHANGE_WORDS.get(e.get("what") or "", (e.get("what") or "").lower())
+        via = _VIA_WORDS.get(e.get("via") or "", (e.get("via") or "").lower())
+        op = (e.get("operation") or "").lower()
+        fields = (e.get("fields") or "").replace(",", ", ")
+        rows.append([e.get("at"), what, op, e.get("campaign") or "—",
+                     e.get("by") or "—", via, fields])
+        if len(items) < 12:
+            items.append({
+                "label": f"{op} {what}" + (f" — {e.get('campaign')}" if e.get("campaign") else ""),
+                "status": "info" if e.get("via") == "GOOGLE_ADS_API" else "warning",
+                "detail": f"{e.get('at')} · {via} · {e.get('by') or 'unknown user'}"
+                          + (f" · fields: {fields}" if fields else ""),
+            })
+
+    sections = [
+        {"icon": "🧾", "heading": f"Who changed this account — last {days} days",
+         "status": "pass" if not by_hand else "warning",
+         "note": ("Every change below is Google's own record. "
+                  + ("Everything in this window came through OrgOS."
+                     if not by_hand else
+                     f"{by_hand} change(s) were made outside OrgOS - by a person working "
+                     f"in the account directly. That is not a fault, but it explains "
+                     f"movement this system did not cause.")),
+         "items": [
+             {"label": "Changes through OrgOS", "detail": str(by_us), "status": "info"},
+             {"label": "Changes made by hand", "detail": str(by_hand),
+              "status": "warning" if by_hand else "info"},
+             {"label": "Window", "detail": f"last {days} days (Google keeps 30)",
+              "status": "info"},
+         ]},
+    ]
+    if items:
+        sections.append({"icon": "🕐", "heading": "Most recent changes",
+                         "status": "info", "items": items})
+    else:
+        sections.append({
+            "icon": "🕐", "heading": "Nothing changed",
+            "status": "info",
+            "items": [{"label": "No changes recorded", "status": "info",
+                       "detail": f"Google has no change events for the last {days} days. "
+                                 f"The account was not touched."}]})
+
+    spec = {
+        "title": "Google Ads Change History",
+        "subtitle": f"Last {days} days · {len(events)} change(s)",
+        "summary": [
+            f"{by_us} change(s) came through OrgOS and {by_hand} were made by hand.",
+            "Google keeps 30 days of change history; anything older is gone from this record.",
+        ],
+        "stats": [
+            {"label": "Changes", "value": str(len(events))},
+            {"label": "Through OrgOS", "value": str(by_us)},
+            {"label": "By hand", "value": str(by_hand)},
+        ],
+        "sections": sections,
+        "footer": "Source: Google Ads change history",
+    }
+    headers = ["when", "what", "operation", "campaign", "who", "via", "fields changed"]
+    return spec, headers, rows
+
+
+def _spec_asset_groups(days: int, data: dict, expected_domain: str = "") -> tuple:
+    """What a Performance Max campaign actually runs on.
+
+    Also the one place a wrong landing domain becomes visible: PMax sends every click to
+    the asset group's final URL, and nothing else in the suite reads it.
+    """
+    groups = data.get("asset_groups") or []
+    rows = []
+    items = []
+    spend = 0.0
+    for g in groups:
+        spend += float(g.get("cost") or 0)
+        rows.append([g.get("name"), g.get("campaign"), g.get("status"),
+                     g.get("campaign_status"), _money(g.get("cost")),
+                     _num(g.get("clicks")), _num(g.get("impressions")),
+                     _num(g.get("conversions")), g.get("final_url")])
+        url = g.get("final_url") or ""
+        off_domain = bool(expected_domain and url and expected_domain not in url)
+        items.append({
+            "label": f"{g.get('name')} — {g.get('campaign')}",
+            "status": "issue" if off_domain else (
+                "info" if (g.get("campaign_status") or "") != "ENABLED" else "pass"),
+            "detail": (
+                f"{g.get('status')} in a {g.get('campaign_status')} campaign · "
+                f"{_money(g.get('cost'))} · {_num(g.get('clicks'))} clicks · "
+                f"{_num(g.get('conversions'))} conversions · sends traffic to {url or '—'}"
+                + (f" — which is NOT {expected_domain}, so every click lands somewhere "
+                   f"other than the site this campaign is meant to promote."
+                   if off_domain else "")),
+        })
+
+    sections = [{
+        "icon": "🧩",
+        "heading": f"Asset groups — last {days} days",
+        "status": "info",
+        "note": ("Performance Max has no keywords, no search-term report of its own and no "
+                 "responsive search ads. These asset groups are what it runs on, so the "
+                 "keyword, search-term and ad reports will be empty for it by design - not "
+                 "because something is broken."),
+        "items": items or [{
+            "label": "No asset groups", "status": "warning",
+            "detail": "There is no Performance Max asset group in this account. Either "
+                      "there is no PMax campaign, or one was created without a group - in "
+                      "which case it cannot serve."}],
+    }]
+
+    spec = {
+        "title": "Performance Max Asset Groups",
+        "subtitle": f"Last {days} days · {len(groups)} asset group(s)",
+        "summary": [
+            f"{len(groups)} asset group(s) carrying {_money(spend)} of spend in this window.",
+            "Keyword, search-term and ad reports do not apply to Performance Max - this "
+            "is the report that describes it.",
+        ],
+        "stats": [
+            {"label": "Asset groups", "value": str(len(groups))},
+            {"label": "Spend", "value": _money(spend)},
+        ],
+        "sections": sections,
+        "footer": "Source: Google Ads asset_group",
+    }
+    headers = ["asset group", "campaign", "group status", "campaign status", "spend",
+               "clicks", "impressions", "conversions", "final URL"]
+    return spec, headers, rows
+
+
 def build_google_ads_report(agent, report_type: str, days: int | None = None,
                             campaign: str = ""):
     """Build + publish one Google Ads report. Returns (result_dict, action_dict)."""
@@ -715,6 +907,16 @@ def build_google_ads_report(agent, report_type: str, days: int | None = None,
     blocked = agent._require_connected() if hasattr(agent, "_require_connected") else None
     if blocked:
         return blocked
+
+    # Asked once per report, before any figure is formatted.
+    try:
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        _REPORT_CURRENCY.set(_run_async(
+            GoogleAdsApiService().account_currency(agent.company_id)) or "")
+    except Exception as e:
+        log.debug(f"report currency unavailable: {e}")
+        _REPORT_CURRENCY.set("")
 
     days = int(days) if days else _DEFAULT_DAYS[kind]
     days = max(1, min(days, 365))
@@ -809,6 +1011,28 @@ def build_google_ads_report(agent, report_type: str, days: int | None = None,
                 return agent._err("google_ads_report",
                                  (health or {}).get("error") or "tracking read failed")
             spec, headers, rows = _spec_conversions(days, health)
+
+        elif kind == "changes":
+            hist = _run(svc.change_history(cid, days=days))
+            if not (hist or {}).get("success"):
+                return agent._err("google_ads_report",
+                                  (hist or {}).get("error") or "change history read failed")
+            spec, headers, rows = _spec_changes(days, hist)
+
+        elif kind == "asset_groups":
+            data = _run(svc.asset_groups(cid, days=days))
+            if not (data or {}).get("success"):
+                return agent._err("google_ads_report",
+                                  (data or {}).get("error") or "asset group read failed")
+            # The site this campaign is supposed to promote, so a final URL pointing at a
+            # preview build or an old domain is named rather than merely printed.
+            expected = ""
+            try:
+                site = str(agent._company_website() or "")
+                expected = site.split("//")[-1].split("/")[0].replace("www.", "")
+            except Exception as e:
+                log.debug(f"expected domain unavailable: {e}")
+            spec, headers, rows = _spec_asset_groups(days, data, expected)
 
         else:  # account_health
             async def _health():

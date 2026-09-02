@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.core.logger import get_logger
+from app.core.money import money, symbol
 from app.services.analytics.ads_funnel_attribution import (
     FunnelReport,
     build_funnel_report,
@@ -91,19 +92,29 @@ def build_ads_revenue_funnel(company_id: str, *, days: int = 30) -> dict:
     )
     payload = report.to_dict()
     totals = report.totals
+    # What this account bills in. Asked once, here, because every figure below is a
+    # figure the founder reads - and until now they were all stamped "$" whatever the
+    # account actually charges in.
+    currency = ""
+    try:
+        from app.services.analytics.google_ads_api_service import GoogleAdsApiService
+
+        currency = _run_async(GoogleAdsApiService().account_currency(company_id)) or ""
+    except Exception as e:
+        log.debug(f"funnel: account currency unavailable: {e}")
 
     instruction_parts = [
         f"Ads→Lead→Revenue funnel for the last {days} days "
         f"(attribution: {report.attribution_model}).",
         "ads_conv is Google's platform conversion count - NOT OrgOS leads. "
         "leads / conversations / meetings / deals_won / revenue are first-party.",
-        f"Totals: spend ${totals.spend:,.2f}, clicks {totals.clicks}, "
+        f"Totals: spend {money(totals.spend, currency)}, clicks {totals.clicks}, "
         f"leads {totals.leads}, meetings {totals.meetings}, "
         f"deals won {totals.deals_won}, revenue "
-        f"{('$' + format(totals.revenue, ',.2f')) if totals.revenue else 'unvalued'}.",
+        f"{money(totals.revenue, currency) if totals.revenue else 'unvalued'}.",
     ]
     if totals.cpl is not None:
-        instruction_parts.append(f"Blended CPL ${totals.cpl:,.2f}.")
+        instruction_parts.append(f"Blended CPL {money(totals.cpl, currency)}.")
     if totals.revenue_roas is not None:
         instruction_parts.append(f"Revenue ROAS {totals.revenue_roas}x.")
     if report.gaps:
@@ -114,12 +125,23 @@ def build_ads_revenue_funnel(company_id: str, *, days: int = 30) -> dict:
             "funnel is empty, do not invent a channel mix."
         )
 
+    if currency:
+        # Said once, plainly, so a summary written from this cannot quietly re-denominate
+        # it: every figure above is already in this currency and none may be converted.
+        instruction_parts.append(
+            f"All money here is {currency} - this account bills in {currency}. Use that "
+            f"currency when you report these figures; never restate them in another.")
+
     return {
         "success": True,
+        "currency": currency or None,
         **payload,
         "table": {
             "title": f"Ads → Revenue funnel — last {days} days",
-            "headers": report.table_headers(),
+            "headers": [f"{h} ({symbol(currency)})"
+                        if currency and h in ("spend", "revenue", "CPL", "cost/meeting")
+                        else h
+                        for h in report.table_headers()],
             "rows": report.table_rows(),
         },
         "instruction": " ".join(instruction_parts),

@@ -1643,6 +1643,8 @@ class EmployeeAgent:
     #: one. Empty here on purpose: a researcher owns no account and searching the web
     #: first is exactly its job.
     _ACCOUNT_EYES: tuple = ()
+    #: Tools that talk about a campaign and must not run before the account is read once.
+    _ACCOUNT_BLIND_FIRST: tuple = ()
 
     def _account_first(self, name: str):
         """Refuse the FIRST web search by an agent that has not opened its own account.
@@ -1663,21 +1665,40 @@ class EmployeeAgent:
         if name in self._ACCOUNT_EYES:
             self._account_opened = True
             return None
-        if name not in ("web_search", "search_web", "deep_research"):
+        blind_search = name in ("web_search", "search_web", "deep_research")
+        # AND THE SAME RULE FOR THE ACCOUNT'S OWN CONTENTS. Searching the web blind was
+        # only the loudest version of this. Measured on one account in one sweep: asked for
+        # the state of their Performance Max campaign, the agent described "Zavorik AI
+        # Performance Max India" - a campaign that does not exist; asked to change a daily
+        # budget, it requested a landing page URL; asked to switch an existing campaign on,
+        # it asked for the URL and budget needed to build a new one. Every one of those
+        # answers is about a campaign, and in every one the account holding the real
+        # campaign had not been read. A tool that plans or launches is not a way to find
+        # out what is already there.
+        blind_campaign = name in getattr(self, "_ACCOUNT_BLIND_FIRST", ())
+        if not (blind_search or blind_campaign):
             return None
         if getattr(self, "_account_opened", False) or getattr(self, "_told_to_open_account", False):
             return None
         self._told_to_open_account = True
+        if blind_search:
+            why = ("You have not looked at the account this question is about. What is in it "
+                   "- the campaigns, the budgets, the conversion setup, whether it is ready "
+                   "to launch - is a fact you can read, and the web cannot tell you any of "
+                   f"it. Run one of {', '.join(self._ACCOUNT_EYES[:4])} first. If you still "
+                   "need the outside world after that, search then and it will go through.")
+            msg = "searched the web before opening the account"
+        else:
+            why = ("Nothing ran. This is about a campaign, and you have not opened the "
+                   "account to see which campaigns exist, what they are called, what they "
+                   f"cost or whether they are running. Read it first with one of "
+                   f"{', '.join(self._ACCOUNT_EYES[:4])}. If the founder named a campaign, "
+                   "it is probably already there - answer about THAT one rather than "
+                   "designing a new one or asking them for details the account already has.")
+            msg = "planned a campaign before opening the account"
         return (
-            {"error": "the account has not been opened yet",
-             "instruction": (
-                 "You have not looked at the account this question is about. What is in it "
-                 "- the campaigns, the budgets, the conversion setup, whether it is ready "
-                 "to launch - is a fact you can read, and the web cannot tell you any of "
-                 f"it. Run one of {', '.join(self._ACCOUNT_EYES[:4])} first. If you still "
-                 "need the outside world after that, search then and it will go through.")},
-            {"type": "error", "tool": name,
-             "message": "searched the web before opening the account"},
+            {"error": "the account has not been opened yet", "instruction": why},
+            {"type": "error", "tool": name, "message": msg},
         )
 
     def _execute(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
@@ -1750,8 +1771,28 @@ class EmployeeAgent:
             cache[key] = result
         return result
 
+    def _before_dispatch(self, name: str, args: dict):
+        """A subclass veto that runs BEFORE any handler. Return None to let the call run.
+
+        Exists because guards kept being written one line too late. Both of the ones this
+        file had - "open your own account before searching the web", and the ads agent's
+        "do not queue an ads change with the generic approval tool" - sat after the
+        built-in dispatch chain, so the handler they were meant to intercept had already
+        returned. Neither had ever fired. A guard that cannot run is worse than no guard,
+        because the reviews stop looking for the behaviour it was supposed to prevent.
+        """
+        return None
+
     def _dispatch_call(self, name: str, args: dict, delegations: list) -> tuple[dict, dict]:
         self._emit_tool_activity(name, args)
+        # GUARDS FIRST. Everything below this point is a handler that returns, so anything
+        # meant to intercept a call has to be above them, not among them.
+        first = self._account_first(name)
+        if first is not None:
+            return first
+        vetoed = self._before_dispatch(name, args)
+        if vetoed is not None:
+            return vetoed
         if name == "clarify":
             return self._clarify(args)
         if name == "web_search":
@@ -1788,9 +1829,6 @@ class EmployeeAgent:
             return self._consult_teammate(args)
         if name == "open_toolkit":
             return self._open_toolkit(args)
-        first = self._account_first(name)
-        if first is not None:
-            return first
         # What ran, kept so the answer can be checked against it - see `_result`.
         try:
             self._tools_used.append(name)
@@ -3072,6 +3110,28 @@ class EmployeeAgent:
         except Exception as e:
             log.warning(f"publish_landing_page_preview failed: {e}")
             return None
+
+    def _files_line(self, *manifests) -> str:
+        """What to say about exported files - naming only ones that exist.
+
+        Three tools ended their instruction with "Name exported files." unconditionally,
+        and the publisher they call returns None when there is nothing to write. So on an
+        empty account the model was TOLD to name files that were never created, and did:
+        it offered the founder "google-ads-live-insights.html / .xlsx" over a report whose
+        table had no rows. That is not the model inventing something - it is the model
+        obeying an instruction that was not true, which is the harder bug and the one that
+        makes every other number in the reply look invented too.
+        """
+        names: list[str] = []
+        for m in manifests:
+            for f in ((m or {}).get("files") or []):
+                n = (f or {}).get("name")
+                if n:
+                    names.append(str(n))
+        if not names:
+            return ("No files were exported - there was nothing to put in one. Do not "
+                    "offer, name or link any file.")
+        return "Exported files, name them exactly: " + ", ".join(names) + "."
 
     def _tools_used_described(self) -> list[str]:
         """What ran, each with a few words on what it does.

@@ -127,6 +127,39 @@ def _e(v: Any) -> str:
     return html.escape("" if v is None else str(v))
 
 
+#: The markers a language model reaches for without being asked. Applied AFTER escaping,
+#: so the input is already inert text and these can only ever produce the tags below.
+_MD_LINK = re.compile(r"\[([^\]\n]{1,120})\]\((https?://[^\s)]{1,400})\)")
+_MD_BOLD = re.compile(r"\*\*([^*\n]{1,300}?)\*\*")
+_MD_CODE = re.compile(r"`([^`\n]{1,200}?)`")
+_MD_ITALIC = re.compile(r"(?<![\w*])[*_]([^*_\n]{1,200}?)[*_](?![\w*])")
+
+
+def _rich(v: Any) -> str:
+    """Escaped text, with the few markdown markers a model writes turned into HTML.
+
+    Reports are assembled from prose an LLM wrote, and an LLM writes `**Tracking**` whether
+    or not anyone asked it to. Every one of those markers used to survive escaping and land
+    in the styled report exactly as typed, so the founder opened an agency-grade page with
+    literal asterisks in it - which reads as broken software, and casts doubt on the
+    numbers printed beside them.
+
+    Escaping happens FIRST and is never undone: by the time these patterns run, any HTML in
+    the model's output is already inert text, so the only tags this can create are the four
+    it writes itself, and links are held to the same http(s) rule as everywhere else.
+    Anything unmatched is left exactly as it was - a lone asterisk inside a keyword stays a
+    lone asterisk.
+    """
+    out = _e(v)
+    out = _MD_LINK.sub(
+        lambda m: (f'<a href="{m.group(2)}" target="_blank" rel="noopener noreferrer">'
+                   f'{m.group(1)}</a>'), out)
+    out = _MD_BOLD.sub(r"<strong>\1</strong>", out)
+    out = _MD_CODE.sub(r"<code>\1</code>", out)
+    out = _MD_ITALIC.sub(r"<em>\1</em>", out)
+    return out
+
+
 def _safe_url(u: Any) -> str | None:
     """Only http(s) URLs become live links - a hallucinated javascript:/data: URL from
     model output must never reach an href."""
@@ -183,7 +216,7 @@ def _evidence_panel(sources: list | None) -> str:
 def _note_block(label: str, text: Any) -> str:
     if not text:
         return ""
-    return f'<div class="inote"><b>{_e(label)}:</b> {_e(text)}</div>'
+    return f'<div class="inote"><b>{_e(label)}:</b> {_rich(text)}</div>'
 
 
 def _conflict_block(conflicts: list | None, note: Any) -> str:
@@ -373,14 +406,14 @@ def _render_item(it: dict) -> str:
     extra += _note_block("Why we believe this", it.get("why"))
     extra += _note_block("So what", it.get("implication"))
     extra += _conflict_block(it.get("conflicts"), it.get("conflict_note"))
-    detail = f'<div class="idetail">{_e(it.get("detail"))}</div>' if it.get("detail") else ""
+    detail = f'<div class="idetail">{_rich(it.get("detail"))}</div>' if it.get("detail") else ""
     badge_parts = [b for b in (
         _badge(it.get("status")) if it.get("status") else "",
         _confidence_badge(it.get("confidence")),
     ) if b]
     badges = f'<div class="ibadges">{"".join(badge_parts)}</div>' if badge_parts else ""
     return (f'<div class="item"><span class="idot" style="background:{dot}"></span>'
-            f'<div class="itxt"><div class="ilabel">{_e(it.get("label"))}</div>{detail}{extra}</div>{badges}</div>')
+            f'<div class="itxt"><div class="ilabel">{_rich(it.get("label"))}</div>{detail}{extra}</div>{badges}</div>')
 
 
 def _timeline(actions: list[dict]) -> str:
@@ -393,7 +426,7 @@ def _timeline(actions: list[dict]) -> str:
             meta = " · ".join(x for x in [f'Impact: {_e(a["impact"])}' if a.get("impact") else "",
                                           f'Effort: {_e(a["effort"])}' if a.get("effort") else ""] if x)
             rows += (f'<div class="action"><span class="anum">{i}</span>'
-                     f'<div class="abody"><div class="atext">{_e(a.get("action"))}</div>'
+                     f'<div class="abody"><div class="atext">{_rich(a.get("action"))}</div>'
                      + (f'<div class="ameta">{meta}</div>' if meta else "")
                      + f'</div><span class="pri" style="color:{pcol};background:{pbg}">'
                      f'{_e((a.get("priority") or "medium").title())}</span></div>')
@@ -408,7 +441,7 @@ def _timeline(actions: list[dict]) -> str:
         items = ""
         for a in buckets[k]:
             pcol, pbg = _PRIORITY.get((a.get("priority") or "medium").lower(), _PRIORITY["medium"])
-            items += (f'<div class="tl-item"><div class="tl-text">{_e(a.get("action"))}</div>'
+            items += (f'<div class="tl-item"><div class="tl-text">{_rich(a.get("action"))}</div>'
                       f'<span class="pri" style="color:{pcol};background:{pbg}">'
                       f'{_e((a.get("priority") or "medium").title())}</span></div>')
         groups += f'<div class="tl-group"><div class="tl-dot"></div><div class="tl-when">{_e(k)}</div>{items}</div>'
@@ -417,7 +450,7 @@ def _timeline(actions: list[dict]) -> str:
 
 def render_report_html(spec: dict) -> str:
     title = _e(spec.get("title") or "Report")
-    subtitle = _e(spec.get("subtitle") or "")
+    subtitle = _rich(spec.get("subtitle") or "")
     sections = spec.get("sections") or []
 
     counts = {"pass": 0, "warning": 0, "issue": 0}
@@ -457,12 +490,12 @@ def render_report_html(spec: dict) -> str:
 
     summary_html = ""
     if spec.get("summary"):
-        lis = "".join(f"<li>{_e(b)}</li>" for b in spec["summary"])
+        lis = "".join(f"<li>{_rich(b)}</li>" for b in spec["summary"])
         summary_html = f'<section class="card"><h2>Summary</h2><ul class="sum">{lis}</ul></section>'
 
     sec_html = []
     for s in sections:
-        head = f'{_e(s.get("icon") or "")} {_e(s.get("heading") or "Section")}'.strip()
+        head = f'{_e(s.get("icon") or "")} {_rich(s.get("heading") or "Section")}'.strip()
         badge = _badge(s.get("status")) if s.get("status") else ""
         note = f'<p class="note">{_e(s.get("note"))}</p>' if s.get("note") else ""
         body = ""
@@ -479,7 +512,7 @@ def render_report_html(spec: dict) -> str:
         sec_html.append(f'<section class="card"><div class="sechead"><h2>{head}</h2>{badge}</div>{note}{body}</section>')
 
     plan_html = _timeline(spec["action_plan"]) if spec.get("action_plan") else ""
-    footer = _e(spec.get("footer") or "Generated by Zavorik AI")
+    footer = _rich(spec.get("footer") or "Generated by Zavorik AI")
     ts = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
 
     return f"""<!doctype html>
@@ -790,7 +823,7 @@ def _takeaways(points: list) -> str:
 def _dossier_hero(spec: dict) -> str:
     badge = _e(spec.get("badge") or "Research Report")
     title = _e(spec.get("title") or "Report")
-    subtitle = _e(spec.get("subtitle") or "")
+    subtitle = _rich(spec.get("subtitle") or "")
     ts = datetime.now(timezone.utc).strftime("%d %b %Y")
     stats = [s for s in (spec.get("stats") or []) if s.get("label")]
     stat_html = "".join(
@@ -856,7 +889,7 @@ def render_dossier_html(spec: dict) -> str:
 
     summary_html = ""
     if spec.get("summary"):
-        lis = "".join(f"<li>{_e(b)}</li>" for b in spec["summary"])
+        lis = "".join(f"<li>{_rich(b)}</li>" for b in spec["summary"])
         col, bg, fg = _ACCENTS["violet"]
         summary_html = (f'<section class="dcard" style="border-left-color:{col}">'
                          f'<div class="sechead"><div class="dsechead-l">'
@@ -865,7 +898,7 @@ def render_dossier_html(spec: dict) -> str:
 
     nav_html = _dossier_nav(sections)
     sections_html = "".join(_dossier_section(s, i) for i, s in enumerate(sections, 1))
-    footer = _e(spec.get("footer") or "Generated by Zavorik AI")
+    footer = _rich(spec.get("footer") or "Generated by Zavorik AI")
     ts = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
 
     return f"""<!doctype html>

@@ -400,8 +400,16 @@ def _tool_refused_anywhere(result: dict) -> bool:
     sits two levels below the reply.
     """
     def walk(node: dict) -> bool:
-        if any((a or {}).get("type") == "error" for a in (node.get("actions") or [])):
-            return True
+        for a in (node.get("actions") or []):
+            a = a or {}
+            # An error, or a guard that sent the call back. `deferred` is a tool saying
+            # "I did not do this" in its own words - the account-first guard, the generic
+            # approval bypass, the copy that would be truncated, the planner reached for
+            # after an approval was already queued. None of those are errors, and until
+            # now none of them were visible here, so a run where every tool declined to
+            # act still read as a run that produced something.
+            if a.get("type") == "error" or a.get("deferred"):
+                return True
         return any(walk(d) for d in (node.get("delegations") or []) if isinstance(d, dict))
 
     return walk(result or {})
@@ -462,6 +470,32 @@ def _delegation_user_instruction(
             "client name, a metric, a date or a quote to fill the gap - a fabricated "
             "testimonial or results table is worse than no case study, because the founder "
             "may send it to a real customer."
+        )
+
+    # NOTHING WAS BUILT AND NOTHING MOVED, SO NOTHING WAS "SET UP".
+    #
+    # Measured three times on one request: the founder asked to switch an existing campaign
+    # on; Logan replied that it still needed a landing URL and a daily budget; and Alex
+    # opened with "Logan ne sab set kar diya hai" - Logan has set it all up - and then
+    # printed the list of things Logan said were missing, directly underneath. The opener
+    # contradicted the body it was introducing.
+    #
+    # The cause is this function's own default, which frames every deliverable as something
+    # the specialist PRODUCED. When the deliverable is a question, that framing turns a
+    # request into a completion. Whether anything was produced is a fact about the run -
+    # files, assets, or a write - not a judgement about the prose, so it is checked here
+    # and the framing follows it.
+    if not artifacts and not generated_assets and not result.get("changed_something"):
+        who = specialist_name or "The specialist"
+        return (
+            f"{who} BUILT NOTHING AND CHANGED NOTHING in this run - no file, no asset, no "
+            "edit to any account. Relay what they actually said, and let its shape decide "
+            "yours: if it is a finding, report the finding; if it is a question, put the "
+            "question to the user as a question. Do NOT open with a line saying they set it "
+            "up, prepared it, got it ready, produced or completed anything - an opener that "
+            "contradicts the message underneath it is worse than no opener. Do not add "
+            "specifics of your own: no campaign structure, budget, bid, keyword, headline, "
+            "file or metric that is not already in their words."
         )
 
     output_low = (result.get("output") or "").lower()

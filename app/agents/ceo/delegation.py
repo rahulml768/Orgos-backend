@@ -47,10 +47,10 @@ _CURRENCY_IN_LABEL = re.compile(
     r"[^)]*\)\s*$",
     re.IGNORECASE)
 
-#: What a currency code looks like to a founder. Anything not here shows as its code,
-#: which is still correct - it is a label, not a conversion.
-_CURRENCY_SYMBOL = {"INR": "\u20b9", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3",
-                    "JPY": "\u00a5", "AUD": "A$", "CAD": "C$", "SGD": "S$", "AED": "AED"}
+#: One map, in app.core.money - the report that says what was SPENT needs the same answer
+#: as the form that asks what to spend, and while they each kept their own copy, one of
+#: them was wrong: the funnel report stamped "$" on an account that bills in rupees.
+from app.core.money import SYMBOL as _CURRENCY_SYMBOL
 
 
 

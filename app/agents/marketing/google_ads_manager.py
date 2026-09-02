@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.agents.base import tool
 from app.agents.marketing.ads_channel_base import AdsChannelAgent
 from app.core.logger import get_logger
+from app.core.money import money
 # Shared with the platform service - these tools are sync, the API client is async,
 # and the agent loop may or may not already be inside a loop when it calls them.
 from app.services.analytics.ads_platform_service import _run_async
@@ -383,7 +384,11 @@ class GoogleAdsManager(AdsChannelAgent):
                 "top/worst, waste, actions), campaigns (roster + health 🟢🟡🔴 + IS), "
                 "keywords (PPC winners/losers + QS), search_terms (waste → negatives), "
                 "ads (best/worst creatives), budget (utilization), conversions (tracking "
-                "health), account_health (weekly PPC audit). PDF via Download PDF on the "
+                "health), account_health (weekly PPC audit), asset_groups (what a "
+                "Performance Max campaign actually runs on - keywords/search_terms/ads do "
+                "NOT apply to PMax, this is the report that describes it), changes (who "
+                "changed this account in the last 14 days and whether it was us or a "
+                "person working in Google Ads directly). PDF via Download PDF on the "
                 "HTML; Excel opens in Google Sheets. Prefer this over dumping raw metrics "
                 "when the founder asks for a report.",
                 {
@@ -392,6 +397,7 @@ class GoogleAdsManager(AdsChannelAgent):
                         "enum": [
                             "performance", "campaigns", "keywords", "search_terms",
                             "ads", "budget", "conversions", "account_health",
+                            "asset_groups", "changes",
                         ],
                     },
                     "days": {"type": "integer",
@@ -506,6 +512,36 @@ class GoogleAdsManager(AdsChannelAgent):
                   "headlines", "descriptions", "keywords", "bidding_strategy",
                   "campaign_type", "long_headline", "business_name")
         args = dict(args)
+
+        # A CAMPAIGN THAT ALREADY EXISTS CANNOT BE PRE-FLIGHTED. This checks whether a
+        # campaign could be CREATED, and given the name of one that is already in the
+        # account it answered "there is no campaign yet - write the headlines, descriptions
+        # and keywords first". Measured end to end: the founder asked to switch on
+        # "AI Agents Plus Real People", the enable approval was queued correctly, this ran
+        # next, and its answer turned into "send me the landing page URL and the ad copy" -
+        # for a campaign that has both, and that the founder had just asked to turn ON.
+        named = str(args.get("campaign_name") or args.get("name") or "").strip()
+        if named:
+            try:
+                existing = self._list_campaigns()[0].get("campaigns") or []
+            except Exception as e:
+                log.debug(f"preflight: campaign list unavailable: {e}")
+                existing = []
+            match = next((c for c in existing
+                          if str(c.get("name") or "").strip().lower() == named.lower()), None)
+            if match:
+                return (
+                    {"already_exists": True, "campaign": match,
+                     "instruction": (
+                         f"'{match.get('name')}' is ALREADY in this account - it is "
+                         f"{match.get('status')}, type {match.get('type')}, daily budget "
+                         f"{match.get('daily_budget')}. There is nothing to pre-flight: this "
+                         f"checks whether a campaign can be CREATED. Do not ask the founder "
+                         f"for a landing page or ad copy for a campaign that already has "
+                         f"them. If they asked to turn it on, the enable approval is the "
+                         f"whole job; to inspect it, read the account instead.")},
+                    {"type": "preflight_skipped", "campaign": match.get("name"),
+                     "reason": "already exists"})
 
         # A CHECK RUN ON NOTHING REPORTS NOTHING USEFUL. Asked to launch a PMax campaign
         # with a budget the founder had just named, this was called with every field empty
@@ -787,6 +823,58 @@ class GoogleAdsManager(AdsChannelAgent):
                        "results": "experiment_results"},
     }
 
+    def _before_dispatch(self, name: str, args: dict):
+        """The generic approval tool, refused once where a typed path exists.
+
+        This used to live in `_execute_extra`, which the base class never reaches for a
+        tool it handles itself - so for as long as it has existed it has done nothing, and
+        the account collected `agent_review` cards the ads executor cannot act on. Three
+        of them were created today against one real `ads_budget_change`. The founder
+        presses approve on those and nothing happens, which is the worst failure available
+        here: not a refusal, not an error, a button that lies.
+
+        Refused ONCE, naming the real paths. The second attempt is allowed because some
+        approval genuinely outside these tools must stay reachable - but the model is told
+        plainly what that card will and will not do, rather than being invited to retry.
+        """
+        # ONE QUEUED CHANGE IS THE WHOLE ANSWER. Asked to switch an existing campaign on,
+        # the enable approval is queued correctly - and then the turn keeps going, reaches
+        # for a planner, and the founder is told about a Search campaign at INR 1500 that
+        # nobody created, instead of the PMax campaign at 101.35 they asked about. The
+        # invention is not the model being careless; it is the model still looking for work
+        # after the work was done, and a planner will always answer.
+        if getattr(self, "_queued_tools", None) and name in (
+                "plan_work", "launch_ads_campaign", "preflight_campaign",
+                "enable_campaign", "set_campaign_budget"):
+            queued = ", ".join(sorted(self._queued_tools))
+            log.info(f"[google_ads] {name} after a queued approval ({queued}) - stopping")
+            return ({"already_queued": sorted(self._queued_tools),
+                     "instruction": (
+                         "Nothing further ran. What the founder asked for is already "
+                         "waiting on their approval - that IS the finished job for this "
+                         "turn. Tell them exactly what is queued and what approving it will "
+                         "do. Do not plan, design or describe a different campaign; they "
+                         "did not ask for one, and anything you say about it would be "
+                         "invented.")},
+                    {"type": "note", "tool": name, "deferred": True})
+
+        if name == "request_approval" and not getattr(self, "_approval_bypass_warned", False):
+            self._approval_bypass_warned = True
+            log.info("[google_ads] request_approval used where a typed path exists - "
+                     "sending it back once")
+            return ({"not_yet": True, "use_instead": self._OWN_APPROVAL_PATHS,
+                     "instruction": (
+                         "Nothing was queued. The generic approval tool creates a card that "
+                         "records a decision and CHANGES NOTHING in the ad account when "
+                         "approved - it skips the pre-launch checks and carries no budget, "
+                         "bid or copy with it. Use the one built for this job: "
+                         + self._OWN_APPROVAL_PATHS + ". Only if what you are approving is "
+                         "genuinely none of those - something outside this ad account - "
+                         "call request_approval again, knowing the founder's approval will "
+                         "not move anything in Google Ads.")},
+                    {"type": "note", "tool": "request_approval", "deferred": True})
+        return super()._before_dispatch(name, args)
+
     def _execute_extra(self, name: str, args: dict):
         if name == "launch_ads_campaign":
             # NORMALISED BEFORE THE BASE CLASS SEES IT, not in a branch further down: the
@@ -814,6 +902,9 @@ class GoogleAdsManager(AdsChannelAgent):
                 # calls it `experiment_name`. One field on the way in, both on the way out.
                 args = {**args,
                         "name": args.get("experiment_name") or args.get("name") or ""}
+            off = self._off_menu(f"{name}.action", act, set(alias))
+            if off:
+                return off
             fallback = {"manage_ad": "check_ad_copy", "experiment": "experiment_results",
                         "manage_keywords": "add_keywords"}[name]
             name = alias.get(act) or fallback
@@ -868,20 +959,6 @@ class GoogleAdsManager(AdsChannelAgent):
                              "the tag needs fixing, or launch on maximize_clicks or "
                              "manual_cpc meanwhile.")},
                         {"type": "note", "tool": name, "deferred": True})
-
-        if name == "request_approval" and not getattr(self, "_approval_bypass_warned", False):
-            self._approval_bypass_warned = True
-            log.info("[google_ads] request_approval used where a launcher exists - "
-                     "sending it back once")
-            return ({"not_yet": True, "use_instead": self._OWN_APPROVAL_PATHS,
-                     "instruction": (
-                         "Do not queue this with the generic approval tool - it skips the "
-                         "pre-launch checks and produces a card that cannot actually build "
-                         "the campaign when approved. Use the one for this job: "
-                         + self._OWN_APPROVAL_PATHS + ". If what you are approving is "
-                         "genuinely none of those, call request_approval again and say in "
-                         "the summary why none of them fit.")},
-                    {"type": "note", "tool": "request_approval", "deferred": True})
 
         return self._execute_extra_inner(name, args)
 
@@ -1004,6 +1081,17 @@ class GoogleAdsManager(AdsChannelAgent):
                                                    args.get("final_url") or ""))
                 return (out, {"type": "ad_copy_check", "allowed": out.get("allowed"),
                               "issues": len(out.get("issues") or [])})
+            over = self._copy_over_length(heads, descs)
+            if name in ("create_rsa", "replace_ad") and over and not getattr(
+                    self, "_told_to_shorten_ad", False):
+                self._told_to_shorten_ad = True
+                return ({"error": "this copy will be cut", "problems": over,
+                         "instruction": (
+                             "No ad was created. Google truncates over-length lines "
+                             "instead of refusing them, so this would run cut off:\n  "
+                             + "\n  ".join(over)
+                             + "\nRewrite those and call this again.")},
+                        {"type": "error", "tool": name, "message": "copy over length"})
             if name == "create_rsa":
                 out = _run_async(svc.create_rsa(
                     self.company_id, camp, heads, descs, args.get("final_url") or "",
@@ -1027,6 +1115,11 @@ class GoogleAdsManager(AdsChannelAgent):
             from app.services.analytics.google_ads_api_service import GoogleAdsApiService
             svc = GoogleAdsApiService()
             about = (args.get("about") or "campaigns").strip().lower()
+            off = self._off_menu("about", args.get("about"),
+                                 {"campaigns", "ads", "keywords", "search_terms",
+                                  "conversions", "tracking"})
+            if off:
+                return off
             camp = args.get("campaign_name") or ""
             days = int(args.get("days") or 30)
             if about == "ads":
@@ -1111,6 +1204,11 @@ class GoogleAdsManager(AdsChannelAgent):
                 return self._landing_page_fit(_fill("offer"))
             if about == "bid_changes":
                 return self._propose_bid_adjust(_fill("performance", "goal"))
+            off = self._off_menu("plan_work.about", about,
+                                 {"keywords", "ad_copy", "account_audit", "landing_page",
+                                  "bid_changes", "structure", "campaign"})
+            if off:
+                return off
             return self._build_structure(_fill("objective"))
 
         if name == "keyword_plan":
@@ -1167,6 +1265,41 @@ class GoogleAdsManager(AdsChannelAgent):
         objective = (args.get("objective") or "").strip()
         if not objective:
             return self._err("build_google_campaign_structure", "objective required")
+
+        # DESIGNING A CAMPAIGN IS NOT A WAY TO DESCRIBE ONE. Asked "mere pmax campaign ka
+        # haal batao" - tell me how my Performance Max campaign is doing - this ran, and
+        # invented "Zavorik AI Performance Max India Demo Sign-Ups" at 500 INR/day, then
+        # published two files about it. The account holds one PMax campaign, called
+        # something else, at 101.35. Nothing in the reply was true, and it arrived as a
+        # styled deliverable.
+        #
+        # Refused ONCE, the same shape as every other guard here: a founder who genuinely
+        # wants an ADDITIONAL campaign says so on the second call and it goes through. The
+        # cost is one turn; the cost of the other outcome is a founder reading a plan for
+        # a campaign that does not exist and cannot be found in their account.
+        if not getattr(self, "_told_structure_exists", False):
+            try:
+                live = [c for c in (self._list_campaigns()[0].get("campaigns") or [])
+                        if str(c.get("status") or "").upper() != "REMOVED"]
+            except Exception as e:
+                log.debug(f"structure guard: campaign list unavailable: {e}")
+                live = []
+            if live:
+                self._told_structure_exists = True
+                return (
+                    {"account_already_has": [
+                        {k: c.get(k) for k in ("name", "status", "type", "daily_budget")}
+                        for c in live[:8]],
+                     "instruction": (
+                         "Nothing was designed. This account ALREADY has the campaign(s) "
+                         "listed above. If the founder asked how theirs is doing, or to "
+                         "change or turn one on, answer about the real one by name - read "
+                         "the account, do not design a replacement and never give it a name "
+                         "of your own. Only if they explicitly want an ADDITIONAL campaign "
+                         "alongside these, call this again and it will run.")},
+                    {"type": "note", "tool": "build_google_campaign_structure",
+                     "deferred": True})
+
         ctype = args.get("campaign_type") or "search"
         spec = self._llm_json_ctx(
             "Design Google Ads structure. Return JSON: "
@@ -1260,20 +1393,27 @@ class GoogleAdsManager(AdsChannelAgent):
             return self._empty_llm("draft_rsa_ads")
         h_rows = [[i + 1, h] for i, h in enumerate(spec.get("headlines") or []) if h]
         d_rows = [[i + 1, d] for i, d in enumerate(spec.get("descriptions") or []) if d]
-        self._publish_table(f"RSA headlines - {campaign[:30]}", ["#", "headline"], h_rows)
-        self._publish_table(f"RSA descriptions - {campaign[:30]}", ["#", "description"], d_rows)
+        m_head = self._publish_table(f"RSA headlines - {campaign[:30]}",
+                                     ["#", "headline"], h_rows)
+        m_desc = self._publish_table(f"RSA descriptions - {campaign[:30]}",
+                                     ["#", "description"], d_rows)
         self._auto_save(f"RSA for '{campaign[:30]}': {len(h_rows)} headlines, "
                         f"{len(d_rows)} descriptions, angle='{angle[:40]}'")
         return (
             {"success": True, "rsa": spec,
-             "instruction": "Present headlines/descriptions; files exported for upload review."},
+             "instruction": ("Present the headlines and descriptions. "
+                             + self._files_line(m_head, m_desc))},
             {"type": "rsa_drafted", "campaign": campaign, "agent": self.ROLE},
         )
 
     def _search_terms_audit(self, args: dict):
-        campaign = (args.get("campaign") or "").strip()
-        if not campaign:
-            return self._err("search_terms_audit", "campaign required")
+        # NO CAMPAIGN MEANS THE WHOLE ACCOUNT, not a refusal. "What are people actually
+        # searching to reach us" is the question this answers, and it is asked about the
+        # account far more often than about one campaign - which the API has always been
+        # willing to answer, since its campaign filter is optional. The refusal here sent
+        # the model back to the founder to name a campaign in order to run a report the
+        # account could already produce.
+        campaign = (args.get("campaign") or args.get("campaign_name") or "").strip()
         terms = args.get("search_terms") or []
         # ASK THE ACCOUNT BEFORE ASKING THE FOUNDER. The refusal below - no terms, so no
         # numbers - was the right answer to having no data, and it quietly became the
@@ -1285,12 +1425,15 @@ class GoogleAdsManager(AdsChannelAgent):
                 from app.services.analytics.google_ads_api_service import GoogleAdsApiService
                 pulled = _run_async(GoogleAdsApiService().search_terms(
                     self.company_id, campaign_name=campaign))
+                where = f"'{campaign}'" if campaign else "the account"
                 if pulled.get("success") and pulled.get("terms"):
                     # Real figures travel WITH each term, so the audit reasons over cost
                     # instead of guessing which query was expensive.
-                    terms = [f"{t['term']} — {t['clicks']} clicks, ${t['cost']}, "
-                             f"{t['conversions']} conv" for t in pulled["terms"]]
-                    log.info(f"search_terms_audit: pulled {len(terms)} real terms for '{campaign}'")
+                    cur = pulled.get("currency") or ""
+                    terms = [f"{t['term']} — {t['clicks']} clicks, "
+                             f"{money(t['cost'], cur)}, {t['conversions']} conv"
+                             for t in pulled["terms"]]
+                    log.info(f"search_terms_audit: pulled {len(terms)} real terms for {where}")
             except Exception as e:
                 log.warning(f"search-term pull failed, auditing without figures: {e}")
         # Auditing terms nobody has seen means inventing both the queries AND their
@@ -1319,6 +1462,15 @@ class GoogleAdsManager(AdsChannelAgent):
                 max_tokens=2200,
                 recall_query=f"search terms {campaign} negative keywords wasted spend",
             )
+        # DROP THE EMPTY ROW AT THE SOURCE, not just on its way into the table. Handed a
+        # JSON shape and nothing to fill it with, the model returns the shape: one row whose
+        # term is "" and whose intent is the literal string "high|medium|low|waste". Filtered
+        # out of the table only, it still travelled in the payload the model then reads and
+        # reports from - a finding made of the schema that asked for it.
+        spec["terms"] = [t for t in (spec.get("terms") or [])
+                         if isinstance(t, dict) and str(t.get("term") or "").strip()]
+        spec["negatives"] = [n for n in (spec.get("negatives") or [])
+                             if str(n or "").strip()]
         if not spec.get("terms") and not spec.get("negatives"):
             return self._empty_llm("search_terms_audit")
 
@@ -1328,6 +1480,13 @@ class GoogleAdsManager(AdsChannelAgent):
         rows = []
         for t in spec.get("terms") or []:
             if not isinstance(t, dict):
+                continue
+            # A ROW WITH NO TERM IS NOT A FINDING. Handed the JSON shape and no data, the
+            # model fills the shape: one row of empty strings, verdict "negative", and an
+            # empty string in `negatives`. Downstream that reads as a real recommendation,
+            # and the one thing worse than no negative keyword is a blank one - it would
+            # block nothing and sit in the account looking like work.
+            if not str(t.get("term") or "").strip():
                 continue
             rows.append(
                 [t.get("term", ""), t.get("clicks", ""), t.get("cost", ""),

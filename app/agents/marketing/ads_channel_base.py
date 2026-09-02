@@ -110,6 +110,12 @@ class AdsChannelAgent(EmployeeAgent):
     _ACCOUNT_EYES = ("account_read", "pull_google_insights", "campaign_guardian",
                      "preflight_campaign", "google_ads_report", "list_campaigns",
                      "channel_performance")
+    #: Anything that plans, prices or launches a campaign. None of these can tell the agent
+    #: what is already in the account, and all of them were used to answer questions about
+    #: campaigns that were sitting in it unread.
+    _ACCOUNT_BLIND_FIRST = ("launch_ads_campaign", "preflight_campaign", "plan_work",
+                            "set_campaign_budget", "enable_campaign", "manage_ad",
+                            "manage_keywords")
 
     def _execute_extra(self, name: str, args: dict):
         """Subclasses call super() first, so the shared launch works on every platform."""
@@ -170,6 +176,22 @@ class AdsChannelAgent(EmployeeAgent):
                          "campaign Google would refuse costs the founder a decision for "
                          "nothing. Fix what it reports, then call this again.")},
                     {"type": "error", "tool": name, "message": "copy not preflighted"},
+                )
+
+            over = self._copy_over_length(args.get("headlines"), args.get("descriptions"))
+            if over and not getattr(self, "_told_to_shorten", False):
+                self._told_to_shorten = True
+                return (
+                    {"error": "this copy will be cut", "problems": over,
+                     "instruction": (
+                         "Nothing was queued. Google will truncate these rather than "
+                         "refuse them, which is worse - the founder approves an ad and it "
+                         "runs with a headline ending mid-word:\n  "
+                         + "\n  ".join(over)
+                         + "\nRewrite the ones over length so they still say the thing, "
+                           "then call this again. Do not ask the founder to shorten your "
+                           "copy for you.")},
+                    {"type": "error", "tool": name, "message": "copy over length"},
                 )
 
             copy_missing = not (args.get("headlines") or args.get("descriptions"))
@@ -309,6 +331,62 @@ class AdsChannelAgent(EmployeeAgent):
             "save_learning after every deliverable with the key takeaway.\n"
             "Deliverables must include exported files (CSV/xlsx), not chat-only advice."
         )
+
+    #: Google's own limits on a responsive search ad. Arithmetic, not judgement.
+    HEADLINE_MAX = 30
+    DESCRIPTION_MAX = 90
+
+    def _off_menu(self, field: str, value, valid) -> tuple[dict, dict] | None:
+        """Refuse a selector that was ASKED FOR but is not on the menu. None if it is fine.
+
+        A front door reads one word to decide which question it answers, and every one of
+        them ended in `or <a default>`. That reads as tolerance and behaves as a lie: ask
+        `account_read` for an audit and it hands back a campaign list, with no sign that a
+        different question was answered - so the reply says "I audited the account" over
+        data from a list. This is where the invented reports come from; the model is
+        reporting the work it asked for, not the work it got.
+
+        A MISSING word is different in kind and keeps its default: nothing specific was
+        asked, so answering the common case is right. A word that is PRESENT and unknown
+        means something specific WAS asked and cannot be served, and saying so costs one
+        turn - against a wrong answer delivered with confidence, that is cheap.
+
+        The worst case was not even a read: an unrecognised `manage_keywords` action fell
+        through to `add_keywords`, so a word this code did not know turned into keywords
+        added to a live account.
+        """
+        v = str(value or "").strip().lower()
+        if not v or v in valid:
+            return None
+        return ({"error": f"'{v}' is not something {field} understands",
+                 "valid": sorted(valid),
+                 "instruction": (
+                     f"Nothing ran. `{field}` must be one of: {', '.join(sorted(valid))}. "
+                     f"Pick the one that answers what was actually asked and call again - "
+                     f"do not report on '{v}' as though it had been done.")},
+                {"type": "error", "message": f"unknown {field}: {v}"})
+
+    def _copy_over_length(self, headlines, descriptions) -> list[str]:
+        """Which lines break the length rule, and by how much. Empty when they all fit.
+
+        The check already existed and already fired - preflight reported "2 headline(s)
+        run past 30 characters and will be cut" - and the copy went out anyway, because a
+        warning is something to read past. Google does not reject those ads; it truncates
+        them, so the founder gets an approval card for an ad whose headline ends mid-word
+        and nothing in the flow ever says so again.
+        """
+        problems: list[str] = []
+        for h in (headlines or []):
+            text = str(h)
+            if len(text) > self.HEADLINE_MAX:
+                problems.append(f'headline "{text}" is {len(text)} characters '
+                                f'({self.HEADLINE_MAX} max)')
+        for d in (descriptions or []):
+            text = str(d)
+            if len(text) > self.DESCRIPTION_MAX:
+                problems.append(f'description "{text[:40]}..." is {len(text)} characters '
+                                f'({self.DESCRIPTION_MAX} max)')
+        return problems
 
     def _role_brief(self) -> str:
         return self._channel_brief()
@@ -507,7 +585,8 @@ class AdsChannelAgent(EmployeeAgent):
                 "artifacts": manifest["files"] if manifest else [],
                 "instruction": (
                     "Present live platform metrics only (not estimates). "
-                    "Name exported files. Parker handles guardrails / cross-channel view."
+                    + self._files_line(manifest)
+                    + " Parker handles guardrails / cross-channel view."
                 ),
             },
             {"type": tool_name, "platform": self.PLATFORM, "count": len(rows_out),

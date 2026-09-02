@@ -28,6 +28,7 @@ from app.core.config import (
 )
 from app.core.http_client import get_client
 from app.core.logger import get_logger
+from app.core.money import money
 from app.repositories.integration_repository import IntegrationRepository
 from app.utils.provider_utils import resolve_connected_integration
 
@@ -579,6 +580,108 @@ class GoogleAdsApiService:
             },
         }
 
+    async def change_history(self, company_id: str, days: int = 14,
+                             limit: int = 100) -> dict:
+        """Every change made to this account, by whom, and through what.
+
+        The account is touched by agents on the founder's behalf, and until now the only
+        record of that lived in our own logs - which is the wrong place for it, because
+        the question "what did it actually do in my account" must be answerable from
+        Google's side or it is not an answer, it is a claim.
+
+        `client_type` is what makes this worth reading: GOOGLE_ADS_API is a change we made,
+        GOOGLE_ADS_UI or GOOGLE_ADS_EDITOR is a person working in the account directly. A
+        change nobody here made is not a fault - it is the founder, or their agency - but
+        it explains a metric that moved for no reason this system knows about.
+
+        Google keeps change history for 30 days and requires a LIMIT on the query.
+        """
+        cid = await self.customer_id(company_id)
+        if not cid:
+            return {"success": False, "error": "could not resolve Google Ads customer id"}
+        days = max(1, min(int(days or 14), 30))
+        rows = await self._rows(company_id, cid, (
+            "SELECT change_event.change_date_time, change_event.change_resource_type, "
+            "change_event.resource_change_operation, change_event.user_email, "
+            "change_event.client_type, change_event.changed_fields, campaign.name "
+            "FROM change_event "
+            f"WHERE change_event.change_date_time DURING LAST_{days}_DAYS "
+            f"ORDER BY change_event.change_date_time DESC LIMIT {max(1, min(limit, 500))}"))
+        events = []
+        for r in rows:
+            e = r.get("changeEvent") or {}
+            events.append({
+                "at": str(e.get("changeDateTime") or "")[:19],
+                "what": e.get("changeResourceType") or "",
+                "operation": e.get("resourceChangeOperation") or "",
+                "by": e.get("userEmail") or "",
+                "via": e.get("clientType") or "",
+                "fields": e.get("changedFields") or "",
+                "campaign": (r.get("campaign") or {}).get("name") or "",
+            })
+        ours = [e for e in events if e["via"] == "GOOGLE_ADS_API"]
+        return {
+            "success": True, "customer_id": cid, "days": days,
+            "events": events, "total": len(events),
+            "by_us": len(ours), "by_hand": len(events) - len(ours),
+            "instruction": (
+                "This is Google's own record, not ours. GOOGLE_ADS_API means the change came "
+                "through this system; GOOGLE_ADS_UI or _EDITOR means somebody worked in the "
+                "account directly. State counts and the most recent changes; do not describe "
+                "a change that is not in this list."
+                if events else
+                "Google has no recorded changes in this window. Say that - it means the "
+                "account was not touched, not that the history is unavailable.")}
+
+    async def asset_groups(self, company_id: str, days: int = 30) -> dict:
+        """Performance Max asset groups - the thing a PMax campaign actually runs on.
+
+        A Performance Max campaign has no keywords, no search-term report of its own and no
+        responsive search ads, so three of the eight reports in this suite are structurally
+        empty for it and always will be. What it does have is asset groups, and nothing
+        here could show one - on an account whose only campaign is PMax, that left the
+        founder with a report suite that could not describe their campaign at all.
+        """
+        cid = await self.customer_id(company_id)
+        if not cid:
+            return {"success": False, "error": "could not resolve Google Ads customer id"}
+        days = max(1, min(int(days or 30), 365))
+        rows = await self._rows(company_id, cid, (
+            "SELECT asset_group.name, asset_group.status, asset_group.final_urls, "
+            "campaign.name, campaign.status, metrics.clicks, metrics.impressions, "
+            "metrics.cost_micros, metrics.conversions, metrics.conversions_value "
+            f"FROM asset_group WHERE segments.date DURING LAST_{days}_DAYS"))
+        groups = []
+        for r in rows:
+            g = r.get("assetGroup") or {}
+            c = r.get("campaign") or {}
+            m = r.get("metrics") or {}
+            urls = g.get("finalUrls") or []
+            groups.append({
+                "name": g.get("name") or "",
+                "status": g.get("status") or "",
+                "campaign": c.get("name") or "",
+                "campaign_status": c.get("status") or "",
+                "final_url": urls[0] if urls else "",
+                "clicks": _num(m.get("clicks")),
+                "impressions": _num(m.get("impressions")),
+                "cost": round(_num(m.get("costMicros")) / 1_000_000, 2),
+                "conversions": _num(m.get("conversions")),
+                "conversions_value": round(_num(m.get("conversionsValue")), 2),
+            })
+        return {
+            "success": True, "customer_id": cid, "days": days,
+            "asset_groups": groups, "total": len(groups),
+            "currency": await self.account_currency(company_id),
+            "instruction": (
+                "Performance Max runs on these, not on keywords or search ads. Report what "
+                "each asset group earned. If a final URL is not the site the founder expects "
+                "- a preview or staging domain, say - that is the finding, because every "
+                "click is being sent there."
+                if groups else
+                "No asset groups. Either there is no Performance Max campaign, or it was "
+                "created without one - say which rather than reporting an empty table.")}
+
     async def search_terms(self, company_id: str, campaign_name: str = "",
                            days: int = 30, limit: int = 200) -> dict:
         """What people ACTUALLY typed to reach these ads, with what it cost.
@@ -629,6 +732,9 @@ class GoogleAdsApiService:
         wasted = [t for t in terms if t["clicks"] > 0 and t["conversions"] == 0]
         return {"success": True, "customer_id": cid, "days": days,
                 "terms": terms, "total": len(terms), "spend": spend,
+                # Carried so whoever prints these costs can label them with the currency
+                # they were billed in, instead of assuming one.
+                "currency": await self.account_currency(company_id),
                 "clicks_without_conversion": len(wasted),
                 "instruction": (
                     "These are REAL queries with REAL cost from the account - state the "
@@ -1407,6 +1513,13 @@ class GoogleAdsApiService:
         health = await self.conversion_tracking_health(company_id, days=max(days, 30))
         blind = health.get("verdict") in ("nothing_enabled", "configured_but_silent")
 
+        # What this account bills in, so every figure below is labelled with the
+        # currency it was actually charged in rather than a "$" that was never true here.
+        cur = await self.account_currency(company_id)
+
+        def m(v, decimals=2):
+            return money(v, cur, decimals=decimals)
+
         findings: list[dict] = []
 
         def flag(sev, rule, camp, detail, recommend):
@@ -1432,8 +1545,8 @@ class GoogleAdsApiService:
 
             if budget and per_day > budget * 1.2:
                 flag("alert", "overspending", name,
-                     f"averaging ${per_day:.2f}/day against a ${budget:.2f} budget "
-                     f"(${spend:.2f} over {days} days)",
+                     f"averaging {m(per_day)}/day against a {m(budget)} budget "
+                     f"({m(spend)} over {days} days)",
                      "Google can overdeliver on a day and settle over the month, so check "
                      "the monthly total before changing anything - but if this holds, the "
                      "budget is not what the founder thinks it is.")
@@ -1443,7 +1556,7 @@ class GoogleAdsApiService:
                 if cpa > target * 2:
                     flag("recommend_pause", "cpa_runaway", name,
                          f"CPA is ${cpa:.2f} against a ${target:.2f} target - more than "
-                         f"double, on ${spend:.2f} of spend",
+                         f"double, on {m(spend)} of spend",
                          "Worth pausing or re-bidding. Check the search terms first: "
                          "double CPA is often one broad keyword, not the whole campaign.")
 
@@ -1452,19 +1565,19 @@ class GoogleAdsApiService:
                     # Not an alert about the campaign. The account cannot count, so this
                     # zero says nothing about whether the ads work.
                     flag("info", "cannot_be_judged", name,
-                         f"${spend:.2f} spent with no conversions recorded - but this "
+                         f"{m(spend)} spent with no conversions recorded - but this "
                          "account is recording no conversions ANYWHERE",
                          "Fix the tracking before judging this campaign. The zero is a "
                          "measurement failure until proven otherwise, and pausing on it "
                          "could turn off something that is working.")
                 else:
                     flag("alert", "spend_without_conversions", name,
-                         f"${spend:.2f} spent over {days} days with no conversions recorded",
+                         f"{m(spend)} spent over {days} days with no conversions recorded",
                          "Other actions in this account ARE recording, so the tracking is "
                          "working and this zero is real. Worth pausing or reworking.")
             elif spend and not conv and clicks < 30:
                 flag("info", "too_early", name,
-                     f"${spend:.2f} and {clicks:g} clicks so far, no conversions",
+                     f"{m(spend)} and {clicks:g} clicks so far, no conversions",
                      "Too little traffic to judge yet. Say that rather than treating it "
                      "as a failure.")
 
@@ -2202,9 +2315,20 @@ class GoogleAdsApiService:
         for chunk in (body.get("_list") or [body]):
             groups.extend(chunk.get("results") or [])
         if not groups:
+            # Says WHAT IS TRUE, not what one caller wanted. This resolver serves the
+            # keyword-bid path and the ad-copy path alike, and its message was written for
+            # the first: asked to check ad copy on a Performance Max campaign, the answer
+            # came back about keyword bids, which reads as a non-sequitur and invites the
+            # model to narrate something else instead.
             return None, {"success": False,
-                          "error": "that campaign has no ad group (Performance Max uses "
-                                   "asset groups, which have no keyword bids)"}
+                          "error": ("that campaign has no ad group. Performance Max never "
+                                    "has one - it runs on asset groups, which hold neither "
+                                    "keywords nor responsive search ads; a Search campaign "
+                                    "with none has had them all removed. Either way this "
+                                    "cannot be done on that campaign."),
+                          "instruction": ("Say which campaign it was and that its type does "
+                                          "not support this. Do not substitute a different "
+                                          "campaign or describe the work as done.")}
         if len(groups) > 1:
             return None, {"success": False, "ambiguous": True,
                           "matches": [(g.get("adGroup") or {}).get("name") for g in groups],
