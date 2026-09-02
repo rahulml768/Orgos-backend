@@ -211,3 +211,46 @@ def test_a_person_urn_is_built_from_a_bare_id():
     assert _person_urn_from(
         {"data": {"id": "x", "owner": "urn:li:person:REAL"}}) == "urn:li:person:REAL"
     assert _person_urn_from({"data": {}}) == ""
+
+
+# ── the shape LinkedIn actually returns ──────────────────────────────────────
+
+def test_the_live_shape_carries_a_bare_id_and_no_organization_urn():
+    """Verified against the real response, which is why the first version found nothing.
+
+    LinkedIn returns the org as `"id": 144803486` with no organization urn anywhere - and
+    the only urns present belong to the PEOPLE who created and last edited the page. A
+    parser reading urn strings reported "no pages" to someone who administers one.
+    """
+    live = {"data": {
+        "id": 144803486,
+        "localizedName": "Agentra",
+        "vanityName": "agentra69",
+        "organizationType": "PUBLIC_COMPANY",
+        "localizedWebsite": "https://www.agentra.live/",
+        "created": {"actor": "urn:li:person:4uIBjJaglA", "time": 1788321133453},
+        "lastModified": {"actor": "urn:li:person:L2yP-2VL-x", "time": 1788321164567},
+    }}
+    assert _pages_from(live) == [{
+        "urn": "urn:li:organization:144803486",
+        "id": "144803486",
+        "name": "Agentra",
+    }]
+
+
+def test_a_person_urn_in_the_page_is_never_read_as_the_page():
+    """`created.actor` is whoever made the page - a colleague, usually. Posting as them
+    is not a degraded result, it is posting as the wrong human."""
+    live = {"data": {"id": 1, "vanityName": "x", "localizedName": "X",
+                     "created": {"actor": "urn:li:person:SOMEONE_ELSE"}}}
+    urns = {p["urn"] for p in _pages_from(live)}
+    assert urns == {"urn:li:organization:1"}
+
+
+def test_a_nested_object_with_an_id_is_not_offered_as_a_page():
+    """Every sub-object in the response has an id. Anchoring on id alone would offer a
+    list of timestamps to post from."""
+    live = {"data": {"id": 7, "vanityName": "real", "localizedName": "Real",
+                     "created": {"id": 999, "time": 123},
+                     "defaultLocale": {"id": 888, "country": "US"}}}
+    assert {p["id"] for p in _pages_from(live)} == {"7"}

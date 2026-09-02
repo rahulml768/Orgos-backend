@@ -223,6 +223,18 @@ def _pages_from(result: dict) -> list[dict]:
                     return found
         return ""
 
+    def is_organization(node: dict) -> bool:
+        """An organization object, as opposed to any other dict with an `id`.
+
+        Anchored on the fields only a page has - `organizationType`, `vanityName` - and
+        not on `id` alone. Every nested object in this response has an id, and treating
+        those as pages would offer the founder a list of timestamps to post from.
+        """
+        if not isinstance(node.get("id"), (int, str)):
+            return False
+        return any(key in node for key in
+                   ("organizationType", "primaryOrganizationType", "vanityName"))
+
     def walk(node, depth=0):
         if depth > 6 or len(seen) >= 50:
             return
@@ -234,6 +246,16 @@ def _pages_from(result: dict) -> list[dict]:
             return
         urns = [v for v in node.values()
                 if isinstance(v, str) and v.startswith("urn:li:organization:")]
+        # The live response carries no organization urn at all - the id arrives as a bare
+        # integer (`"id": 144803486`) and the only urns in it belong to the PEOPLE who
+        # created and last edited the page. Reading urn strings alone therefore found
+        # nothing and reported "no pages" to someone who administers one. The urn is
+        # built from the id instead, which is exactly what LinkedIn's own format is.
+        if not urns and is_organization(node):
+            built = f"urn:li:organization:{node['id']}"
+            seen.setdefault(built, {"urn": built, "id": str(node["id"]),
+                                    "name": name_within(node)})
+            return
         for urn in urns:
             seen.setdefault(urn, {"urn": urn, "id": urn.rsplit(":", 1)[-1], "name": ""})
         # One urn in this entry: any name anywhere under it belongs to that page. Two or
