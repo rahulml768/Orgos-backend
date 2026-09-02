@@ -265,8 +265,20 @@ PIPEDREAM_TO_COMPOSIO: dict[str, str] = {
     "google_sheets-add-multiple-rows": "GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND",
     "google_sheets-clear-cell": "GOOGLESHEETS_CLEAR_VALUES",
     "slack-send-message-to-channel": "SLACK_CHAT_POST_MESSAGE",
+    # Instagram publishes in two steps - build a media container, then publish it - so
+    # this maps to the first. Unmapped, `instagram-create-photo-post` fell through as an
+    # id Composio has never heard of and failed as "tool not found" at the moment a
+    # founder pressed approve.
+    "instagram-create-photo-post": "INSTAGRAM_POST_IG_USER_MEDIA",
     "linkedin-create-comment": "LINKEDIN_CREATE_COMMENT_ON_POST",
     "linkedin-create-text-post-user": "LINKEDIN_CREATE_LINKED_IN_POST",
+    # The same tool, and that was the open question: Pipedream split personal and
+    # organisation posts into two actions, so this looked like it had no Composio
+    # equivalent and sat in NO_COMPOSIO_EQUIVALENT unmapped. Composio's tool takes an
+    # `author` urn matching ^urn:li:(person|organization):…$ and does both - read from
+    # its schema, not assumed. Which one a post uses is decided by the author field the
+    # publisher sets, never by the action name.
+    "linkedin-create-organization-share": "LINKEDIN_CREATE_LINKED_IN_POST",
     "linkedin_ads-get-campaign-analytics": "LINKEDIN_ADS_GET_AD_ANALYTICS",
     "linkedin_ads-list-campaigns": "LINKEDIN_ADS_SEARCH_CAMPAIGNS",
     # Meta reports every level through one insights call; the level is a parameter there,
@@ -307,10 +319,6 @@ NO_COMPOSIO_EQUIVALENT: frozenset[str] = frozenset({
     "tiktok-update-ad-status",
     "linkedin-retrieve-comments-shares",
     "gmail-update-signature",
-    # Organisation-authored vs personal posts are different LinkedIn calls, and whether
-    # Composio's single post tool covers both depends on its author parameter - unread, so
-    # unmapped rather than guessed.
-    "linkedin-create-organization-share",
 })
 
 

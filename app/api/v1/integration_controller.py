@@ -262,6 +262,44 @@ async def disconnect_integration(
     return success(data=result, message="Integration disconnected")
 
 
+@router.get("/linkedin/pages")
+async def list_linkedin_pages(auth: dict = Depends(get_current_user_with_session)):
+    """The company pages this LinkedIn connection may post from, and the one chosen.
+
+    Also the honest test of whether page posting is available at all: LinkedIn only
+    answers this when the connection carries organization permission, so a failure here
+    is the answer - given before a post is queued rather than after one silently went
+    nowhere.
+    """
+    from app.services.social.linkedin_pages import list_pages, organization_urn
+
+    company_id = auth["session"]["active_company_id"]
+    out = list_pages(company_id)
+    return success(data={**out, "selected": organization_urn(company_id)})
+
+
+@router.put("/linkedin/page")
+async def choose_linkedin_page(
+    body: dict = Body(...),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Choose the page to post from, or clear it to post as the person.
+
+    Sent explicitly even when the account administers exactly one page: "you administer
+    one page" is a fact about today, and a post that appears under the wrong name has
+    been seen by the time anyone notices.
+    """
+    from app.services.social.linkedin_pages import choose_page
+
+    company_id = auth["session"]["active_company_id"]
+    out = choose_page(company_id, body.get("organization_urn"))
+    if not out.get("ok"):
+        return success(data=out, message=out.get("error") or "could not save")
+    log.info(f"LinkedIn author set for company {company_id}: "
+             f"{out.get('organization_urn') or 'personal profile'}")
+    return success(data=out, message="LinkedIn posting identity saved")
+
+
 @router.put("/{provider}/permissions")
 async def update_action_permissions(
     provider: str,

@@ -1,8 +1,4 @@
--- Phase 2: Google click id on the lead row for offline conversion upload.
---
--- utm jsonb already can hold gclid; a dedicated column makes "find lead by click"
--- and "upload this won deal back to Google Ads" cheap and unambiguous. First-touch
--- wins at capture - a later form fill must not overwrite a real click id with blank.
+
 
 alter table leads
     add column if not exists gclid text;

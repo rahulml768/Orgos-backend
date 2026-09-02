@@ -1149,7 +1149,7 @@ class ApprovalService:
     # Each props fn: (copy, *, image_url="") -> dict
     _PERSONAL_POST_ACTIONS = {
         "linkedin": ("linkedin-create-text-post-user",
-                     lambda copy, **_: {"text": copy, "visibility": "PUBLIC"}),
+                     lambda copy, **_: {"commentary": copy, "visibility": "PUBLIC"}),
         "instagram": ("instagram-create-photo-post",
                       lambda copy, **kw: {
                           "caption": copy, "imageUrl": kw.get("image_url") or "",
@@ -1160,6 +1160,42 @@ class ApprovalService:
                          if kw.get("image_url") else {"message": copy}
                      )),
     }
+
+    #: Every one of these tools REQUIRES an identity, and none of them defaults it. Read
+    #: from the live schemas rather than assumed:
+    #:   LINKEDIN_CREATE_LINKED_IN_POST  required: author, commentary
+    #:   FACEBOOK_CREATE_POST            required: page_id, message
+    #:   INSTAGRAM_POST_IG_USER_MEDIA    required: ig_user_id
+    #: Sending the copy without the identity is rejected outright, which is why nothing
+    #: has ever published on any of the three - and why the failure looked like a platform
+    #: problem rather than a missing field.
+    _POST_IDENTITY_FIELD = {
+        "linkedin": "author",
+        "facebook": "page_id",
+        "instagram": "ig_user_id",
+    }
+
+    def _post_identity(self, company_id: str, platform: str, payload: dict) -> str:
+        """Who publishes: the post's own choice, else what the workspace settled on.
+
+        The post wins because one connection can speak for several identities - a brand
+        page and a product page are two authors on one LinkedIn login, not two logins -
+        so pinning it to the workspace would make the second unreachable.
+        """
+        chosen = (payload.get("organization_urn") or payload.get("page_id")
+                  or payload.get("ig_user_id") or "").strip()
+        if chosen:
+            return chosen
+        if platform == "linkedin":
+            from app.services.social.linkedin_pages import author_urn
+            return author_urn(company_id) or ""
+        # Facebook and Instagram have no discovery path yet, so there is nothing to fall
+        # back to. Returning "" makes the caller say which field is missing instead of
+        # sending a request the platform will reject for a reason nobody can read.
+        from app.repositories.integration_repository import IntegrationRepository
+        row = IntegrationRepository().get_by_company_and_provider(company_id, platform) or {}
+        config = row.get("config") or {}
+        return str(config.get("page_id") or config.get("ig_user_id") or "").strip()
 
     def _stage_social_image(self, company_id: str, payload: dict) -> tuple[str | None, str | None]:
         """Fresh signed URL for Meta/FB to fetch, or (None, error)."""
@@ -1430,6 +1466,24 @@ class ApprovalService:
                     }
                 action_key, props_fn = direct
                 props = props_fn(copy, image_url=image_url or "")
+                # Whose name goes on it. Required by all three platforms, so an empty
+                # answer is a refusal rather than a default - see _POST_IDENTITY_FIELD.
+                field = self._POST_IDENTITY_FIELD.get(platform)
+                if field:
+                    identity = self._post_identity(company_id, platform, payload)
+                    if not identity:
+                        return {
+                            "status": "not_published", "platform": platform,
+                            "error": (
+                                f"{platform.title()} needs to know who is posting "
+                                f"(`{field}`) and nothing has told us. "
+                                + ("Choose the page or profile to post from in "
+                                   "Integrations." if platform == "linkedin" else
+                                   "This platform has no page picker yet - the id has "
+                                   "to be set on the integration before it can publish.")
+                            ),
+                        }
+                    props[field] = identity
                 res = asyncio.run(IntegrationActionService().execute(
                     company_id, platform, action_key, props))
                 res.setdefault("link", None)
