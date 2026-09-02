@@ -84,12 +84,11 @@ def person_urn(company_id: str, *, refresh: bool = False) -> str | None:
         if cached:
             return cached
 
-    import asyncio
-
+    from app.services.analytics.ads_platform_service import _run_async
     from app.services.integrations.integration_action_service import IntegrationActionService
 
     try:
-        res = asyncio.run(IntegrationActionService().execute(
+        res = _run_async(IntegrationActionService().execute(
             company_id, PROVIDER, WHOAMI_ACTION, {}))
     except Exception as e:
         log.warning(f"linkedin whoami failed: {e}")
@@ -154,12 +153,11 @@ def list_pages(company_id: str) -> dict:
     lead the founder to different places, and collapsing them into an empty list sends
     them to the wrong one.
     """
-    import asyncio
-
+    from app.services.analytics.ads_platform_service import _run_async
     from app.services.integrations.integration_action_service import IntegrationActionService
 
     try:
-        res = asyncio.run(IntegrationActionService().execute(
+        res = _run_async(IntegrationActionService().execute(
             company_id, PROVIDER, LIST_PAGES_ACTION,
             {"role": POSTING_ROLE, "count": 50}))
     except Exception as e:
