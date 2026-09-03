@@ -176,6 +176,7 @@ class CalendarService:
             status = default_status
         scheduled = slot.get("scheduled_at") or self._parse_scheduled(
             slot.get("week"), slot.get("day") or slot.get("date_slot"), base,
+            default_hour=int(slot.get("hour") or 9),
         )
         return {
             "company_id": company_id,
@@ -215,11 +216,17 @@ class CalendarService:
         week: int | str | None,
         day: str | None,
         base: datetime,
+        default_hour: int = 9,
     ) -> str | None:
+        hour = default_hour if default_hour not in (None,) else 9
+        try:
+            hour = max(0, min(23, int(hour)))
+        except (TypeError, ValueError):
+            hour = 9
         if day and re.match(r"^\d{4}-\d{2}-\d{2}", str(day).strip()):
             try:
                 d = datetime.fromisoformat(str(day).strip()[:10]).replace(tzinfo=timezone.utc)
-                return d.replace(hour=10, minute=0).isoformat()
+                return d.replace(hour=hour, minute=0).isoformat()
             except ValueError:
                 pass
         if not day and not week:
@@ -233,6 +240,6 @@ class CalendarService:
             day_key = (day or "monday").lower().split()[0]
         weekday = _WEEKDAY.get(day_key[:3], 0)
         monday = base - timedelta(days=base.weekday())
-        monday = monday.replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
+        monday = monday.replace(hour=hour, minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
         target = monday + timedelta(weeks=w - 1, days=weekday)
         return target.isoformat()

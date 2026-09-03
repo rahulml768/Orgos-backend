@@ -286,6 +286,60 @@ def _harvest_hire_pipeline_actions(agent_result: dict) -> list[dict]:
     return out
 
 
+def _harvest_community_reply(agent_result: dict) -> dict | None:
+    """Gated comment draft, if Quinn actually ran community_reply."""
+    from app.agents.marketing.reply_claims import harvest_community_reply
+    return harvest_community_reply(agent_result)
+
+
+def _harvest_social_posts(agent_result: dict) -> list | None:
+    """Per-platform captions for the feed preview card."""
+    from app.agents.marketing.social_preview import harvest_social_posts
+    return harvest_social_posts(agent_result)
+
+
+def _harvest_community_inbox(agent_result: dict) -> dict | None:
+    """Sprout-shaped sweep buckets, if Quinn actually ran community_sweep."""
+    from app.agents.marketing.community_inbox import harvest_community_inbox
+    return harvest_community_inbox(agent_result)
+
+
+def _harvest_best_times(agent_result: dict) -> dict | None:
+    """Honest posting times, if Quinn ran a calendar / cadence / queue."""
+    from app.agents.marketing.best_times import harvest_best_times
+    return harvest_best_times(agent_result)
+
+
+def _harvest_evergreen(agent_result: dict) -> dict | None:
+    """SocialBee category library, if Quinn ran evergreen_recycle."""
+    from app.agents.marketing.evergreen import harvest_evergreen
+    return harvest_evergreen(agent_result)
+
+
+def _evergreen_card_from_actions(actions: list) -> str | None:
+    """Skip Phase-2 — Alex filled an empty library with invented posts."""
+    from app.agents.marketing.evergreen import evergreen_card_from_actions
+    return evergreen_card_from_actions(actions)
+
+
+def _best_times_card_from_actions(actions: list) -> str | None:
+    """Skip Phase-2 rewrite on cadence — Alex invented Tuesday 10am around unknown."""
+    from app.agents.marketing.best_times import best_times_card_from_actions
+    return best_times_card_from_actions(actions)
+
+
+def _community_inbox_card_from_actions(actions: list) -> str | None:
+    """Skip Phase-2 rewrite — Alex turned an empty sweep into invented comments."""
+    from app.agents.marketing.community_inbox import community_inbox_card_from_actions
+    return community_inbox_card_from_actions(actions)
+
+
+def _community_reply_card_from_actions(actions: list) -> str | None:
+    """Skip Phase-2 rewrite — Alex invented Slack OAuth around a gated holding line."""
+    from app.agents.marketing.reply_claims import community_reply_card_from_actions
+    return community_reply_card_from_actions(actions)
+
+
 def _harvest_connect_suggestions(agent_result: dict) -> list[dict]:
     """Collect connect_tool_suggestion actions from a department agent run (incl. nested delegations)."""
     seen: set[str] = set()
@@ -430,6 +484,43 @@ def _delegation_user_instruction(
         for cs in connect_suggestions if cs.get("provider")
     ]
     prov_label = ", ".join(providers) or "the required tool"
+
+    inbox = _harvest_community_inbox(result)
+    if inbox is not None:
+        return (
+            "The community inbox is the deliverable. Quote the three bucket counts "
+            "(safe / escalate / ignore). Do not invent comments. Do not turn this "
+            "into a spreadsheet. Safe drafts are NOT posted. Name any platform that "
+            "is not connected."
+        )
+
+    evergreen = _harvest_evergreen(result)
+    if evergreen is not None:
+        return (
+            "The evergreen library card is the deliverable. Quote the categories. "
+            "Do not invent posts. Recycle / first post / too soon are as labelled. "
+            "Nothing was published."
+        )
+
+    times = _harvest_best_times(result)
+    if times is not None:
+        return (
+            "The posting-times card is on screen. Quote its basis (our posts, or "
+            "unknown). Never invent a peak or 10am. Unmeasured plan slots are a "
+            "plan, not a best time."
+            + (" The card IS the deliverable — no spreadsheet."
+               if times.get("card_only") else
+               " Then name the calendar themes. Do not rewrite the hours.")
+        )
+
+    cr = _harvest_community_reply(result)
+    if cr and (cr.get("reply") or "").strip():
+        return (
+            "A gated community reply is the deliverable. Quote it VERBATIM. "
+            "Do NOT add, confirm, or invent an integration, price or feature the "
+            "draft did not already state. If needs_human_check is true, say a human "
+            "must confirm before it posts. Never 'fix' a holding line into a yes."
+        )
 
     if connect_suggestions and not _has_real_deliverable(result, artifacts, generated_assets):
         who = specialist_name or "Our specialist"

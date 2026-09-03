@@ -131,6 +131,7 @@ class SocialCommentsService:
         skipped: list[str] = []
         dms_sent: list[dict] = []
         spam: list[dict] = []
+        ignored: list[dict] = []
         triggers = self._triggers()
 
         for platform in platforms:
@@ -191,6 +192,10 @@ class SocialCommentsService:
 
                         if not verdict.get("reply"):
                             self._record(platform, "comment", item, verdict, "ignored")
+                            ignored.append({
+                                **verdict, "platform": platform,
+                                "comment": item.get("text") or verdict.get("comment") or "",
+                            })
                             continue
                         # `is True`, not truthiness, and checked HERE rather than trusting
                         # the classifier to have normalised it. This is the line where a
@@ -214,7 +219,7 @@ class SocialCommentsService:
                 skipped.append(platform)
 
         return {"replied": replied, "waiting": waiting, "dms_sent": dms_sent,
-                "spam": spam, "not_connected": skipped}
+                "spam": spam, "ignored": ignored, "not_connected": skipped}
 
     def sweep_dms(self, *, platforms: tuple[str, ...] = ("instagram", "facebook"),
                   auto_reply: bool = True) -> dict:

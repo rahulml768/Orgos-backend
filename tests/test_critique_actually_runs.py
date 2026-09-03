@@ -150,6 +150,14 @@ def test_every_content_tool_gets_the_critic_through_the_shared_call():
     assert out["posts"][0]["copy"] == "REWRITTEN"
 
 
+def test_a_community_reply_is_copy_the_founder_reads():
+    """Quinn's community_reply field is `reply`, not `copy`. Missing it from the
+    critic keys left every drafted comment going to the founder unjudged."""
+    a = _ctx({"reply": LONG, "platform": "linkedin"}, [_bad(), _good()])
+    out = a._llm_json_ctx("draft a reply")
+    assert out["reply"] == "REWRITTEN"
+
+
 def test_copy_is_found_however_deeply_it_is_nested():
     """posts[].copy, emails[].body, a bare headline - every tool shapes it differently."""
     a = _ctx({"emails": [{"body": LONG}]}, [_bad(), _good()])

@@ -30,9 +30,11 @@ from app.agents.tool_parse import strip_embedded_tool_markup
 from app.agents.ceo.delegation_result import (
     _PUBLISH_CONNECT_PROVIDERS, _delegation_outcome, _delegation_user_instruction,
     _deliverable_filename, _filter_publish_connect_suggestions, _harvest_artifacts,
-    _harvest_assets, _harvest_connect_suggestions, _harvest_hire_pipeline_actions,
-    _harvest_hire_terms_intake, _has_publishable_draft, _has_real_deliverable,
-    _slack_work_update,
+    _harvest_assets, _harvest_connect_suggestions, _harvest_community_reply,
+    _harvest_hire_pipeline_actions, _harvest_hire_terms_intake, _harvest_social_posts,
+    _harvest_community_inbox, _harvest_best_times, _harvest_evergreen,
+    _has_publishable_draft,
+    _has_real_deliverable, _slack_work_update,
 )
 from app.core.logger import get_logger
 from app.utils.provider_utils import is_provider_connected, normalize_provider
@@ -331,6 +333,18 @@ class DelegationMixin:
         founder_said = getattr(self, "_current_user_message", "") or ""
         sub._founder_register = founder_register(founder_said)
         run_task = deliverable_language_block(founder_said, task) + task
+        # Measured: Alex's tool arg truncated "kisi ne pricing ke baare mein comment
+        # kiya, reply draft karo" to "reply draft karo", so Quinn asked for the exact
+        # comment instead of drafting. The founder's full message has to travel with
+        # the task when the specialist is answering a comment.
+        if founder_said.strip() and founder_said.strip() not in task:
+            run_task = (
+                deliverable_language_block(founder_said, task)
+                + "FOUNDER'S FULL MESSAGE:\n"
+                + founder_said.strip()
+                + "\n\nTASK:\n"
+                + task
+            )
         result = sub.run(run_task)
         self._orch(event="node_done", id=node_id, duration_ms=int((time.time() - t0) * 1000))
         self._orch(event="node_done", id=alex_id)
@@ -344,6 +358,10 @@ class DelegationMixin:
         # the connection for us to publish it for them.
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
+        social_posts = _harvest_social_posts(result)
+        community_inbox = _harvest_community_inbox(result)
+        best_times = _harvest_best_times(result)
+        evergreen = _harvest_evergreen(result)
         # Strip WordPress/etc. offers unless a real prose draft exists (SEO xlsx/html ≠ draft).
         connect_suggestions = _filter_publish_connect_suggestions(
             connect_suggestions, artifacts,
@@ -423,6 +441,10 @@ class DelegationMixin:
                     "delegations": result.get("delegations", []),
                     "assets": generated_assets,
                     "files": artifacts,
+                    "social_posts": social_posts or [],
+                    "community_inbox": community_inbox or {},
+                    "best_times": best_times or {},
+                    "evergreen": evergreen or {},
                 },
             })
             task_id = row.get("id") if row else None
@@ -481,6 +503,20 @@ class DelegationMixin:
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
             }
+            cr = _harvest_community_reply(result)
+            if community_inbox is not None:
+                spec_action["community_inbox"] = community_inbox
+            elif cr:
+                spec_action["community_reply"] = cr.get("reply")
+                spec_action["needs_human_check"] = bool(cr.get("needs_human_check"))
+                spec_action["community_reply_why"] = cr.get("why") or ""
+                spec_action["community_reply_platform"] = cr.get("platform") or ""
+            if social_posts:
+                spec_action["social_posts"] = social_posts
+            if best_times is not None:
+                spec_action["best_times"] = best_times
+            if evergreen is not None:
+                spec_action["evergreen"] = evergreen
             # Bubble SEO two-level report metadata so chat can render Executive / Deep Dive.
             for f in artifacts:
                 if f.get("seo_preview") or f.get("report_variant"):
@@ -730,6 +766,10 @@ class DelegationMixin:
         hire_terms_intake = _harvest_hire_terms_intake(result)
         generated_assets = _harvest_assets(result)
         artifacts = _harvest_artifacts(result)
+        social_posts = _harvest_social_posts(result)
+        community_inbox = _harvest_community_inbox(result)
+        best_times = _harvest_best_times(result)
+        evergreen = _harvest_evergreen(result)
         # Add pre-flight detected missing platforms only when a real draft exists.
         if pre_flight_missing and _has_publishable_draft(artifacts):
             seen_providers = {cs.get("provider") for cs in connect_suggestions}
@@ -786,6 +826,10 @@ class DelegationMixin:
                     "delegations": result.get("delegations", []),
                     "assets": generated_assets,
                     "files": artifacts,
+                    "social_posts": social_posts or [],
+                    "community_inbox": community_inbox or {},
+                    "best_times": best_times or {},
+                    "evergreen": evergreen or {},
                 },
             })
             task_id = row.get("id") if row else None
@@ -850,6 +894,14 @@ class DelegationMixin:
                     cs.get("provider") for cs in connect_suggestions if cs.get("provider")
                 }),
             }
+            if social_posts:
+                action["social_posts"] = social_posts
+            if community_inbox is not None:
+                action["community_inbox"] = community_inbox
+            if best_times is not None:
+                action["best_times"] = best_times
+            if evergreen is not None:
+                action["evergreen"] = evergreen
             for f in artifacts:
                 if f.get("seo_preview") or f.get("report_variant"):
                     action["seo_preview"] = f.get("seo_preview") or action.get("seo_preview")

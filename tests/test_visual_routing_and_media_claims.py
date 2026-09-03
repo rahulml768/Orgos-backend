@@ -201,3 +201,149 @@ def test_nothing_is_moved_when_the_team_has_nobody_who_can_draw(monkeypatch):
                 [QUINN, BLAKE], monkeypatch,
                 _delegate("social_media_manager", "Create the Instagram post"))
     assert d.role == "social_media_manager"
+
+
+def _ask_media():
+    from app.agents.intent_router import RouteDecision
+    return RouteDecision(action="ask_media", source="llm",
+                         reason="stub - format unspecified")
+
+
+def test_ask_media_is_dropped_when_they_already_named_the_image(monkeypatch):
+    """Live: 'Image bhi chahiye' still came back as which format do you want."""
+    d = _decide(_router(),
+                "Instagram ke liye ek post banao. Image bhi chahiye.",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
+    assert d.action == "delegate"
+    assert d.department == "Marketing"
+    assert d.role is None
+
+
+def test_ask_media_is_dropped_when_the_copy_already_exists(monkeypatch):
+    """Keyword fallback used to ask format on 'adapt our launch post'."""
+    d = _decide(_router(), "adapt our launch post for Instagram",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
+    assert d.action == "delegate"
+    assert d.role == "social_media_manager"
+
+
+def test_keyword_adapt_goes_to_quinn_not_ask_media():
+    from app.agents.intent_router import IntentRouter
+    out = IntentRouter.__new__(IntentRouter)._route_keyword(
+        "adapt our launch post for Instagram", [], ["Marketing"])
+    assert out.action == "delegate"
+    assert out.role == "social_media_manager"
+
+
+def test_keyword_comment_reply_goes_to_quinn_not_ask_media():
+    from app.agents.intent_router import IntentRouter
+    out = IntentRouter.__new__(IntentRouter)._route_keyword(
+        "Draft a reply to this Instagram comment: do you support Slack?",
+        [], ["Marketing"])
+    assert out.action == "delegate"
+    assert out.role == "social_media_manager"
+
+
+def test_keyword_reel_banao_goes_to_the_director_not_chat():
+    from app.agents.intent_router import IntentRouter
+    out = IntentRouter.__new__(IntentRouter)._route_keyword(
+        "instagram pe reel banao zavorik kya karta hai", [], ["Marketing"])
+    assert out.action == "delegate"
+    assert out.role is None
+
+
+def test_ig_story_is_already_a_format(monkeypatch):
+    d = _decide(_router(), "IG story bana do product launch ke liye",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
+    assert d.action == "delegate"
+    assert d.role is None
+
+
+def test_no_graphic_is_not_a_visual_request():
+    from app.agents.brief_checks import vague_visual_request, visual_requested
+    assert visual_requested("linkdin pe caption likh do, text only, no graphic") is False
+    assert vague_visual_request("linkdin pe caption likh do, text only, no graphic") is False
+
+
+def test_yesterday_comments_are_existing_copy():
+    from app.agents.brief_checks import refers_to_existing_copy
+    assert refers_to_existing_copy(
+        "crisis: negative comments under yesterday's LinkedIn post, monitor karo")
+
+
+def test_cerebras_adapt_is_pulled_off_blake(monkeypatch):
+    """Live on Cerebras: reshape/dhal existing copy came back as content_writer."""
+    d = _decide(_router(), "reshape this LinkedIn draft for Twitter",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                _delegate("content_writer", "Rewrite the draft for Twitter"))
+    assert d.role == "social_media_manager"
+
+
+def test_cadence_is_not_left_as_chat(monkeypatch):
+    from app.agents.intent_router import RouteDecision
+    d = _decide(_router(), "organic social ka posting cadence kya hona chahiye",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                RouteDecision(action="chat", source="llm", reason="stub"))
+    assert d.action == "delegate"
+    assert d.role == "social_media_manager"
+
+
+def test_invoice_reply_is_not_stolen_by_quinn(monkeypatch):
+    from app.agents.intent_router import RouteDecision
+    d = _decide(_router(), "reply to Priya's email about the invoice",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                RouteDecision(action="chat", source="llm", reason="stub"))
+    assert d.action == "chat"
+
+
+def test_quinn_prompt_names_the_loop():
+    from app.agents.marketing.quinn_prompt import DELEGATED_SUFFIX, SPECIALTY_BRIEF
+    from app.agents.marketing.social_media_manager import SocialMediaManager
+    q = SocialMediaManager.__new__(SocialMediaManager)
+    assert "THE LOOP" in SPECIALTY_BRIEF
+    assert "adapt_posts_for_platforms" in DELEGATED_SUFFIX
+    assert q._specialty_brief() == SPECIALTY_BRIEF
+    assert q._delegated_task_suffix() == DELEGATED_SUFFIX
+    families = q._capability_families()
+    assert set(families) == {"STRATEGY", "PRODUCE", "ENGAGE", "REPORT"}
+    produce = families["PRODUCE"][1]
+    assert "adapt_posts_for_platforms" in produce
+    assert "cross_post_rollout" in produce
+
+
+def test_cross_post_is_pulled_off_the_director(monkeypatch):
+    d = _decide(_router(),
+                "cross-post this week's LinkedIn thought-leadership to Twitter and Facebook",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                _delegate(None, "Plan the cross-post with the team"))
+    assert d.role == "social_media_manager"
+
+
+def test_new_ig_image_is_not_stolen_by_quinn_ops(monkeypatch):
+    d = _decide(_router(), "Instagram ke liye ek post banao. Image bhi chahiye.",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                _delegate(None, "Create the Instagram post with an image"))
+    assert d.role is None
+
+
+def test_text_only_linkedin_is_pulled_onto_blake(monkeypatch):
+    d = _decide(_router(), "Write a text-only LinkedIn post about our launch",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                _delegate(None, "Write the LinkedIn post"))
+    assert d.role == "content_writer"
+
+
+def test_bare_social_create_asks_format(monkeypatch):
+    d = _decide(_router(), "social media pe ek post daal do",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                _delegate("social_media_manager", "Post something on social"))
+    assert d.action == "ask_media"
+
+
+def test_positioning_is_not_left_as_chat(monkeypatch):
+    from app.agents.intent_router import RouteDecision
+    d = _decide(_router(), "hamari positioning kya honi chahiye market me",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch,
+                RouteDecision(action="chat", source="llm", reason="stub"))
+    assert d.action == "delegate"
+    assert d.role == "brand_strategist"

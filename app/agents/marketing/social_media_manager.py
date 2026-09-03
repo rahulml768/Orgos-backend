@@ -12,6 +12,7 @@ import re
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
+from app.agents.marketing.quinn_prompt import DELEGATED_SUFFIX, SPECIALTY_BRIEF
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -52,35 +53,10 @@ class SocialMediaManager(ContentBaseAgent):
     ROLE = "social_media_manager"
 
     def _specialty_brief(self) -> str:
-        return (
-            "You are the Social Media Manager - organic social publishing ONLY.\n"
-            "DO NOT: write long-form content or first-draft copy WHEN Blake already "
-            "handed you a draft (Kai/Logan own paid ads; Parker owns cross-channel "
-            "campaign strategy).\n"
-            "DO: adapt copy per platform, posting calendars, publishing queues, hashtag "
-            "strategy, engagement playbooks, cross-post rollouts, performance snapshots, "
-            "and scheduling live posts (via approval).\n"
-            "IF NO BLAKE DRAFT WAS HANDED OVER: write the platform-ready caption from "
-            "the founder's brief YOURSELF and schedule/queue it. Never return "
-            "'I need Blake's copy' / 'ask the director for the draft' as a deliverable - "
-            "that is asking for work, not delivering it.\n"
-            "WEEK / CAMPAIGN PLANS: when the founder asks for a 1-week calendar, reputation "
-            "recovery week, or a batch of posts across days - use "
-            "submit_campaign_for_approval so they Approve all ONCE. Do NOT call "
-            "schedule_social_post once per day (that forces daily approvals nobody clears).\n"
-            "WHEN AN IMAGE WAS GENERATED: your task may list ASSETS ALREADY CREATED with "
-            "real UUIDs from Jordan. Pass one of those EXACT ids as asset_id on Instagram "
-            "slots - Instagram cannot publish without it. Never invent a placeholder id "
-            "or filename."
-        )
+        return SPECIALTY_BRIEF
 
     def _delegated_task_suffix(self) -> str:
-        return (
-            "\n\nThis is a delegated social subtask. If ASSETS ALREADY CREATED ids appear "
-            "above, pass a real asset_id on Instagram slots. For a multi-day / 1-week plan, "
-            "call submit_campaign_for_approval with ALL posts in one batch - one approval "
-            "for the founder, not one per day. Do NOT invent image filenames or placeholder ids."
-        )
+        return DELEGATED_SUFFIX
 
     def _connected_platforms(self) -> list[str]:
         out: list[str] = []
@@ -165,6 +141,38 @@ class SocialMediaManager(ContentBaseAgent):
             parts.append(voice)
         return "\n\n".join(parts)
 
+    def _product_fact_sources(self) -> str:
+        """Facts we may assert on a public reply — never our own earlier drafts.
+
+        Measured live: an invented 'Slack integration' reply was saved to memory,
+        then handed back as CONTEXT on the next turn, so the gate treated Slack
+        as on file and let the same lie through.
+        """
+        return "\n".join(
+            p.strip() for p in (
+                self._brand_profile_block() or "",
+                self._brand_voice_snippet() or "",
+            ) if p and p.strip()
+        )
+
+    def _llm_json_ctx(self, instruction: str, evidence: str = "", **kwargs):
+        blob = f"{self._task or ''} {instruction}"
+        from app.agents.marketing.reply_claims import (
+            comment_from_task, gate_payload, looks_like_reply_work,
+        )
+        # The critic grades voice. Live it "improved" a reply by adding a Slack
+        # integration example we do not have. Skip it on community work.
+        if looks_like_reply_work(blob):
+            kwargs["critique_copy"] = False
+        data = super()._llm_json_ctx(instruction, evidence, **kwargs)
+        if looks_like_reply_work(blob):
+            # Gate against the comment, not the instruction. The prompt itself
+            # says "never invent a price" — treating that as the comment turned
+            # a Slack question into a price hold.
+            comment = comment_from_task(self._task or "") or (self._task or "")
+            data = gate_payload(comment, data, self._product_fact_sources())
+        return data
+
     def _capability_families(self) -> dict:
         """Group the 15 social tools by the JOB, open the family the task needs, keep the
         rest one open_toolkit call away. Matched on what the founder asked for, not tool
@@ -181,15 +189,17 @@ class SocialMediaManager(ContentBaseAgent):
             "PRODUCE": (
                 "turning content into platform-ready posts and getting them out - adapt "
                 "copy per platform, build the publish queue, plan a cross-platform "
-                "rollout, and schedule a post (through approval)",
+                "rollout, recycle evergreen copy by category, and schedule a post "
+                "(through approval)",
                 ("adapt_posts_for_platforms", "posting_queue", "cross_post_rollout",
-                 "schedule_social_post", "submit_campaign_for_approval"),
+                 "schedule_social_post", "submit_campaign_for_approval",
+                 "evergreen_recycle"),
             ),
             "ENGAGE": (
                 "listening to and replying in the community - sweep every recent post for "
-                "new comments and answer the safe ones, check where we were tagged, draft "
-                "a reply in brand voice, scan one post's comments for risk, post an "
-                "approved reply, guided by the engagement playbook",
+                "new comments into a safe / escalate / ignore inbox, check where we were "
+                "tagged, draft a reply in brand voice, scan one post's comments for risk, "
+                "post an approved reply, guided by the engagement playbook",
                 ("community_sweep", "check_mentions", "community_reply", "crisis_monitor",
                  "reply_on_linkedin", "engagement_playbook"),
             ),
@@ -205,7 +215,9 @@ class SocialMediaManager(ContentBaseAgent):
             tool(
                 "social_publishing_calendar",
                 "Build an operational social posting calendar: platform, date/time slot, post theme, "
-                "content source, and asset needs. Exports calendar CSV/xlsx.",
+                "content source, and asset needs. Times come from published posts on file, or an "
+                "unmeasured plan — never an invented 10am peak. Also answers cadence / best-time "
+                "asks with that same honest card. Exports calendar CSV/xlsx when a week is asked.",
                 {
                     "weeks": {"type": "string", "description": "e.g. 2, 4"},
                     "platforms": {"type": "array", "items": {"type": "string"},
@@ -219,13 +231,15 @@ class SocialMediaManager(ContentBaseAgent):
                 "adapt_posts_for_platforms",
                 "Adapt source copy for each platform: char limits, tone tweaks, hashtags, "
                 "format (carousel/reel/text), and CTA. Does NOT invent new campaigns - "
-                "uses Blake's drafts when available. Exports adapted posts CSV/xlsx.",
+                "uses Blake's drafts or company memory when the founder did not paste copy. "
+                "Never ask them to paste first. A missing Instagram image is a note, not a "
+                "reason to skip the caption. Exports adapted posts CSV/xlsx.",
                 {
                     "source_topic": {"type": "string"},
                     "platforms": {"type": "array", "items": {"type": "string"}},
                     "source_copy": {"type": "string", "description": "Optional - else pulled from memory"},
                 },
-                ["source_topic", "platforms"],
+                [],
             ),
             tool(
                 "posting_queue",
@@ -236,6 +250,20 @@ class SocialMediaManager(ContentBaseAgent):
                     "posts_count": {"type": "string", "description": "e.g. 5, 10"},
                 },
                 ["campaign"],
+            ),
+            tool(
+                "evergreen_recycle",
+                "Sort copy already on file into SocialBee-style categories "
+                "(educational, promo, proof, culture, engagement, curated) and "
+                "queue a recycle after a rest period. Does not invent posts. "
+                "Does not publish. Empty library → say so.",
+                {
+                    "recycle_after_days": {
+                        "type": "integer",
+                        "description": "Days to rest a published post before recycling. Default 21.",
+                    },
+                },
+                [],
             ),
             tool(
                 "hashtag_strategy",
@@ -251,7 +279,8 @@ class SocialMediaManager(ContentBaseAgent):
             tool(
                 "engagement_playbook",
                 "Engagement plan: comment prompts, reply templates, escalation rules, "
-                "and community tone. Exports playbook CSV/xlsx.",
+                "and community tone. Exports playbook CSV/xlsx. Do NOT use this when the "
+                "founder asked you to draft one specific comment reply — use community_reply.",
                 {
                     "platforms": {"type": "array", "items": {"type": "string"}},
                     "goal": {"type": "string", "description": "e.g. grow followers, drive traffic"},
@@ -342,12 +371,14 @@ class SocialMediaManager(ContentBaseAgent):
             tool(
                 "community_reply",
                 "Draft a reply to a real comment or DM, in the brand voice - answering the question "
-                "honestly, not deflecting. Paste the actual message (and any context). For a "
-                "product/feature question it says what's true, and flags anything it can't confirm "
-                "rather than promising a feature that may not exist.",
-                {"message": {"type": "string", "description": "The actual comment/DM to reply to"},
+                "honestly, not deflecting. Paste the actual message when you have it. If the founder "
+                "only described the comment (pricing, Slack, a complaint) without pasting it, still "
+                "draft for that topic - do not ask them to paste first. For a product/feature "
+                "question it says what's true, and flags anything it can't confirm rather than "
+                "promising a feature that may not exist.",
+                {"message": {"type": "string", "description": "The comment/DM, or the founder's description of it"},
                  "platform": {"type": "string"}, "context": {"type": "string", "description": "Optional context"}},
-                ["message"],
+                [],
             ),
             tool(
                 "trend_analyzer",
@@ -380,15 +411,17 @@ class SocialMediaManager(ContentBaseAgent):
             ),
             tool(
                 "community_sweep",
-                "Go through recent posts on every connected platform, answer the comments "
-                "that are safe to answer unattended, and bring back the ones that need a "
-                "person - each with a draft. This is the same pass that runs daily; call "
-                "it when the founder asks you to catch up on comments now. Never answers "
-                "a complaint, a price question or anything needing a fact we do not hold.",
+                "Go through recent posts on every connected platform and return a "
+                "Sprout-shaped inbox: safe drafts, escalate (needs a person), ignore "
+                "(spam / no reply). Chat does not auto-post — safe items stay drafts. "
+                "Never invent comments when a platform is not connected; name it and "
+                "include waiting drafts already on file. Never answers a complaint, a "
+                "price question or anything needing a fact we do not hold.",
                 {"platforms": {"type": "array", "items": {"type": "string"},
                                "description": "Optional - defaults to all connected."},
                  "auto_reply": {"type": "boolean",
-                                "description": "False to draft everything and send nothing."}},
+                                "description": "True only to post safe replies now. "
+                                               "Default false — drafts in the inbox."}},
                 [],
             ),
             tool(
@@ -426,6 +459,7 @@ class SocialMediaManager(ContentBaseAgent):
             "social_publishing_calendar": self._social_publishing_calendar,
             "adapt_posts_for_platforms": self._adapt_posts_for_platforms,
             "posting_queue": self._posting_queue,
+            "evergreen_recycle": self._evergreen_recycle,
             "hashtag_strategy": self._hashtag_strategy,
             "engagement_playbook": self._engagement_playbook,
             "cross_post_rollout": self._cross_post_rollout,
@@ -551,34 +585,58 @@ class SocialMediaManager(ContentBaseAgent):
         return text.strip()
 
     def _community_sweep(self, args: dict):
-        """The daily community pass, on demand.
+        """The daily community pass, on demand — returned as an inbox, not a count.
 
-        It already ran unattended and its results already reached the digest - but the
-        social media manager could not run it, which is an odd shape: ask Quinn to look at
-        the comments and he reached for the one-post crisis tool instead of the thing that
-        actually answers the community.
+        Chat used to get answered=N plus a needs_you sample. Ignored comments
+        vanished. Sprout's job is the queue: every item in a bucket, drafts for
+        the safe ones, nothing posted unless auto_reply is explicitly True
+        (the unattended daily pass calls the service directly).
         """
+        from app.agents.marketing.community_inbox import (
+            format_community_inbox_card, inbox_from_sweep,
+        )
         from app.services.social.social_comments_service import PLATFORMS, SocialCommentsService
 
-        wanted = tuple(p.strip().lower() for p in (args.get("platforms") or []) if str(p).strip())
-        out = SocialCommentsService(self.company_id).sweep(
-            platforms=wanted or PLATFORMS,
-            auto_reply=args.get("auto_reply") is not False,
+        svc = SocialCommentsService(self.company_id)
+        # Chat default: drafts in the inbox. Daily cron keeps auto_reply=True on
+        # the service itself — Quinn only posts from chat if the founder asked
+        # for that and the tool arg is actually True.
+        task_l = (self._task or "").lower()
+        founder_named = tuple(p for p in PLATFORMS if p in task_l)
+        # Ignore Quinn's platforms arg when the founder did not name one. Live:
+        # she passed LinkedIn-only and the inbox looked like a quiet week instead
+        # of naming Instagram and Facebook as not connected.
+        out = svc.sweep(
+            platforms=founder_named or PLATFORMS,
+            auto_reply=args.get("auto_reply") is True,
         )
+        pending = []
+        try:
+            pending = svc.pending(limit=20)
+        except Exception:
+            pending = []
+        inbox = inbox_from_sweep(
+            out, sources=self._product_fact_sources(), pending=pending)
+        card = format_community_inbox_card(inbox)
         replied, waiting = out.get("replied") or [], out.get("waiting") or []
         return (
             {"success": True,
              "answered": len(replied), "waiting": len(waiting),
              "campaign_dms": len(out.get("dms_sent") or []),
              "spam_flagged": len(out.get("spam") or []),
+             "ignored": len(out.get("ignored") or []),
              "not_connected": out.get("not_connected") or [],
+             "community_inbox": inbox,
+             "deliverable": card,
              "needs_you": self._sample(waiting),
              "instruction": (
-                 "Say how many were answered and list the ones waiting WITH their draft, so "
-                 "the founder can approve or edit without going to look. Name any platform "
-                 "that is not connected - a silent zero reads as a quiet week."
+                 "The inbox card is the deliverable. Quote the three bucket counts. "
+                 "Do not rewrite drafts, invent comments, or turn this into a spreadsheet. "
+                 "Safe drafts are NOT posted. Name any platform that is not connected — "
+                 "a silent zero reads as a quiet week."
              )},
-            {"type": "community_sweep", "answered": len(replied), "agent": self.ROLE},
+            {"type": "community_sweep", "answered": len(replied), "agent": self.ROLE,
+             "community_inbox": inbox},
         )
 
     def _check_mentions(self, args: dict):
@@ -718,7 +776,16 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _community_reply(self, args: dict):
-        message = (args.get("message") or "").strip()
+        from app.agents.marketing.reply_claims import (
+            comment_from_task, format_community_reply_card, gate_community_reply,
+            specific_comment_reply_task,
+        )
+        # Live: sweep + "jawab do" also called community_reply, which treated the
+        # founder's ask as the comment and drafted a LinkedIn hold. Sweep is the inbox.
+        task = self._task or ""
+        if "sweep" in task.lower() and not specific_comment_reply_task(task):
+            return self._community_sweep(args)
+        message = (args.get("message") or "").strip() or comment_from_task(task)
         if not message:
             return self._err("community_reply", "message (the comment/DM) required")
         platform = args.get("platform") or "social"
@@ -726,22 +793,36 @@ class SocialMediaManager(ContentBaseAgent):
         data = self._llm_json_ctx(
             f"Draft a reply to this {platform} message, in our brand voice:\n\n\"{message}\"\n"
             + (f"\nContext: {context}\n" if context else "") +
-            "\nRules: answer the actual question, warm and human, brand-aligned. If it asks whether "
-            "we do/support something and you cannot confirm it from context or memory, do NOT "
-            "promise it - say we'll check and come back, or ask a clarifying question. Never invent "
-            "a feature, price, date or integration to sound helpful.\n"
+            "\nRules: answer the actual question, warm and human, brand-aligned. If the "
+            "founder described a comment (pricing, a feature) without pasting the exact "
+            "text, still draft for that topic — do not ask them to paste it. If it asks "
+            "whether we do/support something and you cannot confirm it from the product "
+            "facts in context, do NOT promise it - say we'll check and come back. Never "
+            "invent a feature, price, date or integration to sound helpful.\n"
             "Return JSON: {\"reply\": str, \"needs_human_check\": bool, \"why\": str (if it needs a check)}",
             recall_query=f"product features {message[:60]}", max_tokens=800)
         if not data or not data.get("reply"):
             return self._empty_llm("community_reply")
+        gated, needs_check, why = gate_community_reply(
+            message, str(data.get("reply") or ""), self._product_fact_sources())
+        if why:
+            log.info(f"community_reply gated: {why}")
+        card = format_community_reply_card(
+            gated, needs_check=bool(data.get("needs_human_check") or needs_check),
+            why=why or str(data.get("why") or ""), platform=platform)
         return (
-            {"success": True, "platform": platform, "reply": data.get("reply"),
-             "needs_human_check": data.get("needs_human_check"), "why": data.get("why"),
-             "instruction": "Show the drafted reply. If needs_human_check is true, flag that it "
-                            "makes a claim we couldn't verify - a human should confirm before it "
-                            "posts, especially anything about features/pricing/integrations. Reply "
-                            "is a DRAFT; posting is the human's call."},
-            {"type": "community_reply", "platform": platform, "agent": self.ROLE},
+            {"success": True, "platform": platform, "reply": gated,
+             "needs_human_check": bool(data.get("needs_human_check") or needs_check),
+             "why": why or data.get("why"),
+             "deliverable": card,
+             "instruction": "Show the drafted reply VERBATIM. Do not rewrite it into a "
+                            "yes, an integration, or a price. If needs_human_check is true, "
+                            "flag that a human should confirm before it posts. Never "
+                            "override a gated holding line with a yes."},
+            {"type": "community_reply", "platform": platform, "agent": self.ROLE,
+             "reply": gated,
+             "needs_human_check": bool(data.get("needs_human_check") or needs_check),
+             "why": why or data.get("why") or ""},
         )
 
     def _trend_analyzer(self, args: dict):
@@ -828,22 +909,48 @@ class SocialMediaManager(ContentBaseAgent):
     # ── Tool implementations ───────────────────────────────────────────────────
 
     def _social_publishing_calendar(self, args: dict):
+        from app.agents.marketing.best_times import (
+            format_best_times_card, looks_like_cadence_only, pack_for_company,
+            stamp_slots,
+        )
+
         weeks = args.get("weeks") or "4"
         platforms = args.get("platforms") or ["LinkedIn", "Instagram"]
         themes = args.get("themes") or []
         freq = args.get("frequency") or "3x/week"
+        pack = pack_for_company(self.company_id, [str(p) for p in platforms])
+        pack["card_only"] = looks_like_cadence_only(self._task or "")
+        card = format_best_times_card(pack)
 
-        plat_str = ", ".join(platforms[:3])
+        if pack["card_only"]:
+            return (
+                {"success": True, "slots": 0, "best_times": pack, "deliverable": card,
+                 "instruction": (
+                     "The times card is the deliverable. Quote its basis. Do not invent "
+                     "a peak, a 10am, or a four-week spreadsheet. Unknown means we do "
+                     "not know — unmeasured plan slots are not a best time."
+                 )},
+                {"type": "social_publishing_calendar", "agent": self.ROLE,
+                 "best_times": pack, "calendar_items_saved": 0},
+            )
+
+        plat_str = ", ".join(str(p) for p in platforms[:3])
+        times_note = (
+            "TIMES: use only the hours on this card. If basis is unknown, write "
+            "'unmeasured plan' next to the slot — never 'best time' or 10:00.\n"
+            + card
+        )
         data = self._llm_json_ctx(
             f"Social publishing calendar for {weeks} weeks, platforms: {plat_str}, "
             f"frequency: {freq}{self._opt_list('themes', themes)}.\n"
+            f"{times_note}\n"
             "Keep entries compact. One row per slot (combine platform + day).\n"
             "Return JSON: {\"calendar\": [{\"week\": int, \"date_slot\": str, \"platform\": str, "
             "\"theme\": str, \"post_type\": str, \"content_source\": str, \"asset_needed\": str}]}",
             recall_query="social calendar posting schedule",
             max_tokens=4096,
         )
-        calendar = data.get("calendar") or []
+        calendar = stamp_slots(data.get("calendar") or [], pack, company_id=self.company_id)
         if not calendar:
             return self._empty_llm("social_publishing_calendar")
 
@@ -859,15 +966,22 @@ class SocialMediaManager(ContentBaseAgent):
             {"success": True, "slots": len(calendar),
              "platforms": self._sample([str(p) for p in platforms]),
              "calendar_items_saved": len(saved),
+             "best_times": pack,
+             "deliverable": card,
              "instruction": self._file_instruction("publishing calendar")
-             + " Slots are on the Marketing Calendar - schedule posts when copy is ready."},
+             + " Slots are on the Marketing Calendar. Quote the times card: measured "
+               "or unknown — never call an unmeasured plan a peak."},
             {"type": "social_publishing_calendar", "agent": self.ROLE,
-             "calendar_items_saved": len(saved)},
+             "calendar_items_saved": len(saved), "best_times": pack},
         )
 
     def _adapt_posts_for_platforms(self, args: dict):
+        from app.agents.marketing.social_preview import infer_adapt_from_task, posts_for_founder
         topic = (args.get("source_topic") or "").strip()
         platforms = args.get("platforms") or []
+        inf_topic, inf_plats = infer_adapt_from_task(self._task or "")
+        topic = topic or inf_topic
+        platforms = platforms or inf_plats
         if not topic or not platforms:
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
@@ -884,6 +998,8 @@ class SocialMediaManager(ContentBaseAgent):
         posts = data.get("posts") or []
         if not posts:
             return self._empty_llm("adapt_posts_for_platforms")
+
+        preview = posts_for_founder(posts)
 
         rows = [[p.get("platform"), p.get("copy"), p.get("hashtags"),
                  p.get("format"), p.get("char_count"), p.get("cta")] for p in posts]
@@ -907,8 +1023,10 @@ class SocialMediaManager(ContentBaseAgent):
                   "instruction": "Present the adapted post copy itself, in full, per "
                                  "platform. The CSV/xlsx is a convenience export - never "
                                  "describe the file or its columns in place of the actual "
-                                 "post."}
-        actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE}
+                                 "post. A feed preview card is shown next to your reply — "
+                                 "do not re-type the caption as a wall of text."}
+        actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE,
+                   "social_posts": preview}
 
         if missing:
             names = ", ".join(m.replace("_", " ").title() for m in missing)
@@ -919,12 +1037,13 @@ class SocialMediaManager(ContentBaseAgent):
                 f"then be scheduled. A Connect button is shown below; do not describe the "
                 f"steps, and never imply the post is already scheduled."
             )
-            # One card, for the first missing platform. Several at once reads as a wall of
-            # setup in the middle of reading a post they just asked for.
+            # Keep the captions on this action. Replacing it with a bare Connect card
+            # is how the founder got a setup wall and never saw the post.
             actions = {"type": "connect_tool_suggestion", "provider": missing[0],
                        "reason": f"Connect {missing[0].replace('_', ' ').title()} to publish "
                                  f"this post - the copy is ready.",
-                       "agent": self.ROLE}
+                       "agent": self.ROLE,
+                       "social_posts": preview}
         return (result, actions)
 
     def _posting_queue(self, args: dict):
@@ -935,13 +1054,17 @@ class SocialMediaManager(ContentBaseAgent):
 
         data = self._llm_json_ctx(
             f"Build posting queue for campaign '{campaign}', ~{count} posts.\n"
+            "Do not invent a best time or 10:00. Leave scheduled_at as a day; the "
+            "clock is stamped from published history or an unmeasured plan.\n"
             "Return JSON: {\"queue\": [{\"slot\": int, \"platform\": str, \"copy_preview\": str, "
             "\"media\": str, \"scheduled_at\": str, \"status\": str (draft/ready/blocked), "
             "\"blocker\": str}]}",
             recall_query=f"social queue {campaign}",
             max_tokens=2600,
         )
-        queue = data.get("queue") or []
+        from app.agents.marketing.best_times import pack_for_company, stamp_slots
+        pack = pack_for_company(self.company_id)
+        queue = stamp_slots(data.get("queue") or [], pack, company_id=self.company_id)
         if not queue:
             return self._empty_llm("posting_queue")
 
@@ -956,8 +1079,41 @@ class SocialMediaManager(ContentBaseAgent):
         self._auto_save(f"Posting queue '{campaign}': {len(queue)} posts, {ready} ready")
         return (
             {"success": True, "campaign": campaign, "total": len(queue), "ready": ready,
-             "instruction": self._file_instruction("posting queue")},
-            {"type": "posting_queue", "campaign": campaign, "agent": self.ROLE},
+             "best_times": pack,
+             "instruction": self._file_instruction("posting queue")
+             + " Times are measured from our posts or an unmeasured plan — never a 10am peak."},
+            {"type": "posting_queue", "campaign": campaign, "agent": self.ROLE,
+             "best_times": pack},
+        )
+
+    def _evergreen_recycle(self, args: dict):
+        """SocialBee: categories + rotation of copy already on file. Nothing is posted."""
+        from app.agents.marketing.evergreen import format_evergreen_card, pack_for_company
+        from app.agents.marketing.social_preview import posts_for_founder
+
+        days = args.get("recycle_after_days")
+        try:
+            days = int(days) if days is not None else None
+        except (TypeError, ValueError):
+            days = None
+        pack = pack_for_company(self.company_id, rest_days=days)
+        card = format_evergreen_card(pack)
+        preview = []
+        for cat in pack.get("categories") or []:
+            for p in cat.get("posts") or []:
+                if p.get("kind") in ("recycle", "first_post") and (p.get("copy") or "").strip():
+                    preview.append({"platform": p.get("platform"), "copy": p["copy"]})
+        preview = posts_for_founder(preview)[:6]
+        return (
+            {"success": True, "evergreen": pack, "deliverable": card,
+             "empty": bool(pack.get("empty")),
+             "instruction": (
+                 "The evergreen card is the deliverable. Quote the categories and "
+                 "whether each item is a recycle, a first post, or too soon. Do not "
+                 "invent posts. Nothing was published from chat."
+             )},
+            {"type": "evergreen_recycle", "agent": self.ROLE, "evergreen": pack,
+             "social_posts": preview},
         )
 
     def _hashtag_strategy(self, args: dict):
@@ -993,6 +1149,18 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _engagement_playbook(self, args: dict):
+        from app.agents.marketing.reply_claims import (
+            comment_from_task, specific_comment_reply_task,
+        )
+        # Live: Quinn planned playbook + community_reply for one Slack comment. The
+        # playbook file is what Alex quoted as "the reply you can post", Slack OAuth
+        # and all. A single comment is a reply, not a rules file.
+        if specific_comment_reply_task(self._task or ""):
+            return self._community_reply({
+                "message": comment_from_task(self._task or "") or (args.get("goal") or ""),
+                "platform": (args.get("platform") or ""),
+                "context": "one comment — draft the reply, do not write a playbook",
+            })
         goal = self._subject(args, "goal")
         if not goal:
             return self._err("engagement_playbook", "goal required")
@@ -1161,9 +1329,8 @@ class SocialMediaManager(ContentBaseAgent):
             from app.services.scheduling.calendar_service import CalendarService
             from datetime import datetime, timedelta, timezone
             if scheduled == "asap":
-                sched_iso = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
-                    hour=10, minute=0, second=0, microsecond=0,
-                ).isoformat()
+                from app.agents.marketing.best_times import asap_iso
+                sched_iso, _basis = asap_iso(self.company_id, platform)
             else:
                 sched_iso = scheduled
             calendar_row = CalendarService().create_item(self.company_id, {
@@ -1304,9 +1471,8 @@ class SocialMediaManager(ContentBaseAgent):
             copy = self.improve_before_showing(copy, channel=platform, topic=campaign)
             title = (raw.get("title") or f"{campaign} · {platform}")[:500]
             if scheduled.lower() == "asap":
-                sched_iso = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
-                    hour=10, minute=0, second=0, microsecond=0,
-                ).isoformat()
+                from app.agents.marketing.best_times import asap_iso
+                sched_iso, _basis = asap_iso(self.company_id, platform)
             else:
                 sched_iso = scheduled
 

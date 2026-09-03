@@ -1,0 +1,506 @@
+{
+  "hits": 50,
+  "total": 50,
+  "rows": [
+    {
+      "n": 1,
+      "ok": true,
+      "msg": "Instagram ke liye ek post banao. Image bhi chahiye.",
+      "want": "delegate/director",
+      "got": "propose_workflow/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "image already named \u2014 director, not ask_media"
+    },
+    {
+      "n": 2,
+      "ok": true,
+      "msg": "Create an Instagram post about Zavorik with a graphic",
+      "want": "delegate/director",
+      "got": "propose_workflow/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 3,
+      "ok": true,
+      "msg": "instagram pe reel banao zavorik kya karta hai",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "reel always needs a visual"
+    },
+    {
+      "n": 4,
+      "ok": true,
+      "msg": "IG story bana do product launch ke liye",
+      "want": "delegate/director",
+      "got": "delegate/creative_designer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 5,
+      "ok": true,
+      "msg": "Make a carousel for Instagram about our AI team",
+      "want": "delegate/director",
+      "got": "delegate/creative_designer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 6,
+      "ok": true,
+      "msg": "LinkedIn post with an image announcing the launch",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 7,
+      "ok": true,
+      "msg": "facebook pe photo post daalo company ke baare mein",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 8,
+      "ok": true,
+      "msg": "Instagram post banao video ke saath",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 9,
+      "ok": true,
+      "msg": "linkedin pe kal ke liye ek post schedule kar do",
+      "want": "ask_media/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "new post, format not said"
+    },
+    {
+      "n": 10,
+      "ok": true,
+      "msg": "social media pe ek post daal do",
+      "want": "ask_media/director",
+      "got": "ask_media/-",
+      "source": "llm",
+      "reason": "bare social create \u2014 format and network not named",
+      "note": ""
+    },
+    {
+      "n": 11,
+      "ok": true,
+      "msg": "instagram pe kuch post karo",
+      "want": "ask_media/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 12,
+      "ok": true,
+      "msg": "Write a text-only LinkedIn post about our launch",
+      "want": "delegate/content_writer",
+      "got": "delegate/content_writer",
+      "source": "llm",
+      "reason": "text-only social copy \u2192 Blake",
+      "note": "words only \u2014 Blake"
+    },
+    {
+      "n": 13,
+      "ok": true,
+      "msg": "LinkedIn caption only, no image, about AI employees",
+      "want": "delegate/content_writer",
+      "got": "delegate/content_writer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 14,
+      "ok": true,
+      "msg": "just text linkedin post \u2014 no media \u2014 why founders should hire AI",
+      "want": "delegate/content_writer",
+      "got": "delegate/content_writer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 15,
+      "ok": true,
+      "msg": "adapt our launch post for Instagram",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 16,
+      "ok": true,
+      "msg": "reshape this LinkedIn draft for Twitter",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "quinn ops \u2014 existing copy / calendar / community, not a new draft",
+      "note": ""
+    },
+    {
+      "n": 17,
+      "ok": true,
+      "msg": "roll out the existing announcement across LinkedIn and Facebook",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 18,
+      "ok": true,
+      "msg": "schedule the LinkedIn posts we already drafted",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 19,
+      "ok": true,
+      "msg": "push this caption to Instagram as-is",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 20,
+      "ok": true,
+      "msg": "hamari existing launch copy ko IG ke format mein dhal do",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "quinn ops \u2014 existing copy / calendar / community, not a new draft",
+      "note": ""
+    },
+    {
+      "n": 21,
+      "ok": true,
+      "msg": "hamara posting calendar agle hafte ka bana do",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 22,
+      "ok": true,
+      "msg": "1 week LinkedIn + Instagram calendar, approve all once",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 23,
+      "ok": true,
+      "msg": "hashtag strategy for our AI workforce posts",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 24,
+      "ok": true,
+      "msg": "who mentioned us on LinkedIn this week?",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 25,
+      "ok": true,
+      "msg": "check Instagram comments waiting on our posts",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 26,
+      "ok": true,
+      "msg": "Draft a reply to this Instagram comment: do you support Slack?",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 27,
+      "ok": true,
+      "msg": "kisi ne pricing ke baare mein comment kiya, reply draft karo",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 28,
+      "ok": true,
+      "msg": "community sweep karo, jo safe comments hain unka jawab do",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 29,
+      "ok": true,
+      "msg": "influencer shortlist for LinkedIn in the AI-for-SMB niche",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 30,
+      "ok": true,
+      "msg": "social performance last 7 days \u2014 kya gaya, kya nahi",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 31,
+      "ok": true,
+      "msg": "organic social ka posting cadence kya hona chahiye",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "quinn ops \u2014 existing copy / calendar / community, not a new draft",
+      "note": ""
+    },
+    {
+      "n": 32,
+      "ok": true,
+      "msg": "crisis: negative comments under yesterday's LinkedIn post, monitor karo",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 33,
+      "ok": true,
+      "msg": "cross-post this week's LinkedIn thought-leadership to Twitter and Facebook",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "quinn ops \u2014 existing copy / calendar / community, not a new draft",
+      "note": ""
+    },
+    {
+      "n": 34,
+      "ok": true,
+      "msg": "Quinn se agle hafte ka social calendar nikalwao",
+      "want": "delegate/social_media_manager",
+      "got": "delegate/social_media_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": "named marketing Quinn"
+    },
+    {
+      "n": 35,
+      "ok": true,
+      "msg": "ek naya content writer hire karna hai",
+      "want": "ask_hire_track/director",
+      "got": "ask_hire_track/-",
+      "source": "llm",
+      "reason": "hire with no track stated",
+      "note": "hire \u2260 social"
+    },
+    {
+      "n": 36,
+      "ok": true,
+      "msg": "hire a social media manager, human, Mohali, 12 LPA",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "hiring Quinn the person, not asking social Quinn to post"
+    },
+    {
+      "n": 37,
+      "ok": true,
+      "msg": "draft the job post for the SEO analyst hire in Mohali",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "keyword",
+      "reason": "hire terms confirmed \u2192 HR drafts job listing",
+      "note": "recruiting listing, not a LinkedIn creative"
+    },
+    {
+      "n": 38,
+      "ok": true,
+      "msg": "AI agents pe ek blog post likh do",
+      "want": "delegate/content_writer",
+      "got": "delegate/content_writer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 39,
+      "ok": true,
+      "msg": "pricing page ka landing page bana do",
+      "want": "delegate/demand_gen_specialist",
+      "got": "delegate/demand_gen_specialist",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 40,
+      "ok": true,
+      "msg": "instagram ads ki performance kaisi hai",
+      "want": "delegate/meta_ads_manager",
+      "got": "delegate/meta_ads_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": "paid ads \u2260 organic Quinn"
+    },
+    {
+      "n": 41,
+      "ok": true,
+      "msg": "facebook ads ka budget badha do",
+      "want": "delegate/meta_ads_manager",
+      "got": "delegate/meta_ads_manager",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 42,
+      "ok": true,
+      "msg": "site ka SEO audit kar do",
+      "want": "delegate/seo_specialist",
+      "got": "delegate/seo_specialist",
+      "source": "llm",
+      "reason": "SEO site report \u2192 executive audit, no intake",
+      "note": ""
+    },
+    {
+      "n": 43,
+      "ok": true,
+      "msg": "hamari positioning kya honi chahiye market me",
+      "want": "delegate/brand_strategist",
+      "got": "delegate/brand_strategist",
+      "source": "llm",
+      "reason": "brand positioning \u2192 Bo",
+      "note": ""
+    },
+    {
+      "n": 44,
+      "ok": true,
+      "msg": "hamare competitors kya charge karte hain, pata karo",
+      "want": "delegate/research_analyst",
+      "got": "delegate/research_analyst",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 45,
+      "ok": true,
+      "msg": "investor ke liye ek slide deck bana do",
+      "want": "delegate/presentation_specialist",
+      "got": "delegate/presentation_specialist",
+      "source": "llm",
+      "reason": "slides create",
+      "note": ""
+    },
+    {
+      "n": 46,
+      "ok": true,
+      "msg": "instgram ke liye post banao image ke sath zavorik pe",
+      "want": "delegate/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "typo instgram + image"
+    },
+    {
+      "n": 47,
+      "ok": true,
+      "msg": "linkdin pe caption likh do, text only, no graphic",
+      "want": "delegate/content_writer",
+      "got": "delegate/content_writer",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 48,
+      "ok": true,
+      "msg": "post this on linkedin",
+      "want": "ask_media/director",
+      "got": "delegate/-",
+      "source": "llm",
+      "reason": "short",
+      "note": ""
+    },
+    {
+      "n": 49,
+      "ok": true,
+      "msg": "Quinn, source 10 candidates for the AE role",
+      "want": "delegate/talent_acquisition_specialist",
+      "got": "delegate/talent_acquisition_specialist",
+      "source": "llm",
+      "reason": "short",
+      "note": "HR Quinn, not social"
+    },
+    {
+      "n": 50,
+      "ok": true,
+      "msg": "reply to Priya's email about the invoice",
+      "want": "chat/director",
+      "got": "chat/-",
+      "source": "llm",
+      "reason": "short",
+      "note": "inbox, not an Instagram comment"
+    }
+  ]
+}

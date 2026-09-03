@@ -147,7 +147,11 @@ def _iso_date(value) -> str | None:
 # built nothing reads exactly like one that built something. Re-exported, since the
 # dispatcher and both run paths have always called them by these names.
 from app.agents.ceo.delegation_result import (  # noqa: F401
-    _PUBLISHABLE_FORMATS, _PUBLISH_CONNECT_PROVIDERS, _deliverable_filename,
+    _PUBLISHABLE_FORMATS, _PUBLISH_CONNECT_PROVIDERS, _community_reply_card_from_actions,
+    _community_inbox_card_from_actions,
+    _best_times_card_from_actions,
+    _evergreen_card_from_actions,
+    _deliverable_filename,
     _delegation_outcome, _delegation_user_instruction, _filter_publish_connect_suggestions,
     _harvest_artifacts, _harvest_assets, _harvest_connect_suggestions,
     _harvest_hire_pipeline_actions, _harvest_hire_terms_intake, _has_publishable_draft,
@@ -4621,6 +4625,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return ""
         if not reply or len(reply.split()) < 12:
             return ""
+        # Gated social cards are the work. Live: an empty inbox ("nothing was posted")
+        # plus Alex's "I'll get those replies sent" lead-in was flagged as a fake
+        # change, and the caveat told the founder to say go-ahead — on a sweep that
+        # had already run honestly.
+        if any(isinstance(a, dict) and (
+                a.get("community_inbox") or a.get("community_reply")
+                or a.get("best_times") or a.get("evergreen"))
+               for a in actions):
+            return ""
         # WHAT RAN, NOT HOW MUCH. The first version of this asked only whether the run
         # wrote anything, and two shapes walked straight past it: "I checked the ad copy
         # against Google's policy" on a turn that never opened an ad, and "the old ad is
@@ -5614,6 +5627,21 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 log.info(f"input-gate: dropped - {route_decision.role} can look this up, "
                          "and asks afterwards if something is genuinely missing")
                 gate_q, gate_opts, gate_form = "", [], {}
+            # Director / workflow with the FORMAT already named. The gate still fires
+            # when role is empty (department-wide), and it asked the founder for copy,
+            # image style, CTA and brand guidelines on "Instagram ke liye ek post banao.
+            # Image bhi chahiye." Those are Blake/Jordan decisions. The team starts;
+            # they ask afterwards if something is genuinely missing.
+            if gate_q and route_decision.action in ("delegate", "propose_workflow") \
+                    and not route_decision.role:
+                from app.agents.brief_checks import (
+                    platform_post_implies_visual, visual_requested,
+                )
+                probe = route_decision.task or user_message
+                if visual_requested(probe) or platform_post_implies_visual(probe):
+                    log.info("input-gate: dropped - visual/format already named, "
+                             "Marketing team starts")
+                    gate_q, gate_opts, gate_form = "", [], {}
             if gate_q:
                 clar = {"type": "needs_clarification", "question": gate_q}
                 if gate_opts:
@@ -6554,6 +6582,74 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         has_delegation = any(a.get("type") == "department_delegated" for a in actions)
         has_plan = any(a.get("type") == "workflow_plan" for a in actions)
         has_clarification = any(a.get("type") == "needs_clarification" for a in actions)
+
+        # Evergreen library — stream the card. Phase-2 invented six recycled posts
+        # around an empty calendar.
+        ev_card = _evergreen_card_from_actions(actions)
+        if ev_card and not has_clarification:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{ev_card}") if lead_in else ev_card
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(ev_card):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
+
+        # Honest posting times — stream the card on cadence. Phase-2 invented
+        # "Tuesday 10am is best for LinkedIn" around an unknown basis.
+        times_card = _best_times_card_from_actions(actions)
+        if times_card and not has_clarification:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{times_card}") if lead_in else times_card
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(times_card):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
+
+        # Sprout inbox — stream the bucket counts as-is. Phase-2 invented comments
+        # around an empty sweep, or quoted a stray community_reply as the inbox.
+        inbox_card = _community_inbox_card_from_actions(actions)
+        if inbox_card and not has_clarification:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{inbox_card}") if lead_in else inbox_card
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(inbox_card):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
+
+        # Gated comment draft — stream it as-is. Phase-2 "fixed" a holding line
+        # into "Absolutely! Zavorik integrates natively with Slack via OAuth".
+        cr_card = _community_reply_card_from_actions(actions)
+        if cr_card and not has_clarification:
+            _drop_speculation()
+            reply = (f"{lead_in}\n\n{cr_card}") if lead_in else cr_card
+            yield {"type": "status", "message": "Writing response"}
+            await asyncio.sleep(0)
+            for part in _stream_chunks(cr_card):
+                yield {"type": "token", "content": part}
+                await asyncio.sleep(0)
+            for ev in await self._stream_finalize(user_message, reply, actions):
+                yield ev
+                await asyncio.sleep(0)
+            yield {"type": "done"}
+            return
 
         # HR hire UI (form / listing / sourcing) — stream HR copy only; never Phase-2 rewrite.
         if _is_hire_ui_terminal(actions) and not has_clarification:

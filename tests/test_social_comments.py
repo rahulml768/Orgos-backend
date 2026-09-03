@@ -104,6 +104,7 @@ def test_a_verdict_with_no_reply_is_skipped(svc, monkeypatch):
     _verdicts(monkeypatch, [{"comment_id": "c1", "safe": True, "reply": ""}])
     out = svc.sweep()
     assert out["replied"] == [] and out["waiting"] == []
+    assert len(out["ignored"]) == 1
 
 
 def test_an_unconnected_platform_is_named_not_silently_dropped(svc, monkeypatch):

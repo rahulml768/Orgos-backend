@@ -940,9 +940,9 @@ class ContentBaseAgent(EmployeeAgent):
     #: Keys whose value is prose a person will READ. Taken from what the tools actually
     #: ask the model for, not guessed: `summary`, `status`, `platform`, `owner` and the
     #: rest are labels and internal fields, and putting a label through a writing critic
-    #: would be nonsense.
+    #: would be nonsense. `reply` is Quinn's community_reply draft — same gate as a post.
     _COPY_KEYS = frozenset({"copy", "body", "content", "headline", "subject",
-                            "caption", "post", "subhead", "script"})
+                            "caption", "post", "subhead", "script", "reply"})
     #: Below this it is a label, a fragment or an empty field, not a piece of writing.
     _COPY_MIN_CHARS = 25
     #: Bounded per call. A queue of twelve posts must not become twelve critic loops

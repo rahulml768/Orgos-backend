@@ -58,23 +58,25 @@ _VISUAL_WORDS = (
     "photo", "illustration", "creative", "carousel", "banner", "thumbnail",
 )
 
+_TEXT_ONLY_MARKERS = (
+    "text only", "text-only", "just text", "no image", "no images",
+    "no media", "no graphic", "no graphics", "caption only", "words only",
+)
+
 
 def visual_requested(task: str) -> bool:
     """True when the founder asked to be given something to LOOK at."""
-    return any(w in (task or "").lower() for w in _VISUAL_WORDS)
-
-
-_TEXT_ONLY_MARKERS = (
-    "text only", "text-only", "just text", "no image", "no media",
-    "caption only", "words only",
-)
+    t = (task or "").lower()
+    if any(m in t for m in _TEXT_ONLY_MARKERS):
+        return False
+    return any(w in t for w in _VISUAL_WORDS)
 
 _IG_VISUAL_RE = re.compile(
     r"\b(instagram|instgram|insta|\big\b|reel|reels|story|stories)\b",
     re.IGNORECASE,
 )
 _POST_ACTION_RE = re.compile(
-    r"\b(post|reel|story|caption|create|make|draft|write|banao|banado)\b",
+    r"\b(post|reel|story|caption|create|make|draft|write|banao|banado|bana|daalo|daal)\b",
     re.IGNORECASE,
 )
 
@@ -88,15 +90,28 @@ _POST_ACTION_RE = re.compile(
 # structure keeps the check from going stale every time somebody phrases the request a new
 # way.
 _EXISTING_POST_RE = re.compile(
-    r"\b(our|my|the|this|that|these|those|its|their)\b[^.?!]{0,40}?"
+    r"\b(our|my|the|this|that|these|those|its|their|yesterday'?s?|today'?s?|"
+    r"last|existing)\b[^.?!]{0,50}?"
     r"\b(post|posts|reel|story|caption|announcement|copy|draft|content)\b",
+    re.IGNORECASE,
+)
+_LISTEN_ON_POST_RE = re.compile(
+    r"\b(comment|comments|mention|mentions|reply|replies|crisis|monitor|sweep)\b",
+    re.IGNORECASE,
+)
+_NAMED_PLATFORM_RE = re.compile(
+    r"\b(instagram|instgram|insta|linkedin|linkdin|facebook|twitter|tiktok)\b",
     re.IGNORECASE,
 )
 
 
 def refers_to_existing_copy(task: str) -> bool:
     """True when the request points at copy that already exists, rather than asking for new."""
-    return bool(_EXISTING_POST_RE.search(task or ""))
+    t = task or ""
+    if _EXISTING_POST_RE.search(t):
+        return True
+    # "comments under yesterday's LinkedIn post" never says our/the, but the post is live.
+    return bool(_LISTEN_ON_POST_RE.search(t) and _NAMED_PLATFORM_RE.search(t))
 
 
 def platform_post_implies_visual(task: str) -> bool:
@@ -136,6 +151,8 @@ def can_make_images(node: dict | None) -> bool:
 def vague_visual_request(task: str) -> bool:
     """True when an image/graphic request lacks subject or use-case."""
     t = (task or "").strip().lower()
+    if any(m in t for m in _TEXT_ONLY_MARKERS):
+        return False
     if not any(k in t for k in (
         "image", "graphic", "visual", "picture", "illustration",
         "photo", "banner", "thumbnail", "artwork",

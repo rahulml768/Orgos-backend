@@ -430,7 +430,7 @@ ROLE_CATALOG: dict[str, str] = {
     "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
-    "social_media_manager": "organic social END TO END - platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
+    "social_media_manager": "organic social END TO END - platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
                           "the company BUYS, ad copy, spend and results. Money leaving on search is "
                           "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "
@@ -521,13 +521,16 @@ _GREETINGS = {
     "hi", "hello", "hey", "thanks", "thank you", "ok", "okay", "yes", "no", "sure",
     "got it", "cool", "nice", "good", "fine", "great", "awesome", "perfect", "hmm", "hm",
 }
-_SOCIAL_KW = ("linkedin", "linkdin", "linkind", "instagram", "insta", "twitter",
-              "facebook", "tiktok", "tik tok", "social", "reel")
+_SOCIAL_KW = ("linkedin", "linkdin", "linkind", "instagram", "insta", "ig",
+              "twitter", "facebook", "tiktok", "tik tok", "social", "reel",
+              "story", "stories")
 _ACTION_KW = ("create", "write", "make", "draft", "upload", "publish", "post",
-              "need", "want", "generate", "add")
+              "need", "want", "generate", "add", "banao", "banado", "bana",
+              "daalo", "daal", "karo", "schedule", "likh", "caption")
 _MEDIA_KW = ("image", "images", "video", "carousel", "graphic", "graphics", "photo",
-             "reel", "visual", "text only", "text-only", "just text", "no image",
-             "no media", "with image", "with video")
+             "reel", "reels", "story", "stories", "visual", "text only", "text-only",
+             "just text", "no image", "no media", "no graphic", "with image",
+             "with video")
 _DECK_UPDATE_KW = (
     "update", "change", "edit", "fix", "rename", "modify", "replace", "tweak", "adjust",
     "swap", "revise", "correct",
@@ -956,6 +959,16 @@ class IntentRouter:
             decision = self._hire_continue_decision(message, dept_names) or RouteDecision(
                 action="chat", source="keyword",
                 reason="job listing is not a social media ask")
+
+        # Belt: ask_media is only for a NEW creative whose format is unknown.
+        # The model still fires it after "image bhi chahiye", and the keyword
+        # fallback fires it on "adapt our launch post". Both are already decided.
+        if decision.action == "ask_media":
+            decision = self._settle_ask_media(message, decision, dept_names)
+        decision = self._settle_quinn_work(message, decision, dept_names)
+        decision = self._settle_text_only_writer(message, decision, dept_names)
+        decision = self._settle_bare_social_ask(message, decision)
+        decision = self._settle_positioning(message, decision, dept_names)
 
         msg_low = message.lower()
         if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
@@ -1775,6 +1788,203 @@ class IntentRouter:
             reason="hire continue but no HR team installed",
         )
 
+    def _settle_ask_media(
+        self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+    ) -> "RouteDecision":
+        """Keep ask_media only when a NEW creative has no format yet.
+
+        Measured live: 'Instagram ke liye ek post banao. Image bhi chahiye.' came back
+        as ask_media even though the image was already named, and the keyword fallback
+        asked the same question of 'adapt our launch post for Instagram' when the
+        model timed out. Both waste a turn the founder already answered.
+        """
+        if decision.action != "ask_media":
+            return decision
+        from app.agents.brief_checks import (
+            platform_post_implies_visual, refers_to_existing_copy, visual_requested,
+        )
+
+        msg = (message or "").lower()
+        marketing = (
+            self._match_department("marketing", dept_names)
+            or decision.department or "Marketing"
+        )
+        paid = "ads" in msg or "ad budget" in msg or "ad spend" in msg
+        ops = (not paid) and any(k in msg for k in (
+            "calendar", "hashtag", "mention", "comment", "reply", "community",
+            "listening", "who mentioned", "cadence", "influencer", "crisis",
+            "monitor", "recycle", "evergreen",
+        ))
+        if ops or refers_to_existing_copy(message):
+            return RouteDecision(
+                action="delegate", department=marketing, role="social_media_manager",
+                task=(decision.task or message).strip(), source=decision.source,
+                reason="ask_media skipped - social ops / existing copy",
+            )
+        implied_visual = platform_post_implies_visual(message)
+        has_media = any(k in msg for k in _MEDIA_KW) or visual_requested(message) \
+            or implied_visual
+        if not has_media:
+            return decision
+        role = None if (implied_visual or visual_requested(message)) \
+            else "content_writer"
+        return RouteDecision(
+            action="delegate", department=marketing, role=role,
+            task=(decision.task or message).strip(), source=decision.source,
+            reason="ask_media skipped - format already named",
+        )
+
+    def _is_quinn_ops(self, message: str) -> bool:
+        """Work Quinn finishes alone — not a new creative, not paid ads, not a hire."""
+        if self._is_hire_or_job_listing(message):
+            return False
+        msg = (message or "").lower()
+        if "ads" in msg or "ad budget" in msg or "ad spend" in msg:
+            return False
+        if any(k in msg for k in ("email", "invoice", "inbox", "gmail", "mailbox")):
+            return False
+        from app.agents.brief_checks import refers_to_existing_copy
+        if refers_to_existing_copy(message):
+            return True
+        return any(k in msg for k in (
+            "calendar", "hashtag", "mention", "comment", "reply", "community",
+            "cadence", "influencer", "crisis", "monitor", "adapt ", "reshape",
+            "cross-post", "cross post", "crosspost", "dhal", "roll out",
+            "rollout", "posting queue", "who mentioned", "social performance",
+            "thought-leadership", "thought leadership",
+            "recycle", "evergreen", "dubara post", "phir se post",
+        ))
+
+    def _settle_quinn_work(
+        self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+    ) -> "RouteDecision":
+        """Keep organic social ops on Quinn when the model hands them to Blake or chat.
+
+        Measured on Cerebras: 'reshape this LinkedIn draft' and 'existing copy ko IG
+        format mein dhal do' came back as content_writer, and 'posting cadence'
+        came back as chat. Those are her produce / strategy jobs.
+        """
+        if not self._is_quinn_ops(message):
+            return decision
+        marketing = (
+            self._match_department("marketing", dept_names)
+            or decision.department or "Marketing"
+        )
+        role = ((decision.role or "").strip().lower().replace("-", "_").replace(" ", "_"))
+        steal = (
+            decision.action in ("chat", "ask_owner", "ask_media", "propose_workflow")
+            or (decision.action == "delegate" and role in (
+                "", "content_writer", "brand_strategist", "marketing_analyst",
+            ))
+        )
+        if not steal:
+            return decision
+        return RouteDecision(
+            action="delegate", department=marketing, role="social_media_manager",
+            task=(decision.task or message).strip(), source=decision.source,
+            reason="quinn ops — existing copy / calendar / community, not a new draft",
+        )
+
+    def _settle_text_only_writer(
+        self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+    ) -> "RouteDecision":
+        """A named text-only social post is Blake's first draft, not a director plan.
+
+        Cerebras sent 'Write a text-only LinkedIn post' to Marketing with no role.
+        Quinn then cannot invent a visual she was told not to make; Blake writes it.
+        Existing-copy / ops stays on Quinn (settle already ran).
+        """
+        if self._is_quinn_ops(message) or self._is_hire_or_job_listing(message):
+            return decision
+        from app.agents.brief_checks import _TEXT_ONLY_MARKERS
+        msg = (message or "").lower()
+        if not any(m in msg for m in _TEXT_ONLY_MARKERS):
+            return decision
+        if not any(k in msg for k in (
+            "linkedin", "linkdin", "instagram", "instgram", "facebook",
+            "twitter", "caption", "social",
+        )):
+            return decision
+        role = ((decision.role or "").strip().lower().replace("-", "_").replace(" ", "_"))
+        steal = (
+            decision.action in ("chat", "ask_owner", "ask_media", "propose_workflow")
+            or (decision.action == "delegate" and role in (
+                "", "social_media_manager", "social_manager",
+            ))
+        )
+        if not steal:
+            return decision
+        marketing = (
+            self._match_department("marketing", dept_names)
+            or decision.department or "Marketing"
+        )
+        return RouteDecision(
+            action="delegate", department=marketing, role="content_writer",
+            task=(decision.task or message).strip(), source=decision.source,
+            reason="text-only social copy → Blake",
+        )
+
+    def _is_bare_social_create(self, message: str) -> bool:
+        """A new post on 'social' with no network and no format — ask, don't guess."""
+        if self._is_quinn_ops(message) or self._is_hire_or_job_listing(message):
+            return False
+        msg = (message or "").lower()
+        if "ads" in msg:
+            return False
+        from app.agents.brief_checks import _TEXT_ONLY_MARKERS, visual_requested
+        if visual_requested(message) or any(m in msg for m in _TEXT_ONLY_MARKERS):
+            return False
+        if any(k in msg for k in (
+            "linkedin", "linkdin", "instagram", "instgram", "facebook",
+            "twitter", "tiktok",
+        )) or re.search(r"\big\b", msg):
+            return False
+        generic = "social media" in msg or ("social" in msg and "post" in msg)
+        action = any(k in msg for k in ("daal", "banao", "banado", "bana ", "post", "schedule"))
+        return generic and action
+
+    def _settle_bare_social_ask(
+        self, message: str, decision: "RouteDecision",
+    ) -> "RouteDecision":
+        """'social media pe ek post daal do' names no network — Quinn guessing is worse."""
+        if not self._is_bare_social_create(message) or decision.action == "ask_media":
+            return decision
+        role = ((decision.role or "").strip().lower().replace("-", "_").replace(" ", "_"))
+        steal = decision.action in ("chat", "ask_owner", "propose_workflow") or (
+            decision.action == "delegate" and role in (
+                "", "social_media_manager", "social_manager", "content_writer",
+            )
+        )
+        if not steal:
+            return decision
+        return RouteDecision(
+            action="ask_media", source=decision.source,
+            reason="bare social create — format and network not named",
+        )
+
+    def _settle_positioning(
+        self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+    ) -> "RouteDecision":
+        """Cerebras left 'hamari positioning kya honi chahiye' as chat."""
+        if self._is_hire_or_job_listing(message) or self._is_quinn_ops(message):
+            return decision
+        msg = (message or "").lower()
+        if "positioning" not in msg and "brand strategy" not in msg:
+            return decision
+        if any(k in msg for k in ("post", "caption", "reel", "story", "ads", "blog")):
+            return decision
+        if decision.action not in ("chat", "ask_owner"):
+            return decision
+        marketing = (
+            self._match_department("marketing", dept_names)
+            or decision.department or "Marketing"
+        )
+        return RouteDecision(
+            action="delegate", department=marketing, role="brand_strategist",
+            task=(decision.task or message).strip(), source=decision.source,
+            reason="brand positioning → Bo",
+        )
+
     def _settle_hire_fork(self, message: str, history: list[dict],
                           decision: "RouteDecision",
                           dept_names: list[str] | None = None) -> "RouteDecision":
@@ -2223,6 +2433,30 @@ class IntentRouter:
             "post" in msg and not self._is_hire_or_job_listing(message)
         )
         has_action = any(k in msg for k in _ACTION_KW)
+        from app.agents.brief_checks import platform_post_implies_visual
+        if self._is_quinn_ops(message):
+            return RouteDecision(
+                action="delegate", department=marketing, role="social_media_manager",
+                task=message.strip(), source="keyword",
+                reason="social ops / existing copy",
+            )
+        text_only = any(k in msg for k in (
+            "text only", "text-only", "just text", "no image", "no graphic",
+            "no media", "caption only",
+        ))
+        if is_social and text_only and (has_action or "likh" in msg or "caption" in msg):
+            return RouteDecision(
+                action="delegate", department=marketing, role="content_writer",
+                task=message.strip(), source="keyword",
+                reason="text-only social copy → Blake",
+            )
+        if is_social and (has_media_choice or platform_post_implies_visual(message)) \
+                and (has_action or "bana" in msg or "daal" in msg):
+            return RouteDecision(
+                action="delegate", department=marketing, role=None,
+                task=message.strip(), source="keyword",
+                reason="named-format social create → Marketing director",
+            )
         if is_social and has_action and not has_media_choice and not follow_up:
             return RouteDecision(action="ask_media", source="keyword",
                                  reason="social post, media type unspecified")
@@ -2315,6 +2549,7 @@ class IntentRouter:
             return True
         wants_build = any(k in msg for k in (
             "create", "make", "build", "generate", "need", "want", "just", "only", "no just",
+            "banao", "banado", "bana",
         ))
         if not wants_build:
             return False

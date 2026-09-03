@@ -1,0 +1,156 @@
+{
+  "hits": 1,
+  "total": 1,
+  "rows": [
+    {
+      "n": 35,
+      "ok": true,
+      "msg": "evergreen posts recycle karo, categories mein daal ke dubara schedule karo",
+      "want": "delegate/social_media_manager",
+      "alex": "delegate/social_media_manager",
+      "who": [
+        "social_media_manager",
+        "marketing_director"
+      ],
+      "elapsed_s": 114.6,
+      "status": [
+        "Thinking",
+        "Handing off to social media manager",
+        "Writing response"
+      ],
+      "files": [
+        "posting-queue-evergreen-recycle-sep-2026.html",
+        "posting-queue-evergreen-recycle-sep-2026.xlsx"
+      ],
+      "action_types": [
+        "department_delegated",
+        "connect_tool_suggestion",
+        "anomaly_detected",
+        "next_steps"
+      ],
+      "social_posts": [
+        {
+          "platform": "linkedin",
+          "copy": "\ud83d\ude80 Unlock AI\u2011powered operations for your SMB! Discover how Zavorik AI streamlines workflows, cuts costs, and boosts productivity. In just 5 minutes you connect your tools, an AI emp"
+        },
+        {
+          "platform": "linkedin",
+          "copy": "We\u2019re thrilled to announce our new Google Ads integration! \ud83c\udf89 Seamlessly sync your campaigns, keywords, budgets, and ad groups, track performance metrics like clicks, impressions, c"
+        },
+        {
+          "platform": "twitter",
+          "copy": "Boost your SMB with AI! Learn how Zavorik AI can transform your workflow. #AI #SMB #Growth https://zavorik.ai"
+        },
+        {
+          "platform": "linkedin",
+          "copy": "\ud83d\udca1 Tip of the week: Automate repetitive tasks\u2014like content writing, SEO audits, candidate screening, and weekly reporting\u2014with our AI\u2011driven workflow builder and reclaim up to 5 hou"
+        },
+        {
+          "platform": "linkedin",
+          "copy": "Control ka tension? Har critical action pe aapka sign\u2011off required hai. AI routine handle kare, aap vision pe focus karo. Early access free, koi card nahi. Request demo"
+        },
+        {
+          "platform": "twitter",
+          "copy": "Har decision pe aapka sign\u2011off. AI handles routine tasks like content writing, SEO audits, candidate screening, weekly reports, and other day\u2011to\u2011day work, while you approve any cri"
+        }
+      ],
+      "community_inbox": null,
+      "best_times": {
+        "timezone": "Asia/Kolkata",
+        "card_only": false,
+        "platforms": [
+          {
+            "platform": "linkedin",
+            "basis": "unknown",
+            "plan": [
+              {
+                "weekday": "Tue",
+                "hour": 9,
+                "label": "unmeasured plan"
+              },
+              {
+                "weekday": "Thu",
+                "hour": 9,
+                "label": "unmeasured plan"
+              }
+            ],
+            "slots": []
+          },
+          {
+            "platform": "instagram",
+            "basis": "unknown",
+            "plan": [
+              {
+                "weekday": "Mon",
+                "hour": 9,
+                "label": "unmeasured plan"
+              },
+              {
+                "weekday": "Wed",
+                "hour": 9,
+                "label": "unmeasured plan"
+              },
+              {
+                "weekday": "Fri",
+                "hour": 9,
+                "label": "unmeasured plan"
+              }
+            ],
+            "slots": []
+          }
+        ]
+      },
+      "evergreen": {
+        "empty": false,
+        "post_count": 19,
+        "recycle_after_days": 21,
+        "why": "Copy already on file, sorted into SocialBee-style categories. Recycle = posted and rested. First post = in the library, not yet live. Nothing was published from this pass.",
+        "categories": [
+          {
+            "name": "Educational",
+            "count": 4,
+            "recycle": 0,
+            "first_post": 4,
+            "too_soon": 0,
+            "sample": "\ud83d\ude80 Unlock AI\u2011powered operations for your SMB! Discover how Zavorik AI streamlines"
+          },
+          {
+            "name": "Promotional",
+            "count": 4,
+            "recycle": 0,
+            "first_post": 4,
+            "too_soon": 0,
+            "sample": "Control ka tension? Har critical action pe aapka sign\u2011off required hai. AI routi"
+          },
+          {
+            "name": "Social proof",
+            "count": 3,
+            "recycle": 0,
+            "first_post": 3,
+            "too_soon": 0,
+            "sample": "\ud83d\udcc8 Case study: How a SMB grew 30% faster with Zavorik AI. Read the full story. #A"
+          },
+          {
+            "name": "Culture",
+            "count": 4,
+            "recycle": 0,
+            "first_post": 4,
+            "too_soon": 0,
+            "sample": "Meet Alex, your AI hiring assistant \u2013 screen candidates in seconds while you kee"
+          },
+          {
+            "name": "Curated",
+            "count": 4,
+            "recycle": 0,
+            "first_post": 4,
+            "too_soon": 0,
+            "sample": "AI\u2011powered ops = faster growth. How can SMB founders leverage Zavorik AI? \ud83d\udc49 [lin"
+          }
+        ]
+      },
+      "reply": "Theek hai, social media manager ko forward kar raha hoon, woh recycle kar ke schedule karega.\n\nEvergreen library \u2014 nothing was posted from chat.\nRest period: 21 days.\nCopy already on file, sorted into SocialBee-style categories. Recycle = posted and rested. First post = in the library, not yet live. Nothing was published from this pass.\n\nEducational (4) \u2014 recycle 0, first post 4, too soon 0\n  [first_post] Linkedin: \ud83d\ude80 Unlock AI\u2011powered operations for your SMB! Discover how Zavorik AI streamlines\n  [first_post] Linkedin: We\u2019re thrilled to announce our new Google Ads integration! \ud83c\udf89 Seamlessly sync you\n  [first_post] Twitter: Boost your SMB with AI! Learn how Zavorik AI can transform your workflow. #AI #S\n  [first_post] Linkedin: \ud83d\udca1 Tip of the week: Automate repetitive tasks\u2014like content writing, SEO audits, c\n\nPromotional (4) \u2014 recycle 0, first post 4, too soon 0\n  [first_post] Linkedin: Control ka tension? Har critical action pe aapka sign\u2011off required hai. AI routi\n  [first_post] Twitter: Har decision pe aapka sign\u2011off. AI handles routine tasks like content writing, S\n  [first_post] Linkedin: \ud83d\ude80 Introducing our newest product: Zavorik AI \u2013 the AI operating system for busin\n  [first_po",
+      "error": "",
+      "note": ""
+    }
+  ]
+}
