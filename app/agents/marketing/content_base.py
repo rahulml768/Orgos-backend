@@ -996,8 +996,18 @@ class ContentBaseAgent(EmployeeAgent):
     def _brand_voice_snippet(self, *, limit: int = 1) -> str:
         """Compact brand-voice line for ops agents (Elliot, Quinn) adapting copy."""
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=limit)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+            from app.agents.marketing.brand_voice_specialist import (
+                BRAND_VOICE_MEMORY_TYPE,
+            )
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines tone",
+                BRAND_VOICE_MEMORY_TYPE, limit=limit)
+            # Whole, like everywhere else the guide is read. Elliot and Quinn are
+            # being told to honour it; 160 characters is one line of one dimension.
+            from app.agents.marketing.brand_voice_specialist import (
+                VOICE_GUIDE_CHARS,
+            )
+            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
                 return "BRAND VOICE (honour):\n" + "\n".join(f"- {c}" for c in lines)

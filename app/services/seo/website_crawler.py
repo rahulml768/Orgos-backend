@@ -4,14 +4,22 @@ competitor's). Fetches the homepage, discovers same-domain links, prioritises th
 high-signal pages (about / pricing / product / features), and extracts clean text
 with trafilatura.
 
-Lean by design: httpx + trafilatura, no headless browser. Most marketing sites are
+Cheap read first: httpx + trafilatura, no browser. Most marketing sites are
 server-rendered (they want to be crawlable), and for the rest the copy is usually still
 in the response - shipped as hydration data inside script tags rather than as markup, so
 `hydration.py` reads it out without executing anything.
 
 What is left after that is genuinely client-FETCHED content: a page that asks an API for
-its text after loading. Nothing short of a real browser can see that, so it is reported
-rather than guessed at - see `render_blocked` below.
+its text after loading. That used to be reported and abandoned, which was honest and
+useless: measured on a live React site, onboarding produced 0 pages and 0 characters, so
+the company's own knowledge sheet stayed empty and every team downstream had only what
+was typed into the signup form. A browser is already installed here for other work, so
+the page is fetched again the way a visitor gets it and the SAME pipeline reads it -
+which is what makes this framework-blind: Next, Vite, CRA, or a server that simply
+refuses our user agent all end up at one place.
+
+The order is the point. Rendering is seconds and hundreds of MB against milliseconds, so
+it is never the first move - only what happens when the cheap read comes back empty.
 """
 
 import re
@@ -22,6 +30,7 @@ import trafilatura
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from app.core.http_client import get_client
+from app.core.page_render import render_page_html
 from app.services.seo.hydration import _hydration_text
 from app.core.logger import get_logger
 
@@ -32,6 +41,11 @@ KEY_PATHS = ["about", "pricing", "product", "features", "solutions",
 MAX_PAGES = 5
 PAGE_CHARS = 3000
 COMBINED_CHARS = 9000
+
+#: Rendered pages are seconds each, so a site that needs a browser gets a shorter crawl
+#: than one that does not. Three pages of real copy beats five pages of nothing, and this
+#: runs inside a signup thread a founder is waiting behind.
+MAX_RENDERED_PAGES = 3
 
 
 @retry(
@@ -61,31 +75,90 @@ def _looks_client_fetched(page: dict) -> bool:
 
 class WebsiteCrawler:
 
+    #: Why the last HTTP fetch came back empty: "refused" (the site answered and said no),
+    #: "unreachable" (nothing answered), or None.
+    _last_failure: str | None = None
+
+    def _needs_browser(self, html: str | None, text: str) -> bool:
+        """Would a browser see more than we just did?
+
+        Deliberately not a list of frameworks. Next, Vite, CRA, Astro, a hand-rolled
+        bundle and a server that refuses our user agent all present the same way from
+        here - we asked for a page and did not get its words - and a framework list would
+        need extending for every new one while missing the plain 403 entirely. The
+        question asked is the only one that matters: is there prose, and if not, is there
+        an app that could have drawn some.
+        """
+        if not html:
+            # A refusal is worth a browser; an unreachable host is not.
+            return self._last_failure == "refused"
+        if len((text or "").strip()) >= 200:
+            return False                     # we already have real copy - do not pay
+        return "<script" in html.lower()     # a shell with an app in it
+
+
     def crawl(self, url: str) -> dict:
         url = self._normalize(url)
         if not url:
             return {"url": url, "pages": [], "combined_text": "", "thin": True, "error": "invalid url"}
 
         home = self._fetch(url)
+        home_text = self._extract(home) if home else ""
+
+        # ONE DECISION, TAKEN ONCE, ON THE HOME PAGE. Either the cheap read works on this
+        # site or it does not, and the answer is a property of the site rather than of
+        # each page. Deciding here also fixes link discovery: an app's navigation lives in
+        # the DOM, so a shell yields no links either and the crawl would stop at one empty
+        # page even with the text problem solved.
+        rendered = False
+        if self._needs_browser(home, home_text):
+            shot = render_page_html(url)
+            if shot:
+                rendered_text = self._extract(shot)
+                if len(rendered_text or "") > len(home_text or ""):
+                    log.info(f"{url}: HTTP read gave {len(home_text or '')} chars, "
+                             f"browser gave {len(rendered_text)} - using the browser")
+                    home, home_text, rendered = shot, rendered_text, True
+
         if not home:
+            # CARRY THE SAME FLAGS AS EVERY OTHER RETURN. This one shipped only
+            # `thin: True`, so a caller asking "why was there nothing?" was told the site
+            # is sparse - and a founder whose domain does not resolve at all was sent a
+            # message saying their site had very little text on it. Confidently wrong,
+            # about the one thing they would have corrected in a second.
+            refused = self._last_failure == "refused"
             return {"url": url, "pages": [], "combined_text": "", "thin": True,
-                    "error": "could not fetch site"}
+                    "client_fetched": False, "unreadable": True,
+                    "render_blocked": True,
+                    "note": ("The site answered and refused us - some hosts block "
+                             "anything that is not a person's browser."
+                             if refused else
+                             "Nothing answered at that address at all - the domain may be "
+                             "wrong, parked, or down."),
+                    "error": "site refused our reader" if refused
+                             else "nothing answered at that address"}
 
         pages: list[dict] = []
-        home_text = self._extract(home)
         if home_text:
             pages.append({"url": url, "text": home_text[:PAGE_CHARS],
                           "has_scripts": "<script" in (home or "").lower()})
 
+        page_cap = MAX_RENDERED_PAGES if rendered else MAX_PAGES
         for link in self._prioritized_links(home, url):
-            if len(pages) >= MAX_PAGES:
+            if len(pages) >= page_cap:
                 break
             if link.rstrip("/") == url.rstrip("/"):
                 continue
             html = self._fetch(link)
+            text = self._extract(html) if html else ""
+            # A site that needed the browser for its home page needs it for the rest -
+            # unless the host has stopped answering, in which case neither will work.
+            if rendered and len(text or "") < 200 and self._last_failure != "unreachable":
+                shot = render_page_html(link)
+                if shot and len(self._extract(shot) or "") > len(text or ""):
+                    html, text = shot, self._extract(shot)
             if not html:
                 continue
-            text = self._extract(html)
             if text and len(text) > 200:
                 pages.append({"url": link, "text": text[:PAGE_CHARS],
                               "has_scripts": "<script" in (html or "").lower()})
@@ -151,12 +224,23 @@ class WebsiteCrawler:
         return url
 
     def _fetch(self, url: str) -> str | None:
+        """The page over HTTP, or None. Why it was None is left in `_last_failure`.
+
+        A refusal and a dead host both arrive here as None, and they deserve opposite
+        answers: a 403 is often a site that serves browsers and blocks crawlers, so a
+        browser is worth trying, while a host that never answered will not answer chromium
+        either. Without the distinction, every unreachable domain paid for a browser launch
+        - and a parked page then came back looking like a successful crawl.
+        """
         try:
             res = _get(url)
             if res.status_code >= 400:
+                self._last_failure = "refused"
                 return None
+            self._last_failure = None
             return res.text
         except Exception as e:
+            self._last_failure = "unreachable"
             log.warning(f"crawl fetch failed {url}: {str(e)[:60]}")
             return None
 

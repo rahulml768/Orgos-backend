@@ -32,6 +32,53 @@ _CORE_DEPT_ALIASES = {
 }
 
 
+def resolve_core_department(name: str | None, task: str = "") -> str | None:
+    """The catalog team that OWNS this work, or None if no catalog team does.
+
+    The alias table below is a fast path, not the answer. It holds four words, so a
+    founder asking for a blog post got a department called "Content", which is in no
+    table, and was offered a one-off ephemeral agent instead of the Marketing team that
+    already contains a content writer, an SEO specialist and a brand voice specialist.
+    Content, SEO, social, brand, ads, growth, PR, demand gen - every one of them is
+    Marketing, and every one of them missed. Extending the table only moves the edge.
+
+    So a miss asks a model which catalog team owns the work, with the task in hand. The
+    table stays because when it hits it is right and free.
+    """
+    hit = match_core_department(name)
+    if hit:
+        return hit
+    raw = (name or "").strip()
+    if not raw and not (task or "").strip():
+        return None
+    try:
+        from app.agents.base import GROQ_TEMPERATURE_CHAT, llm
+        import json as _json
+        import re as _re
+        resp = llm(
+            [{"role": "system", "content": (
+                "A founder asked for work. Say which of these standing teams would own it "
+                f"in a normal company: {', '.join(CORE_DEPARTMENTS)}.\n"
+                "Answer with the team that would actually do the work, not the one whose "
+                "name is closest to the words used. Return null when no team on that list "
+                "would own it - specialist or technical work usually would not.\n"
+                'Return ONLY JSON: {"department": "<one of the names, or null>"}'
+            )},
+             {"role": "user", "content": (
+                 f"They described the team as: {raw or 'not stated'}\n"
+                 f"The work they asked for: {(task or 'not stated')[:400]}"
+             )}],
+            None, GROQ_TEMPERATURE_CHAT, max_tokens=80,
+        )
+        out = (resp.choices[0].message.content or "").strip()
+        m = _re.search(r"\{.*\}", out, _re.S)
+        picked = str((_json.loads(m.group(0)) if m else {}).get("department") or "").strip()
+    except Exception as e:
+        log.warning(f"department resolve failed for '{raw}': {e}")
+        return None
+    return match_core_department(picked)
+
+
 def match_core_department(name: str | None) -> str | None:
     """Canonical CORE_DEPARTMENTS name if `name` refers to a catalog team, else None."""
     raw = (name or "").strip().lower()
@@ -111,6 +158,79 @@ class OnboardingService:
     # costs a search + a crawl. The rest can be researched on demand later.
     _MAX_AUTO_COMPETITORS = 3
 
+    @staticmethod
+    def _ask_about_unreadable_site(company_id: str, website: str, out: dict) -> None:
+        """Tell the founder we could not read their site, by recording the question.
+
+        The competitor gap already worked this way and the site gap did not: a founder
+        whose site refuses crawlers, or is a shell an old parser could not read, got a
+        silently empty knowledge sheet and a log line nobody sees. Everything downstream
+        then behaved as though the company had said nothing about itself - the comment
+        classifier holding back questions their own pricing page answers, writers with no
+        product facts - and the founder had no way to know why.
+
+        Recording IS the asking: Alex reads open questions into his context every turn.
+        """
+        from app.repositories.open_question_repository import OpenQuestionRepository
+
+        # The crawler already writes the sentence for each of these cases and knows which
+        # one happened; repeating that judgement here is how the two drift apart.
+        detail = (str(out.get("note") or "").strip()
+                  or str(out.get("error") or "").strip()
+                  or "we could not read it").rstrip(". ")
+        try:
+            OpenQuestionRepository().ask(
+                company_id,
+                f"I could not read {website} - {detail}. Can you paste your product "
+                "description, what it costs, and who it is for? Without it your team is "
+                "writing from the few lines on the signup form.",
+                subject_kind="company_site",
+                subject_id=company_id,
+                subject_label="website",
+            )
+            log.info(f"site[{company_id[:8]}]: asked the founder for what we could not read")
+        except Exception as e:
+            log.warning(f"could not record the unreadable-site question: {e}")
+
+    @staticmethod
+    def _research_gaps(company_id: str, *, website: str, competitors: list) -> dict:
+        """What onboarding research this company is still missing.
+
+        Reads rather than assumes, so the whole step can be run again safely. Failing to
+        read is treated as "missing": doing the work twice costs a crawl, skipping it
+        wrongly costs the founder a workspace that never learns who they are.
+        """
+        from app.db.client import supabase
+
+        knowledge_missing = True
+        try:
+            row = (supabase.table("companies").select("knowledge")
+                   .eq("id", company_id).maybe_single().execute())
+            knowledge_missing = not str(((row.data if row else None) or {})
+                                        .get("knowledge") or "").strip()
+        except Exception as e:
+            log.debug(f"knowledge gap check failed for {company_id}: {e}")
+
+        # The kind lives in `memory_type`, and `title` is null on these rows - the name
+        # travels in the content, written by _analyze_competitor as "Competitor: <name>:".
+        # Checked against the real rows rather than the column names the save call
+        # appears to use, because the first version of this check read `title` and
+        # reported every competitor as still pending.
+        researched = ""
+        try:
+            rows = (supabase.table("memories").select("content")
+                    .eq("company_id", company_id)
+                    .eq("memory_type", "competitor_intel").execute()).data or []
+            researched = " ".join(str(r.get("content") or "") for r in rows).lower()
+        except Exception as e:
+            log.debug(f"competitor gap check failed for {company_id}: {e}")
+
+        pending = [n for n in (competitors or [])
+                   if f"competitor: {n.strip().lower()}" not in researched]
+        log.info(f"research gaps for {company_id[:8]}: knowledge={knowledge_missing} "
+                 f"competitors_pending={len(pending)}")
+        return {"knowledge": knowledge_missing, "competitors": pending}
+
     @classmethod
     def _kickoff_profile_research(
         cls, company_id: str, *, website: str, competitors: list,
@@ -143,7 +263,16 @@ class OnboardingService:
                 log.warning(f"Profile research could not start for {company_id}: {e}")
                 return
 
-            if website:
+            # ONLY WHAT IS ACTUALLY MISSING. This used to be a one-shot: a daemon thread
+            # fired at signup, and if it died - a deploy landing mid-onboarding, a
+            # restart, a crash - the company was left permanently without its knowledge
+            # sheet, its competitor research and its positioning, with nothing to notice
+            # and nothing to retry. Asking what is missing before doing the work makes the
+            # whole step safe to run again, which is what lets `complete_onboarding` run
+            # it a second time as a net.
+            gaps = cls._research_gaps(company_id, website=website, competitors=names)
+
+            if website and gaps["knowledge"]:
                 try:
                     result, _ = agent._analyze_website({"url": website, "memory_only": True})
                     if result.get("success"):
@@ -168,10 +297,12 @@ class OnboardingService:
                     out = refresh(company_id, url=website)
                     log.info(f"Knowledge sheet for {company_id}: "
                              f"{'ok' if out.get('ok') else out.get('error')}")
+                    if not out.get("ok"):
+                        cls._ask_about_unreadable_site(company_id, website, out)
                 except Exception as e:
                     log.warning(f"Knowledge sheet failed for {company_id}: {e}")
 
-            for name in names:
+            for name in gaps["competitors"]:
                 try:
                     result, _ = agent._analyze_competitor({"name": name})
                     if result.get("success"):
@@ -202,6 +333,58 @@ class OnboardingService:
                     log.warning(f"Competitor ask failed for {company_id}: {e}")
 
         threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def _ensure_brand_voice(company_id: str, *, force: bool = False) -> dict:
+        """Write the brand voice guide once, if there isn't one.
+
+        The companion to `_ensure_brand_strategy`, and it was the missing half. Strategy
+        says what category we are in and what we claim; voice says how that sounds. Both
+        are read by the same writers on the same call, and only one of them was ever
+        created without being asked for.
+
+        Existence is checked with the SAME memory search the writers use, so "already on
+        file" here means exactly what "found it" means to them - a guide that exists but
+        does not answer their query would be no guide at all.
+        """
+        import uuid
+        from app.agents.marketing.brand_voice_specialist import BrandVoiceSpecialist
+
+        node = {
+            "id": str(uuid.uuid4()),
+            "role": "brand_voice_specialist",
+            "name": "Skylar",
+            "department_id": None,
+            "system_prompt": "",
+            "field": "brand voice",
+        }
+        skylar = BrandVoiceSpecialist(company_id, node)
+        if not force:
+            try:
+                from app.agents.marketing.brand_voice_specialist import (
+                    BRAND_VOICE_MEMORY_TYPE,
+                )
+                rows = skylar._memory.search_by_type(
+                    company_id, "brand voice guidelines tone",
+                    BRAND_VOICE_MEMORY_TYPE, limit=1)
+                if rows:
+                    log.info(f"Brand voice already on file for {company_id} - skip")
+                    return {"ok": True, "skipped": True, "reason": "already_set"}
+            except Exception as e:
+                log.debug(f"brand voice existence check failed for {company_id}: {e}")
+
+        try:
+            # No company_name argument: the name is read from the record. Passing one is
+            # how the guide came out titled "Agentr".
+            result, _action = skylar._define_voice_guide({})
+        except Exception as e:
+            log.warning(f"Brand voice auto-write failed for {company_id}: {e}")
+            return {"ok": False, "error": str(e)[:160]}
+
+        ok = bool(result.get("success"))
+        log.info(f"Brand voice auto-write for {company_id}: "
+                 f"{'ok, ' + str(result.get('guidelines_count')) + ' guidelines' if ok else result.get('error')}")
+        return {"ok": ok, "guidelines": result.get("guidelines_count")}
 
     @staticmethod
     def _ensure_brand_strategy(
@@ -323,6 +506,20 @@ class OnboardingService:
                 from app.services.workflow.workflow_service import WorkflowService
                 wire_marketing_hierarchy(dept["id"])
                 WorkflowService().sync_marketing_templates()
+                # THE VOICE GUIDE IS PART OF INSTALLING MARKETING, not a favour someone
+                # has to think to ask for. Every write tool Blake, Quinn, Elliot and the
+                # outreach specialist own already searches memory for it on every single
+                # piece of copy - four separate callers - and nothing anywhere created
+                # it. So the recall came back empty for every company that never happened
+                # to ask Skylar directly, and all that copy was written with the strategy
+                # half of the brand and none of the voice half.
+                #
+                # Backgrounded because "Install & run" is waiting on this call to return
+                # and a guide is an LLM round trip.
+                import threading
+                threading.Thread(
+                    target=self._ensure_brand_voice, args=(company_id,), daemon=True,
+                ).start()
 
             if template.get("name") == "Sales":
                 from app.services.sales_graph import wire_sales_hierarchy
@@ -397,22 +594,23 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
         from uuid import UUID
         updated = self._company_repo.update(UUID(company_id), {"onboarding_completed": True})
         log.info(f"Onboarding completed for company {company_id}")
-        # Belt-and-suspenders: create_company already kicked research, but if the thread
-        # died or Marketing finished before brand strategy landed, finish it here so
-        # demand gen is never left without a positioning.
+        # THE NET UNDER THE SIGNUP THREAD. create_company kicks the research off in a
+        # daemon thread, and a deploy or a restart landing in the minute that thread is
+        # running used to leave the company permanently without its knowledge sheet, its
+        # competitor research and its positioning - silently, with nothing to retry it.
+        #
+        # This used to re-run brand strategy alone, which was the last of the three and
+        # the one that needs the other two to have happened. Now the whole step runs
+        # again, and it is gap-aware, so a company that already has everything pays three
+        # reads and does no work.
         try:
             company = self._company_repo.find_one(id=company_id) or {}
             cfg = self._search_cfg.get(company_id) or {}
-            comps = cfg.get("competitors") or []
-            website = (company.get("website") or "").strip()
-            if website or comps:
-                import threading
-                threading.Thread(
-                    target=self._ensure_brand_strategy,
-                    args=(company_id,),
-                    kwargs={"competitors": comps},
-                    daemon=True,
-                ).start()
+            self._kickoff_profile_research(
+                company_id,
+                website=(company.get("website") or "").strip(),
+                competitors=cfg.get("competitors") or [],
+            )
         except Exception as e:
-            log.warning(f"Brand strategy re-kick on complete failed for {company_id}: {e}")
+            log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
         return updated

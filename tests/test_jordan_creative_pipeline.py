@@ -347,8 +347,9 @@ def test_qa_loop_rerenders_once_then_ships():
     def inspect(asset_id, platform=""):
         calls["n"] += 1
         if calls["n"] == 1:
-            return {"pass": False, "failed_checks": ["legible"], "fix_hint": "heavier overlay"}
-        return {"pass": True, "failed_checks": [], "fix_hint": ""}
+            return {"pass": False, "failed_checks": ["vision"], "retryable": True,
+                    "fix": {"legible": False}}
+        return {"pass": True, "failed_checks": [], "retryable": False, "fix": {}}
 
     hints: list = []
 
@@ -362,7 +363,7 @@ def test_qa_loop_rerenders_once_then_ships():
     assert out["rerendered"] is True
     assert out["qa_attempts"] == 2
     assert calls["n"] == 2
-    assert hints == [None, "heavier overlay"]
+    assert hints == [None, {"legible": False}]
     assert out["out"]["asset_id"] == "id-2"
     assert out["qa"]["pass"] is True
 
@@ -372,7 +373,8 @@ def test_qa_loop_does_not_loop_forever_on_repeat_fail():
     n = {"renders": 0}
 
     def inspect(asset_id, platform=""):
-        return {"pass": False, "failed_checks": ["vision"], "fix_hint": "still bad"}
+        return {"pass": False, "failed_checks": ["vision"], "retryable": True,
+                "fix": {"balanced": False}}
 
     def render_once(hint):
         n["renders"] += 1
@@ -383,6 +385,26 @@ def test_qa_loop_does_not_loop_forever_on_repeat_fail():
     assert out["rerendered"] is True
     assert out["qa_attempts"] == 2
     assert out["qa"]["pass"] is False  # second still failed, but we ship it
+
+
+def test_qa_loop_does_not_rerender_what_a_rerender_cannot_fix():
+    """A geometry fail re-rendered to the identical file and cost a second vision call."""
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    n = {"renders": 0}
+
+    def inspect(asset_id, platform=""):
+        return {"pass": False, "failed_checks": ["aspect"], "retryable": False,
+                "fix": {}, "fix_hint": "re-render at the intended platform aspect"}
+
+    def render_once(hint):
+        n["renders"] += 1
+        return {"success": True, "asset_id": f"id-{n['renders']}"}
+
+    out = agent._qa_rerender_loop(render_once=render_once, inspect=inspect)
+    assert n["renders"] == 1
+    assert out["rerendered"] is False
+    assert out["qa_attempts"] == 1
+    assert out["qa"]["pass"] is False
 
 
 def test_qa_loop_ships_first_pass_without_rerender():
@@ -400,16 +422,25 @@ def test_qa_loop_ships_first_pass_without_rerender():
     assert out["out"]["asset_id"] == "only"
 
 
-def test_apply_qa_fix_heavier_overlay_and_quieter_spotlight():
+def test_apply_qa_fix_reads_the_flags_not_the_prose():
     agent = CreativeDesigner.__new__(CreativeDesigner)
     p = agent._apply_qa_fix(
         {"figure_scale": "hero", "show_nodes": "yes"},
-        "type is not legible and the frame is cluttered",
+        {"legible": False, "balanced": False},
     )
     assert p["overlay"] == "band"
     assert p["text_anchor"] == "bottom-left"
     assert p["figure_scale"] == "compact"
     assert p["show_nodes"] == "no"
+
+
+def test_apply_qa_fix_leaves_params_alone_when_vision_was_happy():
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    before = {"figure_scale": "hero", "show_nodes": "yes"}
+    assert agent._apply_qa_fix(before, {"legible": True, "balanced": True}) == before
+    # Prose is no longer a fix instruction; it must not move anything either.
+    assert agent._apply_qa_fix(before, "type is not legible and cluttered") == before
+
 
 
 def test_inspect_design_passes_a_real_png_without_vision(tmp_path):
@@ -422,4 +453,188 @@ def test_inspect_design_passes_a_real_png_without_vision(tmp_path):
     qa = agent._inspect_design("", file_path=str(path), intended_platform="", vision=False)
     assert qa["pass"] is True
     assert qa["failed_checks"] == []
+
+
+def test_platform_fit_compares_ratios_not_their_notation(tmp_path):
+    """The bug this covers: 1200x628 reduces to 300:157 and the label reads 1.91:1.
+
+    String equality between those two is never true, so every LinkedIn creative - the
+    default platform - failed QA and forced a second identical render. Nothing exercised
+    _inspect_design with a real platform, which is exactly where it lived.
+    """
+    from PIL import Image
+
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    agent.company_id = "co-1"
+    path = tmp_path / "linkedin.png"
+    Image.new("RGB", (1200, 628), (20, 18, 28)).save(path)
+
+    for platform in ("linkedin", "facebook", "blog_header"):
+        qa = agent._inspect_design(
+            "", file_path=str(path), intended_platform=platform, vision=False)
+        assert qa["pass"] is True, (platform, qa["findings"])
+        assert "aspect" not in qa["failed_checks"]
+
+    # And it still says no when the shape is genuinely wrong.
+    for platform in ("instagram", "twitter"):
+        qa = agent._inspect_design(
+            "", file_path=str(path), intended_platform=platform, vision=False)
+        assert qa["failed_checks"] == ["aspect"]
+        assert qa["retryable"] is False
+
+
+def test_art_direction_is_optional_so_the_director_decides():
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    spec = next(t["function"] for t in agent._extra_tools()
+                if t["function"]["name"] == "design_creative")
+    assert spec["parameters"]["required"] == ["headline"]
+    assert "art_direction" in spec["parameters"]["properties"]
+
+
+def test_brief_asks_for_no_picture_when_the_direction_cannot_place_one():
+    """A spotlight brief came back asking for a site_section, and the resolver drove a
+    real browser to fetch it - for a direction whose HTML never reads screenshot_path."""
+    from app.services.content.art_directions import DIRECTIONS_WITH_PICTURE
+    from app.services.content.creative_director import normalize_brief
+
+    for direction in ("editorial", "spotlight", "quote", "grid"):
+        assert direction not in DIRECTIONS_WITH_PICTURE
+        brief = normalize_brief(
+            {"direction": direction,
+             "visual_idea": "x",
+             "asset_need": {"kind": "site_section", "query": "hero", "url": "https://a.co"}},
+            content="7 agents now live")
+        assert brief["asset_need"]["kind"] == "none", direction
+        assert brief["asset_need"]["url"] == ""
+
+    for direction in DIRECTIONS_WITH_PICTURE:
+        brief = normalize_brief(
+            {"direction": direction,
+             "visual_idea": "x",
+             "asset_need": {"kind": "site_section", "query": "hero"}},
+            content="the dashboard")
+        assert brief["asset_need"]["kind"] == "site_section", direction
+
+
+def test_founder_asking_for_a_picture_beats_a_pictureless_direction():
+    """The live failure: "a real picture behind the words, not a flat colour" produced
+    type on a cream ground, because the Director read only the headline, chose editorial,
+    and editorial cannot hold a picture."""
+    from app.services.content.creative_director import normalize_brief
+
+    brief = normalize_brief(
+        {"direction": "editorial",
+         "visual_idea": "hire a department",
+         "asset_need": {"kind": "none", "founder_asked": "picture"}},
+        content="Hire an AI department, not another headcount")
+    assert brief["direction"] == "photo"
+    assert brief["asset_need"]["kind"] != "none"
+
+    made = normalize_brief(
+        {"direction": "editorial",
+         "visual_idea": "x",
+         "asset_need": {"kind": "none", "founder_asked": "generated_picture"}},
+        content="Hire an AI department")
+    assert made["direction"] == "photo"
+    assert made["asset_need"]["kind"] == "ai"
+
+
+def test_founder_saying_no_picture_is_obeyed_too():
+    from app.services.content.creative_director import normalize_brief
+
+    brief = normalize_brief(
+        {"direction": "photo",
+         "visual_idea": "x",
+         "asset_need": {"kind": "site_section", "founder_asked": "no_picture"}},
+        content="A statement post")
+    assert brief["asset_need"]["kind"] == "none"
+
+
+def test_silence_from_the_founder_leaves_the_director_alone():
+    from app.services.content.creative_director import normalize_brief
+
+    brief = normalize_brief(
+        {"direction": "spotlight",
+         "visual_idea": "x",
+         "asset_need": {"kind": "site_section"}},
+        content="7 agents now live")
+    assert brief["direction"] == "spotlight"
+    assert brief["asset_need"]["kind"] == "none"
+    assert brief["asset_need"]["founder_asked"] == ""
+
+
+def test_resolver_pinned_to_ai_does_not_go_shopping_first():
+    """Told to MAKE the picture, walking to existing assets or a site capture first is
+    disobedience. Without the pin the documented order is untouched."""
+    from app.services.content.asset_resolver import RESOLVE_ORDER, resolve_asset
+
+    calls = []
+
+    def find_existing(query):
+        calls.append("existing")
+        return [{"id": "a1", "file_path": __file__}]
+
+    def generate_ai(*, prompt, width, height):
+        calls.append("ai")
+        return {"asset_id": "made", "file_path": __file__}
+
+    need = {"kind": "ai", "ai_prompt": "haze", "query": "haze"}
+    got = resolve_asset(dict(need), find_existing=find_existing,
+                        generate_ai=generate_ai, only="ai")
+    assert got["source"] == "ai"
+    assert calls == ["ai"]          # never went looking
+
+    # Without the pin the documented order still wins - a library hit beats generating.
+    calls.clear()
+    got = resolve_asset(dict(need), find_existing=find_existing, generate_ai=generate_ai)
+    assert got["source"] == "existing_assets"
+    assert calls == ["existing"]
+    assert RESOLVE_ORDER[0] == "existing_assets"
+
+
+def test_the_agents_own_argument_does_not_beat_the_founder(monkeypatch):
+    """The live failure after the first fix: the brief correctly said photo/ai, and the
+    piece still rendered editorial, because Jordan passed art_direction="editorial" and
+    the tool argument won. The rule has to bind the direction actually rendered."""
+    from app.services.content.art_directions import DIRECTIONS_WITH_PICTURE
+
+    agent = CreativeDesigner.__new__(CreativeDesigner)
+    agent.ROLE = "creative_designer"
+    agent.company_id = "co-1"
+    monkeypatch.setattr(CreativeDesigner, "_dept_id", property(lambda self: None))
+    agent._told_to_ground_headline = True          # skip the copy gate
+    agent._brand_logo_path = lambda: __file__
+    agent._brand_palette = lambda: ["#6f35b2"]
+    agent._copy_reads_generic = lambda h, sub="": None
+    agent._creative_brief = lambda args: {
+        "visual_idea": "x",
+        "direction": "photo",
+        "composition_params": {},
+        "asset_need": {"kind": "ai", "founder_asked": "generated_picture",
+                       "ai_prompt": "haze", "query": "haze"},
+    }
+    seen = {}
+
+    def fake_resolve(need, *, width, height, platform, only=""):
+        seen["only"] = only
+        return {"path": None, "source": "ai"}
+
+    agent._resolve_need = fake_resolve
+
+    def fake_render(_company_id, **kw):
+        seen["direction"] = kw["direction"]
+        return {"success": True, "asset_id": "a1", "direction": kw["direction"],
+                "file_path": __file__, "width": 1200, "height": 628}
+
+    agent._assets = type("S", (), {"render_art_direction": staticmethod(fake_render)})()
+    agent._inspect_design = lambda *a, **k: {"pass": True, "failed_checks": [],
+                                             "retryable": False, "fix": {}}
+    agent._record_asset = lambda **kw: None
+
+    agent._design_creative({"headline": "Hire an AI department",
+                            "art_direction": "editorial",   # the agent's own guess
+                            "platform": "linkedin"})
+    assert seen["direction"] == "photo", "the founder asked for a picture"
+    assert seen["direction"] in DIRECTIONS_WITH_PICTURE
+    assert seen["only"] == "ai", "told to make it, it must not go shopping first"
 

@@ -5,6 +5,7 @@ Persists research executor output as downloadable artifacts (markdown report, JS
 from __future__ import annotations
 
 import csv
+import html as html_mod
 import json
 import re
 import uuid
@@ -1187,16 +1188,48 @@ class ResearchDeliverableService:
             m = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
         except Exception:
             return None
+        def _out(content: str) -> dict:
+            return {"report_id": m.get("report_id") or report_id,
+                    "title": m.get("title"),
+                    "content": content}
+
+        # Markdown or CSV is the plain case and stays first.
         for f in (m.get("files") or []):
             name = f.get("name") or ""
             if not name.endswith((".md", ".csv")):
                 continue
             try:
-                return {"report_id": m.get("report_id") or report_id,
-                        "title": m.get("title"),
-                        "content": (target / name).read_text(encoding="utf-8")}
+                return _out((target / name).read_text(encoding="utf-8"))
             except Exception:
                 continue
+
+        # A TABLE DELIVERABLE IS NOT AN UNREADABLE ONE. `_publish_table` writes .html and
+        # .xlsx and nothing else, so this returned None for every report published that
+        # way - which is most of them. What that looked like from the outside: Alex had a
+        # specialist produce a brand voice guide, announced the two files by name, and
+        # then answered "deliverable not found" when it went to read back the work it had
+        # just delivered.
+        points = [str(p) for p in (m.get("summary_points") or []) if str(p).strip()]
+        if points:
+            head = str(m.get("title") or "").strip()
+            body = "\n".join(f"- {p}" for p in points)
+            return _out((head + "\n\n" if head else "") + body)
+
+        for f in (m.get("files") or []):
+            name = f.get("name") or ""
+            if not name.endswith((".html", ".htm")):
+                continue
+            try:
+                raw = (target / name).read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            txt = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
+            txt = re.sub(r"<[^>]+>", "\n", txt)
+            txt = html_mod.unescape(txt)
+            txt = re.sub(r"[ \t]+", " ", txt)
+            txt = re.sub(r"(\n\s*)+", "\n", txt).strip()
+            if txt:
+                return _out(txt)
         return None
 
     def _file_entry(self, path: Path, fmt: str, name: str) -> dict:

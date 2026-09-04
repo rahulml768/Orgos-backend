@@ -14,6 +14,18 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: The voice guide's own memory type. Shared with everything that reads it, so a
+#: reader and the writer can never drift onto different queries.
+BRAND_VOICE_MEMORY_TYPE = "brand_voice"
+
+#: The other two durable brand assets Skylar produces. Each gets its own type for the
+#: same reason the voice guide does: a shared bucket cannot be searched for one thing.
+BRAND_POSITIONING_MEMORY_TYPE = "brand_positioning"
+MESSAGING_FRAMEWORK_MEMORY_TYPE = "messaging_framework"
+
+#: The guide is instruction, not background, so it travels whole wherever it is read.
+VOICE_GUIDE_CHARS = 1600
+
 
 class BrandVoiceSpecialist(ContentBaseAgent):
 
@@ -30,7 +42,12 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
     def _role_status_extra(self) -> str:
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines", limit=1)
+            # Scoped, for the same reason the writers are: an unscoped search for these
+            # words returns the brand PROFILE, so Skylar was told a guide was on file
+            # when none had ever been written.
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines",
+                BRAND_VOICE_MEMORY_TYPE, limit=1)
             if rows:
                 return "voice guide ON FILE - update, don't reinvent"
             return "no voice guide saved yet - define_voice_guide first"
@@ -46,8 +63,13 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         if bp:
             parts.append(bp.strip())
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines", limit=2)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines",
+                BRAND_VOICE_MEMORY_TYPE, limit=2)
+            # Whole, not the 160-char snippet. This block is labelled "update, don't
+            # contradict", and a third of one dimension is not something you can avoid
+            # contradicting - the rest of the guide was invisible while being protected.
+            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
                 parts.append("EXISTING VOICE GUIDE (update, don't contradict):\n"
@@ -90,13 +112,15 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                 "Create or update brand voice guidelines: personality traits, tone spectrum, "
                 "vocabulary (do/don't), writing rules, examples by channel. Exports voice guide CSV/xlsx.",
                 {
-                    "company_name": {"type": "string"},
+                    "company_name": {"type": "string",
+                                     "description": "Ignored - our own name is "
+                                                    "read from the company record."},
                     "product": {"type": "string"},
                     "audience": {"type": "string"},
                     "values": {"type": "array", "items": {"type": "string"},
                                "description": "Core brand values e.g. trustworthy, bold, friendly"},
                 },
-                ["company_name"],
+                [],
             ),
             tool(
                 "review_copy",
@@ -114,13 +138,15 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                 "Craft brand positioning: For [audience], [brand] is the [category] that "
                 "[benefit] because [reason to believe]. Exports variants CSV/xlsx.",
                 {
-                    "company_name": {"type": "string"},
+                    "company_name": {"type": "string",
+                                     "description": "Ignored - our own name is "
+                                                    "read from the company record."},
                     "product": {"type": "string"},
                     "audience": {"type": "string"},
                     "category": {"type": "string"},
                     "key_differentiator": {"type": "string"},
                 },
-                ["company_name", "product"],
+                ["product"],
             ),
             tool(
                 "messaging_framework",
@@ -255,8 +281,57 @@ class BrandVoiceSpecialist(ContentBaseAgent):
 
     # ── Tool implementations ───────────────────────────────────────────────────
 
+    def _store_asset(self, memory_type: str, title: str, lines: list[str]) -> None:
+        """Keep a brand asset where a writer can find it, not just where a human can read it.
+
+        Every tool in this file published a table and then called `_auto_save` with a
+        single line - "Positioning for 'X': 5 variants crafted". That line is a receipt,
+        not the work: it tells a later reader that positioning was written and not one
+        word of what it says. The tables go to the founder's deliverables; nothing went
+        anywhere the writers actually look, so the same brand question got answered from
+        scratch every time it came up.
+        """
+        body = "\n".join(x for x in lines if x and x.strip())
+        if not body.strip():
+            return
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type=memory_type,
+                title=title,
+                content=body,
+                source=self.ROLE,
+            )
+        except Exception as e:
+            log.warning(f"could not store {memory_type}: {e}")
+
+    @staticmethod
+    def _voice_memory_text(company: str, guides: list) -> str:
+        """The guide as the writers need to read it: the rule and both examples.
+
+        A one-line summary was stored before - "Brand voice for X: 5 guidelines" - which
+        tells a reader that a guide exists and nothing whatsoever about how to sound.
+        """
+        # No "Brand voice guide for X" line here: save() prepends the title to the
+        # content, so writing it again produced "Brand voice guide - Agentra: Brand voice
+        # guide for Agentra." at the top of every recall.
+        out: list[str] = []
+        for g in guides:
+            dim = str(g.get("dimension") or "").strip() or "note"
+            out.append(
+                f"{dim}: {str(g.get('guideline') or '').strip()} "
+                f"SAY: {str(g.get('do_example') or '').strip()} "
+                f"NEVER: {str(g.get('dont_example') or '').strip()}".strip()
+            )
+        return "\n".join(out)
+
     def _define_voice_guide(self, args: dict):
-        company = (args.get("company_name") or "").strip()
+        # OUR OWN NAME IS A FACT ON FILE, NOT SOMETHING TO TYPE. Left to the model this
+        # came back as "Agentr" - the brand's own name misspelt across the guide title,
+        # both filenames and the deliverable's heading, in the one document whose whole
+        # job is how the brand presents itself. The argument is kept as a fallback for
+        # the case where the record has no name at all.
+        company = (self._company_name() or args.get("company_name") or "").strip()
         if not company:
             return self._err("define_voice_guide", "company_name required")
         product = args.get("product") or ""
@@ -282,8 +357,23 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                  g.get("dont_example"), g.get("notes")] for g in guides]
         self._publish_table(f"Brand voice guide - {company}",
                             ["dimension", "guideline", "do_example", "dont_example", "notes"], rows)
-        self._auto_save(f"Brand voice for '{company}': {len(guides)} guidelines, "
-                        f"values={', '.join(values) if values else 'inferred'}")
+        # SAVED UNDER ITS OWN TYPE, not the shared `agent_learning` bucket every
+        # specialist writes to. Without a type of its own, the only way to find this
+        # guide was a similarity search for "brand voice guidelines tone" - and the
+        # nearest neighbour to that query is the brand PROFILE, a different artefact by a
+        # different specialist. Measured on a company with no guide at all: the search
+        # returned the profile, so the writers reported "brand voice guide ON FILE" and
+        # fed strategy JSON into their prompts labelled as the company's voice.
+        try:
+            self._memory.save(
+                company_id=self.company_id,
+                memory_type=BRAND_VOICE_MEMORY_TYPE,
+                title=f"Brand voice guide - {company}",
+                content=self._voice_memory_text(company, guides),
+                source="brand_voice_specialist",
+            )
+        except Exception as e:
+            log.warning(f"could not store brand voice guide: {e}")
         return (
             {"success": True, "company": company, "guidelines_count": len(guides),
              "instruction": "These guidelines should be referenced by all content creators."},
@@ -569,7 +659,8 @@ class BrandVoiceSpecialist(ContentBaseAgent):
         )
 
     def _positioning_statement(self, args: dict):
-        company = (args.get("company_name") or "").strip()
+        # Same reason as _define_voice_guide: this is us, and we know who we are.
+        company = (self._company_name() or args.get("company_name") or "").strip()
         product = (args.get("product") or "").strip()
         if not company or not product:
             return self._err("positioning_statement", "company_name and product required")
@@ -597,7 +688,14 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                  s.get("tagline"), s.get("best_for")] for s in stmts]
         self._publish_table(f"Positioning - {product}",
                             ["variant", "positioning", "elevator_pitch", "tagline", "best_for"], rows)
-        self._auto_save(f"Positioning for '{product}': {len(stmts)} variants crafted")
+        self._store_asset(
+            BRAND_POSITIONING_MEMORY_TYPE,
+            f"Positioning - {product}",
+            [f"{str(x.get('positioning') or '').strip()} "
+             f"PITCH: {str(x.get('elevator_pitch') or '').strip()} "
+             f"TAGLINE: {str(x.get('tagline') or '').strip()} "
+             f"BEST FOR: {str(x.get('best_for') or '').strip()}".strip()
+             for x in stmts])
         return (
             {"success": True, "product": product, "variants_count": len(stmts),
              "statements": self._sample(stmts)},
@@ -631,7 +729,14 @@ class BrandVoiceSpecialist(ContentBaseAgent):
                  i.get("channel_fit")] for i in items]
         self._publish_table(f"Messaging framework - {product}",
                             ["element", "content", "audience_segment", "channel_fit"], rows)
-        self._auto_save(f"Messaging framework for '{product}': {len(items)} elements")
+        self._store_asset(
+            MESSAGING_FRAMEWORK_MEMORY_TYPE,
+            f"Messaging framework - {product}",
+            [f"{str(i.get('element') or 'element').strip()}: "
+             f"{str(i.get('content') or '').strip()} "
+             f"(for {str(i.get('audience_segment') or 'anyone').strip()}, "
+             f"{str(i.get('channel_fit') or 'any channel').strip()})".strip()
+             for i in items])
         return (
             {"success": True, "product": product, "elements_count": len(items)},
             {"type": "messaging_framework", "product": product, "agent": self.ROLE},

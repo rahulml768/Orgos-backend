@@ -52,7 +52,12 @@ class OutreachSpecialist(ContentBaseAgent):
     def _extra_llm_context(self, recall_query: str) -> str:
         # Honour brand voice when the company has one on file.
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=1)
+            from app.agents.marketing.brand_voice_specialist import (
+                BRAND_VOICE_MEMORY_TYPE,
+            )
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines tone",
+                BRAND_VOICE_MEMORY_TYPE, limit=1)
             lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:

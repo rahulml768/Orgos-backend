@@ -934,9 +934,15 @@ class DelegationMixin:
         founder clicks once, the full template installs, and the original ask runs on that
         team. Everything else keeps the ephemeral Create & run card.
         """
-        from app.services.company.onboarding_service import OnboardingService, match_core_department
+        from app.services.company.onboarding_service import (
+            OnboardingService,
+            resolve_core_department,
+        )
 
-        catalog = match_core_department(dept_name)
+        # The TASK goes in too. The department name is the model's own paraphrase
+        # a moment earlier - "Content", "Growth" - while the task is what the
+        # founder actually asked for, and it is the better evidence of who owns it.
+        catalog = resolve_core_department(dept_name, task)
         if catalog:
             try:
                 templates = OnboardingService().get_department_templates()
@@ -946,6 +952,28 @@ class DelegationMixin:
             tmpl = next((t for t in templates if t.get("name") == catalog), None)
             tid = (tmpl or {}).get("id")
             if tid:
+                # ONE CARD PER TEAM PER TURN. A request with two deliverables in it - "the
+                # blog post AND the keyword plan" - delegates twice, and each delegation
+                # arrived at the same missing team, so the founder got the same Install &
+                # run button twice over. The second call still has to answer, or the model
+                # will report the second half as done; it just must not draw the card
+                # again.
+                proposed = getattr(self, "_install_cards_shown", None)
+                if proposed is None:
+                    proposed = self._install_cards_shown = set()
+                if catalog in proposed:
+                    return (
+                        {"status": "department_install_proposed",
+                          "department": catalog,
+                          "already_offered": True,
+                          "instruction": (
+                              f"The Install & run button for {catalog} is already on "
+                              "screen from earlier this turn - do not describe it twice "
+                              "and do not offer another one. This part of the request is "
+                              "waiting on that same click. Nothing has run.")},
+                        {"type": "note", "tool": "delegate", "department": catalog},
+                    )
+                proposed.add(catalog)
                 return (
                     {
                         "status": "department_install_proposed",

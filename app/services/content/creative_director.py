@@ -16,7 +16,10 @@ import re
 from typing import Callable
 
 from app.core.logger import get_logger
-from app.services.content.art_directions import DIRECTIONS
+from app.services.content.art_directions import (
+    DIRECTIONS,
+    DIRECTIONS_WITH_PICTURE,
+)
 
 log = get_logger(__name__)
 
@@ -53,6 +56,13 @@ _QUOTE_RE = re.compile(r'[“"][^”"]{12,}[”"]')
 COUNTABLE_UNITS = ("agent", "agents", "people", "team", "teams")
 
 
+#: What the FOUNDER's own words demanded about the picture, as opposed to what the
+#: Director inferred from the copy. Empty means they said nothing and the Director
+#: decides alone. This is a separate field precisely so the two cannot be confused: a
+#: request is an instruction, and an inference is a guess.
+FOUNDER_ASKED = ("", "picture", "no_picture", "generated_picture")
+
+
 def empty_asset_need(*, kind: str = "none", query: str = "") -> dict:
     return {
         "kind": kind if kind in ASSET_KINDS else "none",
@@ -61,6 +71,7 @@ def empty_asset_need(*, kind: str = "none", query: str = "") -> dict:
         "section_hint": "",
         "css_style": "",
         "ai_prompt": "",
+        "founder_asked": "",
     }
 
 
@@ -102,6 +113,35 @@ def normalize_brief(raw: dict | None, *, content: str = "") -> dict:
     css = str(need_raw.get("css_style") or "").strip().lower()
     need["css_style"] = css if css in ("gradient", "glow", "wash", "grid", "solid") else ""
     need["ai_prompt"] = str(need_raw.get("ai_prompt") or "").strip()
+    asked = str(need_raw.get("founder_asked") or "").strip().lower()
+    need["founder_asked"] = asked if asked in FOUNDER_ASKED else ""
+
+    # THE FOUNDER OUTRANKS THE INFERENCE. Asked in plain words for "a real picture behind
+    # the words, not a flat colour", the piece still came back as type on a cream ground:
+    # the request never reached the Director, which read only the headline, sensibly chose
+    # `editorial`, and `editorial` cannot hold a picture. Two correct decisions ate one
+    # explicit instruction. So the instruction is carried in its own field and settled
+    # here, in code, rather than left to a sentence in a prompt.
+    if need["founder_asked"] in ("picture", "generated_picture"):
+        if direction not in DIRECTIONS_WITH_PICTURE:
+            # `photo` is the one that puts a picture BEHIND the words; `product` frames a
+            # screenshot beside them and needs a real UI to exist.
+            direction = "photo"
+        if need["kind"] == "none":
+            need["kind"] = "ai" if need["founder_asked"] == "generated_picture" else "existing"
+    elif need["founder_asked"] == "no_picture":
+        keep = need["founder_asked"]
+        need = empty_asset_need(kind="none")
+        need["founder_asked"] = keep
+
+    # A picture is only ever placed by `photo` and `product`. Asked for a spotlight, the
+    # model still returned kind="site_section", and the resolver dutifully drove a browser
+    # to a live page for a frame that never reads the file. The direction decides whether
+    # a picture is wanted at all; the model only gets to say which kind.
+    if direction not in DIRECTIONS_WITH_PICTURE:
+        keep = need["founder_asked"]
+        need = empty_asset_need(kind="none")
+        need["founder_asked"] = keep
 
     params_raw = data.get("composition_params")
     params = default_composition_params(direction)
@@ -217,13 +257,29 @@ spotlight: figure_scale (auto|hero|large|compact), figure_align (left|center),
 photo:     text_anchor (auto|bottom-left|bottom-right|left|right),
            overlay (scrim|band|none), crop (cover|contain)
 
+THE FOUNDER'S REQUEST, when there is one, outranks anything you infer from the content.
+Read it for what it says about the PICTURE and answer asset_need.founder_asked:
+  ""                  - they said nothing about a picture; decide for yourself
+  "picture"           - they want a picture behind the words
+  "generated_picture" - they want one MADE, not fetched
+  "no_picture"        - they want type on a designed ground, no picture
+Answer for what they asked, not for what would look good. Where they said nothing, leave
+it empty - an empty answer is the honest one, and the direction then decides alone.
+
 asset_need.kind is a HINT of what the frame needs, never where to get it:
   none         - type is the visual, no picture
   existing     - something like this may already be in the library
   site_section - a real page/section of the product
   css_visual   - a designed CSS ground is enough (gradient/glow/wash/grid/solid)
-  ai           - last resort: an abstract texture, no named subject
+  ai           - a made picture, and it must be MATERIAL, never a scene
 Never ask for a stock photo.
+
+When you write ai_prompt, name a SUBSTANCE and a LIGHT - what the surface is made
+of, how it is lit, how it moves. Never a place, an activity, or anyone in it. A
+picture with people or recognisable objects in it is the one thing a reader clocks
+as machine-made on sight, and it is refused downstream anyway, so a scene here only
+buys a worse picture: the generator is held to material by code, and a prompt that
+fights that constraint produces the muddle you would expect.
 
 Return JSON only:
 {
@@ -234,7 +290,8 @@ Return JSON only:
     "url": "",
     "section_hint": "",
     "css_style": "gradient|glow|wash|grid|solid|",
-    "ai_prompt": "abstract material only, empty unless kind is ai"
+    "ai_prompt": "abstract material only, empty unless kind is ai",
+    "founder_asked": "|picture|generated_picture|no_picture"
   },
   "direction": "editorial|spotlight|product|quote|grid|photo",
   "composition_params": {}
@@ -249,17 +306,24 @@ def direct(
     palette: list[str] | None = None,
     site_url: str = "",
     platform: str = "",
+    request: str = "",
     llm_json: Callable[..., dict] | None = None,
 ) -> dict:
     """One call. Content in, a valid brief out. Never raises; never returns empty keys."""
     content = (content or "").strip()
+    request = (request or "").strip()
     fallback = heuristic_direct(content, site_url=site_url)
     if not content:
         return fallback
     if llm_json is None:
         return fallback
 
-    evidence_parts = [f"CONTENT:\n{content[:3000]}"]
+    # The founder's words go FIRST and labelled as theirs. Handed only the headline,
+    # the Director had no way to know a picture had been asked for at all.
+    evidence_parts = []
+    if request:
+        evidence_parts.append(f"THE FOUNDER ASKED FOR:\n{request[:1200]}")
+    evidence_parts.append(f"CONTENT:\n{content[:3000]}")
     if platform:
         evidence_parts.append(f"PLATFORM: {platform}")
     if site_url:

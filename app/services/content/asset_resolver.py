@@ -54,6 +54,7 @@ def resolve_asset(
     width: int = 1200,
     height: int = 628,
     palette: list[str] | None = None,
+    only: str = "",
 ) -> dict:
     """Walk RESOLVE_ORDER. Stop at the first source that actually produces a file.
 
@@ -88,7 +89,12 @@ def resolve_asset(
         "ai": lambda: _from_ai(generate_ai, ai_prompt, width, height),
     }
 
-    for name in RESOLVE_ORDER:
+    # RESOLVE_ORDER exists to stop a MODEL from generating while a screenshot sits in
+    # the library. It was never meant to overrule the founder: told in plain words to
+    # make the picture, walking to a site capture first is disobedience, not thrift.
+    # `only` is that instruction and nothing else - the order is untouched without it.
+    walk = (only,) if only in RESOLVE_ORDER else RESOLVE_ORDER
+    for name in walk:
         fn = sources.get(name)
         if fn is None:
             continue

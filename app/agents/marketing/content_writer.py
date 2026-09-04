@@ -13,6 +13,12 @@ import re
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.core.logger import get_logger
+from app.agents.marketing.brand_voice_specialist import (
+    BRAND_POSITIONING_MEMORY_TYPE,
+    BRAND_VOICE_MEMORY_TYPE,
+    MESSAGING_FRAMEWORK_MEMORY_TYPE,
+    VOICE_GUIDE_CHARS,
+)
 
 log = get_logger(__name__)
 
@@ -60,7 +66,12 @@ class ContentWriter(ContentBaseAgent):
         if self.provider_connected("canva"):
             parts.append("Canva connected")
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=1)
+            # search_by_type, not similarity. An unscoped search for these words returns
+            # the brand PROFILE when no voice guide exists, so this line reported a guide
+            # ON FILE for companies that had never had one written.
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines tone",
+                BRAND_VOICE_MEMORY_TYPE, limit=1)
             if rows:
                 parts.append("brand voice guide ON FILE - match tone")
             elif not parts:
@@ -76,8 +87,15 @@ class ContentWriter(ContentBaseAgent):
         # generic; the voice (Skylar's guide) is how it sounds.
         parts: list[str] = []
         try:
-            rows = self._memory.search(self.company_id, "brand voice guidelines tone", limit=2)
-            lines = [(r.get("content") or "").strip()[:MEM_SNIPPET_CHARS]
+            rows = self._memory.search_by_type(
+                self.company_id, "brand voice guidelines tone",
+                BRAND_VOICE_MEMORY_TYPE, limit=2)
+            # NOT the 160-character memory snippet. That cap is right for background
+            # facts a writer may glance at; this is the document they are being told to
+            # follow, and at 160 characters they received the first third of the first
+            # dimension and nothing about tone, vocabulary or what never to say. A rule
+            # cut off mid-sentence is not a weaker rule, it is a missing one.
+            lines = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
                      for r in (rows or []) if (r.get("content") or "").strip()]
             if lines:
                 parts.append("BRAND VOICE (follow):\n" + "\n".join(f"- {c}" for c in lines))
@@ -86,6 +104,30 @@ class ContentWriter(ContentBaseAgent):
         bp = self._brand_profile_block()
         if bp:
             parts.append(bp.strip())
+
+        # PRODUCT-LEVEL BRAND WORK, recalled by what is being written. The profile
+        # above is company-level - one positioning, one messaging hierarchy - while
+        # Skylar's positioning variants and messaging framework are written per
+        # product, so a request naming a product should reach that product's own.
+        # Both used to be published to the founder's deliverables and recorded for
+        # agents as a single line saying they existed ("5 variants crafted"), which
+        # is why the same brand question got answered from scratch every time.
+        for mem_type, label in (
+            (BRAND_POSITIONING_MEMORY_TYPE, "POSITIONING already agreed"),
+            (MESSAGING_FRAMEWORK_MEMORY_TYPE, "MESSAGING FRAMEWORK already agreed"),
+        ):
+            try:
+                rows = self._memory.search_by_type(
+                    self.company_id, recall_query or "positioning messaging",
+                    mem_type, limit=1)
+            except Exception:
+                continue
+            found = [(r.get("content") or "").strip()[:VOICE_GUIDE_CHARS]
+                     for r in (rows or []) if (r.get("content") or "").strip()]
+            if found:
+                parts.append(
+                    f"{label} (build on it, do not restate it differently):\n"
+                    + "\n".join(found))
         return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:

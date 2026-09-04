@@ -18,8 +18,9 @@ gap - because the whole point of this text is that a public reply may be built f
 plausible price extracted from a page that does not state one is worse than no knowledge
 at all: it turns a cautious system into a confident wrong one.
 """
-
 from __future__ import annotations
+
+import re
 
 from app.core.logger import get_logger
 
@@ -81,6 +82,30 @@ def refresh(company_id: str, *, url: str = "") -> dict:
             "knowledge": facts}
 
 
+#: The wreckage of an array the model escaped instead of separating: quote, comma, quote,
+#: sitting INSIDE what came back as a single string.
+_GLUED = re.compile(r'"\s*,\s*"')
+
+
+def _unglue(facts) -> list[str]:
+    """Model facts as separate lines, including the ones it failed to separate.
+
+    Seen on a live onboarding: nine facts arrived as one string - `Target Audience: NOT
+    STATED","Pricing: NOT STATED","Plans: ...` - and rendered as a single unreadable
+    bullet. Intermittent, so it cannot be prompted away with any confidence, and the
+    tell is unambiguous: a fact does not contain JSON array punctuation. Repairing the
+    parse is honest here in a way that guessing at content would not be - every word
+    still comes from the model, only the separators are restored.
+    """
+    out: list[str] = []
+    for raw in facts:
+        for part in _GLUED.split(str(raw)):
+            part = part.strip().strip('"').strip()
+            if part:
+                out.append(part)
+    return out
+
+
 def _distil(name: str, site: str, text: str) -> str:
     """Site text -> the statements it makes, as plain lines.
 
@@ -116,7 +141,7 @@ def _distil(name: str, site: str, text: str) -> str:
     except Exception as e:
         log.warning(f"knowledge distillation failed: {e}")
         return ""
-    lines = [str(f).strip() for f in (data.get("facts") or []) if str(f).strip()]
+    lines = _unglue(str(f) for f in (data.get("facts") or []))
     if not lines:
         return ""
     return (f"From {site} (auto-extracted):\n" + "\n".join(f"- {line}" for line in lines))

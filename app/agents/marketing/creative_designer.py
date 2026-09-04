@@ -15,6 +15,7 @@ from pathlib import Path
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.brief_checks import vague_visual_request
 from app.agents.marketing.content_base import ContentBaseAgent
+from app.services.content.art_directions import DIRECTIONS_WITH_PICTURE
 from app.services.content.asset_generation_service import AssetGenerationService
 from app.core.logger import get_logger
 
@@ -448,7 +449,8 @@ class CreativeDesigner(ContentBaseAgent):
                 "a real web page - actual fonts, actual layout - so it does not read as AI "
                 "art. PREFER THIS over generate_branded_graphic and generate_social_graphic "
                 "for anything the brand puts its name on.\n"
-                "Pick art_direction from what the post IS, not from taste:\n"
+                "Leave art_direction OUT unless you mean to override the "
+                "director. What each one is, for when you do:\n"
                 "  editorial - a statement or announcement. Light ground, black type.\n"
                 "  spotlight - one number is the point (7 agents, 40% faster).\n"
                 "  product   - there is a real screenshot/UI to show. Best of all.\n"
@@ -459,17 +461,25 @@ class CreativeDesigner(ContentBaseAgent):
                 "capture_site first - a real UI is what makes a post look like a company's.",
                 {
                     "art_direction": {"type": "string",
-                                      "description": "editorial | spotlight | product | "
-                                                     "quote | grid | photo. A UI SCREENSHOT "
-                                                     "goes to 'product', never 'photo' - "
-                                                     "full-bleed, the site's own text fights "
-                                                     "yours. 'photo' is for photographs."},
+                                      "description": "OPTIONAL - leave it out and the "
+                                                     "creative director picks it from "
+                                                     "the content. Set it only to "
+                                                     "override that: editorial | "
+                                                     "spotlight | product | quote | "
+                                                     "grid | photo. A UI SCREENSHOT "
+                                                     "goes to 'product', never 'photo' "
+                                                     "- full-bleed, the site's own text "
+                                                     "fights yours."},
                     "headline": {"type": "string",
                                  "description": "Exact words. One line per newline; they are "
                                                 "NOT re-wrapped."},
                     "subline": {"type": "string",
                                 "description": "Supporting lines. For grid, one item per line."},
-                    "kicker": {"type": "string", "description": "Brand or small label"},
+                    # Kept in the schema so an agent naming it is not an error, but the
+                    # company's own name is what renders. See the render call.
+                    "kicker": {"type": "string",
+                               "description": "Ignored - the brand's real name is used. "
+                                              "Put any label you want in eyebrow."},
                     "eyebrow": {"type": "string", "description": "Tiny label above the headline"},
                     "footer": {"type": "string", "description": "Usually the domain"},
                     "screenshot_asset_id": {"type": "string",
@@ -492,7 +502,12 @@ class CreativeDesigner(ContentBaseAgent):
                                                           "figure_scale, figure_align, copy_place, "
                                                           "show_nodes. Photo: text_anchor, overlay, crop."},
                 },
-                ["art_direction", "headline"],
+                # art_direction is NOT required. It used to be, which quietly cancelled
+                # the Director: `args.get("art_direction") or brief.get("direction")`
+                # always took the required arg, so every render paid for a brief whose
+                # main output was thrown away, and the layout was still chosen from
+                # taste before any brief existed. Naming one is an override, not a toll.
+                ["headline"],
             ),
             tool(
                 "capture_site",
@@ -1262,12 +1277,17 @@ class CreativeDesigner(ContentBaseAgent):
             site = (self._company_website() or "").strip()
         except Exception:
             site = ""
+        # WHAT THE FOUNDER ACTUALLY SAID. The brief was built from the headline and
+        # subline alone, so a request like "a real picture behind the words, not a flat
+        # colour" was thrown away before the one component whose job is the picture ever
+        # saw it. `_task` is the founder's own turn, set by run().
         return direct(
             content,
             brand_voice=voice,
             palette=self._brand_palette(),
             site_url=site,
             platform=(args.get("platform") or "").strip(),
+            request=(args.get("request") or getattr(self, "_task", "") or "").strip(),
             llm_json=self.llm_json,
         )
 
@@ -1308,7 +1328,7 @@ class CreativeDesigner(ContentBaseAgent):
             return None
 
     def _resolve_need(self, need: dict, *, width: int = 1200, height: int = 628,
-                      platform: str = "linkedin") -> dict:
+                      platform: str = "linkedin", only: str = "") -> dict:
         """Walk existing → capture_site → CSS visual → AI. Stock is not a source."""
         from app.services.content.asset_resolver import resolve_asset
 
@@ -1399,6 +1419,7 @@ class CreativeDesigner(ContentBaseAgent):
             site_url=site,
             width=width, height=height,
             palette=self._brand_palette(),
+            only=only,
         )
 
     def _resolve_creative_asset(self, args: dict):
@@ -1497,6 +1518,14 @@ class CreativeDesigner(ContentBaseAgent):
         })
         direction = (args.get("art_direction") or brief.get("direction")
                      or "editorial").strip().lower()
+        # ENFORCE ON THE VALUE THAT IS ACTUALLY USED. normalize_brief already moves a
+        # pictureless direction aside when the founder asked for a picture - and it made
+        # no difference, because the tool arg wins on the line above and Jordan had
+        # passed "editorial". A rule that binds the brief and not the render binds
+        # nothing. The founder's own instruction outranks the agent's argument.
+        if (brief.get("asset_need") or {}).get("founder_asked") in (
+                "picture", "generated_picture") and direction not in DIRECTIONS_WITH_PICTURE:
+            direction = "photo"
         params = args.get("composition_params")
         if not isinstance(params, dict):
             params = brief.get("composition_params") or {}
@@ -1554,11 +1583,19 @@ class CreativeDesigner(ContentBaseAgent):
                       "on the brand gradient.")
             shot_path = gen.get("file_path")
             resolved_source = "ai"
-        elif not shot_path:
+        # The BRIEF is clamped for this too, but the direction actually rendered can
+        # differ from the one briefed - a founder naming art_direction overrides it
+        # after the fact. So the final direction, not the brief, decides.
+        elif not shot_path and direction in DIRECTIONS_WITH_PICTURE:
+            need = brief.get("asset_need") or {}
             resolved = self._resolve_need(
-                brief.get("asset_need") or {}, width=w, height=h, platform=platform)
+                need, width=w, height=h, platform=platform,
+                # Told to make it, make it - do not go shopping first.
+                only="ai" if need.get("founder_asked") == "generated_picture" else "")
             shot_path = resolved.get("path")
             resolved_source = resolved.get("source") or "none"
+        elif not shot_path:
+            resolved_source = "not needed - this direction is type on a ground"
         else:
             resolved_source = "provided"
 
@@ -1572,7 +1609,11 @@ class CreativeDesigner(ContentBaseAgent):
             return self._assets.render_art_direction(
                 self.company_id, direction=direction, width=w, height=h,
                 palette=self._brand_palette(), logo_path=logo, screenshot_path=shot_path,
-                kicker=(args.get("kicker") or "").strip(),
+                # THE KICKER IS THE BRAND'S NAME, AND THAT IS A FACT ON FILE, NOT
+                # SOMETHING TO WRITE. Left to the agent it came back "YOURCOMPANY" -
+                # a placeholder set beside the real logo, on an asset meant to ship.
+                # Any small label the piece wants is what `eyebrow` is for.
+                kicker=(self._company_name() or args.get("kicker") or "").strip(),
                 headline=headline, subline=(args.get("subline") or "").strip(),
                 footer=(args.get("footer") or "").strip(),
                 eyebrow=(args.get("eyebrow") or "").strip(),
@@ -2342,14 +2383,20 @@ class CreativeDesigner(ContentBaseAgent):
             return None
 
     @staticmethod
-    def _apply_qa_fix(params: dict, hint) -> dict:
-        """Translate a QA fail into one composition tweak. Never a new direction."""
+    def _apply_qa_fix(params: dict, fix) -> dict:
+        """Translate a QA verdict into one composition tweak. Never a new direction.
+
+        `fix` is what the vision model actually answered - {legible, balanced} - not a
+        sentence to search for words in. Matching substrings against free text passed
+        anything the vocabulary happened to miss, silently, which is how a hint like
+        "re-render at the intended platform aspect" produced an identical second render.
+        """
         p = dict(params or {})
-        h = str(hint or "").lower()
-        if any(w in h for w in ("legib", "contrast", "veil", "overlay", "read", "light")):
+        f = fix if isinstance(fix, dict) else {}
+        if f.get("legible") is False:
             p["overlay"] = "band"
             p["text_anchor"] = "bottom-left"
-        if any(w in h for w in ("clutter", "busy", "nodes", "crowded")):
+        if f.get("balanced") is False:
             p["figure_scale"] = "compact"
             p["show_nodes"] = "no"
         return p
@@ -2407,14 +2454,29 @@ class CreativeDesigner(ContentBaseAgent):
                 failed.append("resolution")
             findings.append({"check": "aspect_ratio", "value": aspect, "verdict": "measured"})
             intended = (intended_platform or "").strip().lower()
-            if intended:
-                target = _PLATFORM_DIMS.get(intended, (None, None))[1]
-                if target:
-                    match = target == aspect
-                    findings.append({"check": f"fit for {intended}", "value": f"needs {target}",
-                                     "verdict": "match" if match else f"mismatch - is {aspect}"})
-                    if not match:
-                        failed.append("aspect")
+            if intended in _PLATFORM_DIMS:
+                # COMPARE THE NUMBERS, NOT HOW THEY ARE WRITTEN. This reduced the real
+                # size to integers ("300:157") and string-compared it against the
+                # platform label ("1.91:1"). Same ratio, different notation, never
+                # equal - so every LinkedIn, Facebook and blog_header creative failed
+                # QA, forced a second identical render, and shipped reporting a
+                # failure. The dims the renderer actually used are the honest target;
+                # the label is only there to be read by a person.
+                target_dims, target_label = _PLATFORM_DIMS[intended]
+                want = got = 0.0
+                try:
+                    tw, th = (int(v) for v in str(target_dims).lower().split("x"))
+                    want = tw / th if th else 0.0
+                except Exception:
+                    want = 0.0
+                got = w / h if h else 0.0
+                match = bool(want) and abs(got - want) / want <= 0.02
+                findings.append({"check": f"fit for {intended}",
+                                 "value": f"needs {target_label}",
+                                 "verdict": "match" if match else
+                                            f"mismatch - is {got:.2f}:1"})
+                if not match:
+                    failed.append("aspect")
             if stored_dims and stored_dims.replace(" ", "") != f"{w}x{h}":
                 findings.append({"check": "requested vs actual",
                                  "value": f"asked {stored_dims}, got {w}x{h}",
@@ -2428,6 +2490,7 @@ class CreativeDesigner(ContentBaseAgent):
 
         vision_txt = ""
         vision_fail = False
+        vision_flags: dict = {}
         if vision:
             try:
                 import base64
@@ -2449,6 +2512,14 @@ class CreativeDesigner(ContentBaseAgent):
                     "clipped headlines, or a composition too cluttered to ship."
                     + brand_q)
                 blob = self._json_blob(vision_txt) if hasattr(self, "_json_blob") else None
+                if isinstance(blob, dict):
+                    # KEEP THE STRUCTURE THE MODEL ALREADY RETURNED. These two booleans
+                    # were parsed and thrown away, and the fix was then recovered by
+                    # grepping the prose for 'legib' and 'clutter' - the same bet as the
+                    # word-overlap copy gates, which scored perfectly on their own
+                    # examples and were walked past by the next real output.
+                    vision_flags = {"legible": blob.get("legible"),
+                                    "balanced": blob.get("balanced")}
                 if isinstance(blob, dict) and blob.get("pass") is False:
                     vision_fail = True
                     failed.append("vision")
@@ -2458,6 +2529,11 @@ class CreativeDesigner(ContentBaseAgent):
             except Exception as e:
                 vision_txt = f"(vision check unavailable: {e})"
 
+        # A RE-RENDER ONLY HELPS WHAT A RE-RENDER CAN CHANGE. Geometry failures come
+        # from the size the piece was rendered at; rendering it again at that same size
+        # produces the identical file, so the loop used to pay for a second render and a
+        # second vision call to reach the same verdict. Those are reported, not retried.
+        retryable = vision_fail
         if vision_fail:
             fix = vision_txt or "heavier overlay, type in the quiet region"
         elif "resolution" in failed or "unreadable" in failed:
@@ -2473,17 +2549,23 @@ class CreativeDesigner(ContentBaseAgent):
             "findings": findings,
             "vision_review": vision_txt,
             "fix_hint": fix,
+            "fix": vision_flags,
+            "retryable": retryable,
             "asset_id": aid,
         }
 
     def _qa_rerender_loop(self, *, render_once, inspect, platform: str = "") -> dict:
-        """On fail: one re-render, then ship. A second fail still ships. Never a third."""
+        """On a fixable fail: one re-render, then ship. A second fail still ships.
+
+        Never a third, and never a second for a failure a re-render cannot move -
+        see `retryable` in `_inspect_design`.
+        """
         out = render_once(None)
         qa = inspect(out.get("asset_id") or "", platform)
         attempts = 1
         rerendered = False
-        if not qa.get("pass"):
-            out = render_once(qa.get("fix_hint") or "")
+        if not qa.get("pass") and qa.get("retryable"):
+            out = render_once(qa.get("fix") or qa.get("fix_hint") or "")
             qa = inspect(out.get("asset_id") or "", platform)
             attempts = 2
             rerendered = True

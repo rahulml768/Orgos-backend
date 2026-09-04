@@ -3563,6 +3563,90 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         return ({"success": True, "profile": data, "profile_fields_saved": list(cfg_update.keys())},
                 {"type": "website_analyzed", "url": url, "saved": list(cfg_update.keys())})
 
+    def _our_market(self) -> str:
+        """One short paragraph on who WE are, for disambiguating a competitor's name.
+
+        Without it "Olas" resolves to whatever the web ranks first for that word - on this
+        account, a mouthwash brand, whose positioning and messaging were then written into
+        company memory as a rival to an on-chain agent marketplace. A name alone is not a
+        company; a name plus a market usually is.
+        """
+        bits: list[str] = []
+        try:
+            from app.repositories.agent_repository import AgentRepository
+            co = AgentRepository().get_company(self.company_id) or {}
+            if co.get("name"):
+                bits.append(f"We are {co['name']}.")
+            if co.get("industry"):
+                bits.append(f"Industry: {co['industry']}.")
+            if co.get("description"):
+                bits.append(str(co["description"])[:600])
+        except Exception as e:
+            log.debug(f"own-market lookup failed: {e}")
+        try:
+            from app.services.memory.contextual_search import ContextualSearch
+            prof = ContextualSearch().profile(self.company_id) or {}
+            if prof.get("target_markets"):
+                bits.append("Markets: " + ", ".join(str(m) for m in prof["target_markets"][:4]))
+        except Exception:
+            pass
+        return " ".join(bits).strip()
+
+    def _competitor_is_in_our_market(self, name: str, domain: str, what: str) -> dict:
+        """Is the company we just crawled the one the founder meant?
+
+        A different question from "did we find a website", and the one nothing asked.
+        Judged rather than pattern-matched: whether two businesses compete is a question
+        about markets, and no domain rule answers it.
+
+        Uses this module's own `_llm_call`. The first version called `self.llm_json`,
+        which exists on the specialist agents and NOT on this one - so every call raised
+        AttributeError into the catch below and the gate returned "fine" for a mouthwash
+        brand and a plumber alike. A guard that cannot fail anything is worse than none,
+        because it reads as protection in the code and in the log.
+        """
+        ours = self._our_market()
+        if not ours or not (what or "").strip():
+            return {"ok": True}                     # nothing to judge against
+        try:
+            resp = _llm_call(
+                _default_use_gemini(),
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": (
+                        "You check whether a company found by a web search is the one a "
+                        "founder meant, before it is recorded as their competitor. "
+                        "Company names collide across unrelated industries, and a "
+                        "confident wrong answer here poisons every comparison made "
+                        "afterwards.\n"
+                        'Return ONLY JSON: {"same_market": true|false, '
+                        '"why": "one short sentence"}'
+                    )},
+                    {"role": "user", "content": (
+                        f"THE FOUNDER'S OWN COMPANY:\n{ours}\n\n"
+                        f'THEY NAMED: "{name}"\n'
+                        f"WE FOUND: {domain}\n"
+                        f"WHAT THAT SITE SELLS: {what[:700]}\n\n"
+                        "Do these two sell to the same kind of buyer? Same market, an "
+                        "adjacent one, or a different layer of the same stack all count "
+                        "as true. Answer false when they serve unrelated buyers and the "
+                        "shared name is the likelier explanation."
+                    )},
+                ],
+                temperature=0,
+                max_tokens=160,
+            )
+            raw = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"\{.*\}", raw, re.S)
+            out = json.loads(m.group(0)) if m else {}
+        except Exception as e:
+            log.warning(f"competitor market check failed for '{name}': {e}")
+            return {"ok": True}                     # never block on the checker breaking
+        if not isinstance(out, dict) or out.get("same_market") is not False:
+            return {"ok": True}
+        return {"ok": False, "why": str(out.get("why") or "")[:220]}
+
+
     def _resolve_company_url(self, name: str) -> str:
         """Find a company's official website from its NAME via a factual web search.
 
@@ -3574,8 +3658,15 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return ""
         try:
             from app.services.memory.contextual_search import ContextualSearch
+            # Our own market goes into the QUERY, not only into the judging. "Olas
+            # official website" is a different search from "Olas on-chain AI agents
+            # official website", and the first is how a mouthwash brand came back as a
+            # rival to an agent marketplace.
+            ours = self._our_market()
+            hint = (" " + " ".join(ours.split()[:14])) if ours else ""
             out = ContextualSearch().search(
-                self.company_id, f"{name} official website", max_results=5, factual=True,
+                self.company_id, f"{name} official website{hint}",
+                max_results=5, factual=True,
             )
         except Exception as e:
             log.warning(f"competitor url lookup failed for '{name}': {e}")
@@ -3593,9 +3684,19 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         "You are given web results and a company name. Return the company's OWN "
                         "official homepage URL - not LinkedIn, Crunchbase, a directory, a news "
                         "article, or a competitor. If none of the results is clearly that company's "
-                        "own site, return an empty string. Return ONLY JSON: {\"url\": \"...\"}"
+                        "own site, return an empty string.\n"
+                        "Company names collide across industries. When the asker's own "
+                        "market is given below, pick the company in THAT market, and "
+                        "return an empty string rather than a better-known company of "
+                        "the same name from another market - a wrong company recorded "
+                        "as a rival is worse than no company.\n"
+                        "Return ONLY JSON: {\"url\": \"...\"}"
                     )},
-                    {"role": "user", "content": f"Company: {name}\n\nWeb results:\n{str(results)[:2500]}"},
+                    {"role": "user", "content": (
+                        f"Company: {name}\n"
+                        + (f"The asker's own market: {ours}\n" if ours else "")
+                        + f"\nWeb results:\n{str(results)[:2500]}"
+                    )},
                 ],
                 temperature=0,
                 max_tokens=120,
@@ -3646,6 +3747,33 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Prefer the name the user/profile already uses - so 'Mindra' doesn't get
         # re-added as 'Mindra AI' and end up listed twice.
         name = name_arg or data.get("name") or domain
+
+        # THE LAST GATE BEFORE A FACT BECOMES MEMORY. Everything below here writes:
+        # the competitor list, and the intel record every positioning decision reads
+        # later. A wrong company here is not one bad answer, it is a bad premise that
+        # nothing downstream ever re-checks.
+        verdict = self._competitor_is_in_our_market(
+            name, domain,
+            str(data.get("what_they_do") or "")[:700] or (text or "")[:700])
+        if not verdict.get("ok"):
+            log.info(
+                f"competitor '{name}' -> {domain} rejected: {verdict.get('why')}")
+            return (
+                {"success": False,
+                 "wrong_company": True,
+                 "searched_for": name,
+                 "found": domain,
+                 "why": verdict.get("why", ""),
+                 "instruction": (
+                     f"Nothing was recorded. Searching for '{name}' found {domain}, "
+                     "which looks like a different company that happens to share the "
+                     "name: " + verdict.get("why", "") + "\n"
+                     "Say that in one line and ask them for the right URL. Do NOT "
+                     "record this company, and do NOT describe its positioning or "
+                     "messaging as though it were the competitor they meant.")},
+                {"type": "note", "tool": "analyze_competitor",
+                 "competitor": name, "wrong_company": True},
+            )
         try:
             cfg = self._search_cfg.get(self.company_id) or {}
             comps = list(cfg.get("competitors") or [])

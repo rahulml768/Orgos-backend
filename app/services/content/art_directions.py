@@ -36,6 +36,12 @@ def _px(img) -> list:
 
 DIRECTIONS = ("editorial", "spotlight", "product", "quote", "grid", "photo")
 
+#: The only two directions with somewhere to PUT a picture - `photo` bleeds it to
+#: the edges, `product` clips it into a device. The other four are type on a
+#: designed ground and drop `screenshot_path` on the floor, so fetching one for
+#: them costs a browser launch, or an image model's fee, for a file nothing reads.
+DIRECTIONS_WITH_PICTURE = ("photo", "product")
+
 _FONT_LINK = (
     '<link rel="preconnect" href="https://fonts.googleapis.com">'
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'

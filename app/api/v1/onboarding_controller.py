@@ -58,6 +58,18 @@ def install_departments(body: InstallDepartmentsRequest, auth: dict = Depends(ge
     return success(data=installed, message=f"{len(installed)} department(s) installed")
 
 
+@router.get("/learned")
+def onboarding_learned(auth: dict = Depends(get_current_user_with_session)):
+    """What we read about this company at signup - shown, not narrated.
+
+    Sits under /onboarding because that is what produced it, and it is polled by the
+    empty chat screen while the background research is still running.
+    """
+    from app.services.company.onboarding_learned_service import learned
+    company_id = auth["session"]["active_company_id"]
+    return success(data=learned(company_id))
+
+
 @router.patch("/complete")
 def complete_onboarding(auth: dict = Depends(get_current_user_with_session)):
     company_id = auth["session"]["active_company_id"]

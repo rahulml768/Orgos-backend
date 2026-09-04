@@ -871,40 +871,19 @@ class AssetGenerationService:
     def _copy_from_rendered(url: str) -> list[str]:
         """The page's words as a visitor sees them, after its JavaScript has run.
 
-        Returns an empty list when no browser is installed, so the HTTP parse below still
-        answers - just far more thinly, because a modern product site ships a shell and
-        draws the rest.
+        Goes through the one shared browser fetch rather than launching its own. This had
+        a second copy of the same chromium launch, and the crawler - the read every
+        onboarding depends on - had none at all, which is the wrong way round for a
+        duplicate to be distributed.
+
+        Empty list when no browser is installed, so the HTTP parse below still answers,
+        just far more thinly: a modern product site ships a shell and draws the rest.
         """
-        try:
-            from playwright.sync_api import sync_playwright
-        except Exception:
-            return []
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch()
-                page = browser.new_page(viewport={"width": 1440, "height": 1000})
-                page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(9000)
-                lines = page.evaluate("""() => {
-                    const out = [];
-                    document.querySelectorAll('h1,h2,h3,p,li').forEach(el => {
-                        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
-                        if (t.length >= 18 && t.length <= 260) out.push(t);
-                    });
-                    return out.slice(0, 40);
-                }""")
-                browser.close()
-        except Exception as e:
-            log.debug(f"rendered copy read failed for {url}: {e}")
-            return []
-        seen: set[str] = set()
-        out: list[str] = []
-        for line in (lines or []):
-            key = line.lower()[:60]
-            if key not in seen:
-                seen.add(key)
-                out.append(line)
-        return out[:12]
+        from app.core.page_render import render_page_html
+
+        html = render_page_html(url)
+        return AssetGenerationService._copy_from_page(html) if html else []
+
 
     @staticmethod
     def _copy_from_page(html: str) -> list[str]:
