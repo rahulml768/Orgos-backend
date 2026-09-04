@@ -14,8 +14,10 @@ Generated assets are stored both as files and tracked in DB with metadata
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -27,6 +29,7 @@ import httpx
 from app.core.config import (
     GEMINI_API_KEY, HF_TOKEN, IMAGE_PROVIDER, HF_IMAGE_MODEL,
     RECRAFT_API_KEY, RECRAFT_STYLE,
+    ZEROG_API_KEY, ZEROG_BASE_URL, ZEROG_VIDEO_MODEL, ZEROG_IMAGE_MODEL,
 )
 from app.core.logger import get_logger
 
@@ -84,6 +87,8 @@ class AssetGenerationService:
         department_id: str | None = None,
         tags: list[str] | None = None,
         context: str = "",
+        text_in_image: str | None = None,
+        reference_image_path: str | None = None,
     ) -> dict:
         """Generate an image and store it.
 
@@ -109,17 +114,46 @@ class AssetGenerationService:
                 ),
             }
 
-        full_prompt = self._build_image_prompt(prompt, style, platform, context)
+        full_prompt = self._build_image_prompt(prompt, style, platform, context,
+                                               text_in_image)
+
+        ref_bytes = self._read_image_bytes(reference_image_path)
+        if reference_image_path and not ref_bytes:
+            return {
+                "success": False,
+                "error": f"Reference image not readable: {reference_image_path}",
+            }
 
         # Each provider falls back down the chain, never up: dropping from Recraft to the
         # free 4-step model is a visible quality cliff, so it only happens if Recraft
         # actually failed - never as a silent default.
         image_bytes = None
-        if provider == "recraft":
+        if ref_bytes:
+            # Style-lock / mockup / cutout MUST use the reference. A text-only fallback
+            # would ignore the source file and invent a cousin of it.
+            image_bytes = self._call_gemini_image(
+                full_prompt, aspect_ratio, reference_bytes=ref_bytes)
+            if not image_bytes and RECRAFT_API_KEY:
+                image_bytes = self._call_recraft_image_to_image(
+                    full_prompt, ref_bytes, aspect_ratio, style)
+            if not image_bytes:
+                detail = getattr(self, "_last_image_error", None) or (
+                    "Could not generate from the reference image"
+                )
+                return {"success": False, "error": detail}
+        elif provider == "recraft":
             image_bytes = self._call_recraft(full_prompt, aspect_ratio, style)
+            if not image_bytes and ZEROG_API_KEY and IMAGE_PROVIDER == "auto":
+                log.warning("Recraft failed - falling back to 0G")
+                image_bytes = self._call_zerog_image(full_prompt, aspect_ratio)
             if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
                 log.warning("Recraft failed - falling back to Hugging Face (lower quality)")
                 image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
+        elif provider == "zerog":
+            image_bytes = self._call_zerog_image(full_prompt, aspect_ratio)
+            if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
+                log.info("0G image failed - falling back to Gemini")
+                image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
         elif provider == "huggingface":
             image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
             if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
@@ -312,6 +346,8 @@ class AssetGenerationService:
             return "huggingface" if HF_TOKEN else None
         if IMAGE_PROVIDER == "gemini":
             return "gemini" if GEMINI_API_KEY else None
+        if IMAGE_PROVIDER == "zerog":
+            return "zerog" if ZEROG_API_KEY else None
         # auto - best available first. Gemini outranks HF because HF's free inference
         # provider no longer serves image models at all (410 deprecated), so trying it
         # first only buys two timeouts before the same fallback.
@@ -319,10 +355,14 @@ class AssetGenerationService:
             return "recraft"
         if GEMINI_API_KEY:
             return "gemini"
+        # 0G before Hugging Face: measured on this account it returns a usable 1024px
+        # image in 11-16s for $0.0088, while HF's free inference no longer serves image
+        # models at all. It sits BELOW Gemini because Gemini set requested typography
+        # correctly and 0G, asked for a token, twice stamped a letter nobody asked for.
+        if ZEROG_API_KEY:
+            return "zerog"
         if HF_TOKEN:
             return "huggingface"
-        if GEMINI_API_KEY:
-            return "gemini"
         return None
 
     @staticmethod
@@ -375,6 +415,85 @@ class AssetGenerationService:
         except Exception as e:
             self._last_image_error = f"Recraft request failed: {e}"
             log.error(self._last_image_error)
+            return None
+
+    def _call_recraft_image_to_image(
+        self,
+        prompt: str,
+        reference_bytes: bytes,
+        aspect_ratio: str = "1:1",
+        style: str = "",
+    ) -> bytes | None:
+        """Recraft image-to-image — keep the source composition, restyle / relight it."""
+        if not RECRAFT_API_KEY:
+            return None
+        url = "https://external.api.recraft.ai/v1/images/imageToImage"
+        try:
+            with httpx.Client(timeout=180) as client:
+                resp = client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {RECRAFT_API_KEY}"},
+                    data={
+                        "prompt": prompt[:1000],
+                        "strength": "0.45",
+                        "style": self._recraft_style(style),
+                        "size": _RECRAFT_SIZES.get(aspect_ratio, "1024x1024"),
+                    },
+                    files={"file": ("source.png", reference_bytes, "image/png")},
+                )
+                if resp.status_code >= 400:
+                    self._last_image_error = (
+                        f"Recraft imageToImage {resp.status_code}: {resp.text[:180]}"
+                    )
+                    log.warning(self._last_image_error)
+                    return None
+                data = (resp.json().get("data") or [])
+                if not data or not data[0].get("url"):
+                    self._last_image_error = "Recraft imageToImage returned no image"
+                    return None
+                img = client.get(data[0]["url"])
+                img.raise_for_status()
+                return img.content
+        except Exception as e:
+            self._last_image_error = f"Recraft imageToImage failed: {e}"
+            log.warning(self._last_image_error)
+            return None
+
+    def _call_recraft_remove_background(self, image_bytes: bytes) -> bytes | None:
+        if not RECRAFT_API_KEY:
+            return None
+        url = "https://external.api.recraft.ai/v1/images/removeBackground"
+        try:
+            with httpx.Client(timeout=180) as client:
+                resp = client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {RECRAFT_API_KEY}"},
+                    files={"file": ("source.png", image_bytes, "image/png")},
+                )
+                if resp.status_code >= 400:
+                    self._last_image_error = (
+                        f"Recraft removeBackground {resp.status_code}: {resp.text[:180]}"
+                    )
+                    log.warning(self._last_image_error)
+                    return None
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if ctype.startswith("image/"):
+                    return resp.content
+                data = (resp.json().get("data") or resp.json() or {})
+                url_out = None
+                if isinstance(data, list) and data:
+                    url_out = data[0].get("url")
+                elif isinstance(data, dict):
+                    url_out = data.get("url") or (data.get("image") or {}).get("url")
+                if not url_out:
+                    self._last_image_error = "Recraft removeBackground returned no image"
+                    return None
+                img = client.get(url_out)
+                img.raise_for_status()
+                return img.content
+        except Exception as e:
+            self._last_image_error = f"Recraft removeBackground failed: {e}"
+            log.warning(self._last_image_error)
             return None
 
     @staticmethod
@@ -472,8 +591,27 @@ class AssetGenerationService:
                 log.warning(f"HF image request failed ({url}): {e}")
         return last_err, None
 
-    def _build_image_prompt(self, prompt: str, style: str, platform: str, context: str) -> str:
-        """Enhance the prompt with style and platform-specific guidance."""
+    def _build_image_prompt(self, prompt: str, style: str, platform: str, context: str,
+                            text_in_image: str | None = None) -> str:
+        """Enhance the prompt with style guidance, and settle the question of TEXT.
+
+        This function used to end every prompt with "Render only the ad's own copy as
+        text - never draw platform names, technical labels, watermarks, or logos of the ad
+        network." Both halves misfired, and they misfired together.
+
+        The first half assumes there IS copy. Asked for an image with no text at all, the
+        model is told to render "the ad's own copy" and has none, so it writes some:
+        measured on this account, a clean product render came back stamped FUTURE ARCHIVED.
+        PERFORMANCE UNBOUND. / Introducing the Chronos Module - a headline nobody wrote for
+        a product that does not exist. Post that and you have announced a fictional launch.
+
+        The second half names the very things it forbids, next to "Composed for linkedin
+        placement" - and the render came back with the LinkedIn logo in the corner. Naming
+        the wrong thing makes it louder; the same lesson the copy prompts learned.
+
+        So the caller now decides, and the prompt says one thing or the other with no
+        hedging: exact words to set, or no words at all.
+        """
         parts = [prompt.strip()]
         if style and style != "general":
             style_hints = {
@@ -489,21 +627,73 @@ class AssetGenerationService:
                 "3d-render": "3D rendered, modern, volumetric lighting.",
             }
             parts.append(style_hints.get(style, f"Style: {style}"))
-        if platform:
-            parts.append(f"Composed for {platform.replace('_', ' ')} placement.")
         if context:
             parts.append(context)
-        parts.append(
-            "High quality, professional. Render only the ad's own copy as text - never draw "
-            "platform names, technical labels, watermarks, or logos of the ad network."
-        )
+        wanted = (text_in_image or "").strip()
+        if wanted:
+            parts.append(
+                f"Typography: set exactly this text and nothing else - \"{wanted}\". "
+                f"No other words, no invented tagline, no product name that is not in that "
+                f"line, no watermark."
+            )
+        else:
+            # Stated positively and completely. "Prefer no text" left room, and the model
+            # used it.
+            parts.append(
+                "This image contains NO text of any kind: no headline, no tagline, no "
+                "caption, no product name, no letters, no numbers, no signage, no logo, no "
+                "watermark. Composition only."
+            )
+        parts.append("High quality, professional.")
         return " ".join(parts)
 
-    def _call_gemini_image(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
+    #: 0G returns square sizes only; pick the nearest listed one to the ratio asked for.
+    _ZEROG_SIZES = {"1:1": "1024x1024", "16:9": "1024x1024", "9:16": "1024x1024",
+                    "4:5": "1024x1024", "1.91:1": "1024x1024"}
+
+    def _call_zerog_image(self, prompt: str, aspect_ratio: str = "1:1") -> bytes | None:
+        """Generate via the 0G router's text-to-image model (OpenAI Images API, base64).
+
+        Cheap and quick - measured at 11-16s and $0.0088 an image on this account. Its one
+        known habit: asked for a coin or a token it will engrave a letter on it whatever
+        the prompt says, which is why Gemini stays ahead of it in `auto`.
+        """
+        if not ZEROG_API_KEY:
+            return None
+        try:
+            with httpx.Client(timeout=180) as client:
+                r = client.post(
+                    f"{ZEROG_BASE_URL}/images/generations",
+                    headers={"Authorization": f"Bearer {ZEROG_API_KEY}",
+                             "Content-Type": "application/json"},
+                    json={"model": ZEROG_IMAGE_MODEL, "prompt": prompt, "n": 1,
+                          "size": self._ZEROG_SIZES.get(aspect_ratio, "1024x1024"),
+                          "response_format": "b64_json"},
+                )
+            if r.status_code != 200:
+                log.warning(f"0G image failed ({r.status_code}): {r.text[:200]}")
+                return None
+            data = (r.json().get("data") or [])
+            if not data:
+                return None
+            b64 = data[0].get("b64_json")
+            return base64.b64decode(b64) if b64 else None
+        except Exception as e:
+            log.error(f"0G image generation failed: {e}")
+            return None
+
+    def _call_gemini_image(
+        self,
+        prompt: str,
+        aspect_ratio: str = "1:1",
+        reference_bytes: bytes | None = None,
+    ) -> bytes | None:
         """Generate via Gemini's image model (generateContent, inline image parts).
 
         The Imagen `:predict` models are closed to new API keys, so this is the path
-        that actually works with an AI Studio key.
+        that actually works with an AI Studio key. When `reference_bytes` is set the
+        source image is sent as an inline part so the model can restyle / mockup /
+        cut out rather than inventing a new scene from text alone.
         """
         key = GEMINI_API_KEY or ""
         if not key:
@@ -511,6 +701,16 @@ class AssetGenerationService:
 
         url = f"{_GEMINI_IMAGE_URL_BASE}/{GEMINI_IMAGE_MODEL}:generateContent"
         ratio = _gemini_aspect(aspect_ratio)
+        parts: list[dict] = []
+        if reference_bytes:
+            mime = "image/jpeg" if reference_bytes[:3] == b"\xff\xd8\xff" else "image/png"
+            parts.append({
+                "inlineData": {
+                    "mimeType": mime,
+                    "data": base64.b64encode(reference_bytes).decode("ascii"),
+                },
+            })
+        parts.append({"text": prompt})
 
         try:
             with httpx.Client(timeout=120) as client:
@@ -518,7 +718,7 @@ class AssetGenerationService:
                     url,
                     headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                     json={
-                        "contents": [{"parts": [{"text": prompt}]}],
+                        "contents": [{"parts": parts}],
                         "generationConfig": {"imageConfig": {"aspectRatio": ratio}},
                     },
                 )
@@ -586,6 +786,753 @@ class AssetGenerationService:
         except Exception as e:
             log.error(f"Imagen generation failed: {e}")
             return None
+
+    # ── Brand capture + composite ─────────────────────────────────────────────
+
+    #: Where a site usually keeps its mark, in the order worth trying.
+    _LOGO_HINTS = ("apple-touch-icon", "icon", "shortcut icon", "mask-icon")
+
+    def fetch_brand_from_site(self, company_id: str, url: str) -> dict:
+        """Pull a real logo and a real palette off a website and keep them.
+
+        Colours come from the stylesheet rather than from looking at the page, because the
+        stylesheet is where a brand states them: the hexes it repeats ARE the palette. Greys
+        are dropped - every site is full of them and none of them is anybody's brand colour.
+        """
+        url = (url or "").strip().rstrip("/")
+        if not url.startswith("http"):
+            url = "https://" + url
+        out: dict = {"success": False, "site": url}
+        try:
+            with httpx.Client(timeout=45, follow_redirects=True,
+                              headers={"User-Agent": "Mozilla/5.0"}) as client:
+                page = client.get(url)
+                if page.status_code != 200:
+                    return {**out, "error": f"site returned {page.status_code}"}
+                html = page.text
+
+                # ── the mark ──
+                logo_url = None
+                for m in re.finditer(r'<link[^>]+>', html, re.I):
+                    tag = m.group(0)
+                    rel = (re.search(r'rel=["\']([^"\']+)', tag, re.I) or [None, ""])[1].lower()
+                    href = (re.search(r'href=["\']([^"\']+)', tag, re.I) or [None, ""])[1]
+                    if href and any(h in rel for h in self._LOGO_HINTS):
+                        logo_url = href if href.startswith("http") else url + "/" + href.lstrip("/")
+                        if "apple-touch" in rel or "180" in href:
+                            break
+                if not logo_url:
+                    og = re.search(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)',
+                                   html, re.I)
+                    if og:
+                        logo_url = og.group(1)
+                logo_path = None
+                if logo_url:
+                    r = client.get(logo_url)
+                    if r.status_code == 200 and r.content and len(r.content) > 500:
+                        base = _STORAGE_ROOT / company_id / "brand"
+                        base.mkdir(parents=True, exist_ok=True)
+                        logo_path = base / "logo.png"
+                        logo_path.write_bytes(r.content)
+
+                # ── the palette ──
+                css_urls = [h if h.startswith("http") else url + "/" + h.lstrip("/")
+                            for h in re.findall(r'<link[^>]+href=["\']([^"\']+\.css)', html, re.I)]
+                css = ""
+                for c in css_urls[:3]:
+                    try:
+                        rr = client.get(c)
+                        if rr.status_code == 200:
+                            css += rr.text
+                    except Exception:
+                        continue
+        except Exception as e:
+            return {**out, "error": f"could not read the site: {e}"}
+
+        palette = self._palette_from_css(css)
+        voice = self._copy_from_rendered(url) or self._copy_from_page(html)
+
+        if not (logo_path or palette):
+            return {**out, "error": "found neither a logo nor a palette on that site"}
+        return {
+            "success": True, "site": url,
+            "logo_path": str(logo_path) if logo_path else None,
+            "logo_source": logo_url,
+            "palette": palette,
+            "voice": voice,
+            "instruction": (
+                "These came off the site itself, not from a guess. Use this palette in "
+                "every generated background for this company, and composite the logo file "
+                "rather than asking a model to draw it."),
+        }
+
+    @staticmethod
+    def _copy_from_rendered(url: str) -> list[str]:
+        """The page's words as a visitor sees them, after its JavaScript has run.
+
+        Returns an empty list when no browser is installed, so the HTTP parse below still
+        answers - just far more thinly, because a modern product site ships a shell and
+        draws the rest.
+        """
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            return []
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page(viewport={"width": 1440, "height": 1000})
+                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(9000)
+                lines = page.evaluate("""() => {
+                    const out = [];
+                    document.querySelectorAll('h1,h2,h3,p,li').forEach(el => {
+                        const t = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (t.length >= 18 && t.length <= 260) out.push(t);
+                    });
+                    return out.slice(0, 40);
+                }""")
+                browser.close()
+        except Exception as e:
+            log.debug(f"rendered copy read failed for {url}: {e}")
+            return []
+        seen: set[str] = set()
+        out: list[str] = []
+        for line in (lines or []):
+            key = line.lower()[:60]
+            if key not in seen:
+                seen.add(key)
+                out.append(line)
+        return out[:12]
+
+    @staticmethod
+    def _copy_from_page(html: str) -> list[str]:
+        """The sentences a company uses about itself, in the order the page puts them.
+
+        A brand is not only a mark and three hexes. What a founder recognises as theirs is
+        largely the nouns they chose for their own product, and those are the first thing a
+        model drops when it does not have them in front of it.
+        """
+        if not html:
+            return []
+        body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+        found: list[str] = []
+        meta = re.search(
+            r"""name=['"]description['"][^>]*content=['"]([^'"]{20,300})""", html, re.I)
+        if meta:
+            found.append(meta.group(1).strip())
+        for tag in ("h1", "h2", "p"):
+            for m in re.finditer(rf"<{tag}[^>]*>(.*?)</{tag}>", body, re.S | re.I):
+                text = re.sub(r"<[^>]+>", " ", m.group(1))
+                text = re.sub(r"\s+", " ", text).strip()
+                if 18 <= len(text) <= 260:
+                    found.append(text)
+                if len(found) >= 14:
+                    break
+        seen: set[str] = set()
+        out: list[str] = []
+        for line in found:
+            key = line.lower()[:60]
+            if key not in seen:
+                seen.add(key)
+                out.append(line)
+        return out[:10]
+
+    @staticmethod
+    def _palette_from_css(css: str) -> list[str]:
+        """The brand colours a stylesheet actually repeats, strongest first.
+
+        Greyscale is excluded on purpose. Every stylesheet is mostly greys - borders,
+        shadows, text - and taking the most frequent hex would return #404040 for every
+        company on the internet.
+        """
+        if not css:
+            return []
+        from collections import Counter
+        counts = Counter(h.lower() for h in re.findall(r"#([0-9a-fA-F]{6})\b", css))
+        scored: list[tuple[float, int, str]] = []
+        for hexv, n in counts.items():
+            r, g, b = (int(hexv[i:i + 2], 16) for i in (0, 2, 4))
+            hi, lo = max(r, g, b), min(r, g, b)
+            sat = 0 if hi == 0 else (hi - lo) / hi
+            if sat < 0.18:
+                continue
+            scored.append((sat, n, "#" + hexv))
+        scored.sort(key=lambda t: (t[1], t[0]), reverse=True)
+        return [c for _, _, c in scored[:6]]
+
+    def compose_branded_image(
+        self,
+        company_id: str,
+        *,
+        background_path: str | None = None,
+        size: tuple[int, int] = (1200, 628),
+        palette: list[str] | None = None,
+        ground: str = "gradient",
+        layout: str = "announcement",
+        logo_path: str | None = None,
+        kicker: str = "",
+        headline: str = "",
+        subline: str = "",
+        accent_hex: str = "#ffffff",
+        agent_role: str = "",
+        department_id: str | None = None,
+    ) -> dict:
+        """Place the real logo and real type over a background - built, or supplied.
+
+        `background_path` is now optional, and that is the point. Given nothing, this draws
+        a ground from the brand's own hexes in about a fifth of a second for nothing, and
+        the result looks like a company's post rather than a picture a model made up. A
+        generated background is still accepted for the cases that genuinely need imagery;
+        it is simply no longer the only way to get a graphic.
+        """
+        try:
+            from PIL import Image
+            from app.services.content.brand_canvas import make_ground
+            from app.services.content.brand_layouts import compose as place, LAYOUTS
+        except Exception as e:
+            return {"success": False, "error": f"imaging unavailable: {e}"}
+
+        if background_path:
+            try:
+                canvas = Image.open(background_path).convert("RGBA")
+            except Exception as e:
+                return {"success": False, "error": f"background unreadable: {e}"}
+        else:
+            canvas = make_ground(size, palette or [], style=ground)
+
+        W, H = canvas.size
+        logo_img = None
+        if logo_path:
+            try:
+                logo_img = Image.open(logo_path).convert("RGBA")
+                lw = int(W * 0.10)
+                logo_img = logo_img.resize(
+                    (lw, max(1, int(logo_img.height * lw / logo_img.width))), Image.LANCZOS)
+            except Exception as e:
+                log.warning(f"logo could not be composited: {e}")
+
+        canvas = place(
+            canvas,
+            layout=layout if layout in LAYOUTS else "announcement",
+            logo=logo_img, kicker=kicker, headline=headline, subline=subline,
+            accent_hex=accent_hex,
+        )
+
+        asset_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id
+        base.mkdir(parents=True, exist_ok=True)
+        out_path = base / f"{asset_id}.png"
+        canvas.convert("RGB").save(out_path, quality=95)
+
+        self._save_to_db(
+            asset_id=asset_id, company_id=company_id, asset_type="image",
+            prompt=(headline or "")[:500], full_prompt=f"branded composite / {layout}",
+            platform="general", style=f"branded-{layout}", dimensions=f"{W}x{H}",
+            file_path=str(out_path), agent_role=agent_role,
+            department_id=department_id, tags=["branded", "composite", layout],
+        )
+        return {"success": True, "asset_id": asset_id, "file_path": str(out_path),
+                "width": W, "height": H, "logo_used": bool(logo_img),
+                "layout": layout, "generated_background": bool(background_path)}
+
+    def render_art_direction(
+        self,
+        company_id: str,
+        *,
+        direction: str = "editorial",
+        width: int = 1200,
+        height: int = 628,
+        palette: list[str] | None = None,
+        logo_path: str | None = None,
+        screenshot_path: str | None = None,
+        kicker: str = "",
+        headline: str = "",
+        subline: str = "",
+        footer: str = "",
+        eyebrow: str = "",
+        agent_role: str = "",
+        department_id: str | None = None,
+    ) -> dict:
+        """Build a creative as a web page and photograph it.
+
+        This is the path that stopped the output reading as generated. The PIL composer
+        placed a mark and some words correctly and could go no further; a rule that sits
+        tight under a word, a number bleeding off the frame, a screenshot clipped into a
+        device - each is a line of CSS and a paragraph of geometry, and choosing the
+        geometry every time is how five different layouts ended up feeling like one.
+        """
+        from app.services.content.art_directions import build, DIRECTIONS
+        from app.services.content.html_render import render_html, renderer_available
+
+        if not renderer_available():
+            return {"success": False,
+                    "error": ("No HTML renderer available (playwright/chromium). "
+                              "compose_branded_image still works and needs nothing.")}
+
+        direction = direction if direction in DIRECTIONS else "editorial"
+        html = build(
+            direction, width=width, height=height, palette=palette or [],
+            logo_path=logo_path, screenshot_path=screenshot_path,
+            kicker=kicker, headline=headline, subline=subline,
+            footer=footer, eyebrow=eyebrow,
+        )
+        asset_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id
+        out_path = base / f"{asset_id}.png"
+        shot = render_html(html, out_path, width=width, height=height, scale=2)
+        if not shot.get("success"):
+            return shot
+
+        self._save_to_db(
+            asset_id=asset_id, company_id=company_id, asset_type="image",
+            prompt=(headline or "")[:500], full_prompt=f"art direction / {direction}",
+            platform="general", style=f"direction-{direction}",
+            dimensions=f"{shot['width']}x{shot['height']}", file_path=str(out_path),
+            agent_role=agent_role, department_id=department_id,
+            tags=["branded", "art-direction", direction],
+        )
+        return {"success": True, "asset_id": asset_id, "file_path": str(out_path),
+                "direction": direction, "width": shot["width"], "height": shot["height"],
+                "logo_used": bool(logo_path), "screenshot_used": bool(screenshot_path)}
+
+    #: Read off the live page rather than guessed at. A selector invented from a
+    #: description misses, and a miss costs a browser launch; the page is already open
+    #: when the first shot is taken, so it says what it actually contains.
+    _SECTIONS_JS = """
+    () => {
+      const flat = (s) => (s || "")
+        .replaceAll(String.fromCharCode(10), " ")
+        .replaceAll(String.fromCharCode(9), " ")
+        .split(" ").filter((x) => x.length).join(" ").slice(0, 70);
+      const cssPath = (el) => {
+        if (el.id) return "#" + CSS.escape(el.id);
+        const parts = [];
+        let node = el;
+        while (node && node.nodeType === 1 && parts.length < 5) {
+          if (node.id) { parts.unshift("#" + CSS.escape(node.id)); break; }
+          const tag = node.tagName.toLowerCase();
+          if (tag === "html" || tag === "body") break;
+          const sibs = Array.prototype.slice
+            .call(node.parentNode ? node.parentNode.children : [])
+            .filter((s) => s.tagName === node.tagName);
+          const idx = sibs.indexOf(node) + 1;
+          parts.unshift(sibs.length > 1 ? tag + ":nth-of-type(" + idx + ")" : tag);
+          node = node.parentElement;
+        }
+        return parts.join(" > ");
+      };
+      const vw = document.documentElement.clientWidth;
+      const seen = new Set();
+      const out = [];
+      document.querySelectorAll("section, article, main > div, [id]").forEach((el) => {
+        const r = el.getBoundingClientRect();
+        const h = el.scrollHeight || r.height;
+        if (r.width < vw * 0.3 || h < 140 || h > 2400) return;
+        const head = el.querySelector("h1, h2, h3");
+        const label = flat((head && head.textContent) || el.getAttribute("aria-label"));
+        if (!label || seen.has(label)) return;
+        seen.add(label);
+        out.push({ label: label, selector: cssPath(el) });
+      });
+      return out.slice(0, 10);
+    }
+    """
+
+    def _shootable_sections(self, page) -> list[dict]:
+        """What else on this page is worth a picture. Never fatal - it is a menu, not the shot."""
+        try:
+            return [s for s in (page.evaluate(self._SECTIONS_JS) or []) if s.get("selector")]
+        except Exception as e:
+            log.debug(f"section scan failed: {e}")
+            return []
+
+
+    def capture_site(self, url: str, out_path: str | Path, *,
+                     width: int = 1440, height: int = 1180,
+                     selector: str | None = None) -> dict:
+        """Photograph a live page - the product's own UI, for a creative to sit beside.
+
+        A real screenshot is the single change that makes a post read as a company's rather
+        than a template's, and the browser that renders the creative can take one, so this
+        costs nothing extra. The viewport is deliberately taller than a laptop's: shot at
+        1440x900 the page came back 1.6:1 and the device frame it sits in is nearer 1.2:1,
+        so filling the frame cropped the page and fitting it left a third of the frame
+        empty. Matching the shape at capture time removes the choice. `networkidle` is deliberately not used: a page holding a wallet
+        or socket connection never goes idle and the wait times out on a page that has in
+        fact finished drawing.
+        """
+        try:
+            from playwright.sync_api import sync_playwright
+            out = Path(out_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                page = browser.new_page(viewport={"width": width, "height": height},
+                                        device_scale_factor=2)
+                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                # Long enough for the page's OWN data to arrive, not just its markup.
+                # Shot after five seconds, an app whose counters load over the network came
+                # back with spinners where the numbers should be - a screenshot of a
+                # product mid-load is worse than no screenshot, because it says the product
+                # is slow.
+                page.wait_for_timeout(11000)
+                # A site is not one picture. Shooting the viewport of the home page
+                # was the only capture this had, so every product post came back with the
+                # same image and the supply looked exhausted after one. A page carries a
+                # leaderboard, a stats row, a single card, a pricing table - each a true
+                # picture of the product and a different frame. Given a selector the shot
+                # is that element; otherwise the viewport, plus a list of what else could
+                # have been shot, so the next post need not repeat this one.
+                target = page
+                if selector:
+                    el = page.query_selector(selector)
+                    if el is None:
+                        browser.close()
+                        return {"success": False,
+                                "error": f"nothing on the page matches {selector}. "
+                                         "Capture it without a selector first - the "
+                                         "result lists the sections that do exist."}
+                    el.scroll_into_view_if_needed()
+                    page.wait_for_timeout(700)
+                    target = el
+                target.screenshot(path=str(out))
+                sections = self._shootable_sections(page)
+                browser.close()
+            return {"success": True, "file_path": str(out),
+                    "bytes": out.stat().st_size, "selector": selector,
+                    "sections": sections}
+        except Exception as e:
+            log.warning(f"site capture failed for {url}: {e}")
+            return {"success": False, "error": f"could not capture {url}: {e}"}
+
+    # ── Video Generation (0G router, OpenAI Video API) ────────────────────────
+
+    #: Poll ceiling. A 5s clip measured ~130s end to end; a 15s one is longer, and a job
+    #: that has not finished by this point has gone wrong rather than gone slow.
+    _VIDEO_POLL_SECONDS = 420
+    _VIDEO_POLL_EVERY = 10
+
+    def video_available(self) -> bool:
+        """Whether a video can be generated at all. Cheap enough to ask before promising."""
+        return bool(ZEROG_API_KEY)
+
+    def generate_video(
+        self,
+        company_id: str,
+        *,
+        prompt: str,
+        seconds: int = 5,
+        size: str = "720p",
+        platform: str = "general",
+        agent_role: str = "",
+        department_id: str | None = None,
+        tags: list[str] | None = None,
+        reference_image_path: str | None = None,
+    ) -> dict:
+        """Generate a short video and store it beside the images.
+
+        `reference_image_path` becomes the first frame, so a clip can continue the still
+        that was already approved instead of inventing a second look for the same post.
+
+        Returns the same shape as `generate_image` so callers do not need a second code
+        path: success, asset_id, file_path, plus what it cost.
+        """
+        if not ZEROG_API_KEY:
+            return {
+                "success": False,
+                "error": ("No video provider configured. Set ZEROG_API_KEY in .env - "
+                          "no other configured provider generates video."),
+            }
+        seconds = max(1, min(int(seconds or 5), 15))
+        headers = {"Authorization": f"Bearer {ZEROG_API_KEY}",
+                   "Content-Type": "application/json"}
+        body: dict = {"model": ZEROG_VIDEO_MODEL, "prompt": prompt.strip(),
+                      "seconds": seconds, "size": size}
+        if reference_image_path:
+            try:
+                raw = Path(reference_image_path).read_bytes()
+                # An OBJECT, not a string. The router rejects a bare data URI with
+                # "cannot unmarshal string into ... input_reference of type struct
+                # { ImageURL string }" - found the first time this ran for real.
+                body["input_reference"] = {
+                    "image_url": "data:image/png;base64," + base64.b64encode(raw).decode()
+                }
+            except Exception as e:
+                log.warning(f"video reference image unusable, going text-only: {e}")
+
+        try:
+            with httpx.Client(timeout=120) as client:
+                r = client.post(f"{ZEROG_BASE_URL}/videos", headers=headers, json=body)
+                if r.status_code != 200:
+                    return {"success": False,
+                            "error": f"video request refused ({r.status_code}): "
+                                     f"{r.text[:200]}"}
+                job = r.json()
+                job_id = job.get("id")
+                if not job_id:
+                    return {"success": False, "error": f"no job id in response: {str(job)[:200]}"}
+
+                # The job is asynchronous and there is no callback, so this waits.
+                waited, status, meta = 0, job.get("status"), {}
+                while waited < self._VIDEO_POLL_SECONDS and status not in (
+                        "completed", "succeeded", "failed", "error"):
+                    time.sleep(self._VIDEO_POLL_EVERY)
+                    waited += self._VIDEO_POLL_EVERY
+                    p = client.get(f"{ZEROG_BASE_URL}/videos/{job_id}", headers=headers)
+                    if p.status_code != 200:
+                        continue
+                    meta = p.json()
+                    status = meta.get("status")
+                if status not in ("completed", "succeeded"):
+                    return {"success": False,
+                            "error": f"video did not finish (status={status} after {waited}s)"}
+
+                c = client.get(f"{ZEROG_BASE_URL}/videos/{job_id}/content", headers=headers)
+                if c.status_code != 200 or not c.content:
+                    return {"success": False,
+                            "error": f"video finished but could not be downloaded "
+                                     f"({c.status_code})"}
+                video_bytes = c.content
+        except Exception as e:
+            log.error(f"video generation failed: {e}")
+            return {"success": False, "error": f"video generation failed: {e}"}
+
+        asset_id = str(uuid.uuid4())
+        base = _STORAGE_ROOT / company_id
+        base.mkdir(parents=True, exist_ok=True)
+        file_path = base / f"{asset_id}.mp4"
+        file_path.write_bytes(video_bytes)
+        log.info(f"Video stored: {file_path} ({len(video_bytes)} bytes, {seconds}s)")
+
+        # EVERY VIDEO NEEDS A STILL. Without one there is nothing to show in chat, nothing
+        # for a feed to use as a poster, and nothing the founder can look at before
+        # spending a minute watching - so a generated clip arrived as a filename and
+        # effectively could not be reviewed. The frame is taken a third of the way in
+        # rather than at zero: the first frame of a push-in is the widest and dullest shot
+        # in the clip, and on an image-to-video render it is just the reference still again.
+        poster_path = None
+        try:
+            import imageio.v3 as _iio
+            frames = []
+            for i, frame in enumerate(_iio.imiter(str(file_path))):
+                frames.append(frame)
+                if i > 200:
+                    break
+            if frames:
+                import imageio as _imageio
+                poster_path = base / f"{asset_id}-poster.png"
+                _imageio.imwrite(str(poster_path), frames[len(frames) // 3])
+        except Exception as e:
+            log.warning(f"video poster could not be extracted: {e}")
+
+        record = self._save_to_db(
+            asset_id=asset_id, company_id=company_id, asset_type="video",
+            prompt=prompt, full_prompt=prompt, platform=platform, style="video",
+            dimensions=f"{size} / {seconds}s", file_path=str(file_path),
+            agent_role=agent_role, department_id=department_id,
+            tags=(tags or []) + ["video"],
+        )
+        return {
+            "success": True,
+            "asset_id": asset_id,
+            "file_path": str(file_path),
+            "poster_path": str(poster_path) if poster_path else None,
+            "seconds": seconds,
+            "size": size,
+            "bytes": len(video_bytes),
+            "model": ZEROG_VIDEO_MODEL,
+            "db_row": bool(record),
+            # Carried so a caller can say what it cost rather than guessing.
+            "usage": (meta or {}).get("usage"),
+        }
+
+    # ── Adapt / cutout / path helpers ─────────────────────────────────────────
+
+    @staticmethod
+    def _read_image_bytes(path: str | None) -> bytes | None:
+        if not path:
+            return None
+        p = Path(path)
+        if not p.is_file():
+            return None
+        try:
+            return p.read_bytes()
+        except Exception:
+            return None
+
+    def resolve_asset_file(self, rec: dict | None) -> Path | None:
+        """Find the real file for a creative_assets row. Paths are stored both
+        absolute and relative depending on when the asset was written."""
+        if not rec:
+            return None
+        rel = rec.get("file_path") or ""
+        if not rel:
+            return None
+        p = Path(rel)
+        if p.is_file():
+            return p
+        backend_root = Path(__file__).resolve().parents[3]
+        for cand in (backend_root / rel, Path(__file__).resolve().parents[2] / rel):
+            if cand.is_file():
+                return cand
+        return None
+
+    def get_company_asset(self, company_id: str, asset_id: str) -> dict | None:
+        rec = self.get_asset(asset_id)
+        if rec and rec.get("company_id") == company_id:
+            return rec
+        # get_asset is id-only; if the row exists for another company, refuse.
+        if rec and rec.get("company_id") != company_id:
+            return None
+        try:
+            result = (
+                self._db.table("creative_assets").select("*")
+                .eq("company_id", company_id).eq("id", asset_id)
+                .limit(1).execute()
+            )
+            return (result.data or [None])[0]
+        except Exception as e:
+            log.warning(f"get_company_asset failed: {e}")
+            return None
+
+    def persist_image_bytes(
+        self,
+        company_id: str,
+        image_bytes: bytes,
+        *,
+        prompt: str,
+        platform: str,
+        style: str,
+        dimensions: str,
+        agent_role: str = "",
+        department_id: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict:
+        asset_id = str(uuid.uuid4())
+        file_path = self._store_image(company_id, asset_id, image_bytes)
+        record = self._save_to_db(
+            asset_id=asset_id,
+            company_id=company_id,
+            asset_type="image",
+            prompt=prompt,
+            full_prompt=prompt,
+            platform=platform,
+            style=style,
+            dimensions=dimensions,
+            file_path=str(file_path),
+            agent_role=agent_role,
+            department_id=department_id,
+            tags=tags or [],
+        )
+        return {
+            "success": True,
+            "asset_id": asset_id,
+            "file_path": str(file_path),
+            "relative_path": f"storage/assets/{company_id}/{asset_id}.png",
+            "platform": platform,
+            "dimensions": dimensions,
+            "db_record": record,
+        }
+
+    def adapt_existing_image(
+        self,
+        company_id: str,
+        source_path: str,
+        *,
+        platform: str,
+        dimensions: str,
+        agent_role: str = "",
+        department_id: str | None = None,
+        source_asset_id: str = "",
+    ) -> dict:
+        """Deterministic Magic Resize — fit to the platform's pixels. No model.
+
+        Default is contain+pad (Canva-style). Cover-crop is opt-in for photos
+        with no designed type, because cropping a headline is how the last
+        Playwright frames arrived sliced.
+        """
+        from app.services.content.image_adapt import adapt_image_bytes, parse_wxh
+
+        parsed = parse_wxh(dimensions)
+        if not parsed:
+            return {"success": False, "error": f"unreadable dimensions: {dimensions}"}
+        src = self._read_image_bytes(source_path)
+        if not src:
+            return {"success": False, "error": f"source image not readable: {source_path}"}
+        try:
+            out = adapt_image_bytes(src, parsed[0], parsed[1], mode="contain")
+        except Exception as e:
+            return {"success": False, "error": f"resize failed: {e}"}
+        saved = self.persist_image_bytes(
+            company_id, out,
+            prompt=f"Adapted from {source_asset_id[:8] or 'source'} for {platform}",
+            platform=platform, style="adapted", dimensions=dimensions,
+            agent_role=agent_role, department_id=department_id,
+            tags=["adapted", platform, source_asset_id[:8]] if source_asset_id else ["adapted", platform],
+        )
+        if source_asset_id:
+            self.increment_reuse(source_asset_id)
+        return saved
+
+    def remove_background(
+        self,
+        company_id: str,
+        source_path: str,
+        *,
+        studio_hex: str = "#F4F1EA",
+        agent_role: str = "",
+        department_id: str | None = None,
+        source_asset_id: str = "",
+        platform: str = "general",
+    ) -> dict:
+        """Cut the subject out and drop it on a clean studio ground."""
+        from app.services.content.image_adapt import composite_on_studio, parse_wxh
+
+        src = self._read_image_bytes(source_path)
+        if not src:
+            return {"success": False, "error": f"source image not readable: {source_path}"}
+
+        cut = self._call_recraft_remove_background(src)
+        if not cut:
+            prompt = (
+                "Remove the background completely. Keep the subject pixel-perfect and "
+                "unchanged. Place it on a seamless studio backdrop, even lighting, no "
+                "props, no text, no watermark, no other brands."
+            )
+            cut = self._call_gemini_image(
+                prompt, "1:1", reference_bytes=src)
+        if not cut:
+            detail = getattr(self, "_last_image_error", None) or (
+                "Background removal failed — Recraft and Gemini both returned nothing"
+            )
+            return {"success": False, "error": detail}
+
+        try:
+            finished = composite_on_studio(cut, studio_hex)
+        except Exception:
+            finished = cut
+
+        dims = "1080x1080"
+        try:
+            from PIL import Image
+            im = Image.open(io.BytesIO(finished))
+            dims = f"{im.width}x{im.height}"
+        except Exception:
+            parsed = parse_wxh("1080x1080")
+            if parsed:
+                dims = "1080x1080"
+
+        saved = self.persist_image_bytes(
+            company_id, finished,
+            prompt=f"Product cutout on studio {studio_hex}",
+            platform=platform, style="product-shot", dimensions=dims,
+            agent_role=agent_role, department_id=department_id,
+            tags=["cutout", "product_shot", source_asset_id[:8]] if source_asset_id else ["cutout", "product_shot"],
+        )
+        if source_asset_id:
+            self.increment_reuse(source_asset_id)
+        return saved
 
     def _store_image(self, company_id: str, asset_id: str, image_bytes: bytes) -> Path:
         """Store image bytes to disk and return file path."""

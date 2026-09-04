@@ -28,6 +28,14 @@ RECRAFT_API_KEY = os.getenv("RECRAFT_API_KEY")
 # Image generation: "recraft" | "huggingface" | "gemini" | "auto".
 # auto = Recraft if its key is set (best), else Hugging Face, else Gemini.
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto").strip().lower()
+
+# 0G Compute Router - OpenAI-compatible media generation. Video lives here because no
+# other configured provider makes video at all: Jordan could write a storyboard and a
+# thumbnail and then had nothing to hand the founder.
+ZEROG_API_KEY = os.getenv("ZEROG_API_KEY")
+ZEROG_BASE_URL = os.getenv("ZEROG_BASE_URL", "https://router-api.0g.ai/v1").rstrip("/")
+ZEROG_VIDEO_MODEL = os.getenv("ZEROG_VIDEO_MODEL", "bytedance/seedance-2.5")
+ZEROG_IMAGE_MODEL = os.getenv("ZEROG_IMAGE_MODEL", "z-image-turbo")
 # Recraft style: digital_illustration | vector_illustration | realistic_image | icon
 RECRAFT_STYLE = os.getenv("RECRAFT_STYLE", "digital_illustration").strip()
 HF_IMAGE_MODEL = os.getenv(

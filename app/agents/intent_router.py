@@ -423,7 +423,7 @@ ROLE_CATALOG: dict[str, str] = {
                           "campaign budgets (that is google_ads_manager or meta_ads_manager). "
                           "NOT research about other companies (that is research_analyst)",
     "demand_gen_specialist": "conversion and demand generation - landing pages / homepages / lead-capture pages end-to-end, offer/CTA/form optimization, A/B test plans, visitor-to-lead funnel analysis, and lead-source attribution - NEVER a carousel mock or slide deck",
-    "creative_designer": "visuals - images, graphics, carousels, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
+    "creative_designer": "visuals - images, graphics, carousels, infographics, mockups, style-locked variants, platform resizes, product cutouts, video briefs (ONLY when visuals are explicitly requested). NOT full landing pages",
     "presentation_specialist": "slide decks - Google Slides create AND update (edit title, slides, copy). NOT landing pages",
     "brand_strategist": "brand STRATEGY - category, positioning, differentiation; the brand profile other work is built on. NOT the wording itself (that is brand_voice_specialist)",
     "brand_voice_specialist": "how the company SOUNDS - tone, vocabulary, personality and messaging guidelines that writers follow",
@@ -1985,6 +1985,29 @@ class IntentRouter:
             reason="brand positioning → Bo",
         )
 
+    @staticmethod
+    def _creative_subject_not_hire(message: str) -> bool:
+        """A visual brief can talk ABOUT hiring without being a requisition.
+
+        Live miss: '4 visual concepts ... founder hiring an AI ops team' became
+        ask_hire_track because the concept subject contained the word hiring.
+        """
+        from app.agents.brief_checks import visual_requested
+
+        low = (message or "").lower()
+        if not visual_requested(message) and "concept" not in low:
+            return False
+        if any(p in low for p in (
+            "hire karo", "hire karna", "naya hire", "source candidates",
+            "open a requisition", "job listing", "job post",
+            "hire a ", "hire an ", "hire the ",
+        )):
+            return False
+        return any(p in low for p in (
+            "visual concept", "concepts", "infographic", "mockup", "graphic",
+            "generate mat karo", "creative", "thumbnail", "image", "carousel",
+        ))
+
     def _settle_hire_fork(self, message: str, history: list[dict],
                           decision: "RouteDecision",
                           dept_names: list[str] | None = None) -> "RouteDecision":
@@ -2001,6 +2024,8 @@ class IntentRouter:
         theirs.
         """
         if not self._looks_like_hiring(decision):
+            return decision
+        if self._creative_subject_not_hire(message):
             return decision
         read = self._read_hire_track(message, history)
         if not read.get("is_hire"):
@@ -2155,6 +2180,11 @@ class IntentRouter:
                 "that hire - 'human', 'native AI agent', 'the second one', 'yes' - and "
                 "answers true. Judging those messages alone is how the answer to the "
                 "question gets thrown away and the question asked again.\n\n"
+                "Answer for the DELIVERABLE, not the topic. Picture the work finished, "
+                "then ask who is now employed here who was not before. A person or an "
+                "agent joining the company is true. A file, a draft, a plan, a design or a "
+                "campaign that merely discusses staffing is false, however much hiring it "
+                "talks about - nobody was hired to make it.\n\n"
                 'Return JSON: {"is_hire": true|false}')
         except Exception as e:
             log.warning(f"hire-read failed: {e}")

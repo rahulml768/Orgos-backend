@@ -1248,14 +1248,23 @@ class SocialMediaManager(ContentBaseAgent):
         measured_block = ("\n\nREAL FIGURES, pulled from the platforms just now:\n"
                           + "\n".join(measured)) if measured else ""
 
+        # DO NOT ASK FOR WHAT CANNOT EXIST. `top_posts` needs engagement figures, and with
+        # nothing measurable the model can only invent them - then the answer is thrown
+        # away, because the payload below never carries it. Timed at ~45s for this single
+        # call: the invention was paid for in full, discarded, and left sitting in the
+        # model's own context while it wrote everything else in the snapshot.
+        shape = ("{\"kpis\": [{\"platform\": str, \"metric\": str, \"value\": str, "
+                 "\"benchmark\": str}], \"actions\": [str]}")
+        if measured:
+            shape = ("{\"kpis\": [{\"platform\": str, \"metric\": str, \"value\": str, "
+                     "\"benchmark\": str}], \"top_posts\": [{\"platform\": str, "
+                     "\"summary\": str, \"engagement\": str}], \"actions\": [str]}")
         data = self._llm_json_ctx(
             f"Organic social performance snapshot for {period}, platforms: {', '.join(platforms)}. "
             f"{note}{measured_block}\n"
-            "Return JSON: {\"kpis\": [{\"platform\": str, \"metric\": str, \"value\": str, "
-            "\"benchmark\": str}], \"top_posts\": [{\"platform\": str, \"summary\": str, "
-            "\"engagement\": str}], \"actions\": [str]}",
+            f"Return JSON: {shape}",
             recall_query=f"social performance {period}",
-            max_tokens=2400,
+            max_tokens=2400 if measured else 1200,
         )
         kpis = data.get("kpis") or []
         if not kpis:
@@ -1280,11 +1289,31 @@ class SocialMediaManager(ContentBaseAgent):
             {"success": True, "period": period, "connected": connected,
              "actions": self._sample(data.get("actions") or []),
              "instruction": (self._file_instruction("performance snapshot") if measured
-                             else "SAY PLAINLY that no social account is connected, so these "
-                                  "are the metrics to track and not results. Do not present "
-                                  "any of it as performance. Offer to connect an account.")},
+                             else self._unmeasured_instruction(connected))},
             {"type": "social_performance_snapshot", "period": period, "agent": self.ROLE},
         )
+
+    @staticmethod
+    def _unmeasured_instruction(connected: list) -> str:
+        """What to say when there are no figures - which is not the same as no account.
+
+        `measured` is built only from Instagram and Facebook account insights, because
+        those are the two that expose them. On a workspace where LinkedIn is connected and
+        neither of those is, the old line told Alex to say "no social account is connected"
+        while the same payload carried connected: ["LinkedIn"]. Two different facts had
+        been folded into one sentence, and the founder was told the false half about an
+        account they had just finished connecting.
+        """
+        names = [str(c) for c in (connected or []) if str(c).strip()]
+        if not names:
+            return ("SAY PLAINLY that no social account is connected, so these are the "
+                    "metrics to track and not results. Do not present any of it as "
+                    "performance. Offer to connect an account.")
+        joined = ", ".join(names)
+        return (f"{joined} IS connected - say so, and do not offer to connect it again. "
+                f"What is missing is FIGURES: nothing here exposes follower, reach or "
+                f"engagement numbers we can read, so everything below is a metric to track "
+                f"and not a result. Present no number as measured performance.")
 
     def _schedule_social_post(self, args: dict):
         platform = (args.get("platform") or "").strip().lower()

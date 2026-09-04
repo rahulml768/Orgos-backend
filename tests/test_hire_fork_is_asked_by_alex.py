@@ -189,3 +189,16 @@ def test_keyword_ask_media_skips_job_listings():
         ["Marketing", "HR & People"],
     )
     assert out.action != "ask_media"
+
+
+def test_visual_concepts_about_hiring_are_not_a_requisition():
+    """A brief whose SUBJECT is hiring still belongs to Jordan, not the hire fork."""
+    r = _router({"is_hire": True, "track": None, "quote": ""})
+    chat = RouteDecision(action="chat")
+    msg = (
+        "4 visual concepts do is brief ke liye, generate mat karo: "
+        "founder hiring an AI ops team"
+    )
+    out = r._settle_hire_fork(msg, [], chat)
+    assert out is chat
+    assert out.action != "ask_hire_track"

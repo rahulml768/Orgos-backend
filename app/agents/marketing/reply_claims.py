@@ -126,6 +126,19 @@ def gate_community_reply(comment: str, reply: str, sources: str) -> tuple[str, b
         if tools:
             hold = _HOLD_PRICE_HI if hi else _HOLD_PRICE_EN
             return hold, True, f"price question answered with unsourced {', '.join(tools)}"
+        # A FIGURE IS A COMMITMENT. The check below holds a reply that never addresses the
+        # price at all - and because it skips any reply containing price words, the one
+        # shape it let through was the dangerous one: "Hamara plan sirf 4999 INR per month
+        # se shuru hota hai" mentions a plan, so the guard stood down and a number nobody
+        # has approved went to a customer as our price. Somebody asked what it costs, so any
+        # figure here IS the answer to that; it may only stand if it came from the sources.
+        figures = [f.replace(",", "") for f in re.findall(r"\d[\d,]*(?:\.\d+)?", text)]
+        haystack = (sources or "").replace(",", "")
+        unsourced_figures = [f for f in figures if f and f not in haystack]
+        if unsourced_figures:
+            hold = _HOLD_PRICE_HI if hi else _HOLD_PRICE_EN
+            return hold, True, (f"price question answered with a figure not on file: "
+                                f"{', '.join(unsourced_figures[:3])}")
         if not _PRICE_ASK_RE.search(text) and not _ALREADY_HOLDING_RE.search(text):
             hold = _HOLD_PRICE_HI if hi else _HOLD_PRICE_EN
             return hold, True, "price question — no confirmed figure on file"

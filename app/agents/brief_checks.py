@@ -56,6 +56,7 @@ IMAGE_CAP_KEYWORDS = (
 _VISUAL_WORDS = (
     "image", "images", "graphic", "graphics", "visual", "visuals", "picture",
     "photo", "illustration", "creative", "carousel", "banner", "thumbnail",
+    "infographic", "mockup", "cutout", "product shot",
 )
 
 _TEXT_ONLY_MARKERS = (

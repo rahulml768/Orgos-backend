@@ -1,0 +1,128 @@
+{
+  "chat": {
+    "hits": 0,
+    "total": 7
+  },
+  "rows": [
+    {
+      "n": 1,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "Instagram ke liye ek post banao. Image bhi chahiye. Zavorik kya karta hai.",
+      "action": "delegate",
+      "role": null,
+      "who": [
+        "marketing_director"
+      ],
+      "error": "",
+      "files": [],
+      "reply": "On it \u2013 Marketing will whip up a post with image and explain what Zavorik does. Instagram pe post banana hai, lekin abhi Instagram integration missing hai. Connect button pe click karke link kar do? (If you want me to start building the assets anyway, let me know.)",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "the original bug: Quinn solo with a fake filename",
+      "elapsed_s": 62.0
+    },
+    {
+      "n": 2,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "Create a LinkedIn post with a graphic announcing our AI department",
+      "action": "error",
+      "role": null,
+      "who": [],
+      "error": "timeout after 180s (killed hung turn)",
+      "files": [],
+      "reply": "",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "",
+      "elapsed_s": 205.1
+    },
+    {
+      "n": 3,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "IG pe carousel post daalo our product ke baare mein",
+      "action": "error",
+      "role": null,
+      "who": [],
+      "error": "timeout after 180s (killed hung turn)",
+      "files": [],
+      "reply": "",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "",
+      "elapsed_s": 205.1
+    },
+    {
+      "n": 4,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "Instagram story banao image ke sath product launch ke liye",
+      "action": "delegate",
+      "role": null,
+      "who": [
+        "marketing_director"
+      ],
+      "error": "",
+      "files": [],
+      "reply": "On it\u2014Marketing will whip up the Instagram story with the product launch image. Instagram ke liye story publish karne ke liye Instagram integration missing hai. Connect button dabao, phir batao ki aapko story banana hai ya nahi.",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "",
+      "elapsed_s": 72.7
+    },
+    {
+      "n": 5,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "facebook pe photo post daalo company ke baare mein",
+      "action": "delegate",
+      "role": null,
+      "who": [
+        "marketing_director"
+      ],
+      "error": "",
+      "files": [],
+      "reply": "On it\u2014Marketing will post the company photo on Facebook right away. Facebook ka integration abhi missing hai. Connect button dabao aur batao, kya aap post banana bhi chahte ho?",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "",
+      "elapsed_s": 70.3
+    },
+    {
+      "n": 6,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "Kal ke liye Instagram post schedule karo, graphic ke saath, Zavorik launch",
+      "action": "delegate",
+      "role": null,
+      "who": [
+        "marketing_director"
+      ],
+      "error": "",
+      "files": [],
+      "reply": "On it \u2013 Marketing will schedule the Instagram post with graphics for the Zavorik launch. Instagram ke liye post schedule karne ke liye Instagram integration chahiye. Connect button dabao, fir batao kya graphic banake kahin aur use karna hai?",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "schedule still needs a real image",
+      "elapsed_s": 70.1
+    },
+    {
+      "n": 7,
+      "ok": false,
+      "mode": "chat-direct",
+      "msg": "Quinn, LinkedIn pe launch announcement post karo aur Jordan se image bhi banwao",
+      "action": "error",
+      "role": null,
+      "who": [],
+      "error": "timeout after 180s (killed hung turn)",
+      "files": [],
+      "reply": "",
+      "need_jordan": true,
+      "need_quinn": true,
+      "note": "both named",
+      "elapsed_s": 205.1
+    }
+  ]
+}

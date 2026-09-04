@@ -560,13 +560,24 @@ class DelegationMixin:
                     "status": "integrations_needed",
                     "missing": missing_integrations,
                     "task": task[:200],
+                    # NOTHING RAN, SO NOTHING MAY BE ANNOUNCED. The old wording said to
+                    # "offer the part you CAN still do now", and offering turned into
+                    # claiming: measured twice on the same founder message, the turn ran no
+                    # tools at all and replied "Instagram abhi connected nahi hai - main
+                    # post ka copy aur image ready kar ke rakh raha hoon". No copy, no
+                    # image, and a founder who left believing a draft was on its way.
+                    # Refusing is honest. Narrating work that is not happening is not.
                     "instruction": (
-                        f"These platforms are NOT connected: "
-                        f"{', '.join(p.replace('_', ' ') for p in missing_integrations)}. "
-                        "Tell the user FIRST that the platform isn't connected yet, naming it. "
-                        "Then offer the part you CAN still do now - the work that doesn't need the "
-                        "connection - and make clear it will be ready to go the moment they connect, "
-                        "so the missing integration costs them a click rather than the whole task."
+                        f"NOTHING WAS MADE and nothing is being made right now. "
+                        f"{', '.join(p.replace('_', ' ') for p in missing_integrations)} "
+                        f"is not connected, so this was not started.\n"
+                        "Say that in one line, name the platform, and point at the Connect "
+                        "button below as the whole fix. Then ASK whether they want it built "
+                        "anyway - assets are sometimes wanted for somewhere else - and stop "
+                        "there until they answer.\n"
+                        "Do NOT say you are preparing, drafting, getting ready, working on, "
+                        "or lining anything up. None of it exists, and saying otherwise is a "
+                        "promise this turn cannot keep."
                     ),
                     "connect_suggestions": suggestions,
                 },

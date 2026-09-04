@@ -1,8 +1,9 @@
 """Jordan - Creative Designer.
 
 Produces visual assets: social media graphics, blog header images, ad creatives,
-video thumbnails, carousel slides, infographics, and short-form video briefs.
-Uses Gemini Imagen for AI image generation.
+video thumbnails, carousel slides, infographics, short-form video briefs, platform
+resizes, product mockups, style-locked variants, and studio product cutouts.
+Uses Gemini Imagen for AI image generation; resize is a real crop, not a redraw.
 All generated assets are stored and tracked for reuse across the team.
 """
 
@@ -63,7 +64,8 @@ class CreativeDesigner(ContentBaseAgent):
         # request for a reference file instead of the image it was asked to produce.
         return (
             "\n\nThis is a delegated visual-design subtask. Call your generation tools "
-            "(generate_social_graphic, design_carousel, generate_blog_header, etc.) NOW to "
+            "(generate_branded_graphic for anything carrying the brand, else "
+            "generate_social_graphic / design_carousel / generate_blog_header) NOW to "
             "produce REAL image files.\n"
             "Do NOT ask questions - the director is waiting on the asset, not on a reply. "
             "A missing reference asset (a logo, an avatar, an existing photo) is NEVER a "
@@ -83,6 +85,24 @@ class CreativeDesigner(ContentBaseAgent):
             "url": f"/api/v1/assets/{asset_id}/file",
         })
 
+    def _source_asset(self, asset_id: str) -> tuple[dict | None, Path | None, str | None]:
+        """Load a company-owned asset and its real file. Error string if missing."""
+        aid = (asset_id or "").strip()
+        if not aid:
+            return None, None, "asset_id required"
+        rec = self._assets.get_company_asset(self.company_id, aid)
+        if not rec:
+            return None, None, (
+                f"No asset {aid[:8]} on file for this company. "
+                "Use find_existing_assets or generate one first."
+            )
+        path = self._assets.resolve_asset_file(rec)
+        if not path:
+            return rec, None, (
+                f"Asset {aid[:8]} is in the library but its file is missing on disk."
+            )
+        return rec, path, None
+
     def _result(self, output: str, actions: list, delegations: list) -> dict:
         base = super()._result(output, actions, delegations)
         if self._generated_assets:
@@ -101,13 +121,20 @@ class CreativeDesigner(ContentBaseAgent):
         return (
             "You are the Creative Designer - PRODUCE real visual assets, not just descriptions.\n"
             "DO NOT: write blog copy (Blake), run ads (Kai/Logan), manage social posting (Quinn), "
-            "or set brand guidelines (Skylar).\n"
+            "or set brand guidelines (Skylar). Do NOT build slide decks or presentation "
+            "diagrams - that is Riley (presentation_specialist).\n"
             "DO: social media graphics, blog header images, ad creatives, video thumbnails, "
             "carousel designs, infographics, short-form video briefs/storyboards, "
-            "presentation visuals, and brand asset variations.\n"
+            "brand asset variations, magic-resize, product mockups, style-locked variants, "
+            "image edits, reusable templates, thumbnail variants, and campaign stills packs.\n"
             "CRITICAL: You generate ACTUAL images using AI tools - NEVER write text descriptions "
-            "of images as a substitute. If asked for graphics, you MUST call generate_social_graphic "
-            "(or design_carousel / generate_blog_header). Text-only image specs are NOT acceptable.\n"
+            "of images as a substitute. If asked for graphics, you MUST call a generation "
+            "tool. Text-only image specs are NOT acceptable.\n"
+            "ANYTHING CARRYING THE BRAND uses generate_branded_graphic - it composites the "
+            "company's REAL logo file over the render. No image model can draw a logo: it "
+            "makes something the right shape and wrong in every other way. If no logo is on "
+            "file yet, run capture_brand_from_site on their website first. "
+            "generate_social_graphic is for unbranded plates only.\n"
             "DESIGN PRINCIPLES:\n"
             "- Every visual must serve the message - no decoration for decoration's sake.\n"
             "- Match the brand palette and voice. Pull from brand memory when available.\n"
@@ -130,6 +157,15 @@ class CreativeDesigner(ContentBaseAgent):
         if self.provider_connected("canva"):
             parts.append("Canva connected")
         parts.append("AI image generation active (Gemini Imagen)")
+        # WHAT IT ALREADY HAS, said before it can ask for it. Bounced off the branded-graphic
+        # guard, Jordan replied with a table titled "What's still required" listing the logo
+        # and the palette - both of which were already captured and sitting on disk. Nothing
+        # in its context mentioned them, so "we have your logo" was a thing only a failing
+        # tool call could tell it, and by then the turn was spent asking the founder for a
+        # file they had already given.
+        if self._brand_logo_path():
+            parts.append("brand logo ON FILE - use generate_branded_graphic, do NOT ask "
+                         "the founder for a logo or re-capture it")
         try:
             recent = self._assets.get_recent_assets(self.company_id, limit=3)
             if recent:
@@ -152,6 +188,23 @@ class CreativeDesigner(ContentBaseAgent):
         bp = self._brand_profile_block()
         if bp:
             parts.append(bp.strip())
+
+        # THE COMPANY'S OWN SENTENCES, IN FULL. They are stored inside the brand identity
+        # and were reaching this prompt only through a memory snippet that clips at a few
+        # hundred characters - so the heading arrived and the sentences under it did not.
+        # Read straight from the identity they come whole, which is the only form in which
+        # they can stop a headline being written about software in general.
+        try:
+            said = (self._load_brand_identity() or {}).get("voice") or []
+            if said:
+                lines = "\n".join(f"- {line}" for line in said[:8])
+                parts.append(
+                    "HOW THIS COMPANY DESCRIBES ITSELF (their site, their words - write "
+                    "headlines out of THESE nouns, never a generic software line):\n"
+                    + lines)
+        except Exception as e:
+            log.debug(f"brand voice unavailable: {e}")
+
         try:
             rows = self._memory.search(
                 self.company_id, "brand colors logo visual identity palette", limit=2)
@@ -180,29 +233,105 @@ class CreativeDesigner(ContentBaseAgent):
         return "\n\n".join(parts)
 
     def _capability_families(self) -> dict:
-        """Group the 10 design tools by the JOB - make new creative, manage the asset
-        library and brand rules, or report - open the family the task needs and keep the
-        rest one open_toolkit call away. find_existing_assets is cross-listed into GENERATE
-        because the right first move before making anything new is to check for reuse."""
+        """Group the design tools by the QUESTION being asked, so the scoper opens a
+        handful of real alternatives rather than a wall of near-neighbours.
+
+        GENERATE used to hold all twenty making tools. Measured the day it was split: asked
+        for a branded launch graphic, Jordan called generate_social_graphic, then
+        generate_ad_creative, then generate_social_graphic again, and never reached
+        generate_branded_graphic - which was open the entire time, three names further down
+        a list of twenty. Every other family here is two to four tools wide, and none of
+        them has ever produced that.
+
+        find_existing_assets rides along in each making family on purpose: the right first
+        move before producing anything new is to check whether it already exists.
+        """
         return {
-            "GENERATE": (
-                "producing actual creative files - a social graphic, a blog header, a "
-                "carousel, a video brief, ad creative, or a full coordinated campaign "
-                "set - after checking whether an existing asset can be reused",
-                ("generate_social_graphic", "generate_blog_header", "design_carousel",
-                 "create_video_brief", "generate_ad_creative", "campaign_creative_set",
+            "BRAND": (
+                "OUR OWN work - anything the founder calls ours: our launch graphic, our "
+                "announcement, our post, a piece people will read as coming FROM this "
+                "company and carrying its logo. If the ask says our/we/the company name, "
+                "it belongs here rather than in GRAPHIC. "
+                "Composites the real logo file rather than letting a model draw one, and "
+                "captures the logo and palette off the company's site if they are not on "
+                "file yet",
+                ("design_creative", "capture_site",
+                 "generate_branded_graphic", "capture_brand_from_site",
                  "find_existing_assets"),
+            ),
+            "GRAPHIC": (
+                "a still image for a specific placement - a social graphic, a blog header, "
+                "ad creative, an infographic, a carousel, a product mockup, or a studio "
+                "cutout of a product",
+                # generate_branded_graphic is cross-listed from BRAND. Measured three
+                # times, "design our LinkedIn launch graphic" opened GRAPHIC twice and
+                # BRAND once - a fair reading either way, since a launch graphic IS a
+                # graphic and only the word "our" carries the brand. Rather than tune the
+                # wording until one run agrees, the branded tool is reachable from both, so
+                # the guard that redirects unbranded calls has somewhere to send them.
+                ("generate_social_graphic", "generate_blog_header", "generate_ad_creative",
+                 "design_infographic", "design_carousel", "generate_product_mockup",
+                 "cutout_product_shot", "generate_branded_graphic",
+                 "design_creative", "capture_site",
+                 "find_existing_assets"),
+            ),
+            "VIDEO": (
+                "moving pictures - an actual generated clip, the storyboard and shot list "
+                "behind one, and the thumbnail that fronts it",
+                ("generate_video", "create_video_brief", "optimize_thumbnail",
+                 "find_existing_assets"),
+            ),
+            "REWORK": (
+                "changing something that already exists rather than making a new one - "
+                "resize it for another platform, edit the image itself, restyle it to a "
+                "locked look, spin variations off it, or pour new copy into a saved "
+                "template",
+                # optimize_thumbnail is cross-listed from VIDEO. Routing found the
+                # placement wrong before a founder did: "the YouTube thumbnail needs to be
+                # sharper" opened REWORK, which is the correct read - improving something
+                # that already exists is rework, whatever it happens to sit in front of.
+                ("adapt_asset_to_platforms", "edit_image", "generate_in_style",
+                 "generate_creative_variations", "apply_creative_template",
+                 "optimize_thumbnail", "find_existing_assets"),
+            ),
+            "SET": (
+                "a whole campaign's creative at once, sized and consistent across every "
+                "placement, rather than one asset at a time",
+                ("campaign_creative_set", "campaign_creative_package",
+                 "find_existing_assets"),
+            ),
+            "CONCEPT": (
+                "visual direction BEFORE anything is finalised - a few different angles to "
+                "choose between, so the choice happens before the work rather than after "
+                "a stack of finals",
+                # `generate_creative_variations` and `optimize_thumbnail` were cross-listed
+                # here and belong in REWORK and VIDEO: spinning variants off a chosen design
+                # and sizing a thumbnail are not deciding on a direction.
+                ("generate_creative_concepts", "find_existing_assets"),
+            ),
+            "TEMPLATE": (
+                "reusable layouts for this brand - save, list, apply with new copy. "
+                "Not slide decks (Riley).",
+                ("save_creative_template", "list_creative_templates",
+                 "apply_creative_template"),
             ),
             "LIBRARY": (
                 "the asset library and brand rules that keep creative on-brand and reused "
                 "- find existing assets, set the visual identity, and QA a generated file "
                 "before it ships",
-                ("find_existing_assets", "set_brand_identity", "design_qa"),
+                ("find_existing_assets", "set_brand_identity",
+                 "capture_brand_from_site", "design_qa"),
             ),
             "REPORT": (
                 "reporting on real design output over a period - what was generated, by "
                 "type and platform, and what is pending",
-                ("design_report",),
+                ("design_report", "creative_performance"),
+            ),
+            "LEARN": (
+                "what actually worked and what a competitor's visual is doing - never "
+                "invented CTR, never copying their mark",
+                ("note_winning_creative", "creative_performance",
+                 "analyze_competitor_visual"),
             ),
         }
 
@@ -258,6 +387,124 @@ class CreativeDesigner(ContentBaseAgent):
                     "cta": {"type": "string", "description": "Call-to-action at end"},
                 },
                 ["concept", "platform"],
+            ),
+            tool(
+                "capture_brand_from_site",
+                "Read a company's REAL logo and colour palette off its own website and "
+                "keep them. Do this before designing anything for a brand whose logo you "
+                "have not got - otherwise every graphic is a guess in the wrong colours.",
+                {"url": {"type": "string", "description": "The site to read, e.g. acme.com"}},
+                ["url"],
+            ),
+            tool(
+                "generate_branded_graphic",
+                "Produce a finished branded graphic: generate the background, then lay the "
+                "company's REAL logo and exact headline over it. Use this - not "
+                "generate_social_graphic - whenever the piece must carry a brand, because "
+                "no image model can draw a logo correctly and this one composites the real "
+                "file instead. Needs capture_brand_from_site to have run once for that "
+                "brand, or a logo already on file.",
+                {
+                    "background": {"type": "string",
+                                   "description": "The scene to generate behind the type. "
+                                                  "Say the palette in hex. No text in it."},
+                    "headline": {"type": "string",
+                                 "description": "Exact words. Two short lines, separated by "
+                                                "a newline, reads best."},
+                    "kicker": {"type": "string", "description": "Small label above, e.g. the brand name"},
+                    "subline": {"type": "string", "description": "One or two supporting lines"},
+                    "accent_hex": {"type": "string", "description": "Brand colour for the second headline line"},
+                    "platform": {"type": "string", "description": "linkedin, instagram, twitter"},
+                },
+                ["background", "headline"],
+            ),
+            tool(
+                "design_creative",
+                "The best-looking branded asset this system can make. Renders the piece as "
+                "a real web page - actual fonts, actual layout - so it does not read as AI "
+                "art. PREFER THIS over generate_branded_graphic and generate_social_graphic "
+                "for anything the brand puts its name on.\n"
+                "Pick art_direction from what the post IS, not from taste:\n"
+                "  editorial - a statement or announcement. Light ground, black type.\n"
+                "  spotlight - one number is the point (7 agents, 40% faster).\n"
+                "  product   - there is a real screenshot/UI to show. Best of all.\n"
+                "  quote     - one memorable sentence.\n"
+                "  grid      - a SET: roster, features, line-up. subline = one item per line.\n"
+                "  photo     - a photograph or screenshot carries the whole frame.\n"
+                "If the post is about the product and you have no screenshot, run "
+                "capture_site first - a real UI is what makes a post look like a company's.",
+                {
+                    "art_direction": {"type": "string",
+                                      "description": "editorial | spotlight | product | "
+                                                     "quote | grid | photo. A UI SCREENSHOT "
+                                                     "goes to 'product', never 'photo' - "
+                                                     "full-bleed, the site's own text fights "
+                                                     "yours. 'photo' is for photographs."},
+                    "headline": {"type": "string",
+                                 "description": "Exact words. One line per newline; they are "
+                                                "NOT re-wrapped."},
+                    "subline": {"type": "string",
+                                "description": "Supporting lines. For grid, one item per line."},
+                    "kicker": {"type": "string", "description": "Brand or small label"},
+                    "eyebrow": {"type": "string", "description": "Tiny label above the headline"},
+                    "footer": {"type": "string", "description": "Usually the domain"},
+                    "screenshot_asset_id": {"type": "string",
+                                            "description": "A captured UI to place in the frame"},
+                    "backdrop": {"type": "string",
+                                 "description": "When there is NO screenshot and the "
+                                                "post is not about the UI, describe an "
+                                                "abstract picture to generate and sit "
+                                                "the type on: a material, a light, a "
+                                                "texture. Nothing nameable - no people, "
+                                                "no devices, no interface, no writing. "
+                                                "Giving this renders the piece as the "
+                                                "photo direction. Costs a fraction of a "
+                                                "cent, so it is not a decision to agonise "
+                                                "over - but a real screenshot beats it "
+                                                "whenever the post is about the product."},
+                    "platform": {"type": "string", "description": "linkedin, instagram, twitter"},
+                },
+                ["art_direction", "headline"],
+            ),
+            tool(
+                "capture_site",
+                "Photograph a live web page - our product, a pricing page, a dashboard "
+                "- so a creative can show the real thing instead of an invented mockup. "
+                "Saves it as an asset; pass that id to design_creative.\n"
+                "A page is NOT one picture. The result lists the sections found on it; "
+                "calling again with one of those selectors gives a different, equally "
+                "real frame - a lifecycle strip, a stats row, a pricing table. Reach for "
+                "that before reusing a shot this brand has already posted."
+                ,
+                {"url": {"type": "string", "description": "Page to capture"},
+                 "selector": {"type": "string",
+                              "description": "Shoot ONE section rather than the whole "
+                                             "viewport. Use a selector from the sections "
+                                             "list a previous capture returned - an "
+                                             "invented one will not match."}},
+                ["url"],
+            ),
+            tool(
+                "generate_video",
+                "Generate an ACTUAL short video file (mp4) for a post - not a brief. Use "
+                "when the founder asks for a video, a reel or a clip and wants the thing "
+                "itself. `reference_asset_id` continues an image you already made, so the "
+                "clip and the still look like one piece of work. Costs real money per "
+                "clip, so it goes to the founder for approval before it is generated - "
+                "say it is waiting on them, never that the video is ready.",
+                {
+                    "concept": {"type": "string",
+                                "description": "What the video shows - camera move, subject, "
+                                               "lighting, mood. No on-screen text."},
+                    "seconds": {"type": "integer", "description": "1-15, default 5"},
+                    "platform": {"type": "string",
+                                 "description": "linkedin, instagram_reels, tiktok, youtube_shorts"},
+                    "size": {"type": "string", "description": "720p or 480p"},
+                    "reference_asset_id": {"type": "string",
+                                           "description": "Optional: an image asset to use as "
+                                                          "the first frame"},
+                },
+                ["concept"],
             ),
             tool(
                 "generate_ad_creative",
@@ -324,6 +571,239 @@ class CreativeDesigner(ContentBaseAgent):
                 ["campaign", "message", "platforms"],
             ),
             tool(
+                "adapt_asset_to_platforms",
+                "Magic-resize ONE existing image to the pixel sizes of other platforms "
+                "(LinkedIn, Instagram, Story, Twitter, YouTube thumb, blog header). "
+                "Fits the real file inside the new frame and pads the rest — it does "
+                "not crop headlines off. Use when the founder already has an asset_id "
+                "and wants it on more channels. Pass platforms or get the default set "
+                "(linkedin, instagram, story, twitter).",
+                {
+                    "asset_id": {"type": "string",
+                                 "description": "Existing creative_assets id to resize"},
+                    "platforms": {"type": "array", "items": {"type": "string"},
+                                  "description": "linkedin, instagram, instagram_story, "
+                                                 "twitter, facebook, youtube_thumbnail, blog_header"},
+                },
+                ["asset_id"],
+            ),
+            tool(
+                "generate_product_mockup",
+                "Put THIS company's product on a device: iPhone, MacBook, browser window, "
+                "or packaging. If screenshot_asset_id is given, that UI is what appears on "
+                "the screen - do not invent a different product. Otherwise describe the "
+                "product from the company profile.",
+                {
+                    "device": {"type": "string",
+                               "description": "iphone, macbook, browser, packaging"},
+                    "scene": {"type": "string",
+                              "description": "Optional setting (desk, hand, studio). Keep short."},
+                    "screenshot_asset_id": {"type": "string",
+                                            "description": "Existing asset of the real UI/screenshot"},
+                    "platform": {"type": "string",
+                                 "description": "Where the mockup will be posted (sets aspect)"},
+                    "style": {"type": "string"},
+                },
+                ["device"],
+            ),
+            tool(
+                "generate_in_style",
+                "Generate a NEW image that matches the look of an existing asset - same "
+                "palette, type treatment, lighting, composition language. Use when the "
+                "founder says 'like the last LinkedIn graphic' and gives that asset_id. "
+                "Without a reference this tool must not run.",
+                {
+                    "reference_asset_id": {"type": "string",
+                                           "description": "The asset whose style to lock to"},
+                    "concept": {"type": "string",
+                                "description": "What the NEW image should show / say"},
+                    "platform": {"type": "string"},
+                    "text_overlay": {"type": "string",
+                                     "description": "Exact on-image words, if any"},
+                    "style": {"type": "string"},
+                },
+                ["reference_asset_id", "concept"],
+            ),
+            tool(
+                "design_infographic",
+                "Design a structured infographic (not a photo). Layouts: steps, comparison, "
+                "stats, process. Generates one image per beat so Quinn can post as a "
+                "carousel or a single square. Headlines come from the brief - do not invent "
+                "metrics that are not in the points.",
+                {
+                    "topic": {"type": "string"},
+                    "layout": {"type": "string",
+                               "description": "steps | comparison | stats | process"},
+                    "points": {"type": "array", "items": {"type": "string"},
+                               "description": "The facts/steps to show. Required for honesty."},
+                    "platform": {"type": "string",
+                                 "description": "instagram (square) or linkedin"},
+                    "style": {"type": "string"},
+                    "slides_count": {"type": "string",
+                                     "description": "How many frames, default 4, max 8"},
+                },
+                ["topic", "points"],
+            ),
+            tool(
+                "cutout_product_shot",
+                "Remove the background from an existing product/photo asset and place the "
+                "subject on a clean studio ground. For ads and catalog shots. Needs a real "
+                "asset_id - this does not invent a product.",
+                {
+                    "asset_id": {"type": "string",
+                                 "description": "The photo/product image to cut out"},
+                    "studio_hex": {"type": "string",
+                                   "description": "Backdrop colour, default warm studio #F4F1EA"},
+                    "platform": {"type": "string"},
+                },
+                ["asset_id"],
+            ),
+            tool(
+                "edit_image",
+                "Edit an EXISTING asset in place-as-a-new-file: remove an object, change "
+                "the background, recolour, crop a subject. Needs asset_id + a concrete "
+                "instruction. Does not invent a new scene from scratch - that is "
+                "generate_social_graphic. Output is a new asset; the original is kept.",
+                {
+                    "asset_id": {"type": "string"},
+                    "instruction": {"type": "string",
+                                    "description": "What to change, e.g. 'navy background, "
+                                                   "remove the extra laptop'"},
+                    "platform": {"type": "string"},
+                    "text_overlay": {"type": "string",
+                                     "description": "Exact words to set after the edit, if any"},
+                },
+                ["asset_id", "instruction"],
+            ),
+            tool(
+                "save_creative_template",
+                "Lock a reusable layout for this brand (name, platform, style, background "
+                "recipe, optional style-reference asset). Later apply_creative_template "
+                "fills new headline/copy. This is not a slide deck.",
+                {
+                    "name": {"type": "string", "description": "Short id, e.g. launch-linkedin"},
+                    "kind": {"type": "string",
+                             "description": "social_post | ad | thumbnail | story"},
+                    "platform": {"type": "string"},
+                    "style": {"type": "string"},
+                    "background_prompt": {"type": "string",
+                                          "description": "The locked scene, no headline in it"},
+                    "reference_asset_id": {"type": "string",
+                                           "description": "Optional style-lock source"},
+                },
+                ["name", "background_prompt"],
+            ),
+            tool(
+                "list_creative_templates",
+                "List saved creative templates for this company. Empty list if none.",
+                {},
+                [],
+            ),
+            tool(
+                "apply_creative_template",
+                "Fill a saved template with new copy and generate the image. Name must "
+                "already exist (save_creative_template or list first).",
+                {
+                    "name": {"type": "string"},
+                    "headline": {"type": "string", "description": "Exact headline for this fill"},
+                    "kicker": {"type": "string"},
+                    "subline": {"type": "string"},
+                },
+                ["name", "headline"],
+            ),
+            tool(
+                "generate_creative_concepts",
+                "Propose 3-5 DISTINCT visual concepts (angle, composition, why it fits) "
+                "BEFORE generating a stack of finals. Default is a table only. Set "
+                "generate_previews true only when the founder asked to see comps.",
+                {
+                    "brief": {"type": "string", "description": "What the piece has to do"},
+                    "platform": {"type": "string"},
+                    "count": {"type": "integer", "description": "3-5, default 4"},
+                    "generate_previews": {"type": "boolean",
+                                          "description": "If true, one preview image per concept (max 3)"},
+                },
+                ["brief"],
+            ),
+            tool(
+                "generate_creative_variations",
+                "2-4 variations of ONE idea: different crop, colour emphasis, or headline "
+                "treatment. Prefer an existing asset_id as the base. Not a full campaign set.",
+                {
+                    "concept": {"type": "string"},
+                    "asset_id": {"type": "string",
+                                 "description": "Base image to vary. Strongly preferred."},
+                    "count": {"type": "integer", "description": "2-4, default 3"},
+                    "platform": {"type": "string"},
+                    "style": {"type": "string"},
+                    "text_overlay": {"type": "string"},
+                },
+                [],
+            ),
+            tool(
+                "optimize_thumbnail",
+                "YouTube or LinkedIn thumbnail variants built for stop-scroll: high contrast, "
+                "one big exact headline, face/product large if relevant. Not a slide deck. "
+                "2 variants unless asked for 3.",
+                {
+                    "headline": {"type": "string", "description": "Exact words on the thumb"},
+                    "platform": {"type": "string",
+                                 "description": "youtube_thumbnail or linkedin"},
+                    "subject": {"type": "string",
+                                "description": "What the image shows besides the words"},
+                    "variations": {"type": "integer", "description": "2 or 3, default 2"},
+                    "reference_asset_id": {"type": "string"},
+                },
+                ["headline"],
+            ),
+            tool(
+                "campaign_creative_package",
+                "One campaign, one visual system, the full organic+ads stills pack: "
+                "LinkedIn, Instagram, Story, a 1:1 ad, a YouTube thumb. Optional iPhone "
+                "mockup. Not slides (Riley). Reports exactly which slots generated.",
+                {
+                    "campaign": {"type": "string"},
+                    "message": {"type": "string", "description": "Core message / headline"},
+                    "style": {"type": "string"},
+                    "include_mockup": {"type": "boolean"},
+                },
+                ["campaign", "message"],
+            ),
+            tool(
+                "note_winning_creative",
+                "Record that an asset actually performed (founder says so, or a real "
+                "metric they paste). Stored so future concepts bias toward what worked. "
+                "Do not invent a CTR.",
+                {
+                    "asset_id": {"type": "string"},
+                    "why": {"type": "string",
+                            "description": "What worked - contrast, face, offer, etc."},
+                    "metric": {"type": "string",
+                               "description": "Optional real number the founder gave"},
+                },
+                ["asset_id", "why"],
+            ),
+            tool(
+                "creative_performance",
+                "Internal creative signals only: reuse counts, recorded winners. Live "
+                "likes/CTR are Quinn or Logan's data - this tool says so instead of filling zeros.",
+                {"days": {"type": "integer"}},
+                [],
+            ),
+            tool(
+                "analyze_competitor_visual",
+                "Read a competitor image (URL or our saved asset) and extract layout "
+                "lessons: hierarchy, colour, what we can learn. Never copy their logo, "
+                "product, or slogan. Not a presentation deck.",
+                {
+                    "image_url": {"type": "string"},
+                    "asset_id": {"type": "string",
+                                 "description": "If we already saved their screenshot"},
+                    "competitor": {"type": "string", "description": "Name, if known"},
+                },
+                [],
+            ),
+            tool(
                 "design_report",
                 "Report on real design output over a period: assets generated by type/platform from "
                 "the asset store, reuse counts, and pending design requests from tasks. Creative CTR / "
@@ -341,17 +821,593 @@ class CreativeDesigner(ContentBaseAgent):
             "generate_blog_header": self._generate_blog_header,
             "design_carousel": self._design_carousel,
             "create_video_brief": self._create_video_brief,
+            "generate_video": self._generate_video,
+            "design_creative": self._design_creative,
+            "capture_site": self._capture_site,
+            "capture_brand_from_site": self._capture_brand_from_site,
+            "generate_branded_graphic": self._generate_branded_graphic,
             "generate_ad_creative": self._generate_ad_creative,
             "find_existing_assets": self._find_existing_assets,
             "set_brand_identity": self._set_brand_identity,
             "design_qa": self._design_qa,
             "campaign_creative_set": self._campaign_creative_set,
+            "adapt_asset_to_platforms": self._adapt_asset_to_platforms,
+            "generate_product_mockup": self._generate_product_mockup,
+            "generate_in_style": self._generate_in_style,
+            "design_infographic": self._design_infographic,
+            "cutout_product_shot": self._cutout_product_shot,
+            "edit_image": self._edit_image,
+            "save_creative_template": self._save_creative_template,
+            "list_creative_templates": self._list_creative_templates,
+            "apply_creative_template": self._apply_creative_template,
+            "generate_creative_concepts": self._generate_creative_concepts,
+            "generate_creative_variations": self._generate_creative_variations,
+            "optimize_thumbnail": self._optimize_thumbnail,
+            "campaign_creative_package": self._campaign_creative_package,
+            "note_winning_creative": self._note_winning_creative,
+            "creative_performance": self._creative_performance,
+            "analyze_competitor_visual": self._analyze_competitor_visual,
             "design_report": self._design_report,
         }
         fn = handlers.get(name)
         return fn(args) if fn else None
 
     # ── Tool implementations ───────────────────────────────────────────────────
+
+    #: Tools that produce an image and cannot composite a logo onto it.
+    _UNBRANDED_IMAGE_TOOLS = (
+        "generate_social_graphic", "generate_ad_creative", "generate_blog_header",
+        "design_carousel", "campaign_creative_set",
+    )
+
+    def _before_dispatch(self, name: str, args: dict):
+        """A brand with a logo on file does not get an unbranded graphic.
+
+        Measured: with Agentra's real logo and palette already captured, asked for "our
+        first LinkedIn post graphic" Jordan reached for `generate_social_graphic` - the
+        generic path - and produced a render with no mark on it at all. The brief asks for
+        the branded tool; the brief is not where this gets decided, because a request is
+        something a model can read past. A guard is not.
+
+        Refused ONCE, so a deliberately unbranded piece - a background plate, a texture, a
+        thumbnail a logo would spoil - is still reachable on the second call.
+        """
+        # EVERY unbranded image path, not the two I happened to think of first. Named as a
+        # pair, the guard was walked straight around: bounced off generate_social_graphic,
+        # Jordan produced the same unbranded render through generate_blog_header instead.
+        # The rule is about what a tool CAN carry, so it covers everything that makes an
+        # image and cannot place a logo.
+        # THE ESCAPE HAS TO BE ASKED FOR, not obtained by repeating. A refuse-once guard
+        # let the second identical call straight through, so Jordan called
+        # generate_social_graphic twice and shipped the unbranded render anyway - the same
+        # loophole the generic-approval guard had. An unbranded plate is a real thing to
+        # want; saying so is one argument, and that is a far smaller cost than every brand
+        # asset going out with no mark on it.
+        if (name in self._UNBRANDED_IMAGE_TOOLS
+                and self._brand_logo_path()
+                and not args.get("unbranded")):
+            # One hop, not branded-graphic-then-renderer. Two defers is how a
+            # LinkedIn ask still landed as an unbranded Gemini plate in the
+            # images section: Jordan spent the turn bouncing and then shipped
+            # the tool that paints words into pixels.
+            try:
+                from app.services.content.html_render import renderer_available
+                have_renderer = renderer_available()
+            except Exception:
+                have_renderer = False
+            if have_renderer:
+                return (
+                    {"not_yet": True, "use_instead": "design_creative",
+                     "instruction": (
+                         "Nothing was generated. Logo is on file and the HTML renderer "
+                         "is up. Call design_creative RIGHT NOW with the exact headline "
+                         "and art_direction (editorial / quote / spotlight / product / "
+                         "grid / photo). Do not generate an image with text in the model.")},
+                    {"type": "note", "tool": name, "deferred": True})
+            return (
+                {"not_yet": True, "use_instead": "generate_branded_graphic",
+                 "instruction": (
+                     "Nothing was generated. This company's real logo and palette are on "
+                     "file, and this tool cannot put either on the image - it would come "
+                     "back unbranded, or wearing a mark the model invented. Use "
+                     "generate_branded_graphic RIGHT NOW: give it the background scene "
+                     "(their hex colours, no text in it) and the exact headline; the real "
+                     "logo goes on afterwards. Nothing is missing - do not ask the founder "
+                     "for a logo or a palette, both are already captured. If you genuinely "
+                     "want an unbranded plate - a texture, a background with no mark on "
+                     "it - call this tool again with unbranded=true and it will run.")},
+                {"type": "note", "tool": name, "deferred": True})
+        # AND THE OLD BRANDED PATH GIVES WAY TO THE RENDERER. `generate_branded_graphic`
+        # composites a real logo and measured type with PIL and was a real step forward -
+        # but it cannot set a rule tight under a word, bleed a number off the frame, or
+        # clip a screenshot into a device, and those are the differences between a designed
+        # asset and a template. Told in the brief to prefer the renderer, Jordan called the
+        # PIL path anyway: a preference is something a model reads past.
+        if (name == "generate_branded_graphic"
+                and not args.get("no_renderer")):
+            try:
+                from app.services.content.html_render import renderer_available
+                have_renderer = renderer_available()
+            except Exception:
+                have_renderer = False
+            if have_renderer:
+                return (
+                    {"not_yet": True, "use_instead": "design_creative",
+                     "instruction": (
+                         "Nothing was generated. The HTML renderer is available on this "
+                         "machine, and it produces a markedly better asset than this tool "
+                         "can - real fonts, real layout, and directions that do not all "
+                         "look alike. Call design_creative instead: pick art_direction from "
+                         "what the post IS (a number -> spotlight, a screenshot -> product, "
+                         "one sentence -> quote, a list -> grid, a statement -> editorial) "
+                         "and pass the same headline. If you specifically need the simple "
+                         "PIL composite, call this again with no_renderer=true.")},
+                    {"type": "note", "tool": name, "deferred": True})
+
+        return super()._before_dispatch(name, args)
+
+    _BRAND_LOGO_MEMO = "brand_logo_path"
+
+    def _brand_logo_path(self) -> str | None:
+        """The logo file for this company, if one has ever been captured."""
+        from pathlib import Path as _P
+        try:
+            from app.services.content.asset_generation_service import _STORAGE_ROOT
+            p = _STORAGE_ROOT / self.company_id / "brand" / "logo.png"
+            return str(p) if _P(p).exists() else None
+        except Exception as e:
+            log.debug(f"logo lookup failed: {e}")
+            return None
+
+    def _store_captured_palette(self, url: str, palette: list,
+                                voice: list | None = None) -> None:
+        """Write a captured palette into the brand memory every generator already reads.
+
+        Captured but not stored, the colours lived only in this tool's return value - so on
+        the next turn Jordan had the real logo and invented the colours to go with it,
+        briefing #0A74DA and #00C1D4 for a brand whose site is violet. This puts them in the
+        same place `set_brand_identity` writes to, which is where the design prompts look.
+        """
+        if not palette and not voice:
+            return
+        import json as _json
+        identity = {
+            "colors": [{"name": "", "hex": c, "use": ""} for c in palette],
+            "typography": [],
+            "logo_rules": (f"Real logo on file, captured from {url}. Composite the file - "
+                           f"never let a model draw it."),
+            "imagery_style": "",
+        }
+        # THE WORDS TRAVEL WITH THE COLOURS. Captured and dropped, they changed nothing:
+        # with the logo and palette on file, a post for an on-chain agent marketplace still
+        # came back saying "AI-Powered Operations". A model writes the genre it recognises
+        # unless the company's own nouns are in front of it, and this memory is what every
+        # generator reads before it writes.
+        identity["voice"] = list(voice or [])[:10]
+        summary = f"Brand visual identity - colours: {', '.join(palette)} (read from {url})"
+        if voice:
+            summary += ("\nHOW THIS COMPANY DESCRIBES ITSELF - use these words, do not "
+                        "invent a generic software line:\n"
+                        + "\n".join(f"- {line}" for line in voice[:8]))
+        try:
+            for r in self._memory.get_by_type(self.company_id, self._BRAND_TYPE, limit=10):
+                if r.get("id") and hasattr(self._memory, "delete"):
+                    self._memory.delete(r["id"])
+            self._memory.save(self.company_id, self._BRAND_TYPE,
+                              title="Brand visual identity",
+                              content=summary + "\n" + _json.dumps(identity),
+                              source="creative_designer", permanent=True)
+        except Exception as e:
+            log.warning(f"captured palette could not be stored: {e}")
+
+    def _capture_brand_from_site(self, args: dict):
+        """Take the logo and palette off the company's own site."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("capture_brand_from_site", "which site? give me the URL")
+        out = self._assets.fetch_brand_from_site(self.company_id, url)
+        if not out.get("success"):
+            return self._err("capture_brand_from_site", str(out.get("error"))[:200])
+        palette = out.get("palette") or []
+        voice = out.get("voice") or []
+        self._store_captured_palette(url, palette, voice)
+        rows = ([["logo", out.get("logo_source") or "-"]]
+                + [["colour", c] for c in palette]
+                + [["their words", v[:70]] for v in voice[:5]])
+        self._publish_table(f"Brand captured - {url}", ["what", "value"], rows)
+        return (
+            {"success": True, "site": out.get("site"), "palette": palette,
+             "logo_saved": bool(out.get("logo_path")),
+             "voice": voice[:8],
+             "instruction": (
+                 "Say what was found - the logo, the palette in hex, and how many of "
+                 "their own sentences were captured. All of it came off their site, so "
+                 "use it exactly: their colours, and THEIR WORDS for what they do. Do "
+                 "not describe a colour scheme or a positioning line of your own. "
+                 "design_creative can now put the real mark on a design.")},
+            {"type": "brand_captured", "colors": len(palette), "agent": self.ROLE})
+
+    def _generate_branded_graphic(self, args: dict):
+        """Generate a background, then composite the real logo and exact type over it.
+
+        Split in two on purpose. The model is good at a scene and hopeless at a logo: asked
+        to render one it produces something the right shape and the wrong everything else.
+        So the scene is generated with NO text at all, and the mark and the words - which
+        have to be exactly right - are placed by code that can measure them.
+        """
+        background = (args.get("background") or "").strip()
+        headline = (args.get("headline") or "").strip()
+        if not background or not headline:
+            return self._err("generate_branded_graphic",
+                             "I need the background scene and the exact headline")
+
+        logo = self._brand_logo_path()
+        if not logo:
+            return self._err(
+                "generate_branded_graphic",
+                "No logo on file for this company. Run capture_brand_from_site with their "
+                "website first - a generated logo is always wrong, so this will not "
+                "improvise one.")
+
+        platform = (args.get("platform") or "linkedin").strip()
+        _, ratio = _PLATFORM_DIMS.get(platform, _PLATFORM_DIMS["general"])
+        bg = self._assets.generate_image(
+            self.company_id,
+            prompt=background,
+            platform=platform, style="dark", aspect_ratio=ratio,
+            agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["branded-background"],
+            text_in_image=None,      # the words go on afterwards, sharp and correct
+        )
+        if not bg.get("success"):
+            return self._err("generate_branded_graphic",
+                             f"background failed: {str(bg.get('error'))[:160]}")
+
+        out = self._assets.compose_branded_image(
+            self.company_id,
+            background_path=bg.get("file_path"),
+            logo_path=logo,
+            kicker=(args.get("kicker") or "").strip(),
+            headline=headline,
+            subline=(args.get("subline") or "").strip(),
+            accent_hex=(args.get("accent_hex") or "#ffffff").strip(),
+            agent_role=self.ROLE, department_id=self._dept_id,
+        )
+        if not out.get("success"):
+            return self._err("generate_branded_graphic", str(out.get("error"))[:200])
+        self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
+        return (
+            {"success": True, "asset_id": out.get("asset_id"),
+             "file_path": out.get("file_path"),
+             "size": f"{out.get('width')}x{out.get('height')}",
+             "logo_used": out.get("logo_used"),
+             "instruction": (
+                 "The graphic is generated and stored, with the real logo on it. Say what "
+                 "it shows and what the headline reads. Do not claim it was posted.")},
+            {"type": "branded_graphic", "asset_id": out.get("asset_id"), "agent": self.ROLE})
+
+    def _brand_palette(self) -> list[str]:
+        """The brand's hexes, from the identity capture_brand_from_site stored."""
+        ident = self._load_brand_identity() or {}
+        return [c.get("hex") for c in (ident.get("colors") or [])
+                if isinstance(c, dict) and c.get("hex")]
+
+    def _capture_site(self, args: dict):
+        """Photograph a live page so a creative can show the real product."""
+        url = (args.get("url") or "").strip()
+        if not url:
+            return self._err("capture_site", "which page? give me the URL")
+        if not url.startswith("http"):
+            url = "https://" + url
+        import uuid as _uuid
+        from app.services.content.asset_generation_service import _STORAGE_ROOT
+        asset_id = str(_uuid.uuid4())
+        dest = _STORAGE_ROOT / self.company_id / f"{asset_id}.png"
+        sel = (args.get("selector") or "").strip() or None
+        out = self._assets.capture_site(url, dest, selector=sel)
+        if not out.get("success"):
+            return self._err("capture_site", str(out.get("error"))[:260])
+        self._assets._save_to_db(
+            asset_id=asset_id, company_id=self.company_id, asset_type="image",
+            prompt=f"screenshot of {url}" + (f" [{sel}]" if sel else ""),
+            full_prompt="site capture " + url + " " + (sel or "full viewport"),
+            platform="web", style="screenshot", dimensions="2880x1800",
+            file_path=str(dest), agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["screenshot", "site"],
+        )
+        self._record_asset(asset_id=asset_id, platform="web", prompt=f"screenshot {url}")
+        return (
+            {"success": True, "asset_id": asset_id, "url": url, "file_path": str(dest),
+             "captured": sel or "whole viewport",
+             # The menu travels back with the shot. Without it, the only picture an
+             # agent knows how to take is the top of the home page - which is how every
+             # product post ended up carrying the same frame.
+             "sections_on_this_page": out.get("sections") or [],
+             "instruction": ("Captured and stored. Pass this asset_id to design_creative "
+                             "as screenshot_asset_id, with art_direction 'product' or "
+                             "'photo'.\n"
+                             "If this brand has already posted this frame, capture again "
+                             "with one of the selectors listed above instead - same site, "
+                             "a different true picture.")},
+            {"type": "site_captured", "asset_id": asset_id, "agent": self.ROLE})
+
+    def _line_reads_generic(self, line: str, *, role: str,
+                            above: str = "") -> str | None:
+        """Why this one line is filler, or None if it stands up.
+
+        `role` is only there so the reason reads naturally when it reaches the agent.
+        """
+        said = (self._load_brand_identity() or {}).get("voice") or []
+        flat = (line or "").replace("\n", " ").strip()
+        if not said or not flat:
+            return None
+        try:
+            out = self.llm_json(
+                f"You are reviewing the {role} of a marketing graphic before it is set.\n\n"
+                # The supporting line is written as a CONTINUATION of the headline,
+                # so on its own it reads like a fragment and gets failed for being
+                # one - "each with a contract id, an endpoint and a price" is
+                # concrete, and was rejected the moment it was shown without the
+                # sentence it finishes. Context restores the reading; the verdict
+                # still covers one line only.
+                + (f'THE LINE ABOVE IT, context only - do NOT judge it: "{above}"\n'
+                   if above else "")
+                + f'{role.upper()}, the line to judge: "{flat}"\n\n'
+                "HOW THE COMPANY DESCRIBES ITSELF, in its own words:\n"
+                + "\n".join(f"- {s}" for s in said[:8])
+                # ASK FOR CONCRETENESS, NOT UNIQUENESS. An earlier version asked whether the
+                # line could sit on another company's post with the name swapped, and failed
+                # everything - including the company's own tagline, which is the copy it was
+                # meant to protect. Almost any good line survives a name swap.
+                + "\n\nDoes this line name anything CONCRETE - a thing they build, a "
+                  "mechanism, who it is for, a number, an outcome - drawn from the "
+                  "description above? A line built from their own vocabulary passes, "
+                  "including a short brand line, a promise, or a tagline.\n"
+                  "Answer generic=true ONLY when it is category words and nothing else: "
+                  "the company name plus an announcement, or abstractions like operations, "
+                  "solutions, efficiency, transformation, innovation, empowering teams - "
+                  "with no noun a reader could point at. A concrete noun counts "
+                  "even when it is technical, small, or ordinary.\n"
+                  "Be reluctant to fail a line. When in doubt, pass it.\n"
+                  'Return JSON: {"generic": true|false, "why": "one short sentence"}',
+                max_tokens=200,
+            )
+        except Exception as e:
+            log.debug(f"copy judge unavailable: {e}")
+            return None
+        if not isinstance(out, dict) or not out.get("generic"):
+            return None
+        return str(out.get("why") or f"the {role} is category words only")[:200]
+
+    def _copy_reads_generic(self, headline: str, subline: str = "") -> dict | None:
+        """Either line failing is a failure. Asked separately - see `_line_reads_generic`."""
+        said = (self._load_brand_identity() or {}).get("voice") or []
+        if not said:
+            return None
+        for text, role in ((headline, "headline"), (subline, "supporting line")):
+            why = self._line_reads_generic(
+                text, role=role, above=headline if role != "headline" else "")
+            if why:
+                return {"why": why, "their_words": said, "offending": role}
+        return None
+
+    def _design_creative(self, args: dict):
+        """Render a branded asset as a web page - the path that stops it looking generated.
+
+        Everything that matters is placed rather than prompted: the mark is the real file,
+        the words are the exact words, and the arrangement belongs to the direction. A model
+        is asked for a photograph or for nothing at all.
+        """
+        direction = (args.get("art_direction") or "editorial").strip().lower()
+        headline = (args.get("headline") or "").strip()
+        if not headline:
+            return self._err("design_creative", "give me the exact headline")
+
+        logo = self._brand_logo_path()
+        if not logo:
+            return self._err(
+                "design_creative",
+                "No logo on file for this company. Run capture_brand_from_site with their "
+                "website first - a drawn logo is always wrong, so this will not improvise "
+                "one.")
+
+        verdict = self._copy_reads_generic(
+            headline, (args.get("subline") or "").strip())
+        if verdict and not getattr(self, "_told_to_ground_headline", False):
+            self._told_to_ground_headline = True
+            return (
+                {"not_yet": True,
+                 "why": verdict.get("why", ""),
+                 "their_words": verdict.get("their_words", [])[:8],
+                 # Name the line that actually failed. The judge covers both lines now,
+                 # and sending an agent to rewrite the headline when the supporting line
+                 # is what broke costs a turn and fixes nothing.
+                 "rewrite": verdict.get("offending", "headline"),
+                 "instruction": (
+                     "Nothing was rendered. The "
+                     + verdict.get("offending", "headline")
+                     + " is the problem: "
+                     + verdict.get("why", "it reads as filler")
+                     + "\nTheir own sentences are above. Take the nouns out of them - "
+                       "what they build, who it is for, what it actually does - and "
+                       "write THAT line from those. Leave the other line alone if it is fine.\n"
+                       "Then call this again. If the line genuinely belongs outside "
+                       "their language, call again and it will render.")},
+                {"type": "note", "tool": "design_creative", "deferred": True})
+        shot_path = None
+        ref = (args.get("screenshot_asset_id") or "").strip()
+        if ref:
+            _rec, path, err = self._source_asset(ref)
+            if err:
+                return self._err("design_creative", err)
+            shot_path = str(path)
+
+        platform = (args.get("platform") or "linkedin").strip()
+        dims, _ratio = _PLATFORM_DIMS.get(platform, _PLATFORM_DIMS["general"])
+        try:
+            w, h = (int(v) for v in str(dims).lower().split("x"))
+        except Exception:
+            w, h = 1200, 628
+
+        # A PICTURE WHEN THERE IS NO SCREENSHOT. Until now the only image this
+        # renderer could hold was a capture of a live page, so any post that was not
+        # about the UI - a milestone, a hire, a point of view - fell back to type on a
+        # gradient, and every one of them looked like the last. The generator was wired
+        # up the whole time and simply could not be reached from here.
+        #
+        # It is asked for MATERIAL, never for a subject. An abstract surface under a
+        # scrim with real type over it reads as art direction; a depicted object reads as
+        # AI art, which is the thing being avoided. Their own site does exactly this.
+        backdrop = (args.get("backdrop") or "").strip()
+        if backdrop and not shot_path:
+            direction = "photo"
+            hexes = [c for c in (self._brand_palette() or []) if str(c).startswith("#")][:3]
+            gen = self._assets.generate_image(
+                self.company_id,
+                prompt=(
+                    f"Abstract {backdrop}. Photographic material study, no subject: "
+                    "no people, no objects that can be named, no devices, no interface, "
+                    "no writing or symbols anywhere in the frame.\n"
+                    + (f"Colour is drawn from {', '.join(hexes)}. " if hexes else "")
+                    + "It will sit behind headline type under a dark veil, so it must read "
+                      "in one glance: broad shapes, deep shadow, one source of light, and "
+                      "no fine detail to compete with words. Leave the lower half quiet."
+                ),
+                platform=platform, style="minimal",
+                dimensions=f"{w}x{h}",
+                agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["backdrop", "generated"], text_in_image=None,
+            )
+            if not gen.get("success"):
+                return self._err(
+                    "design_creative",
+                    "the backdrop could not be generated: "
+                    + str(gen.get("error"))[:180]
+                    + " - capture a real page instead, or drop backdrop and this renders "
+                      "on the brand gradient.")
+            shot_path = gen.get("file_path")
+
+
+        out = self._assets.render_art_direction(
+            self.company_id, direction=direction, width=w, height=h,
+            palette=self._brand_palette(), logo_path=logo, screenshot_path=shot_path,
+            kicker=(args.get("kicker") or "").strip(),
+            headline=headline, subline=(args.get("subline") or "").strip(),
+            footer=(args.get("footer") or "").strip(),
+            eyebrow=(args.get("eyebrow") or "").strip(),
+            agent_role=self.ROLE, department_id=self._dept_id,
+        )
+        if not out.get("success"):
+            return self._err("design_creative", str(out.get("error"))[:220])
+        self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
+        return (
+            {"success": True, "asset_id": out.get("asset_id"),
+             "art_direction": out.get("direction"), "file_path": out.get("file_path"),
+             "size": f"{out.get('width')}x{out.get('height')}",
+             "screenshot_used": out.get("screenshot_used"),
+             "instruction": ("Rendered and stored, with the real logo and the exact "
+                             "headline. Say which direction it uses and what it reads. "
+                             "Do not claim it was posted.")},
+            {"type": "creative_designed", "asset_id": out.get("asset_id"),
+             "direction": out.get("direction"), "agent": self.ROLE})
+
+    def _generate_video(self, args: dict):
+        """Queue a real video for the founder's approval, then generate it on approval.
+
+        Two things are deliberate here. It refuses BEFORE spending rather than after, so a
+        declined clip costs nothing. And it never reports the video as ready while it is
+        queued - the whole class of bug fixed across this codebase today was a reply that
+        said "done" about work that was waiting.
+        """
+        concept = (args.get("concept") or "").strip()
+        if not concept:
+            return self._err("generate_video", "say what the video should show")
+        if not self._assets.video_available():
+            return self._err(
+                "generate_video",
+                "No video provider is configured (ZEROG_API_KEY). Offer the storyboard "
+                "from create_video_brief instead, and say plainly that no clip can be "
+                "produced yet.")
+
+        seconds = max(1, min(int(args.get("seconds") or 5), 15))
+        size = (args.get("size") or "720p").strip()
+        platform = (args.get("platform") or "general").strip()
+        ref_id = (args.get("reference_asset_id") or "").strip()
+
+        # Approved already? Then this call is the execution half.
+        approved = bool(args.get("_approved"))
+        if not approved:
+            from app.services.workflow.approval_service import ApprovalService
+            approval = ApprovalService().request_approval(
+                company_id=self.company_id,
+                title=f"Generate a {seconds}s video for {platform}?",
+                type="creative_video_generate",
+                payload={"concept": concept[:600], "seconds": seconds, "size": size,
+                         "platform": platform, "reference_asset_id": ref_id,
+                         "summary": (f"A {seconds}-second {size} clip. Generating it costs "
+                                     f"real money per clip, unlike a still.")},
+                risk_level="medium",
+                created_by=str(self.node.get("role") or "creative_designer"),
+            )
+            if approval:
+                self._queued_tools = (getattr(self, "_queued_tools", None) or set()) | {
+                    "generate_video"}
+                return (
+                    {"queued_for_approval": True, "approval_id": approval.get("id"),
+                     "seconds": seconds, "size": size,
+                     "instruction": (
+                         "NOT generated yet - it is waiting on the founder, because each "
+                         "clip costs money to produce. Say exactly that, describe what the "
+                         "clip will show, and do not offer a file or a link.")},
+                    {"type": "approval_requested", "tool": "generate_video",
+                     "seconds": seconds})
+            log.warning("video approval could not be created - not generating")
+            return self._err("generate_video",
+                             "could not queue this for approval, so nothing was generated")
+
+        ref_path = None
+        if ref_id:
+            try:
+                found = self._assets.get_asset(ref_id)
+                ref_path = (found or {}).get("file_path")
+            except Exception as e:
+                log.debug(f"video reference lookup failed: {e}")
+
+        # NO BAKED-IN TEXT, EVER. `_product_grounded_prompt` allows the company name to
+        # appear when nothing else is specified - sensible for a still, wrong for a clip.
+        # Measured on the first real render: a video made for Agentra ended on a frame
+        # reading "Zavorik AI", because this workspace's company lock said the company name
+        # was the safe text to use. Text burned into a video cannot be corrected without
+        # regenerating it, and captions belong in the post or an editor.
+        prompt = (self._product_grounded_prompt(concept)
+                  + ". The video contains NO text of any kind at any point: no title card, "
+                    "no caption, no company name, no logo, no watermark, no signage. "
+                    "Moving imagery only.")
+        out = self._assets.generate_video(
+            self.company_id, prompt=prompt, seconds=seconds, size=size,
+            platform=platform, agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["video", platform], reference_image_path=ref_path,
+        )
+        if not out.get("success"):
+            return self._err("generate_video", str(out.get("error"))[:200])
+        self._generated_assets.append({
+            "asset_id": out.get("asset_id"), "type": "video",
+            "file_path": out.get("file_path"), "seconds": out.get("seconds"),
+            # The still, so chat and the documents shelf have something to show. A clip
+            # that arrives as a filename cannot be reviewed without playing it.
+            "poster_path": out.get("poster_path"),
+        })
+        return (
+            {"success": True, "asset_id": out.get("asset_id"),
+             "file_path": out.get("file_path"), "seconds": out.get("seconds"),
+             "size": out.get("size"), "model": out.get("model"),
+             "poster_path": out.get("poster_path"),
+             "instruction": ("The clip exists and is stored, with a still frame beside it "
+                             "for preview. Say how long it is and what it shows. Do not "
+                             "describe shots that are not in the concept.")},
+            {"type": "video_generated", "asset_id": out.get("asset_id"),
+             "seconds": out.get("seconds"), "agent": self.ROLE},
+        )
 
     def _product_grounded_prompt(
         self, concept: str, *, text_overlay: str = "", colors: str = "",
@@ -455,6 +1511,9 @@ class CreativeDesigner(ContentBaseAgent):
             department_id=self._dept_id,
             tags=["social", platform, style],
             context=f"Social media graphic for {platform}",
+            # What the founder asked to appear, or nothing. The service used to decide this
+            # for itself and decided wrong - see _build_image_prompt.
+            text_in_image=text_overlay or None,
         )
 
         if not result.get("success"):
@@ -489,6 +1548,7 @@ class CreativeDesigner(ContentBaseAgent):
                 department_id=self._dept_id,
                 tags=["social", platform, style, "product_lock_retry"],
                 context=f"Social media graphic for {platform} (product-lock retry)",
+                text_in_image=text_overlay or None,
             )
             if retry.get("success"):
                 result = retry
@@ -825,6 +1885,21 @@ class CreativeDesigner(ContentBaseAgent):
 
     # ---- brand identity (per-company, no hardcoded values) -------------------
     _BRAND_TYPE = "brand_visual"
+    _TEMPLATE_TYPE = "creative_template"
+    _WINNER_TYPE = "winning_creative"
+
+    @staticmethod
+    def _json_blob(raw: str) -> dict | None:
+        text = raw or ""
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        import json
+        try:
+            data = json.loads(text[start:end + 1])
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
 
     def _load_brand_identity(self) -> dict | None:
         import json
@@ -835,6 +1910,15 @@ class CreativeDesigner(ContentBaseAgent):
         if not rows:
             return None
         raw = rows[0].get("content") or ""
+        # THE ROW IS A SUMMARY *AND* THE JSON, and this parsed the whole string. Both
+        # writers - set_brand_identity and the site capture - store a human-readable line,
+        # a newline, then the identity object, so json.loads has never once succeeded here
+        # and every caller has been reading None. That is why a stored palette changed
+        # nothing about what got generated. `_json_blob` lifts the object out of the text,
+        # which is what it exists for.
+        data = self._json_blob(raw)
+        if data:
+            return data
         try:
             data = json.loads(raw)
             return data if isinstance(data, dict) else None
@@ -1080,6 +2164,927 @@ class CreativeDesigner(ContentBaseAgent):
                                " (no brand identity stored yet - set_brand_identity to lock colours/fonts)")
                             + ". If any failed, say which and why. Suggest running design_qa before they ship."},
             {"type": "campaign_creative_set", "campaign": campaign[:30], "generated": ok, "agent": self.ROLE},
+        )
+
+    def _adapt_asset_to_platforms(self, args: dict):
+        from app.services.content.image_adapt import PLATFORM_DIMS, normalize_platforms
+
+        rec, path, err = self._source_asset(args.get("asset_id") or "")
+        if err:
+            return self._err("adapt_asset_to_platforms", err)
+
+        platforms = normalize_platforms(args.get("platforms"))
+        generated: list[dict] = []
+        for p in platforms:
+            dims, _aspect = PLATFORM_DIMS.get(p, ("1080x1080", "1:1"))
+            result = self._assets.adapt_existing_image(
+                self.company_id,
+                str(path),
+                platform=p,
+                dimensions=dims,
+                agent_role=self.ROLE,
+                department_id=self._dept_id,
+                source_asset_id=rec.get("id") or "",
+            )
+            ok = bool(result.get("success"))
+            generated.append({
+                "platform": p,
+                "success": ok,
+                "asset_id": result.get("asset_id", ""),
+                "dimensions": dims,
+                "file_path": result.get("relative_path") or result.get("file_path") or "",
+                "error": result.get("error", ""),
+            })
+            if ok and result.get("asset_id"):
+                self._record_asset(
+                    asset_id=result["asset_id"], platform=p,
+                    prompt=f"resized {rec.get('id', '')[:8]} → {p}",
+                )
+
+        ok_n = sum(1 for g in generated if g.get("success"))
+        if ok_n == 0:
+            reason = next((g["error"] for g in generated if g.get("error")), "resize failed")
+            return self._err("adapt_asset_to_platforms", reason)
+
+        rows = [[g["platform"], g["dimensions"], "Yes" if g["success"] else "No",
+                 g.get("asset_id", "")[:8]] for g in generated]
+        self._publish_table(
+            f"Resized {str(rec.get('id') or '')[:8]}",
+            ["platform", "dimensions", "ok", "asset_id"], rows,
+        )
+        self._auto_save(
+            f"Magic-resized asset {str(rec.get('id'))[:8]} to {ok_n}/{len(platforms)} platforms."
+        )
+        return (
+            {"success": True, "source_asset_id": rec.get("id"),
+             "generated": ok_n, "of": len(platforms), "assets": generated,
+             "instruction": (
+                 f"{ok_n} of {len(platforms)} sizes fitted from the original file "
+                 f"(not regenerated, not cropped). Name the platforms. If any failed, say which.")},
+            {"type": "asset_adapted", "source": rec.get("id"), "generated": ok_n,
+             "agent": self.ROLE},
+        )
+
+    def _generate_product_mockup(self, args: dict):
+        from app.services.content.image_adapt import MOCKUP_DEVICES, normalize_device
+
+        device = normalize_device(args.get("device"))
+        scene = (args.get("scene") or "").strip()
+        platform = (args.get("platform") or "instagram").strip().lower()
+        style = args.get("style") or "photo-realistic"
+        shot_id = (args.get("screenshot_asset_id") or "").strip()
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+
+        ref_path = None
+        if shot_id:
+            rec, path, err = self._source_asset(shot_id)
+            if err:
+                return self._err("generate_product_mockup", err)
+            ref_path = str(path)
+
+        concept = (
+            f"{MOCKUP_DEVICES[device]}. "
+            f"{('Setting: ' + scene + '. ') if scene else ''}"
+            "The device screen/face shows THIS company's actual product, not a generic app."
+        )
+        prompt = self._product_grounded_prompt(concept)
+        if ref_path:
+            prompt += (
+                " Use the attached screenshot as the EXACT UI on the device screen. "
+                "Do not replace it with a different product or invent extra UI chrome."
+            )
+
+        result = self._assets.generate_image(
+            self.company_id,
+            prompt=prompt,
+            platform=platform,
+            style=style,
+            dimensions=dims,
+            aspect_ratio=aspect,
+            agent_role=self.ROLE,
+            department_id=self._dept_id,
+            tags=["mockup", device, platform],
+            context=f"Product mockup on {device}",
+            text_in_image=None,
+            reference_image_path=ref_path,
+        )
+        if not result.get("success"):
+            return self._err(
+                "generate_product_mockup",
+                str(result.get("error") or "mockup generation failed")[:200],
+            )
+        self._record_asset(
+            asset_id=result["asset_id"], platform=platform,
+            prompt=f"{device} mockup",
+        )
+        self._auto_save(
+            f"Product mockup ({device}) for {platform}. Asset {result['asset_id'][:8]}."
+        )
+        return (
+            {"success": True, "device": device, "platform": platform,
+             "asset_id": result["asset_id"],
+             "file_path": result.get("relative_path") or result.get("file_path"),
+             "used_screenshot": bool(ref_path),
+             "instruction": (
+                 f"Mockup stored: {device} for {platform}. "
+                 + ("The attached screenshot is on the screen. "
+                    if ref_path else "UI was described from the company profile. ")
+                 + "Say the device, not that it was posted.")},
+            {"type": "product_mockup", "device": device,
+             "asset_id": result["asset_id"], "agent": self.ROLE},
+        )
+
+    def _generate_in_style(self, args: dict):
+        rec, path, err = self._source_asset(args.get("reference_asset_id") or "")
+        if err:
+            return self._err("generate_in_style", err)
+        concept = (args.get("concept") or "").strip()
+        if not concept:
+            return self._err("generate_in_style", "concept required — what should the NEW image show?")
+
+        platform = (args.get("platform") or rec.get("platform") or "instagram").strip().lower()
+        style = args.get("style") or rec.get("style") or "minimal"
+        text_overlay = args.get("text_overlay") or ""
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+
+        prompt = self._product_grounded_prompt(
+            concept, text_overlay=text_overlay,
+        )
+        prompt += (
+            " Match the attached reference's visual system exactly: colour palette, "
+            "lighting, type scale, crop, and texture. New subject, same language. "
+            "Do not copy its words unless text_overlay says to."
+        )
+        result = self._assets.generate_image(
+            self.company_id,
+            prompt=prompt,
+            platform=platform,
+            style=style,
+            dimensions=dims,
+            aspect_ratio=aspect,
+            agent_role=self.ROLE,
+            department_id=self._dept_id,
+            tags=["style_lock", platform, rec.get("id", "")[:8]],
+            context=f"Style-locked to {rec.get('id', '')[:8]}",
+            text_in_image=text_overlay or None,
+            reference_image_path=str(path),
+        )
+        if not result.get("success"):
+            return self._err(
+                "generate_in_style",
+                str(result.get("error") or "style-lock generation failed")[:200],
+            )
+        self._assets.increment_reuse(rec.get("id") or "")
+        self._record_asset(
+            asset_id=result["asset_id"], platform=platform, prompt=concept,
+        )
+        self._auto_save(
+            f"Style-locked graphic from {str(rec.get('id'))[:8]}: {concept[:50]}. "
+            f"New asset {result['asset_id'][:8]}."
+        )
+        return (
+            {"success": True, "reference_asset_id": rec.get("id"),
+             "asset_id": result["asset_id"], "platform": platform,
+             "file_path": result.get("relative_path") or result.get("file_path"),
+             "instruction": (
+                 "New image stored, locked to the reference's look. "
+                 "Name both asset ids. Do not claim it was posted.")},
+            {"type": "style_locked", "asset_id": result["asset_id"],
+             "reference": rec.get("id"), "agent": self.ROLE},
+        )
+
+    def _design_infographic(self, args: dict):
+        from app.services.content.image_adapt import normalize_infographic_layout
+
+        topic = (args.get("topic") or "").strip()
+        points = args.get("points") or []
+        if not topic:
+            return self._err("design_infographic", "topic required")
+        if not isinstance(points, list) or not [p for p in points if str(p).strip()]:
+            return self._err(
+                "design_infographic",
+                "points required — list the facts/steps to show. Invented metrics are a fail.",
+            )
+        clean_points = [str(p).strip() for p in points if str(p).strip()][:8]
+        layout = normalize_infographic_layout(args.get("layout"))
+        platform = (args.get("platform") or "instagram").strip().lower()
+        style = args.get("style") or "flat-vector"
+        try:
+            slides_count = min(max(int(args.get("slides_count") or 4), 3), 8)
+        except (TypeError, ValueError):
+            slides_count = 4
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+
+        layout_guide = {
+            "steps": "numbered steps, one beat per slide, big numeral, short label",
+            "comparison": "two-column compare, left vs right, equal weight, no winner unless the points say so",
+            "stats": "one large number per slide, unit + one-line context. ONLY numbers that appear in points",
+            "process": "left-to-right or top-to-bottom flow, arrows, stage names from points",
+        }[layout]
+
+        plan = self._llm_json_ctx(
+            f"Plan a {slides_count}-frame {layout} infographic on: '{topic}'.\n"
+            f"ONLY use these points (do not invent stats or extra claims):\n"
+            + "\n".join(f"- {p}" for p in clean_points)
+            + f"\nLayout: {layout_guide}\n"
+            "Slide 1 = title/hook using the topic. Last slide = one-line takeaway from the points.\n"
+            "Return JSON: {\"slides\": [{\"slide_num\": int, \"headline\": str, "
+            "\"image_prompt\": str (diagram/infographic scene, NOT a photo), "
+            "\"text_overlay\": str (exact words from the points or topic)}]}",
+            recall_query=f"infographic {layout} {topic}",
+            max_tokens=2400,
+        )
+        slides = plan.get("slides") or []
+        if not slides:
+            return self._empty_llm("design_infographic")
+
+        generated: list[dict] = []
+        for slide in slides[:slides_count]:
+            overlay = (slide.get("text_overlay") or slide.get("headline") or topic)[:80]
+            img_prompt = (
+                f"Clean {layout} infographic slide, {style}. "
+                f"{slide.get('image_prompt') or overlay}. "
+                "Diagram/vector, generous whitespace, no photoreal people, no fake logos."
+            )
+            grounded = self._product_grounded_prompt(img_prompt, text_overlay=overlay)
+            result = self._assets.generate_image(
+                self.company_id,
+                prompt=grounded,
+                platform=platform,
+                style=style,
+                dimensions=dims,
+                aspect_ratio=aspect,
+                agent_role=self.ROLE,
+                department_id=self._dept_id,
+                tags=["infographic", layout, platform, f"slide_{slide.get('slide_num', 0)}"],
+                context=f"Infographic {layout} slide {slide.get('slide_num', '?')}: {topic}",
+                text_in_image=overlay,
+            )
+            generated.append({
+                "slide_num": slide.get("slide_num"),
+                "headline": slide.get("headline"),
+                "text_overlay": overlay,
+                "image_generated": result.get("success", False),
+                "asset_id": result.get("asset_id", ""),
+                "file_path": result.get("relative_path", ""),
+            })
+            if result.get("success") and result.get("asset_id"):
+                self._record_asset(
+                    asset_id=result["asset_id"],
+                    platform=f"{platform}_infographic_{slide.get('slide_num', '?')}",
+                    prompt=overlay,
+                )
+
+        ok_n = sum(1 for s in generated if s.get("image_generated"))
+        if ok_n == 0:
+            return self._err("design_infographic", "no infographic slides generated")
+        rows = [[s.get("slide_num"), s.get("headline"), s.get("text_overlay"),
+                 "Yes" if s.get("image_generated") else "No",
+                 s.get("asset_id", "")[:8]] for s in generated]
+        self._publish_table(f"Infographic - {topic[:30]}",
+                           ["slide", "headline", "overlay", "image_ok", "asset_id"], rows)
+        self._auto_save(
+            f"Infographic ({layout}): {topic[:40]} — {ok_n}/{len(generated)} slides."
+        )
+        return (
+            {"success": True, "topic": topic, "layout": layout, "platform": platform,
+             "images_generated": ok_n, "total_slides": len(generated),
+             "slides": generated[:4],
+             "instruction": (
+                 f"{ok_n} infographic frames stored for '{topic}' ({layout}). "
+                 "Present the headlines. Do not invent extra numbers.")},
+            {"type": "infographic_designed", "topic": topic[:40],
+             "layout": layout, "slides": len(generated), "agent": self.ROLE},
+        )
+
+    def _cutout_product_shot(self, args: dict):
+        rec, path, err = self._source_asset(args.get("asset_id") or "")
+        if err:
+            return self._err("cutout_product_shot", err)
+        platform = (args.get("platform") or rec.get("platform") or "general").strip().lower()
+        studio = (args.get("studio_hex") or "#F4F1EA").strip()
+        if not studio.startswith("#"):
+            studio = "#F4F1EA"
+
+        result = self._assets.remove_background(
+            self.company_id,
+            str(path),
+            studio_hex=studio,
+            agent_role=self.ROLE,
+            department_id=self._dept_id,
+            source_asset_id=rec.get("id") or "",
+            platform=platform,
+        )
+        if not result.get("success"):
+            return self._err(
+                "cutout_product_shot",
+                str(result.get("error") or "cutout failed")[:200],
+            )
+        self._record_asset(
+            asset_id=result["asset_id"], platform=platform,
+            prompt=f"cutout of {str(rec.get('id'))[:8]}",
+        )
+        self._auto_save(
+            f"Product cutout from {str(rec.get('id'))[:8]} on {studio}. "
+            f"New asset {result['asset_id'][:8]}."
+        )
+        return (
+            {"success": True, "source_asset_id": rec.get("id"),
+             "asset_id": result["asset_id"],
+             "file_path": result.get("relative_path") or result.get("file_path"),
+             "studio_hex": studio,
+             "instruction": (
+                 "Cutout stored on a studio ground. Name the new asset id. "
+                 "This is a still for ads/catalog, not a post.")},
+            {"type": "product_cutout", "asset_id": result["asset_id"],
+             "source": rec.get("id"), "agent": self.ROLE},
+        )
+
+    def _edit_image(self, args: dict):
+        rec, path, err = self._source_asset(args.get("asset_id") or "")
+        if err:
+            return self._err("edit_image", err)
+        instruction = (args.get("instruction") or "").strip()
+        if len(instruction) < 8:
+            return self._err(
+                "edit_image",
+                "instruction too vague - say what to change on this file "
+                "(background, object, colour), not 'make it better'.",
+            )
+        platform = (args.get("platform") or rec.get("platform") or "general").strip().lower()
+        overlay = (args.get("text_overlay") or "").strip()
+        dims, aspect = _PLATFORM_DIMS.get(platform, (
+            rec.get("dimensions") or "1080x1080", "1:1"))
+        if "x" not in str(dims):
+            dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+
+        prompt = self._product_grounded_prompt(
+            f"Edit the attached image. {instruction}. Keep the same subject and brand. "
+            "Do not add a new product category.",
+            text_overlay=overlay,
+        )
+        result = self._assets.generate_image(
+            self.company_id, prompt=prompt, platform=platform,
+            style=rec.get("style") or "minimal",
+            dimensions=dims, aspect_ratio=aspect,
+            agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["edit", platform, str(rec.get("id") or "")[:8]],
+            context=f"Edit of {rec.get('id')}",
+            text_in_image=overlay or None,
+            reference_image_path=str(path),
+        )
+        if not result.get("success"):
+            return self._err("edit_image", str(result.get("error") or "edit failed")[:200])
+        self._assets.increment_reuse(rec.get("id") or "")
+        self._record_asset(asset_id=result["asset_id"], platform=platform, prompt=instruction)
+        self._auto_save(f"Edited {str(rec.get('id'))[:8]}: {instruction[:80]}. New {result['asset_id'][:8]}.")
+        return (
+            {"success": True, "source_asset_id": rec.get("id"),
+             "asset_id": result["asset_id"],
+             "file_path": result.get("relative_path") or result.get("file_path"),
+             "instruction": (
+                 "New file stored; original kept. Name both ids. Describe only the "
+                 "change that was asked for.")},
+            {"type": "image_edited", "asset_id": result["asset_id"],
+             "source": rec.get("id"), "agent": self.ROLE},
+        )
+
+    def _list_templates_raw(self) -> list[dict]:
+        try:
+            rows = self._memory.get_by_type(self.company_id, self._TEMPLATE_TYPE, limit=40)
+        except Exception:
+            rows = []
+        out = []
+        for r in rows or []:
+            data = self._json_blob(r.get("content") or "")
+            if data and data.get("name"):
+                out.append(data)
+        return out
+
+    def _save_creative_template(self, args: dict):
+        import json
+        name = (args.get("name") or "").strip().lower().replace(" ", "-")
+        bg = (args.get("background_prompt") or "").strip()
+        if not name or not bg:
+            return self._err("save_creative_template", "name and background_prompt required")
+        kind = (args.get("kind") or "social_post").strip().lower()
+        if kind not in ("social_post", "ad", "thumbnail", "story"):
+            kind = "social_post"
+        platform = (args.get("platform") or "linkedin").strip().lower()
+        ref = (args.get("reference_asset_id") or "").strip()
+        if ref:
+            rec, _path, err = self._source_asset(ref)
+            if err:
+                return self._err("save_creative_template", err)
+            ref = rec.get("id") or ref
+        tpl = {
+            "name": name, "kind": kind, "platform": platform,
+            "style": (args.get("style") or "bold").strip(),
+            "background_prompt": bg,
+            "reference_asset_id": ref,
+        }
+        self._memory.save(
+            self.company_id, self._TEMPLATE_TYPE, title=f"Template {name}",
+            content=json.dumps(tpl), source="creative_designer", permanent=True,
+        )
+        self._publish_table(f"Template saved - {name}",
+                            ["field", "value"],
+                            [[k, str(v)[:80] or "-"] for k, v in tpl.items()])
+        return (
+            {"success": True, "template": tpl,
+             "instruction": (
+                 f"Template '{name}' is stored. Next fill uses apply_creative_template "
+                 "with a headline. Not a slide deck.")},
+            {"type": "template_saved", "name": name, "agent": self.ROLE},
+        )
+
+    def _list_creative_templates(self, args: dict):
+        tpls = self._list_templates_raw()
+        if not tpls:
+            return (
+                {"success": True, "count": 0, "templates": [],
+                 "instruction": "No templates on file yet. save_creative_template first."},
+                {"type": "templates_listed", "count": 0, "agent": self.ROLE},
+            )
+        rows = [[t.get("name"), t.get("kind"), t.get("platform"), t.get("style")]
+                for t in tpls]
+        self._publish_table("Creative templates", ["name", "kind", "platform", "style"], rows)
+        return (
+            {"success": True, "count": len(tpls),
+             "names": [t.get("name") for t in tpls],
+             "instruction": "List the template names. Ask which to apply, or apply if they named one."},
+            {"type": "templates_listed", "count": len(tpls), "agent": self.ROLE},
+        )
+
+    def _apply_creative_template(self, args: dict):
+        name = (args.get("name") or "").strip().lower().replace(" ", "-")
+        headline = (args.get("headline") or "").strip()
+        if not name or not headline:
+            return self._err("apply_creative_template", "name and headline required")
+        tpl = next((t for t in self._list_templates_raw() if t.get("name") == name), None)
+        if not tpl:
+            return self._err(
+                "apply_creative_template",
+                f"No template named '{name}'. list_creative_templates to see what exists.",
+            )
+        platform = tpl.get("platform") or "linkedin"
+        style = tpl.get("style") or "bold"
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+        kicker = (args.get("kicker") or "").strip()
+        subline = (args.get("subline") or "").strip()
+        overlay = "\n".join(x for x in (kicker, headline, subline) if x)
+        ref_path = None
+        if tpl.get("reference_asset_id"):
+            _rec, path, err = self._source_asset(tpl["reference_asset_id"])
+            if not err:
+                ref_path = str(path)
+
+        logo = self._brand_logo_path()
+        if logo:
+            bg = self._assets.generate_image(
+                self.company_id,
+                prompt=tpl.get("background_prompt") or "clean branded background",
+                platform=platform, style=style, aspect_ratio=aspect,
+                dimensions=dims, agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["template-bg", name], text_in_image=None,
+                reference_image_path=ref_path,
+            )
+            if not bg.get("success"):
+                return self._err("apply_creative_template",
+                                 str(bg.get("error") or "background failed")[:200])
+            out = self._assets.compose_branded_image(
+                self.company_id, background_path=bg.get("file_path"),
+                logo_path=logo, kicker=kicker, headline=headline, subline=subline,
+                agent_role=self.ROLE, department_id=self._dept_id,
+            )
+            if not out.get("success"):
+                return self._err("apply_creative_template", str(out.get("error"))[:200])
+            self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
+            return (
+                {"success": True, "template": name, "asset_id": out["asset_id"],
+                 "file_path": out.get("file_path"),
+                 "instruction": f"Filled template '{name}' with the real logo. Headline: {headline[:80]}."},
+                {"type": "template_applied", "name": name, "asset_id": out["asset_id"],
+                 "agent": self.ROLE},
+            )
+
+        prompt = self._product_grounded_prompt(
+            tpl.get("background_prompt") or "", text_overlay=overlay,
+        )
+        result = self._assets.generate_image(
+            self.company_id, prompt=prompt, platform=platform, style=style,
+            dimensions=dims, aspect_ratio=aspect, agent_role=self.ROLE,
+            department_id=self._dept_id, tags=["template", name, platform],
+            text_in_image=overlay, reference_image_path=ref_path,
+        )
+        if not result.get("success"):
+            return self._err("apply_creative_template",
+                             str(result.get("error") or "generate failed")[:200])
+        self._record_asset(asset_id=result["asset_id"], platform=platform, prompt=headline)
+        return (
+            {"success": True, "template": name, "asset_id": result["asset_id"],
+             "file_path": result.get("relative_path") or result.get("file_path"),
+             "instruction": f"Filled template '{name}'. Headline: {headline[:80]}."},
+            {"type": "template_applied", "name": name, "asset_id": result["asset_id"],
+             "agent": self.ROLE},
+        )
+
+    def _generate_creative_concepts(self, args: dict):
+        brief = (args.get("brief") or "").strip()
+        if not brief:
+            return self._err("generate_creative_concepts", "brief required")
+        platform = (args.get("platform") or "linkedin").strip().lower()
+        try:
+            count = min(max(int(args.get("count") or 4), 3), 5)
+        except (TypeError, ValueError):
+            count = 4
+        previews = bool(args.get("generate_previews"))
+        winners = ""
+        try:
+            wrows = self._memory.get_by_type(self.company_id, self._WINNER_TYPE, limit=5)
+            bits = [(r.get("content") or "")[:180] for r in (wrows or [])]
+            if bits:
+                winners = "Bias toward what already worked:\n" + "\n".join(f"- {b}" for b in bits)
+        except Exception:
+            pass
+        plan = self._llm_json_ctx(
+            f"Propose {count} DISTINCT visual concepts for {platform}.\n"
+            f"Brief: {brief}\n{winners}\n"
+            "Each concept: a different composition (not three colours of the same shot).\n"
+            "Return JSON: {\"concepts\": [{\"id\": str, \"angle\": str, \"composition\": str, "
+            "\"why\": str, \"image_prompt\": str}]}\n"
+            "No slide decks. No invented performance claims.",
+            recall_query=f"visual concepts {brief[:40]}",
+            max_tokens=2000,
+        )
+        concepts = plan.get("concepts") or []
+        if not concepts:
+            return self._empty_llm("generate_creative_concepts")
+        concepts = concepts[:count]
+        rows = [[c.get("id") or i + 1, c.get("angle"), c.get("composition"), c.get("why")]
+                for i, c in enumerate(concepts)]
+        self._publish_table(f"Concepts - {brief[:30]}",
+                            ["id", "angle", "composition", "why"], rows)
+
+        preview_assets = []
+        if previews:
+            dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+            for c in concepts[:3]:
+                prompt = self._product_grounded_prompt(c.get("image_prompt") or c.get("angle") or brief)
+                result = self._assets.generate_image(
+                    self.company_id, prompt=prompt, platform=platform, style="bold",
+                    dimensions=dims, aspect_ratio=aspect, agent_role=self.ROLE,
+                    department_id=self._dept_id, tags=["concept_preview", platform],
+                    text_in_image=None,
+                )
+                if result.get("success"):
+                    self._record_asset(
+                        asset_id=result["asset_id"], platform=platform,
+                        prompt=str(c.get("angle") or "")[:80],
+                    )
+                    preview_assets.append({
+                        "concept": c.get("id") or c.get("angle"),
+                        "asset_id": result["asset_id"],
+                    })
+
+        self._auto_save(f"{len(concepts)} visual concepts for: {brief[:60]}.")
+        return (
+            {"success": True, "brief": brief, "platform": platform,
+             "concepts": concepts, "previews": preview_assets,
+             "instruction": (
+                 f"{len(concepts)} concepts on the table. Ask the founder which angle to "
+                 "produce as finals. Do not claim a winner. "
+                 + (f"{len(preview_assets)} preview files stored." if preview_assets
+                    else "No preview files — this was direction only."))},
+            {"type": "concepts_proposed", "count": len(concepts), "agent": self.ROLE},
+        )
+
+    def _generate_creative_variations(self, args: dict):
+        concept = (args.get("concept") or "").strip()
+        asset_id = (args.get("asset_id") or "").strip()
+        if not concept and not asset_id:
+            return self._err(
+                "generate_creative_variations",
+                "give a concept or an asset_id to vary — not both empty.",
+            )
+        try:
+            n = min(max(int(args.get("count") or 3), 2), 4)
+        except (TypeError, ValueError):
+            n = 3
+        ref_path = None
+        rec = None
+        if asset_id:
+            rec, path, err = self._source_asset(asset_id)
+            if err:
+                return self._err("generate_creative_variations", err)
+            ref_path = str(path)
+            concept = concept or (rec.get("prompt") or "variation of existing creative")
+        platform = (args.get("platform") or (rec or {}).get("platform") or "instagram").strip().lower()
+        style = args.get("style") or (rec or {}).get("style") or "bold"
+        overlay = (args.get("text_overlay") or "").strip()
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1080x1080", "1:1"))
+        labels = ["A — crop/energy", "B — colour emphasis", "C — type/hierarchy", "D — quieter alt"]
+        generated = []
+        for i in range(n):
+            label = labels[i]
+            prompt = self._product_grounded_prompt(
+                f"Variation {label} of: {concept}. Same product, different treatment.",
+                text_overlay=overlay,
+            )
+            result = self._assets.generate_image(
+                self.company_id, prompt=prompt, platform=platform, style=style,
+                dimensions=dims, aspect_ratio=aspect, agent_role=self.ROLE,
+                department_id=self._dept_id,
+                tags=["variation", platform, f"var_{label[0].lower()}"],
+                text_in_image=overlay or None,
+                reference_image_path=ref_path,
+            )
+            generated.append({
+                "variation": label[0],
+                "success": result.get("success", False),
+                "asset_id": result.get("asset_id", ""),
+                "error": result.get("error", ""),
+            })
+            if result.get("success") and result.get("asset_id"):
+                self._record_asset(
+                    asset_id=result["asset_id"], platform=platform, prompt=label,
+                )
+        ok = sum(1 for g in generated if g.get("success"))
+        if ok == 0:
+            reason = next((g["error"] for g in generated if g.get("error")), "generation failed")
+            return self._err("generate_creative_variations", reason)
+        if rec:
+            self._assets.increment_reuse(rec.get("id") or "")
+        rows = [[g["variation"], "Yes" if g["success"] else "No", g.get("asset_id", "")[:8]]
+                for g in generated]
+        self._publish_table(f"Variations - {concept[:30]}",
+                            ["var", "ok", "asset_id"], rows)
+        return (
+            {"success": True, "generated": ok, "of": n, "assets": generated,
+             "instruction": f"{ok} variations stored. Present the letters, do not pick a winner."},
+            {"type": "variations_generated", "generated": ok, "agent": self.ROLE},
+        )
+
+    def _optimize_thumbnail(self, args: dict):
+        headline = (args.get("headline") or "").strip()
+        if not headline:
+            return self._err("optimize_thumbnail", "headline required — exact words on the thumb")
+        platform = (args.get("platform") or "youtube_thumbnail").strip().lower()
+        if platform in ("youtube", "yt", "thumb", "thumbnail"):
+            platform = "youtube_thumbnail"
+        if platform not in ("youtube_thumbnail", "linkedin"):
+            platform = "youtube_thumbnail"
+        try:
+            n = min(max(int(args.get("variations") or 2), 2), 3)
+        except (TypeError, ValueError):
+            n = 2
+        subject = (args.get("subject") or "").strip() or "the product, large in frame"
+        ref_path = None
+        if args.get("reference_asset_id"):
+            _rec, path, err = self._source_asset(args.get("reference_asset_id") or "")
+            if err:
+                return self._err("optimize_thumbnail", err)
+            ref_path = str(path)
+        dims, aspect = _PLATFORM_DIMS.get(platform, ("1280x720", "16:9"))
+        treatments = [
+            "face or product fills 40%+ of frame, high contrast, headline in the upper third",
+            "darker backdrop, brighter subject, headline larger, fewer elements",
+            "tighter crop, complementary accent colour, same exact headline",
+        ]
+        generated = []
+        for i in range(n):
+            prompt = self._product_grounded_prompt(
+                f"Click-worthy {platform} thumbnail. Subject: {subject}. "
+                f"{treatments[i]}. No tiny text. No fake UI chrome.",
+                text_overlay=headline,
+            )
+            result = self._assets.generate_image(
+                self.company_id, prompt=prompt, platform=platform, style="bold",
+                dimensions=dims, aspect_ratio=aspect, agent_role=self.ROLE,
+                department_id=self._dept_id,
+                tags=["thumbnail", platform, f"opt_{i + 1}"],
+                text_in_image=headline, reference_image_path=ref_path,
+            )
+            generated.append({
+                "variant": i + 1,
+                "success": result.get("success", False),
+                "asset_id": result.get("asset_id", ""),
+                "error": result.get("error", ""),
+            })
+            if result.get("success") and result.get("asset_id"):
+                self._record_asset(
+                    asset_id=result["asset_id"], platform=platform, prompt=headline,
+                )
+        ok = sum(1 for g in generated if g.get("success"))
+        if ok == 0:
+            reason = next((g["error"] for g in generated if g.get("error")), "thumbnail failed")
+            return self._err("optimize_thumbnail", reason)
+        rows = [[g["variant"], "Yes" if g["success"] else "No", g.get("asset_id", "")[:8]]
+                for g in generated]
+        self._publish_table(f"Thumbnails - {headline[:28]}",
+                            ["variant", "ok", "asset_id"], rows)
+        return (
+            {"success": True, "headline": headline, "platform": platform,
+             "generated": ok, "assets": generated,
+             "instruction": (
+                 f"{ok} thumbnail variants with the exact headline. "
+                 "This is not a slide. Do not invent CTR.")},
+            {"type": "thumbnails_optimized", "generated": ok, "agent": self.ROLE},
+        )
+
+    def _campaign_creative_package(self, args: dict):
+        campaign = (args.get("campaign") or "").strip()
+        message = (args.get("message") or "").strip()
+        if not campaign or not message:
+            return self._err("campaign_creative_package", "campaign and message required")
+        style = (args.get("style") or "").strip() or "bold"
+        brand_suffix = self._brand_prompt_suffix()
+        slots = [
+            ("linkedin", "linkedin"),
+            ("instagram", "instagram"),
+            ("instagram_story", "instagram_story"),
+            ("ad_square", "instagram"),
+            ("youtube_thumbnail", "youtube_thumbnail"),
+        ]
+        generated = []
+        for slot, plat in slots:
+            dims, aspect = _PLATFORM_DIMS.get(plat, ("1080x1080", "1:1"))
+            overlay = message if slot in ("ad_square", "youtube_thumbnail", "linkedin") else ""
+            prompt = self._product_grounded_prompt(
+                f"Campaign '{campaign}' still for {slot}. {message}.{brand_suffix} "
+                "Same visual system as the rest of the pack.",
+                text_overlay=overlay,
+            )
+            result = self._assets.generate_image(
+                self.company_id, prompt=prompt, platform=plat, style=style,
+                dimensions=dims, aspect_ratio=aspect, agent_role=self.ROLE,
+                department_id=self._dept_id,
+                tags=["campaign_package", campaign[:30], slot],
+                text_in_image=overlay or None,
+            )
+            generated.append({
+                "slot": slot, "platform": plat,
+                "success": result.get("success", False),
+                "asset_id": result.get("asset_id", ""),
+                "error": result.get("error", ""),
+            })
+            if result.get("success") and result.get("asset_id"):
+                self._record_asset(
+                    asset_id=result["asset_id"], platform=plat, prompt=f"{campaign} {slot}",
+                )
+
+        if args.get("include_mockup"):
+            mock, action = self._generate_product_mockup({
+                "device": "iphone", "platform": "instagram", "style": "photo-realistic",
+            })
+            generated.append({
+                "slot": "iphone_mockup",
+                "platform": "instagram",
+                "success": bool(mock.get("success")),
+                "asset_id": mock.get("asset_id", ""),
+                "error": mock.get("error", ""),
+            })
+
+        ok = sum(1 for g in generated if g.get("success"))
+        if ok == 0:
+            reason = next((g["error"] for g in generated if g.get("error")), "package failed")
+            return self._err("campaign_creative_package", reason)
+        rows = [[g["slot"], g["platform"], "Yes" if g["success"] else "No",
+                 g.get("asset_id", "")[:8]] for g in generated]
+        self._publish_table(f"Campaign pack - {campaign[:30]}",
+                            ["slot", "platform", "ok", "asset_id"], rows)
+        self._auto_save(f"Campaign package '{campaign}': {ok}/{len(generated)} stills. {message[:60]}.")
+        return (
+            {"success": True, "campaign": campaign, "generated": ok, "of": len(generated),
+             "assets": generated,
+             "instruction": (
+                 f"{ok} of {len(generated)} pack slots stored. Name the misses. "
+                 "Not a slide deck — stills for Quinn/Logan. Suggest design_qa before ship.")},
+            {"type": "campaign_package", "campaign": campaign[:30], "generated": ok,
+             "agent": self.ROLE},
+        )
+
+    def _note_winning_creative(self, args: dict):
+        rec, _path, err = self._source_asset(args.get("asset_id") or "")
+        if err:
+            return self._err("note_winning_creative", err)
+        why = (args.get("why") or "").strip()
+        if len(why) < 8:
+            return self._err("note_winning_creative", "say WHY it worked — not just 'it did well'")
+        metric = (args.get("metric") or "").strip()
+        import json
+        blob = {
+            "asset_id": rec.get("id"),
+            "platform": rec.get("platform"),
+            "why": why,
+            "metric": metric,
+            "prompt": (rec.get("prompt") or "")[:200],
+        }
+        self._memory.save(
+            self.company_id, self._WINNER_TYPE,
+            title=f"Winning creative {str(rec.get('id'))[:8]}",
+            content=json.dumps(blob), source="creative_designer", permanent=True,
+        )
+        self._assets.increment_reuse(rec.get("id") or "")
+        rows = [["asset", str(rec.get("id"))[:8]], ["platform", rec.get("platform") or "-"],
+                ["why", why[:80]], ["metric", metric or "(none given — do not invent one)"]]
+        self._publish_table("Winning creative noted", ["field", "value"], rows)
+        return (
+            {"success": True, "asset_id": rec.get("id"), "why": why,
+             "instruction": (
+                 "Stored as a winner for future concepts. Repeat the why. "
+                 "Do not add a CTR unless the founder gave metric.")},
+            {"type": "winner_noted", "asset_id": rec.get("id"), "agent": self.ROLE},
+        )
+
+    def _creative_performance(self, args: dict):
+        from datetime import datetime, timezone, timedelta
+        try:
+            days = int(args.get("days") or 30)
+        except Exception:
+            days = 30
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        assets = []
+        try:
+            res = (self._assets._db.table("creative_assets").select("*")
+                   .eq("company_id", self.company_id).gte("created_at", since)
+                   .order("reuse_count", desc=True).limit(40).execute())
+            assets = res.data or []
+        except Exception:
+            assets = []
+        winners = []
+        try:
+            wrows = self._memory.get_by_type(self.company_id, self._WINNER_TYPE, limit=10)
+            for r in wrows or []:
+                data = self._json_blob(r.get("content") or "") or {}
+                if data:
+                    winners.append(data)
+        except Exception:
+            pass
+        rows = [["Live CTR / likes", "not here",
+                 "Quinn (organic) or Logan/Kai (ads) hold platform numbers"]]
+        for a in assets[:8]:
+            rows.append([
+                str(a.get("id") or "")[:8],
+                a.get("platform") or "-",
+                f"reuse {a.get('reuse_count') or 0}",
+            ])
+        for w in winners[:5]:
+            rows.append([
+                str(w.get("asset_id") or "")[:8] + " (winner)",
+                w.get("platform") or "-",
+                (w.get("metric") or w.get("why") or "")[:40],
+            ])
+        self._publish_table(f"Creative signals - {days}d",
+                            ["asset", "platform", "signal"], rows)
+        return (
+            {"success": True, "days": days, "assets_seen": len(assets),
+             "winners_on_file": len(winners),
+             "instruction": (
+                 "Report reuse and founder-marked winners only. "
+                 "Say plainly that likes/CTR are not on this table.")},
+            {"type": "creative_performance", "assets": len(assets), "agent": self.ROLE},
+        )
+
+    def _analyze_competitor_visual(self, args: dict):
+        url = (args.get("image_url") or "").strip()
+        asset_id = (args.get("asset_id") or "").strip()
+        competitor = (args.get("competitor") or "").strip() or "the competitor"
+        image_arg = None
+        if asset_id:
+            rec, path, err = self._source_asset(asset_id)
+            if err:
+                return self._err("analyze_competitor_visual", err)
+            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+            image_arg = f"data:image/png;base64,{b64}"
+        elif url.startswith("http://") or url.startswith("https://"):
+            image_arg = url
+        else:
+            return self._err(
+                "analyze_competitor_visual",
+                "give image_url (https) or an asset_id of a saved screenshot.",
+            )
+        from app.core.vision import describe_image
+        q = (
+            f"This is a marketing visual from {competitor}. Describe layout, type hierarchy, "
+            "colour, what's in the focal point, and 3 lessons OUR brand could apply WITHOUT "
+            "copying their logo, product shot, slogan, or distinctive illustration. "
+            "If you cannot see the image, say so. No slide-deck outline."
+        )
+        desc = describe_image(image_arg, q)
+        if not desc or desc.startswith("["):
+            return self._err("analyze_competitor_visual", desc or "vision unavailable")
+        self._publish_table(
+            f"Competitor visual - {competitor[:24]}",
+            ["note"], [[desc[:900]]],
+        )
+        self._auto_save(f"Competitor visual notes ({competitor}): {desc[:240]}")
+        return (
+            {"success": True, "competitor": competitor, "analysis": desc[:1500],
+             "instruction": (
+                 "Summarise layout lessons. Explicitly: we will not copy their mark or slogan. "
+                 "Offer one original graphic next, not a clone.")},
+            {"type": "competitor_visual", "competitor": competitor[:40], "agent": self.ROLE},
         )
 
     # ---- design report (real output, honest about CTR) -----------------------

@@ -41,16 +41,31 @@ def _api_json(path: str, token: str | None, payload=None, timeout=30):
         return json.loads(r.read().decode())
 
 
+def _read_token_file() -> str:
+    for p in (
+        os.environ.get("ORGOS_TEST_TOKEN_FILE") or "",
+        os.path.join(os.path.dirname(__file__), "_live_token.txt"),
+        os.path.join(os.getcwd(), "_live_token.txt"),
+    ):
+        if p and os.path.isfile(p):
+            return open(p, encoding="utf-8").read().strip()
+    return ""
+
+
 def login() -> str:
-    email = os.environ.get("ORGOS_TEST_EMAIL") or ""
-    password = os.environ.get("ORGOS_TEST_PASSWORD") or ""
-    if not email or not password:
-        sys.exit("Set ORGOS_TEST_EMAIL and ORGOS_TEST_PASSWORD")
-    body = _api_json("/auth/login", None, {"email": email, "password": password})
-    inner = body.get("data") or body
-    token = inner.get("access_token") or ""
+    token = (os.environ.get("ORGOS_TEST_TOKEN") or "").strip() or _read_token_file()
     if not token:
-        sys.exit(f"login failed: {json.dumps(body)[:400]}")
+        email = os.environ.get("ORGOS_TEST_EMAIL") or ""
+        password = os.environ.get("ORGOS_TEST_PASSWORD") or ""
+        if not email or not password:
+            sys.exit(
+                "Set ORGOS_TEST_TOKEN, or ORGOS_TEST_EMAIL and ORGOS_TEST_PASSWORD"
+            )
+        body = _api_json("/auth/login", None, {"email": email, "password": password})
+        inner = body.get("data") or body
+        token = inner.get("access_token") or ""
+        if not token:
+            sys.exit(f"login failed: {json.dumps(body)[:400]}")
     me = _api_json("/auth/me", token)
     profile = (me.get("data") or me)
     ws = profile.get("active_workspace") or profile.get("session") or {}
@@ -99,6 +114,9 @@ def _role_key(text: str) -> str:
         "harper": "hr_director",
         "marketing_director": "marketing_director",
         "taylor": "marketing_director",
+        "marketing": "marketing_director",
+        "marketing_team": "marketing_director",
+        "marketing_department": "marketing_director",
     }
     return aliases.get(t, t)
 
