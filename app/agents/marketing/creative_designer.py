@@ -149,6 +149,9 @@ class CreativeDesigner(ContentBaseAgent):
             "- Video briefs: include shot list, timing, text overlays, transitions, and music mood.\n"
             "- Carousels: tell a story slide-by-slide, hook on slide 1, CTA on last slide.\n"
             "- Check for existing assets before generating new ones (reuse when possible).\n"
+            "- Pipeline, in this order: direct_creative (the brief) → resolve_creative_asset "
+            "(existing → capture_site → CSS visual → AI, never stock) → design_creative "
+            "(spotlight/photo params) → design_qa (fail once, re-render, ship).\n"
             f"AVAILABLE STYLES: {', '.join(_IMAGE_STYLES)}."
         )
 
@@ -303,11 +306,13 @@ class CreativeDesigner(ContentBaseAgent):
             "CONCEPT": (
                 "visual direction BEFORE anything is finalised - a few different angles to "
                 "choose between, so the choice happens before the work rather than after "
-                "a stack of finals",
+                "a stack of finals. direct_creative is the one-call brief: idea, asset "
+                "need, direction, composition params. Call it first; everything after it "
+                "is executing that brief.",
                 # `generate_creative_variations` and `optimize_thumbnail` were cross-listed
                 # here and belong in REWORK and VIDEO: spinning variants off a chosen design
                 # and sizing a thumbnail are not deciding on a direction.
-                ("generate_creative_concepts", "find_existing_assets"),
+                ("direct_creative", "generate_creative_concepts", "find_existing_assets"),
             ),
             "TEMPLATE": (
                 "reusable layouts for this brand - save, list, apply with new copy. "
@@ -317,9 +322,10 @@ class CreativeDesigner(ContentBaseAgent):
             ),
             "LIBRARY": (
                 "the asset library and brand rules that keep creative on-brand and reused "
-                "- find existing assets, set the visual identity, and QA a generated file "
-                "before it ships",
-                ("find_existing_assets", "set_brand_identity",
+                "- find existing assets, resolve the Director's asset_need in code "
+                "(existing → capture_site → CSS visual → AI, never stock), set the "
+                "visual identity, and QA a generated file before it ships",
+                ("find_existing_assets", "resolve_creative_asset", "set_brand_identity",
                  "capture_brand_from_site", "design_qa"),
             ),
             "REPORT": (
@@ -419,6 +425,24 @@ class CreativeDesigner(ContentBaseAgent):
                 ["background", "headline"],
             ),
             tool(
+                "direct_creative",
+                "THE FOUNDATION. One call: read the content and return the visual brief "
+                "{visual_idea, asset_need, direction, composition_params}. Call this "
+                "BEFORE design_creative so the renderer is executing a brief, not "
+                "picking a layout from taste. Does not render an image.",
+                {
+                    "content": {"type": "string",
+                                "description": "The post/copy/brief the visual must serve. "
+                                               "Headline + supporting lines is enough."},
+                    "headline": {"type": "string",
+                                 "description": "Exact headline, if already written"},
+                    "subline": {"type": "string"},
+                    "platform": {"type": "string",
+                                 "description": "linkedin, instagram, twitter"},
+                },
+                ["content"],
+            ),
+            tool(
                 "design_creative",
                 "The best-looking branded asset this system can make. Renders the piece as "
                 "a real web page - actual fonts, actual layout - so it does not read as AI "
@@ -463,6 +487,10 @@ class CreativeDesigner(ContentBaseAgent):
                                                 "over - but a real screenshot beats it "
                                                 "whenever the post is about the product."},
                     "platform": {"type": "string", "description": "linkedin, instagram, twitter"},
+                    "composition_params": {"type": "object",
+                                           "description": "From direct_creative. Spotlight: "
+                                                          "figure_scale, figure_align, copy_place, "
+                                                          "show_nodes. Photo: text_anchor, overlay, crop."},
                 },
                 ["art_direction", "headline"],
             ),
@@ -519,6 +547,23 @@ class CreativeDesigner(ContentBaseAgent):
                     "variations": {"type": "string", "description": "Number of variations (2-4)"},
                 },
                 ["platform", "objective", "headline"],
+            ),
+            tool(
+                "resolve_creative_asset",
+                "Resolve the Director's asset_need against real sources IN THIS ORDER, "
+                "in code: existing assets → capture_site sections → CSS visual → AI. "
+                "Stock photos are not in the list. Call after direct_creative, before "
+                "design_creative. Pass the asset_need object the Director returned.",
+                {
+                    "asset_need": {"type": "object",
+                                   "description": "The asset_need object from direct_creative"},
+                    "query": {"type": "string",
+                              "description": "Fallback search phrase if asset_need is missing"},
+                    "url": {"type": "string",
+                            "description": "Site to capture if the library has nothing"},
+                    "platform": {"type": "string"},
+                },
+                [],
             ),
             tool(
                 "find_existing_assets",
@@ -822,11 +867,13 @@ class CreativeDesigner(ContentBaseAgent):
             "design_carousel": self._design_carousel,
             "create_video_brief": self._create_video_brief,
             "generate_video": self._generate_video,
+            "direct_creative": self._direct_creative,
             "design_creative": self._design_creative,
             "capture_site": self._capture_site,
             "capture_brand_from_site": self._capture_brand_from_site,
             "generate_branded_graphic": self._generate_branded_graphic,
             "generate_ad_creative": self._generate_ad_creative,
+            "resolve_creative_asset": self._resolve_creative_asset,
             "find_existing_assets": self._find_existing_assets,
             "set_brand_identity": self._set_brand_identity,
             "design_qa": self._design_qa,
@@ -1191,6 +1238,210 @@ class CreativeDesigner(ContentBaseAgent):
                 return {"why": why, "their_words": said, "offending": role}
         return None
 
+    def _creative_brief(self, args: dict) -> dict:
+        """The Director step. One brief, always the contract shape.
+
+        Pulled out so design_creative can call it without a second tool round-trip -
+        a preference the model will skip, a function it cannot.
+        """
+        from app.services.content.creative_director import direct
+
+        parts = [
+            (args.get("content") or "").strip(),
+            (args.get("headline") or "").strip(),
+            (args.get("subline") or "").strip(),
+        ]
+        content = "\n".join(p for p in parts if p)
+        voice = []
+        try:
+            voice = list((self._load_brand_identity() or {}).get("voice") or [])
+        except Exception:
+            voice = []
+        site = ""
+        try:
+            site = (self._company_website() or "").strip()
+        except Exception:
+            site = ""
+        return direct(
+            content,
+            brand_voice=voice,
+            palette=self._brand_palette(),
+            site_url=site,
+            platform=(args.get("platform") or "").strip(),
+            llm_json=self.llm_json,
+        )
+
+    def _direct_creative(self, args: dict):
+        """The foundation call. Returns the brief; does not render."""
+        content = (args.get("content") or args.get("headline") or "").strip()
+        if not content:
+            return self._err("direct_creative",
+                             "give me the content the visual has to serve")
+        brief = self._creative_brief(args)
+        return (
+            {"success": True, **brief,
+             "instruction": (
+                 "This is the visual brief, not the image. Next: resolve asset_need "
+                 "(existing assets → capture_site sections → CSS visual → AI, in that "
+                 "order, in code). Then design_creative with this direction and "
+                 "composition_params. Do not pick a stock photo.")},
+            {"type": "creative_directed", "direction": brief.get("direction"),
+             "agent": self.ROLE},
+        )
+
+    def _css_visual_bytes(self, *, style: str, width: int, height: int) -> bytes | None:
+        """A designed ground from the brand palette. No model, no stock, no cost."""
+        try:
+            from io import BytesIO
+            from app.services.content.brand_canvas import GROUNDS, make_ground
+        except Exception as e:
+            log.debug(f"css visual unavailable: {e}")
+            return None
+        kind = style if style in GROUNDS else "gradient"
+        try:
+            img = make_ground((width, height), self._brand_palette(), style=kind)
+            buf = BytesIO()
+            img.convert("RGB").save(buf, format="PNG")
+            return buf.getvalue()
+        except Exception as e:
+            log.warning(f"css visual failed: {e}")
+            return None
+
+    def _resolve_need(self, need: dict, *, width: int = 1200, height: int = 628,
+                      platform: str = "linkedin") -> dict:
+        """Walk existing → capture_site → CSS visual → AI. Stock is not a source."""
+        from app.services.content.asset_resolver import resolve_asset
+
+        site = str(need.get("url") or "").strip()
+        try:
+            site = site or (self._company_website() or "").strip()
+        except Exception:
+            pass
+
+        def find_existing(query: str):
+            # SOURCE MATERIAL ONLY. find_assets matches on the prompt text, and every
+            # finished creative is stored with its headline as the prompt - so the second
+            # post about agents pulled the FIRST POSTER in as its background, type and
+            # all. Worse, a render the QA loop rejected stays in the library and was just
+            # as eligible. These tags are the things a frame can be built FROM; an
+            # art-direction render is a thing already built, and never an ingredient.
+            if not (query or "").strip():
+                return []
+            return self._assets.find_assets(
+                self.company_id, query=query,
+                tags=["screenshot", "site", "css-visual", "backdrop", "ai-backdrop"],
+                limit=20) or []
+
+        def capture_site(*, url: str, selector: str | None):
+            if not url:
+                return None
+            if not url.startswith("http"):
+                url = "https://" + url
+            import uuid as _uuid
+            from app.services.content.asset_generation_service import _STORAGE_ROOT
+            asset_id = str(_uuid.uuid4())
+            dest = _STORAGE_ROOT / self.company_id / f"{asset_id}.png"
+            out = self._assets.capture_site(url, dest, selector=selector)
+            if not out.get("success"):
+                return None
+            self._assets._save_to_db(
+                asset_id=asset_id, company_id=self.company_id, asset_type="image",
+                prompt=f"screenshot of {url}" + (f" [{selector}]" if selector else ""),
+                full_prompt="site capture " + url,
+                platform="web", style="screenshot", dimensions=f"{width}x{height}",
+                file_path=str(dest), agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["screenshot", "site", "resolved"],
+            )
+            return {"success": True, "asset_id": asset_id, "file_path": str(dest),
+                    "path": str(dest), "sections": out.get("sections") or [],
+                    "selector": selector}
+
+        def make_css(*, style: str, width: int, height: int, palette):
+            raw = self._css_visual_bytes(style=style, width=width, height=height)
+            if not raw:
+                return None
+            saved = self._assets.persist_image_bytes(
+                self.company_id, raw,
+                prompt=f"css visual / {style}",
+                platform=platform, style=f"css-{style}",
+                dimensions=f"{width}x{height}",
+                agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["css-visual", style, "resolved"],
+            )
+            return saved if saved.get("success") else None
+
+        def generate_ai(*, prompt: str, width: int, height: int):
+            if not prompt:
+                return None
+            hexes = [c for c in (self._brand_palette() or []) if str(c).startswith("#")][:3]
+            gen = self._assets.generate_image(
+                self.company_id,
+                prompt=(
+                    f"Abstract {prompt}. Photographic material study, no subject: "
+                    "no people, no objects that can be named, no devices, no interface, "
+                    "no writing or symbols anywhere in the frame.\n"
+                    + (f"Colour is drawn from {', '.join(hexes)}. " if hexes else "")
+                    + "Broad shapes, deep shadow, one source of light."
+                ),
+                platform=platform, style="minimal",
+                dimensions=f"{width}x{height}",
+                agent_role=self.ROLE, department_id=self._dept_id,
+                tags=["resolved", "ai-backdrop"], text_in_image=None,
+            )
+            return gen if gen.get("success") else None
+
+        return resolve_asset(
+            need,
+            find_existing=find_existing,
+            capture_site=capture_site,
+            make_css=make_css,
+            generate_ai=generate_ai,
+            site_url=site,
+            width=width, height=height,
+            palette=self._brand_palette(),
+        )
+
+    def _resolve_creative_asset(self, args: dict):
+        need = args.get("asset_need")
+        if not isinstance(need, dict):
+            need = {
+                "kind": "existing",
+                "query": str(args.get("query") or "").strip(),
+                "url": str(args.get("url") or "").strip(),
+                "section_hint": "",
+                "css_style": "gradient",
+                "ai_prompt": "",
+            }
+        platform = (args.get("platform") or "linkedin").strip()
+        dims, _ = _PLATFORM_DIMS.get(platform, _PLATFORM_DIMS["general"])
+        try:
+            w, h = (int(v) for v in str(dims).lower().split("x"))
+        except Exception:
+            w, h = 1200, 628
+        got = self._resolve_need(need, width=w, height=h, platform=platform)
+        if got.get("path") or got.get("source") == "none":
+            if got.get("path"):
+                self._record_asset(
+                    asset_id=str(got.get("asset_id") or ""),
+                    platform=platform,
+                    prompt=f"resolved via {got.get('source')}",
+                )
+            return (
+                {"success": True, **got,
+                 "instruction": (
+                     f"Resolved from {got.get('source')}. Sources tried, in order: "
+                     + " → ".join(got.get("tried") or [])
+                     + ". Stock was not a source. Pass path/asset_id to design_creative "
+                       "as screenshot_asset_id.")},
+                {"type": "asset_resolved", "source": got.get("source"),
+                 "agent": self.ROLE},
+            )
+        return self._err(
+            "resolve_creative_asset",
+            "nothing resolved: library empty, capture missed, CSS visual failed, "
+            "and AI did not run. Stock is not a fallback.",
+        )
+
     def _design_creative(self, args: dict):
         """Render a branded asset as a web page - the path that stops it looking generated.
 
@@ -1198,7 +1449,6 @@ class CreativeDesigner(ContentBaseAgent):
         the words are the exact words, and the arrangement belongs to the direction. A model
         is asked for a photograph or for nothing at all.
         """
-        direction = (args.get("art_direction") or "editorial").strip().lower()
         headline = (args.get("headline") or "").strip()
         if not headline:
             return self._err("design_creative", "give me the exact headline")
@@ -1234,6 +1484,23 @@ class CreativeDesigner(ContentBaseAgent):
                        "Then call this again. If the line genuinely belongs outside "
                        "their language, call again and it will render.")},
                 {"type": "note", "tool": "design_creative", "deferred": True})
+
+        # THE DIRECTOR COSTS A CALL, SO IT RUNS ONLY ONCE THE PIECE WILL EXIST. Briefing
+        # above the copy gate meant every rejected headline paid for a brief that was
+        # thrown away, and the rewrite paid for it again. Nothing before this point needs
+        # a direction, so nothing before this point asks for one.
+        brief = self._creative_brief({
+            "content": (args.get("content") or "").strip() or headline,
+            "headline": headline,
+            "subline": (args.get("subline") or "").strip(),
+            "platform": (args.get("platform") or "").strip(),
+        })
+        direction = (args.get("art_direction") or brief.get("direction")
+                     or "editorial").strip().lower()
+        params = args.get("composition_params")
+        if not isinstance(params, dict):
+            params = brief.get("composition_params") or {}
+
         shot_path = None
         ref = (args.get("screenshot_asset_id") or "").strip()
         if ref:
@@ -1286,28 +1553,73 @@ class CreativeDesigner(ContentBaseAgent):
                     + " - capture a real page instead, or drop backdrop and this renders "
                       "on the brand gradient.")
             shot_path = gen.get("file_path")
+            resolved_source = "ai"
+        elif not shot_path:
+            resolved = self._resolve_need(
+                brief.get("asset_need") or {}, width=w, height=h, platform=platform)
+            shot_path = resolved.get("path")
+            resolved_source = resolved.get("source") or "none"
+        else:
+            resolved_source = "provided"
 
+        photo_treatment = None
+        if direction == "photo" and shot_path:
+            from app.services.content.art_directions import analyze_photo
+            photo_treatment = analyze_photo(shot_path)
 
-        out = self._assets.render_art_direction(
-            self.company_id, direction=direction, width=w, height=h,
-            palette=self._brand_palette(), logo_path=logo, screenshot_path=shot_path,
-            kicker=(args.get("kicker") or "").strip(),
-            headline=headline, subline=(args.get("subline") or "").strip(),
-            footer=(args.get("footer") or "").strip(),
-            eyebrow=(args.get("eyebrow") or "").strip(),
-            agent_role=self.ROLE, department_id=self._dept_id,
+        def render_once(hint):
+            p = self._apply_qa_fix(params, hint) if hint else dict(params or {})
+            return self._assets.render_art_direction(
+                self.company_id, direction=direction, width=w, height=h,
+                palette=self._brand_palette(), logo_path=logo, screenshot_path=shot_path,
+                kicker=(args.get("kicker") or "").strip(),
+                headline=headline, subline=(args.get("subline") or "").strip(),
+                footer=(args.get("footer") or "").strip(),
+                eyebrow=(args.get("eyebrow") or "").strip(),
+                composition_params=p,
+                photo_treatment=photo_treatment,
+                agent_role=self.ROLE, department_id=self._dept_id,
+            )
+
+        last_path = {"p": ""}
+
+        def inspect(asset_id, platform=""):
+            return self._inspect_design(
+                asset_id or "",
+                file_path=last_path["p"],
+                intended_platform=platform,
+            )
+
+        def render_and_remember(hint):
+            result = render_once(hint)
+            last_path["p"] = result.get("file_path") or ""
+            return result
+
+        loop = self._qa_rerender_loop(
+            render_once=render_and_remember,
+            inspect=inspect,
+            platform=platform,
         )
+        out = loop["out"]
         if not out.get("success"):
             return self._err("design_creative", str(out.get("error"))[:220])
         self._record_asset(asset_id=out["asset_id"], platform=platform, prompt=headline)
+        qa = loop.get("qa") or {}
         return (
             {"success": True, "asset_id": out.get("asset_id"),
              "art_direction": out.get("direction"), "file_path": out.get("file_path"),
              "size": f"{out.get('width')}x{out.get('height')}",
              "screenshot_used": out.get("screenshot_used"),
+             "visual_idea": brief.get("visual_idea"),
+             "composition_params": params,
+             "asset_source": resolved_source,
+             "qa_pass": qa.get("pass"),
+             "qa_rerendered": loop.get("rerendered"),
              "instruction": ("Rendered and stored, with the real logo and the exact "
                              "headline. Say which direction it uses and what it reads. "
-                             "Do not claim it was posted.")},
+                             + ("QA failed once; the second render is what shipped."
+                                if loop.get("rerendered") else "QA passed; it can ship.")
+                             + " Do not claim it was posted.")},
             {"type": "creative_designed", "asset_id": out.get("asset_id"),
              "direction": out.get("direction"), "agent": self.ROLE})
 
@@ -2029,89 +2341,184 @@ class CreativeDesigner(ContentBaseAgent):
         except Exception:
             return None
 
-    def _design_qa(self, args: dict):
+    @staticmethod
+    def _apply_qa_fix(params: dict, hint) -> dict:
+        """Translate a QA fail into one composition tweak. Never a new direction."""
+        p = dict(params or {})
+        h = str(hint or "").lower()
+        if any(w in h for w in ("legib", "contrast", "veil", "overlay", "read", "light")):
+            p["overlay"] = "band"
+            p["text_anchor"] = "bottom-left"
+        if any(w in h for w in ("clutter", "busy", "nodes", "crowded")):
+            p["figure_scale"] = "compact"
+            p["show_nodes"] = "no"
+        return p
+
+    def _inspect_design(
+        self,
+        asset_id: str = "",
+        *,
+        file_path: str = "",
+        intended_platform: str = "",
+        vision: bool = True,
+    ) -> dict:
+        """Measured pass/fail. The loop uses this; the tool wraps it for chat."""
         import os
         from math import gcd
         from pathlib import Path as _P
-        asset_id = (args.get("asset_id") or "").strip()
-        if not asset_id:
-            return self._err("design_qa", "asset_id required")
-        intended = (args.get("intended_platform") or "").strip().lower()
 
-        # Find the asset record so we read the REAL file, not a guess.
         rec = None
-        try:
-            res = (self._assets._db.table("creative_assets").select("*")
-                   .eq("company_id", self.company_id).eq("id", asset_id).limit(1).execute())
-            rec = (res.data or [None])[0]
-        except Exception:
-            rec = None
-        if not rec:
-            return self._err("design_qa",
-                             f"No asset {asset_id[:8]} found for this company - cannot QA an asset "
-                             "that is not in the store. Check the id.")
-        rel = rec.get("file_path") or ""
-        root = _P(__file__).resolve().parents[3]
-        abs_path = root / rel
-        if not rel or not abs_path.exists():
-            return self._err("design_qa",
-                             f"Asset {asset_id[:8]} record exists but its file is missing on disk "
-                             f"({rel or 'no path'}). Cannot inspect what is not there.")
+        aid = (asset_id or "").strip()
+        abs_path = _P(file_path) if file_path else None
+        if abs_path and not abs_path.is_file():
+            abs_path = None
+        if aid and abs_path is None:
+            try:
+                rec = self._assets.get_company_asset(self.company_id, aid)
+            except Exception:
+                rec = None
+            if rec:
+                found = self._assets.resolve_asset_file(rec)
+                abs_path = found
+        if abs_path is None or not _P(abs_path).is_file():
+            return {
+                "pass": False,
+                "failed_checks": ["missing-file"],
+                "findings": [],
+                "vision_review": "",
+                "fix_hint": "missing file",
+                "asset_id": aid,
+            }
 
+        abs_path = _P(abs_path)
         size_kb = round(os.path.getsize(abs_path) / 1024, 1)
         dims = self._png_dimensions(abs_path)
-        stored_dims = rec.get("dimensions") or ""
+        stored_dims = (rec or {}).get("dimensions") or ""
         findings: list[dict] = []
+        failed: list[str] = []
         if dims:
             w, h = dims
             g = gcd(w, h) or 1
             aspect = f"{w // g}:{h // g}"
+            res_ok = min(w, h) >= 600
             findings.append({"check": "resolution", "value": f"{w}x{h}px",
-                             "verdict": "ok" if min(w, h) >= 600 else "low - may look soft when scaled up"})
+                             "verdict": "ok" if res_ok else "low - may look soft when scaled up"})
+            if not res_ok:
+                failed.append("resolution")
             findings.append({"check": "aspect_ratio", "value": aspect, "verdict": "measured"})
+            intended = (intended_platform or "").strip().lower()
             if intended:
                 target = _PLATFORM_DIMS.get(intended, (None, None))[1]
                 if target:
+                    match = target == aspect
                     findings.append({"check": f"fit for {intended}", "value": f"needs {target}",
-                                     "verdict": "match" if target == aspect else f"mismatch - is {aspect}"})
+                                     "verdict": "match" if match else f"mismatch - is {aspect}"})
+                    if not match:
+                        failed.append("aspect")
             if stored_dims and stored_dims.replace(" ", "") != f"{w}x{h}":
-                findings.append({"check": "requested vs actual", "value": f"asked {stored_dims}, got {w}x{h}",
+                findings.append({"check": "requested vs actual",
+                                 "value": f"asked {stored_dims}, got {w}x{h}",
                                  "verdict": "differs - image model reshapes to its own sizes"})
         else:
             findings.append({"check": "resolution", "value": "unreadable header",
                              "verdict": "not a standard PNG - cannot measure"})
+            failed.append("unreadable")
         findings.append({"check": "file_size", "value": f"{size_kb} KB",
                          "verdict": "heavy - consider compressing" if size_kb > 3000 else "ok"})
 
-        # Vision pass: legibility + on-brand look, grounded in the actual pixels.
-        vision = ""
-        try:
-            import base64
-            with open(abs_path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode()
-            from app.core.vision import describe_image
-            ident = self._load_brand_identity()
-            brand_q = ""
-            if ident and (ident.get("colors")):
-                pal = ", ".join(c.get("hex") for c in ident["colors"] if isinstance(c, dict) and c.get("hex"))
-                brand_q = f" The brand palette is {pal} - does the image use these colours?"
-            vision = describe_image(
-                b64,
-                "You are doing design QA. Is any text legible and large enough? Is it visually "
-                "balanced and uncluttered? Any obvious artefacts or spelling errors in text?"
-                + brand_q + " Be specific and critical; do not be reassuring by default.")
-        except Exception as e:
-            vision = f"(vision check unavailable: {e})"
+        vision_txt = ""
+        vision_fail = False
+        if vision:
+            try:
+                import base64
+                with open(abs_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode()
+                from app.core.vision import describe_image
+                ident = self._load_brand_identity() if hasattr(self, "_load_brand_identity") else None
+                brand_q = ""
+                if ident and ident.get("colors"):
+                    pal = ", ".join(
+                        c.get("hex") for c in ident["colors"]
+                        if isinstance(c, dict) and c.get("hex"))
+                    brand_q = f" The brand palette is {pal}."
+                vision_txt = describe_image(
+                    b64,
+                    "Design QA. Return JSON only: "
+                    '{"pass": true|false, "legible": true|false, "balanced": true|false, '
+                    '"issues": ["short strings"]}. pass=false only for unreadable type, '
+                    "clipped headlines, or a composition too cluttered to ship."
+                    + brand_q)
+                blob = self._json_blob(vision_txt) if hasattr(self, "_json_blob") else None
+                if isinstance(blob, dict) and blob.get("pass") is False:
+                    vision_fail = True
+                    failed.append("vision")
+                    issues = blob.get("issues") or []
+                    if issues:
+                        vision_txt = "; ".join(str(i) for i in issues[:4])
+            except Exception as e:
+                vision_txt = f"(vision check unavailable: {e})"
 
-        rows = [[f["check"], f["value"], f["verdict"]] for f in findings]
+        if vision_fail:
+            fix = vision_txt or "heavier overlay, type in the quiet region"
+        elif "resolution" in failed or "unreadable" in failed:
+            fix = "re-render at platform size"
+        elif "aspect" in failed:
+            fix = "re-render at the intended platform aspect"
+        else:
+            fix = ""
+
+        return {
+            "pass": not failed,
+            "failed_checks": failed,
+            "findings": findings,
+            "vision_review": vision_txt,
+            "fix_hint": fix,
+            "asset_id": aid,
+        }
+
+    def _qa_rerender_loop(self, *, render_once, inspect, platform: str = "") -> dict:
+        """On fail: one re-render, then ship. A second fail still ships. Never a third."""
+        out = render_once(None)
+        qa = inspect(out.get("asset_id") or "", platform)
+        attempts = 1
+        rerendered = False
+        if not qa.get("pass"):
+            out = render_once(qa.get("fix_hint") or "")
+            qa = inspect(out.get("asset_id") or "", platform)
+            attempts = 2
+            rerendered = True
+        return {
+            "out": out,
+            "qa": qa,
+            "rerendered": rerendered,
+            "qa_attempts": attempts,
+        }
+
+    def _design_qa(self, args: dict):
+        asset_id = (args.get("asset_id") or "").strip()
+        if not asset_id:
+            return self._err("design_qa", "asset_id required")
+        intended = (args.get("intended_platform") or "").strip().lower()
+        qa = self._inspect_design(asset_id, intended_platform=intended)
+        if qa.get("failed_checks") == ["missing-file"] and not qa.get("findings"):
+            return self._err(
+                "design_qa",
+                f"No asset {asset_id[:8]} found for this company, or its file is missing.")
+        rows = [[f["check"], f["value"], f["verdict"]] for f in qa.get("findings") or []]
         self._publish_table(f"Design QA - {asset_id[:8]}", ["check", "value", "verdict"], rows)
+        verdict = "ship" if qa.get("pass") else "fix-once then ship"
         return (
-            {"success": True, "asset_id": asset_id, "file": rel,
-             "measured": findings, "vision_review": vision,
-             "instruction": "Report the measured checks (all from the real file) and the vision review. "
-                            "If anything is a mismatch/low/heavy, recommend a concrete fix (regenerate at "
-                            "correct aspect, increase contrast, etc.). End with a ship / fix-first verdict."},
-            {"type": "design_qa", "asset_id": asset_id[:8], "agent": self.ROLE},
+            {"success": True, "asset_id": asset_id,
+             "measured": qa.get("findings"), "vision_review": qa.get("vision_review"),
+             "pass": qa.get("pass"), "failed_checks": qa.get("failed_checks"),
+             "verdict": verdict,
+             "instruction": (
+                 "Report the measured checks (all from the real file) and the vision review. "
+                 + ("Ship it." if qa.get("pass") else
+                    "It failed QA. The pipeline re-renders once, then ships - not a loop. "
+                    "Say what failed and that the second render is what goes out."))},
+            {"type": "design_qa", "asset_id": asset_id[:8], "agent": self.ROLE,
+             "pass": qa.get("pass")},
         )
 
     # ---- coordinated campaign set --------------------------------------------

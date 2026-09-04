@@ -21,11 +21,18 @@ from __future__ import annotations
 
 import base64
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+
+def _px(img) -> list:
+    """Pixel values. Pillow 14 drops getdata; older versions have no get_flattened_data."""
+    fn = getattr(img, "get_flattened_data", None) or img.getdata
+    return list(fn())
 
 DIRECTIONS = ("editorial", "spotlight", "product", "quote", "grid", "photo")
 
@@ -50,28 +57,137 @@ def _data_uri(path: str | None) -> str:
         return ""
 
 
-def image_is_light(path: str | None, *, band: float = 0.45) -> bool:
+@dataclass(frozen=True)
+class PhotoTreatment:
+    """What `image_is_light` actually has to answer before type can leave the bottom edge.
+
+    `is_light` is the original question (the lower band, for the veil). `focal_point` is
+    where the picture is doing something, and `text_safe` is the quiet rectangle opposite
+    it. Asymmetric photo layouts are only safe once both of those exist.
+    """
+    is_light: bool
+    focal_x: float
+    focal_y: float
+    text_safe: tuple[float, float, float, float]  # x, y, w, h in 0-1
+    text_anchor: str
+    mean_luma: float = 0.0
+
+    def __bool__(self) -> bool:
+        return self.is_light
+
+    @property
+    def focal_point(self) -> tuple[float, float]:
+        return (self.focal_x, self.focal_y)
+
+
+_EMPTY_TREATMENT = PhotoTreatment(
+    is_light=False, focal_x=0.5, focal_y=0.45,
+    text_safe=(0.05, 0.58, 0.90, 0.36), text_anchor="bottom-left",
+)
+
+
+def analyze_photo(path: str | None, *, band: float = 0.45) -> PhotoTreatment:
+    """Measure luminance, focal point, and a text-safe rectangle from the pixels."""
+    if not path:
+        return _EMPTY_TREATMENT
+    try:
+        from PIL import Image, ImageFilter, ImageStat
+        img = Image.open(path).convert("L")
+    except Exception as e:
+        log.debug(f"luminance read failed for {path}: {e}")
+        return _EMPTY_TREATMENT
+
+    w, h = img.size
+    if w < 8 or h < 8:
+        return _EMPTY_TREATMENT
+
+    # Original contract: only the bottom band decides the veil, because that is
+    # where type used to sit. Keep measuring it even when type moves.
+    strip = img.crop((0, int(h * (1 - band)), w, h)).resize((60, 24))
+    band_px = _px(strip)
+    band_mean = sum(band_px) / max(len(band_px), 1)
+    is_light = band_mean > 118
+
+    small = img.resize((60, 36))
+    # High-pass-ish: detail = local variance. A face, a UI, a product - those are
+    # the cells with edges. A sky, a wall, a gradient - those are safe for type.
+    edges = small.filter(ImageFilter.FIND_EDGES)
+    cols, rows = 6, 4
+    cw, ch = 60 // cols, 36 // rows
+    cells: list[tuple[float, float, float, float, float]] = []  # cx, cy, std, mean, edge
+    pixels = _px(small)
+    edge_px = _px(edges)
+
+    def cell_stats(c: int, r: int) -> tuple[float, float, float]:
+        xs, ys = c * cw, r * ch
+        vals, eds = [], []
+        for y in range(ys, ys + ch):
+            for x in range(xs, xs + cw):
+                i = y * 60 + x
+                vals.append(pixels[i])
+                eds.append(edge_px[i])
+        n = max(len(vals), 1)
+        mean = sum(vals) / n
+        var = sum((v - mean) ** 2 for v in vals) / n
+        return mean, var ** 0.5, sum(eds) / n
+
+    best_i, best_score = 0, -1.0
+    for r in range(rows):
+        for c in range(cols):
+            mean, std, edge = cell_stats(c, r)
+            cx = (c + 0.5) / cols
+            cy = (r + 0.5) / rows
+            cells.append((cx, cy, std, mean, edge))
+            score = std + edge * 0.4
+            if score > best_score:
+                best_score, best_i = score, len(cells) - 1
+    fx, fy = cells[best_i][0], cells[best_i][1]
+
+    # Text-safe: low detail, far from the focal cell, and either dark enough for
+    # white type or light enough for dark type.
+    best_safe, best_safe_score = cells[0], -1e9
+    for cx, cy, std, mean, edge in cells:
+        dist = ((cx - fx) ** 2 + (cy - fy) ** 2) ** 0.5
+        contrast = 1.0 if (mean < 90 or mean > 165) else 0.35
+        quiet = max(0.0, 40.0 - std) + max(0.0, 30.0 - edge)
+        score = quiet * 1.4 + dist * 80 + contrast * 20
+        if score > best_safe_score:
+            best_safe_score, best_safe = score, (cx, cy, std, mean, edge)
+    sx, sy = best_safe[0], best_safe[1]
+    # Grow a box around the quiet cell, clamped inside the frame.
+    box_w, box_h = 0.42, 0.38
+    x0 = min(max(sx - box_w / 2, 0.04), 1.0 - box_w - 0.04)
+    y0 = min(max(sy - box_h / 2, 0.08), 1.0 - box_h - 0.04)
+    if sx >= 0.55 and sy >= 0.5:
+        anchor = "bottom-right"
+    elif sx >= 0.55:
+        anchor = "right"
+    elif sy >= 0.55:
+        anchor = "bottom-left"
+    else:
+        anchor = "left"
+    mean_luma = ImageStat.Stat(small).mean[0]
+    return PhotoTreatment(
+        is_light=is_light,
+        focal_x=fx, focal_y=fy,
+        text_safe=(x0, y0, box_w, box_h),
+        text_anchor=anchor,
+        mean_luma=mean_luma,
+    )
+
+
+def image_is_light(path: str | None, *, band: float = 0.45) -> PhotoTreatment:
     """Is the lower part of this picture light enough to swallow white type?
+
+    Upgraded: still truthy/falsey for the original veil question, and now also
+    carries focal-point + text-safe region so photo type can sit off-center.
 
     Not a detail. The photo direction assumed a dark photograph and laid white type over a
     fixed dark veil; handed a screenshot of a cream website it produced a headline that
     could not be read at all. Any site can be captured, so the veil cannot be decided in
     advance - it has to be decided from the pixels that are actually there.
-
-    Only the bottom band is measured, because that is the only part the type sits on.
     """
-    if not path:
-        return False
-    try:
-        from PIL import Image
-        img = Image.open(path).convert("L")
-        w, h = img.size
-        strip = img.crop((0, int(h * (1 - band)), w, h)).resize((60, 24))
-        pixels = list(strip.getdata())
-        return (sum(pixels) / max(len(pixels), 1)) > 118
-    except Exception as e:
-        log.debug(f"luminance read failed for {path}: {e}")
-        return False
+    return analyze_photo(path, band=band)
 
 
 def _pal(palette: list[str] | None) -> tuple[str, str]:
@@ -80,6 +196,92 @@ def _pal(palette: list[str] | None) -> tuple[str, str]:
     accent = hexes[0] if hexes else "#6f35b2"
     deep = hexes[1] if len(hexes) > 1 else accent
     return accent, deep
+
+
+def _spotlight_params(params: dict | None) -> dict:
+    p = params if isinstance(params, dict) else {}
+    return {
+        "figure_scale": str(p.get("figure_scale") or "auto").lower(),
+        "figure_align": str(p.get("figure_align") or "left").lower(),
+        "copy_place": str(p.get("copy_place") or "beside").lower(),
+        "show_nodes": str(p.get("show_nodes") or "auto").lower(),
+    }
+
+
+def _photo_params(params: dict | None) -> dict:
+    p = params if isinstance(params, dict) else {}
+    return {
+        "text_anchor": str(p.get("text_anchor") or "auto").lower(),
+        "overlay": str(p.get("overlay") or "scrim").lower(),
+        "crop": str(p.get("crop") or "cover").lower(),
+    }
+
+
+def _photo_veil(anchor: str, overlay: str, light: bool) -> str:
+    """The veil faces the type, not a fixed bottom edge.
+
+    A right-anchored headline under a bottom scrim is how the type ended up sitting on
+    the brightest part of the photograph. Overlay and anchor have to agree.
+    """
+    if overlay == "none":
+        return "transparent"
+    heavy = bool(light)
+    if overlay == "band":
+        if anchor in ("right", "bottom-right"):
+            return "linear-gradient(90deg,transparent 18%,#07060bEE 64%)"
+        if anchor == "left":
+            return "linear-gradient(270deg,transparent 18%,#07060bEE 64%)"
+        return "linear-gradient(0deg,#07060bF2 0%,#07060bD8 52%,transparent 82%)"
+    if anchor in ("right", "bottom-right"):
+        return ("linear-gradient(90deg,transparent 16%,#07060bF0 100%)" if heavy else
+                "linear-gradient(90deg,transparent 30%,#07060bC0 100%)")
+    if anchor == "left":
+        return ("linear-gradient(270deg,transparent 16%,#07060bF0 100%)" if heavy else
+                "linear-gradient(270deg,transparent 30%,#07060bC0 100%)")
+    return ("linear-gradient(0deg,#07060bFA 12%,#07060bE0 42%,#07060b70 72%,#07060b30 100%)"
+            if heavy else
+            "linear-gradient(0deg,#07060bF0 4%,#07060b90 34%,transparent 66%)")
+
+
+def _photo_copy_css(anchor: str, treatment=None) -> str:
+    """Where the type sits. `auto` uses the treatment's text-safe box when present."""
+    if anchor == "auto":
+        box = getattr(treatment, "text_safe", None) if treatment is not None else None
+        if box and len(box) == 4:
+            x, y, w, h = (float(v) for v in box)
+            x, y = max(0.04, x), max(0.04, y)
+            w, h = max(0.32, w), max(0.22, h)
+            # THE MARK OWNS THE TOP-LEFT AND DOES NOT MOVE. It is placed absolutely at
+            # top:52px/left:62px, so a text-safe box measured into that same corner set
+            # the headline straight through the logo - two of twenty real captures did
+            # exactly that, and the kicker came out buried under the first word. The box
+            # is advisory; the mark is fixed, so the copy is what gives way.
+            if x < 0.34:
+                y = max(y, 0.22)
+            return (f"left:{x * 100:.1f}%;top:{y * 100:.1f}%;width:{w * 100:.1f}%;"
+                    f"min-height:{h * 100:.1f}%;right:auto;bottom:auto")
+        anchor = (getattr(treatment, "text_anchor", None) or "bottom-left") if treatment else "bottom-left"
+    if anchor == "bottom-right":
+        return "left:auto;right:62px;bottom:56px;top:auto;width:48%"
+    if anchor == "right":
+        return "left:auto;right:62px;top:18%;bottom:56px;width:42%"
+    if anchor == "left":
+        return "left:62px;right:auto;top:18%;bottom:56px;width:42%"
+    return "left:62px;right:62px;bottom:56px;top:auto"
+
+
+def _photo_object_position(treatment=None) -> str:
+    if treatment is None:
+        return "50% 50%"
+    fx = getattr(treatment, "focal_x", None)
+    fy = getattr(treatment, "focal_y", None)
+    if fx is None or fy is None:
+        pt = getattr(treatment, "focal_point", None)
+        if pt and len(pt) == 2:
+            fx, fy = pt
+    if fx is None or fy is None:
+        return "50% 50%"
+    return f"{float(fx) * 100:.1f}% {float(fy) * 100:.1f}%"
 
 
 def build(
@@ -95,6 +297,8 @@ def build(
     subline: str = "",
     footer: str = "",
     eyebrow: str = "",
+    composition_params: dict | None = None,
+    photo_treatment: object | None = None,
 ) -> str:
     """The full HTML for one creative. Everything is embedded; nothing is fetched later."""
     accent, deep = _pal(palette)
@@ -171,18 +375,38 @@ def build(
         else:
             # No figure at all: this direction has no hero, so it must not pretend to one.
             big, rest = "", head_lines
-        nodes = ""
+        sp = _spotlight_params(composition_params)
         digits = _re.sub(r"[^0-9]", "", big)
-        if digits and 1 <= int(digits) <= 12:
-            dots = "".join(f'<i style="--d:{n * 60}ms"></i>' for n in range(int(digits)))
+        n = int(digits) if digits else 0
+        # ONE DOT PER THING. The row is a tally, so it only reads when the figure is a
+        # count small enough to draw. `yes` used to clamp anything into range, which put
+        # twelve dots under "40%" - a tally of nothing, on the frame's only idea. `yes`
+        # now means "draw them if they can be drawn", never "invent a number that fits",
+        # and a figure carrying a unit (%, x, +) is not a count of anything.
+        if sp["show_nodes"] == "no" or not big.strip().isdigit() or not (1 <= n <= 12):
+            nodes = ""
+        else:
+            dots = "".join(f'<i style="--d:{i * 60}ms"></i>' for i in range(n))
             nodes = f'<div class="nodes">{dots}</div>'
-        num_size = 340 if len(big) <= 2 else (250 if len(big) <= 4 else 170)
+        if sp["figure_scale"] == "hero":
+            num_size = 340
+        elif sp["figure_scale"] == "large":
+            num_size = 250
+        elif sp["figure_scale"] == "compact":
+            num_size = 170
+        else:
+            num_size = 340 if len(big) <= 2 else (250 if len(big) <= 4 else 170)
         # The figure is measured, not guessed: what is left after it is what the
         # words get, and the words are then set to fill it. Short copy comes out
         # large and long copy small, which is what keeps the frame full either way.
-        _room = 1200 - 128 - (num_size * 0.60 * len(big)) - 34
+        _room = 1200 - 128 - (num_size * 0.60 * max(len(big), 1)) - 34
         _longest = max((len(x) for x in rest), default=1)
         said_size = int(max(34, min(104, _room / max(_longest, 1) / 0.53)))
+        hero_cls = "hero"
+        if sp["figure_align"] == "center":
+            hero_cls += " figure-center"
+        if sp["copy_place"] == "below":
+            hero_cls += " copy-below"
         return base + f"""<style>
           body{{background:radial-gradient(120% 90% at 78% 18%,{deep}55 0%,#0b0910 62%),#0b0910;
                 color:#fff;padding:56px 64px;display:flex;flex-direction:column;
@@ -191,18 +415,19 @@ def build(
                  font-size:13px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
                  color:#a49db4}}
           .hero{{display:flex;align-items:stretch;gap:38px;width:100%}}
+          .hero.figure-center{{justify-content:center}}
+          /* justify-content cannot move a child that is still allowed to grow. With
+             .said on flex:1 the words ate every spare pixel, the figure stayed hard
+             left, and `figure_align: center` rendered identically to `left` - a
+             parameter the Director could set and never see honoured. */
+          .hero.figure-center .said{{flex:0 1 auto}}
+          .hero.copy-below{{flex-direction:column;align-items:flex-start;gap:18px}}
+          .hero.figure-center.copy-below{{align-items:center;text-align:center}}
           .wrapline{{display:block}}
           .num{{font-size:{num_size}px;font-weight:900;line-height:.78;letter-spacing:-.05em;
                 white-space:nowrap;
                 background:linear-gradient(180deg,#fff 34%,{accent} 100%);
                 -webkit-background-clip:text;background-clip:text;color:transparent}}
-          /* Wider and larger: the words used to sit in a 14ch column beside the
-                 figure, which is how the hero ended up occupying the left forty percent
-                 and the rest of the canvas ended up doing nothing. */
-          /* Words and rule sit together at the foot of the numeral, as one block.
-             Spreading them to the column's ends filled the right side but opened a
-             300px hole between them, which is not an improvement on the hole it
-             replaced - the space beside the top of the figure is meant to be empty. */
           .said{{flex:1;min-width:0;display:flex;flex-direction:column;
                 justify-content:flex-end;gap:26px;padding-bottom:4px}}
           .said div{{font-size:{said_size}px;font-weight:800;line-height:1.06;letter-spacing:-.025em}}
@@ -218,9 +443,7 @@ def build(
         </style>
         <div class="meta"><span>{kicker}</span><span>{eyebrow}</span></div>
         <div class="wrapline">
-          <!-- With no figure the empty .num still spent the flex gap, indenting the
-               headline 38px off the kicker and the subline it is meant to align with. -->
-          <div class="hero">{f'<div class="num">{big}</div>' if big else ''}
+          <div class="{hero_cls}">{f'<div class="num">{big}</div>' if big else ''}
             <div class="said"><div class="words">{''.join(f'<div>{ln}</div>' for ln in rest)}</div>{nodes}</div></div>
         </div>
         <div class="bottom">
@@ -299,24 +522,33 @@ def build(
         </body></html>"""
 
     if direction == "photo":
-        # A photograph carries the frame and the type gets out of its way: everything is
-        # anchored bottom-left under a scrim, which is the only arrangement that stays
-        # readable whatever the picture turns out to be.
+        # A photograph carries the frame. Type sits where composition_params say, not
+        # always bottom-left - but only once a treatment has named a quiet region.
+        # Without one, auto falls back to the old bottom-left scrim, which is the only
+        # arrangement that stays readable on an unmeasured picture.
+        pp = _photo_params(composition_params)
         bg = (f'<img class="bg" src="{shot}">' if shot else
               f'<div class="bg none"></div>')
-        # Measured, not assumed. A light picture needs a far heavier veil, and the type
-        # under it stops being white.
-        light = image_is_light(screenshot_path)
-        veil = ("linear-gradient(0deg,#07060bFA 12%,#07060bE0 42%,#07060b70 72%,#07060b30 100%)"
-                if light else
-                "linear-gradient(0deg,#07060bF0 4%,#07060b90 34%,transparent 66%)")
+        light = bool(image_is_light(screenshot_path))
+        if photo_treatment is not None:
+            light = bool(photo_treatment)
+        anchor = pp["text_anchor"]
+        if anchor == "auto" and photo_treatment is not None:
+            anchor = getattr(photo_treatment, "text_anchor", None) or "auto"
+        veil = _photo_veil(anchor if anchor != "auto" else "bottom-left",
+                           pp["overlay"], light)
+        copy_css = _photo_copy_css(pp["text_anchor"], photo_treatment)
+        fit = "contain" if pp["crop"] == "contain" else "cover"
+        pos = _photo_object_position(photo_treatment)
         sub_col = "#d6cfe2" if light else "#cdc6d8"
+        type_col = "#14131a" if light and pp["overlay"] == "none" else "#fff"
         return base + f"""<style>
-          body{{background:#0b0910;color:#fff;position:relative}}
-          .bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}}
+          body{{background:#0b0910;color:{type_col};position:relative}}
+          .bg{{position:absolute;inset:0;width:100%;height:100%;
+               object-fit:{fit};object-position:{pos}}}
           .bg.none{{background:linear-gradient(140deg,{deep} 0%,#0b0910 70%)}}
           .scrim{{position:absolute;inset:0;background:{veil}}}
-          .copy{{position:absolute;left:62px;right:62px;bottom:56px}}
+          .copy{{position:absolute;{copy_css}}}
           .k{{font-size:12px;font-weight:800;letter-spacing:.2em;text-transform:uppercase;
               color:{accent};margin-bottom:14px}}
           h1{{font-size:56px;font-weight:800;line-height:1.06;letter-spacing:-.03em;

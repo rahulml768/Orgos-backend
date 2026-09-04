@@ -1052,6 +1052,8 @@ class AssetGenerationService:
         subline: str = "",
         footer: str = "",
         eyebrow: str = "",
+        composition_params: dict | None = None,
+        photo_treatment: object | None = None,
         agent_role: str = "",
         department_id: str | None = None,
     ) -> dict:
@@ -1077,6 +1079,8 @@ class AssetGenerationService:
             logo_path=logo_path, screenshot_path=screenshot_path,
             kicker=kicker, headline=headline, subline=subline,
             footer=footer, eyebrow=eyebrow,
+            composition_params=composition_params,
+            photo_treatment=photo_treatment,
         )
         asset_id = str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id
