@@ -20,6 +20,7 @@ that argument is what "AI template" actually looks like.
 from __future__ import annotations
 
 import base64
+import re
 from pathlib import Path
 
 from app.core.logger import get_logger
@@ -100,6 +101,11 @@ def build(
     logo = _data_uri(logo_path)
     shot = _data_uri(screenshot_path)
     head_lines = [ln.strip() for ln in (headline or "").split("\n") if ln.strip()]
+    # A HEADLINE MUST NOT BREAK INSIDE A WORD. CSS breaks after a hyphen by default, so
+    # "170,000 calls served on-chain" came back set as "...on-" / "chain" - the compound
+    # split down the middle of the only word carrying the news. Only hyphens BETWEEN
+    # word characters are made non-breaking; a dash used as punctuation still breaks.
+    head_lines = [re.sub(r"(?<=\w)-(?=\w)", "\u2011", ln) for ln in head_lines]
     sub_lines = [ln.strip() for ln in (subline or "").split("\n") if ln.strip()]
     direction = direction if direction in DIRECTIONS else "editorial"
 
@@ -108,8 +114,12 @@ def build(
       html,body{{width:{width}px;height:{height}px;overflow:hidden;
                  font-family:Inter,"Segoe UI","Helvetica Neue",system-ui,sans-serif;
                  -webkit-font-smoothing:antialiased}}
+      /* `anywhere` let the renderer break mid-word to avoid overflow, which is how a
+         brand name could arrive split in half. Type is now fitted to the frame before
+         the screenshot is taken, so nothing needs that licence: break at spaces, and
+         break inside a word only when one word is genuinely wider than the line. */
       h1,h1 div,p,blockquote,blockquote div,.said div,.card .t,.aside{{
-        overflow-wrap:anywhere;word-break:break-word}}
+        overflow-wrap:break-word;word-break:normal;hyphens:none}}
     </style></head><body>"""
 
     if direction == "editorial":

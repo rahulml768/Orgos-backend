@@ -141,32 +141,32 @@ class AssetGenerationService:
                     "Could not generate from the reference image"
                 )
                 return {"success": False, "error": detail}
-        elif provider == "recraft":
-            image_bytes = self._call_recraft(full_prompt, aspect_ratio, style)
-            if not image_bytes and ZEROG_API_KEY and IMAGE_PROVIDER == "auto":
-                log.warning("Recraft failed - falling back to 0G")
-                image_bytes = self._call_zerog_image(full_prompt, aspect_ratio)
-            if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
-                log.warning("Recraft failed - falling back to Hugging Face (lower quality)")
-                image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
-        elif provider == "zerog":
-            image_bytes = self._call_zerog_image(full_prompt, aspect_ratio)
-            if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
-                log.info("0G image failed - falling back to Gemini")
-                image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
-        elif provider == "huggingface":
-            image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
-            if not image_bytes and GEMINI_API_KEY and IMAGE_PROVIDER == "auto":
-                log.info("HF image failed - falling back to Gemini")
-                image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
         else:
-            # generateContent first: the Imagen :predict models are closed to new keys.
-            image_bytes = self._call_gemini_image(full_prompt, aspect_ratio)
-            if not image_bytes:
-                image_bytes = self._call_imagen(full_prompt, aspect_ratio)
-            if not image_bytes and HF_TOKEN and IMAGE_PROVIDER == "auto":
-                log.info("Imagen failed - falling back to Hugging Face")
-                image_bytes = self._call_huggingface(full_prompt, aspect_ratio)
+            # ONE CHAIN, NOT FOUR. Each provider carried its own hand-written list of what
+            # to try after it, and every list was missing something: the Gemini branch fell
+            # through to Hugging Face and never reached 0G, so on an account holding a
+            # working, paid 0G key a creative failed with a DNS error from a service that
+            # no longer serves image models at all. Naming the order in one place means a
+            # provider added later is reachable from everywhere, rather than from whichever
+            # branches someone remembered to edit.
+            attempt = {
+                "recraft": lambda p, r: self._call_recraft(p, r, style),
+                # generateContent first: the Imagen :predict models are closed to new keys.
+                "gemini": lambda p, r: (self._call_gemini_image(p, r)
+                                        or self._call_imagen(p, r)),
+                "zerog": self._call_zerog_image,
+                "huggingface": self._call_huggingface,
+            }
+            have = {"recraft": RECRAFT_API_KEY, "gemini": GEMINI_API_KEY,
+                    "zerog": ZEROG_API_KEY, "huggingface": HF_TOKEN}
+            chain = [provider] + ([p for p in self._PROVIDER_ORDER
+                                   if p != provider and have.get(p)]
+                                  if IMAGE_PROVIDER == "auto" else [])
+            for name in chain:
+                image_bytes = attempt[name](full_prompt, aspect_ratio)
+                if image_bytes:
+                    break
+                log.warning(f"image provider {name} produced nothing")
 
         if not image_bytes:
             detail = getattr(self, "_last_image_error", None) or "Image generation failed"
@@ -338,6 +338,15 @@ class AssetGenerationService:
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
+    #: Best first. The single place this order is written down - both the choice of a
+    #: primary and the fallback chain read it, so they can no longer disagree.
+    #: Recraft is the quality tier. Gemini outranks 0G because 0G, asked for a token,
+    #: twice engraved a letter nobody asked for - a habit that costs nothing on an
+    #: abstract backdrop and ruins a product still. Hugging Face is last because its free
+    #: inference no longer serves image models at all (410 deprecated).
+    _PROVIDER_ORDER = ("recraft", "gemini", "zerog", "huggingface")
+
+
     @staticmethod
     def _resolve_image_provider() -> str | None:
         if IMAGE_PROVIDER == "recraft":
@@ -348,21 +357,13 @@ class AssetGenerationService:
             return "gemini" if GEMINI_API_KEY else None
         if IMAGE_PROVIDER == "zerog":
             return "zerog" if ZEROG_API_KEY else None
-        # auto - best available first. Gemini outranks HF because HF's free inference
-        # provider no longer serves image models at all (410 deprecated), so trying it
-        # first only buys two timeouts before the same fallback.
-        if RECRAFT_API_KEY:
-            return "recraft"
-        if GEMINI_API_KEY:
-            return "gemini"
-        # 0G before Hugging Face: measured on this account it returns a usable 1024px
-        # image in 11-16s for $0.0088, while HF's free inference no longer serves image
-        # models at all. It sits BELOW Gemini because Gemini set requested typography
-        # correctly and 0G, asked for a token, twice stamped a letter nobody asked for.
-        if ZEROG_API_KEY:
-            return "zerog"
-        if HF_TOKEN:
-            return "huggingface"
+        if IMAGE_PROVIDER != "auto":
+            return None
+        have = {"recraft": RECRAFT_API_KEY, "gemini": GEMINI_API_KEY,
+                "zerog": ZEROG_API_KEY, "huggingface": HF_TOKEN}
+        for name in AssetGenerationService._PROVIDER_ORDER:
+            if have.get(name):
+                return name
         return None
 
     @staticmethod
