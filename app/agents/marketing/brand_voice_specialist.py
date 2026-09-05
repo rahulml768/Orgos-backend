@@ -350,6 +350,11 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             # hero that rule is right; in a feed the same first sentence twice a week
             # stops being positioning and becomes the thing people scroll past.
             "The brand line is an ANCHOR, not an opening. Say what every piece must "
+            "A brand line is a thing to LAND, not a string to paste. Say what every "
+            "piece must leave the reader believing; do not write a rule that requires "
+            "a particular sentence to appear. Measured: a guide saying every piece "
+            "must convey the primary message produced ten posts out of ten carrying "
+            "it word for word, which is how a line stops being read at all.\n"
             "convey and what it must never claim - never that a particular sentence "
             "has to come first. A rule that fixes the first line of every piece "
             "produces a feed of identical posts, and the founder notices long before "

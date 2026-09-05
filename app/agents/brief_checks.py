@@ -128,6 +128,105 @@ def platform_post_implies_visual(task: str) -> bool:
     return bool(_IG_VISUAL_RE.search(t) and _POST_ACTION_RE.search(t))
 
 
+#: A founder saying "make 3 posts" is a complete brief. Requiring them to name
+#: LinkedIn, invent three topics, and describe each picture made the product into
+#: ChatGPT with extra seats — they were doing the director's job and then paying
+#: for the director. Pack = produce posts, and either they asked for more than one
+#: or they named no network (so the team picks).
+_PACK_PRODUCE_RE = re.compile(
+    r"\b(make|create|draft|write|prepare|need|banao|banado|bana|chahiye)\b"
+    r".{0,60}\b(\d+\s+)?(social\s+)?posts?\b"
+    r"|"
+    r"\b(\d+\s+)?(social\s+)?posts?\b.{0,40}"
+    r"\b(banao|banado|bana|chahiye|bana\s+do|bana\s+dena)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_PACK_SKIP = (
+    "job post", "job posting", "blog post", "guest post", "landing",
+    "comment", "comments", "reply", "replies", "monitor", "crisis",
+    "strategy", "calendar", "analytics", "cadence", "hashtag",
+)
+_WORD_COUNTS = {
+    "a": 1, "an": 1, "one": 1, "ek": 1,
+    "two": 2, "do": 2,
+    "three": 3, "teen": 3,
+    "four": 4, "char": 4,
+    "five": 5, "paanch": 5, "panch": 5,
+}
+_CONSUMER_MARKERS = (
+    "dtc", "d2c", "consumer", "retail", "fashion", "food", "beauty",
+    "ecommerce", "e-commerce", "instagram-first",
+)
+
+
+def requested_post_count(task: str) -> int:
+    """How many posts the founder asked for. Plural with no number is a pack of 3."""
+    t = (task or "").strip().lower()
+    if not t:
+        return 1
+    m = re.search(r"\b(\d+)\s+(social\s+)?posts?\b", t)
+    if m:
+        return max(1, min(int(m.group(1)), 8))
+    m = re.search(
+        r"\b(a|an|one|ek|two|do|three|teen|four|char|five|paanch|panch)\s+"
+        r"(social\s+)?posts?\b",
+        t,
+    )
+    if m:
+        return _WORD_COUNTS.get(m.group(1), 1)
+    if re.search(r"\bposts\b", t):
+        return 3
+    return 1
+
+
+def social_pack_request(task: str) -> bool:
+    """True when 'make 3 posts' / 'posts banao' is the job, not a shot list.
+
+    A single named-platform write ('Write a LinkedIn post about our launch') is
+    already a specified brief. A pack is the case where the team still has to
+    invent channels, angles, or both.
+    """
+    t = (task or "").strip().lower()
+    if not t or any(x in t for x in _PACK_SKIP):
+        return False
+    if not _PACK_PRODUCE_RE.search(t):
+        return False
+    if requested_post_count(t) >= 2:
+        return True
+    return not bool(_NAMED_PLATFORM_RE.search(t))
+
+
+def default_social_platforms(profile: dict | None = None) -> list[str]:
+    """When the founder did not name a network, the director still has to pick.
+
+    B2B / unspecified → LinkedIn + X. Consumer / D2C → Instagram + LinkedIn.
+    """
+    blob = " ".join(
+        str((profile or {}).get(k) or "")
+        for k in (
+            "company_category", "company_positioning", "target_audience",
+            "core_worldview",
+        )
+    ).lower()
+    if any(w in blob for w in _CONSUMER_MARKERS):
+        return ["Instagram", "LinkedIn"]
+    return ["LinkedIn", "Twitter"]
+
+
+def asked_to_publish(task: str) -> bool:
+    t = (task or "").lower()
+    if any(m in t for m in (
+        "do not publish", "don't publish", "do not try to publish",
+        "i will post", "i'll post", "i will post them", "post them myself",
+        "draft only", "don't schedule", "do not schedule",
+    )):
+        return False
+    return any(m in t for m in (
+        "publish", "schedule", "post it", "post them", "daal do",
+        "daal dena", "go live",
+    ))
+
+
 def can_make_images(node: dict | None) -> bool:
     """Whether this agent row can actually produce an image.
 
@@ -153,6 +252,9 @@ def vague_visual_request(task: str) -> bool:
     """True when an image/graphic request lacks subject or use-case."""
     t = (task or "").strip().lower()
     if any(m in t for m in _TEXT_ONLY_MARKERS):
+        return False
+    # A social pack is the designer's job to invent, not a question back to the founder.
+    if social_pack_request(t):
         return False
     if not any(k in t for k in (
         "image", "graphic", "visual", "picture", "illustration",

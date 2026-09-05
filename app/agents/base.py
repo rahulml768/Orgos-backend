@@ -835,9 +835,18 @@ class EmployeeAgent:
             # "lead the hero with this" is a LANDING PAGE instruction, and it was being
             # handed to whoever was writing - including a 280-character post, where the
             # hero line spends most of the budget before the post has said anything.
-            bits.append(f"Primary message - the thing every piece must ultimately land: "
-                        f"{mh['primary_message']}. On a long page it can open; in a post "
-                        "it is where the copy arrives, not where it starts.")
+            # A BELIEF, NOT A SENTENCE. "Must convey" replaced "must lead with" and
+            # the tagline still appeared verbatim in ten posts out of ten - because a
+            # model conveys a message by pasting it. What is wanted is the thought the
+            # reader leaves with, and a post that reaches it in its own words has done
+            # the job better than one that quotes the line.
+            bits.append(
+                "What every piece should leave the reader BELIEVING: "
+                + mh['primary_message'] + "\n"
+                + "That is the idea, not a sentence to reproduce. Reaching it in this "
+                  "post's own words is better than quoting it, and a reader who meets "
+                  "the same line on every post stops reading it. Use the line itself "
+                  "only where it belongs as a line - a hero, a sign-off, a launch.")
             if mh.get("secondary_messages"):
                 bits.append("Secondary messages (for section heads): " + _names(mh["secondary_messages"]))
         elif p.get("company_positioning"):

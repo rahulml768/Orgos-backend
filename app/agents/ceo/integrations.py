@@ -68,6 +68,75 @@ class IntegrationsMixin:
         return [p for p in needed
                 if not is_provider_connected(self._integrations, self.company_id, p)]
 
+    def _recent_founder_words(self, turns: int = 8) -> str:
+        """What the founder has said across the last few exchanges.
+
+        Not the last message alone. A request is often named once and confirmed later -
+        "our next X and LinkedIn post", then "yes, make them anyway" - and reading only
+        the newest line found a confirmation with no destination in it and concluded the
+        founder had asked for nothing. The window is short on purpose: a platform named
+        three exchanges ago is still this conversation, one named twenty ago is not.
+        """
+        out: list[str] = []
+        try:
+            for m in (getattr(self, "_chat_history", None) or [])[-turns:]:
+                if (m.get("role") or "") == "user":
+                    text = (m.get("content") or "").strip()
+                    if text:
+                        out.append(text[:800])
+        except Exception as e:
+            log.debug(f"no founder messages available: {e}")
+        return chr(10).join(out[-3:])
+
+    def restore_named_platforms(self, task: str) -> str:
+        """Put back a destination the founder named and the task summary dropped.
+
+        Asked for "our next X and LinkedIn post", Alex delegated "Make the copy and the
+        images for the LinkedIn post", and every check downstream then reasoned correctly
+        about a task that had already lost X - including the director's own instruction
+        that Twitter must not be dropped when LinkedIn is, which sat one line under
+        "REQUIRED PLATFORMS: LinkedIn". A guard below the drop cannot catch it.
+
+        A summary is allowed to be shorter than the request. It is not allowed to be
+        shorter in the one field that says where the work goes.
+        """
+        said = self._recent_founder_words()
+        if not said or not task:
+            return task
+        try:
+            wanted = (self._llm_task_platforms(said) or {}).get("mentioned") or []
+            if not wanted:
+                return task
+            carried = (self._llm_task_platforms(task) or {}).get("mentioned") or []
+        except Exception as e:
+            log.debug(f"platform restore unavailable: {e}")
+            return task
+        missing = [p for p in wanted if p not in carried]
+        if not missing:
+            return task
+        names = ", ".join(p.replace("_", " ") for p in missing)
+        log.info(f"task dropped a platform the founder named - restoring: {names}")
+        # SAID AS COVERAGE, NOT AS POSTING. Worded "the founder asked for this on X as
+        # well", the restored line read as publish intent and re-armed the connection
+        # gate on a platform the founder had just said they would post themselves - a
+        # restore that blocked the very work it was restoring.
+        return (f"{task}\n\nThe deliverable covers {names} too: the founder named them, "
+                f"so each gets its own version. This restores what the summary dropped "
+                f"and says nothing about whether anything is published.")
+
+    def _recent_exchange(self, turns: int = 6) -> str:
+        """The last few things said in this chat, for a gate that would otherwise judge
+        a task summary written before the founder answered it."""
+        out: list[str] = []
+        try:
+            for m in (getattr(self, "_chat_history", None) or [])[-turns:]:
+                text = (m.get("content") or "").strip()
+                if text:
+                    out.append(f"{m.get('role') or 'user'}: {text[:600]}")
+        except Exception as e:
+            log.debug(f"no conversation available to the integration gate: {e}")
+        return "\n".join(out)
+
     def _llm_task_platforms(self, task: str) -> dict | None:
         """One LLM call that understands the task's platform needs - robust to typos
         ('lonka'→linkedin), slang ('insta'), 'meta'→meta_ads, and other languages.
@@ -79,7 +148,11 @@ class IntegrationsMixin:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
         from app.agents.ceo.agent import GROQ_MODEL, _default_use_gemini, _llm_call
-        key = task.strip().lower()[:1500]
+        # Keyed on the conversation too. Memoised on the task alone, the answer from
+        # before the founder replied would be served back after they replied - which is
+        # the exact bug this context was added to fix.
+        recent = self._recent_exchange()
+        key = (task.strip().lower()[:1500], hash(recent))
         if key in self._task_platforms_memo:
             return self._task_platforms_memo[key]
         catalog = "\n".join(f"- {slug}: {desc}" for slug, desc in self._PUBLISH_PLATFORMS.items())
@@ -102,6 +175,20 @@ class IntegrationsMixin:
             '- "work_tools": work tools needed to produce or host the deliverable - slides '
             "tools only when a deck/presentation is part of the work; hosting tools only when "
             "the user wants to actually HOST/SCHEDULE (not for slides alone).\n\n"
+            "THE FOUNDER'S LATEST WORD DECIDES WHERE THIS GOES. The task summary is "
+            "written from their first request and does not get rewritten when they say "
+            "something new, so it can still read like a publishing job long after it "
+            "stopped being one. If the conversation shows they have said they will post "
+            "or send it themselves, or that they were told a platform is not connected "
+            "and asked for the work anyway, then nothing is published from here and "
+            '"publish" is []. Read what they actually said rather than matching phrases: '
+            "it is the same decision however they word it.\n"
+            'THIS EMPTIES "publish" ONLY. "mentioned" is a record of which platforms were '
+            "NAMED as somewhere this work goes, and a founder posting it themselves has "
+            "still named them - X is still a destination when they are the one pressing "
+            "send. Emptying both is how a request for an X post and a LinkedIn post "
+            "became a LinkedIn post: nothing downstream could tell X had ever been "
+            "asked for.\n\n"
             'Return ONLY JSON: {"publish": [...], "mentioned": [...], "work_tools": [...]}'
         )
         try:
@@ -113,7 +200,10 @@ class IntegrationsMixin:
             # completion to valid JSON directly where the provider supports it.
             _kwargs = dict(
                 messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": task[:1500]}],
+                          {"role": "user",
+                           "content": ((f"The conversation so far:\n{recent}\n\n"
+                                        if recent else "")
+                                       + f"The task as summarised:\n{task[:1500]}")}],
                 temperature=0,
                 max_tokens=400,
                 response_format={"type": "json_object"},
@@ -570,7 +660,11 @@ class IntegrationsMixin:
         for key, value in props.items():
             if not isinstance(value, str) or not value.strip():
                 continue
-            slot = self._SLOT_RE.search(value)
+            # Markdown link labels are complete prose, not fill-in slots:
+            # [Explore the registry](https://...) used to trip the same bracket
+            # detector as [Partner Name], producing placeholder_leak on finished copy.
+            slot_text = re.sub(r"!?\[[^\]\n]+\]\([^)]+\)", "", value)
+            slot = self._SLOT_RE.search(slot_text)
             if slot:
                 log.warning(f"Unfilled slot in {key}: {slot.group(0)[:40]!r}")
                 return True

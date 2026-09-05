@@ -1007,10 +1007,612 @@ class ContentBaseAgent(EmployeeAgent):
         """Strip what a feed will print as punctuation rather than render."""
         out = cls._MD_EMPH.sub(r"\1", str(text or ""))
         out = cls._MD_HEAD.sub("", out)
-        return out.replace("`", "").strip()
+        return cls._no_stutter(out.replace("`", "").strip())
+
+    _SOCIAL_URL_RE = re.compile(
+        r"(?i)(?:https?://|www\.)[^\s<>\]\[()]+"
+        r"|\b(?:[a-z0-9-]+\.)+(?:com|co|io|ai|app|live|net|org)"
+        r"(?:/[^\s<>\]\[()]*)?"
+    )
+
+    @staticmethod
+    def canonical_social_platform(value: str) -> str:
+        raw = str(value or "").strip().lower().replace("_", " ")
+        aliases = {
+            "x": "twitter", "x/twitter": "twitter", "twitter/x": "twitter",
+            "tweet": "twitter", "tweets": "twitter", "insta": "instagram",
+            "ig": "instagram", "linkdin": "linkedin", "fb": "facebook",
+        }
+        return aliases.get(raw, raw)
+
+    def ensure_social_platforms(
+        self, posts: list, requested: list[str], *, topic: str = "",
+    ) -> list:
+        """Recover a requested channel the batch model silently omitted.
+
+        A combined Twitter + LinkedIn request repeatedly returned LinkedIn only.
+        Re-ask only for missing channels, then merge; never regenerate good posts.
+        """
+        out = [p for p in (posts or []) if isinstance(p, dict)]
+        wanted: list[str] = []
+        for platform in requested or []:
+            canonical = self.canonical_social_platform(platform)
+            if canonical and canonical not in wanted:
+                wanted.append(canonical)
+        present = {
+            self.canonical_social_platform(p.get("platform"))
+            for p in out
+        }
+        missing = [p for p in wanted if p not in present]
+        if not missing:
+            return out
+        try:
+            retry = self._llm_json_ctx(
+                f"The requested social batch is missing: {', '.join(missing)}.\n"
+                f"Topic: {topic}\n"
+                "Write exactly ONE complete post for EACH missing platform. Do not "
+                "return any platform already present. Twitter means X. No markdown "
+                "emphasis, no invented URL, no decorative launch emoji.\n"
+                'Return JSON: {"posts": [{"platform": str, "copy": str, '
+                '"hashtags": str, "cta": str, "format": str}]}',
+                recall_query=f"social posts {topic}",
+                max_tokens=1800,
+            )
+        except Exception as e:
+            log.warning(f"missing social platform retry failed: {e}")
+            return out
+        for post in retry.get("posts") or []:
+            if not isinstance(post, dict):
+                continue
+            platform = self.canonical_social_platform(post.get("platform"))
+            if platform in missing:
+                fixed = dict(post)
+                fixed["platform"] = "Twitter" if platform == "twitter" else platform.title()
+                out.append(fixed)
+                missing.remove(platform)
+        return out
+
+    def ground_social_urls(self, posts: list, source_text: str = "") -> list:
+        """Keep only exact, known destinations in generated social copy.
+
+        Same-host invented paths are replaced with the stored company homepage
+        (`agentra.live/registry` → `agentra.live`). Foreign/generated URLs are
+        removed unless the founder explicitly supplied that exact URL.
+        """
+        from urllib.parse import urlsplit
+
+        def clean_url(value: str) -> str:
+            return value.rstrip(".,;:!?\"'")
+
+        def parts(value: str) -> tuple[str, str]:
+            candidate = value if "://" in value else "https://" + value.lstrip("/")
+            parsed = urlsplit(candidate)
+            return (parsed.netloc.lower().removeprefix("www."),
+                    (parsed.path or "/").rstrip("/") or "/")
+
+        explicit = {
+            clean_url(m.group(0)).lower().rstrip("/")
+            for m in self._SOCIAL_URL_RE.finditer(source_text or "")
+        }
+        own = clean_url(self._company_website() or "")
+        own_host, own_path = parts(own) if own else ("", "/")
+        replacement = own.rstrip("/") if own else ""
+
+        grounded: list[dict] = []
+        emoji_requested = "emoji" in (source_text or "").lower()
+        for post in posts or []:
+            if not isinstance(post, dict):
+                continue
+            fixed = dict(post)
+            for key in ("copy", "cta"):
+                text = str(fixed.get(key) or "")
+
+                def replace(match) -> str:
+                    matched = match.group(0)
+                    raw = clean_url(matched)
+                    suffix = matched[len(raw):]
+                    if raw.lower().rstrip("/") in explicit:
+                        return raw + suffix
+                    host, path = parts(raw)
+                    if own_host and host == own_host:
+                        if path == own_path:
+                            return raw + suffix
+                        return replacement + suffix
+                    return suffix
+
+                fixed[key] = re.sub(r"[ \t]{2,}", " ", self._SOCIAL_URL_RE.sub(replace, text)).strip()
+            if not emoji_requested:
+                fixed["copy"] = re.sub(
+                    r"^[\s🚀🎉✨🔥📣📢💥⭐🌟]+", "", str(fixed.get("copy") or ""),
+                ).lstrip()
+            grounded.append(fixed)
+        return grounded
+
+    #: A run of words repeated immediately after itself. Three words minimum: "had had"
+    #: and "that that" are English, "confidence in provenance and confidence in
+    #: provenance and" is a fault.
+    _STUTTER = re.compile(r"\b(\w+(?:\s+\w+){2,}?)(\s+)\1\b", re.IGNORECASE)
 
     @classmethod
-    def enforce_post_limits(cls, posts: list) -> list[dict]:
+    def _no_stutter(cls, text: str) -> str:
+        """Drop a phrase repeated immediately after itself.
+
+        A writer asked to make a post longer pads, and one way it pads is by saying the
+        same clause twice in a row: a LinkedIn post came back with "giving buyers
+        confidence in provenance and buyers confidence in provenance and enabling
+        secondary trades". Deleting the second copy of an adjacent exact repeat is the
+        rare edit that cannot change what a sentence means, so it is done here rather
+        than asked for - and asking is what failed, since the prompt already said not to
+        repeat itself.
+
+        Deliberately narrow. Only immediate repeats, only three words or more, and
+        nothing that spans a sentence end.
+        """
+        out = str(text or "")
+        for _ in range(3):  # a triple repeat needs more than one pass
+            cleaned = cls._STUTTER.sub(r"\1", out)
+            if cleaned == out:
+                break
+            out = cleaned
+        return out
+
+    #: The kinds of claim someone can come back and hold a company to. Everything else
+    #: is description, and description is what marketing copy is made of.
+    _HELD_TO = frozenset({"guarantee", "roadmap", "number"})
+
+    def claim_sources(self) -> str:
+        """Everything we have actually said about ourselves, for a claim to be checked against."""
+        parts: list[str] = []
+        try:
+            from app.repositories.agent_repository import AgentRepository
+            co = AgentRepository().get_company(self.company_id) or {}
+            if co.get("description"):
+                parts.append("WHAT THE FOUNDER TOLD US:\n" + str(co["description"])[:1200])
+            if co.get("knowledge"):
+                parts.append("READ OFF OUR OWN SITE:\n" + str(co["knowledge"])[:2000])
+        except Exception as e:
+            log.debug(f"claim sources unavailable: {e}")
+        block = self._brand_profile_block()
+        if block:
+            parts.append("OUR AGREED STRATEGY:\n" + block[:1500])
+        return "\n\n".join(parts)
+
+    def unsourced_claims(self, text: str) -> list[str]:
+        """Claims this copy makes about US that our own sources do not support.
+
+        Empty means nothing to answer for - which is the normal case and must stay cheap
+        to reach. A judge that fails good copy is abandoned within a week, so the question
+        is deliberately narrow: not "is this provable", but "did we say this".
+        """
+        body = (text or "").strip()
+        sources = self.claim_sources()
+        if len(body) < 40 or not sources:
+            return []
+        try:
+            out = self.llm_json(
+                "You are checking one piece of marketing copy before it is published, "
+                "against everything the company has actually said about itself.\n\n"
+                f"THE COPY:\n{body[:2000]}\n\n"
+                f"{sources[:4000]}\n\n"
+                # THE TEST IS WHO COULD BE HELD TO IT. Asked whether a line was
+                # "supported by the sources", the judge flagged "the AI-agent market is
+                # still stuck on code snippets" - a view about the industry, which no
+                # source was ever going to support and which nobody can hold us to.
+                # Ownership is the sharper question and the one that matters.
+                # SAY WHAT TO RETURN BEFORE ASKING THE QUESTION. Rewriting this to
+                # lead with the ownership test lost the word ONLY, and the judge
+                # started listing every claim with a note saying it WAS supported -
+                # a check that returns the good copy as findings is worse than none.
+                "Return ONLY the claims the sources do NOT support. A claim you can find in the sources is not a finding and must not be listed.\n"
+                "One question per sentence: could a reader come back to THIS COMPANY "
+                "later and say 'you told me this'?\n"
+                "That is true of what we build, what it costs, who uses it, what we "
+                "promise and what we say is coming - and those must appear in the "
+                "sources above.\n"
+                "It is NOT true of a view about the industry, a question, an "
+                "observation about how the world is changing, or a fresh way of "
+                "saying something the sources already cover. A post is allowed an "
+                "opinion, and rephrasing our own facts is not a new claim.\n"
+                "Two kinds matter most, because a reader really can hold us to them: "
+                "what we GUARANTEE, and what we say is COMING. If the sources are "
+                "silent on either, saying it is a claim.\n"
+                "Be reluctant. When in doubt, leave it out - a check that flags good copy "
+                "gets switched off, and then it protects nothing.\n"
+                # THE DISTINCTION GOES IN THE OUTPUT, AND THE FILTER GOES IN CODE.
+                # Told in prose to leave industry views alone, the judge flagged "the
+                # AI-agent market is still stuck on code snippets" twice - correctly
+                # observing it was not in our sources, which was never the question.
+                # Made to label each line first, it has to decide what KIND of statement
+                # it is before deciding whether we can be held to it.
+                '"about" says whose statement it is: "us" for our product, price, '
+                'customers, promises or roadmap; "world" for anything about the '
+                'industry, an opinion, or a question. Label it before you judge it - '
+                f'only "us" lines can be claims we owe a source for.\n'
+                # NARROWED BY THE OUTPUT SHAPE, not by another plea to be reluctant.
+                # "Be careful" lost to "list what is unsupported" and six posts in ten
+                # came back flagged - including lines that ARE in the sources. A check
+                # that flags most of the work gets switched off, and then it protects
+                # nothing. Labelling the KIND forces the distinction to be made before
+                # the finding is written, and code keeps only the kinds that can be held
+                # against us in public.
+                '"kind" is what sort of claim it is:\n'
+                '  "guarantee" - a promise about reliability, support, uptime, outcomes\n'
+                '  "roadmap"   - what is coming, in beta, in development, planned\n'
+                '  "number"    - a price, a count, a percentage, a customer figure\n'
+                '  "other"     - anything else\n'
+                'Return JSON: {"claims": [{"quote": "the exact words", '
+                '"about": "us|world", "kind": "guarantee|roadmap|number|other", '
+                '"why": "one short sentence"}]}',
+                max_tokens=500,
+            )
+        except Exception as e:
+            log.debug(f"claim check unavailable: {e}")
+            return []
+        found: list[str] = []
+        for c in (out.get("claims") or []) if isinstance(out, dict) else []:
+            if not isinstance(c, dict):
+                continue
+            quote = str(c.get("quote") or "").strip()
+            why = str(c.get("why") or "").strip()
+            if not quote:
+                continue
+            # Only what we can be held to. The model labels it; this decides on the
+            # label, so an industry observation cannot become a finding however
+            # unsupported it is - no source was ever going to cover the state of a market.
+            if str(c.get("about") or "us").strip().lower() != "us":
+                continue
+            # Only what a reader can hold us to in public. A description of our own
+            # product phrased freshly is not a finding however loosely it maps to a
+            # source sentence - it was flagging "Deploy Studio abstracts the blockchain",
+            # which is on our own site almost word for word.
+            if str(c.get("kind") or "other").strip().lower() not in self._HELD_TO:
+                continue
+            # A quote the copy does not contain is the model paraphrasing rather than
+            # citing, and an instruction to cut words that are not there helps nobody.
+            if quote.lower()[:40] not in body.lower():
+                continue
+            found.append(f'"{quote}" - {why}' if why else f'"{quote}"')
+        return found[:4]
+
+    def strip_unsourced(self, posts: list) -> list[dict]:
+        """Check every post; return what could not be sourced, per post.
+
+        Reported rather than deleted. Cutting a sentence out of someone's copy without
+        telling them is how a post goes out saying less than its author meant; the
+        founder gets the quote and decides.
+        """
+        flagged: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            claims = self.unsourced_claims(p.get("copy") or p.get("post_copy") or "")
+            if claims:
+                p["unsourced"] = claims
+                flagged.append({"platform": p.get("platform"), "claims": claims})
+        return flagged
+
+    def social_shape_brief(self, *, recent: list[str] | None = None,
+                           announcement: bool = False,
+                           target_len: int | None = None) -> str:
+        """What a company's feed should read like. Shared, because both writers write one.
+
+        Three things, and none of them is a template - a shape, not a script:
+
+        The order of interest. A feed of nothing but our own announcements is a feed
+        nobody follows, however well each post is written. Lead with what is true in the
+        reader's world; arrive at us.
+
+        What we have already said. Sameness is a property of the SET, and one generation
+        cannot see the set - eight posts opened with the identical sentence because each
+        call was blind to the last.
+
+        What the neighbours are doing, when anyone has looked. Not to copy: to stay off
+        ground they already own.
+        """
+        # The numbers this account actually has, and the same ones under_target will
+        # measure against - see post_targets. Read from there rather than restated,
+        # because when the brief and the check each carried their own figure, the brief
+        # asked for 900 and nothing enforced anything above 450.
+        caps = self.account_post_limits()
+        bands = self.post_targets(target_len)
+        lengths = ""
+        for plat, label, shape in (
+                ("twitter", "Twitter", " including hashtags"),
+                ("linkedin", "LinkedIn", ", three or four short paragraphs - it is a "
+                                         "place people actually read"),
+                ("instagram", "Instagram", "")):
+            lo, hi = bands[plat]
+            lengths += (f"  {label}: aim {lo}-{hi} characters{shape}. Never over "
+                        f"{caps.get(plat, hi)}.\n")
+        # A LENGTH THE FOUNDER NAMED IS NOT A SUGGESTION. It outranks our own band:
+        # they can see where the post is going and we cannot.
+        asked_line = (
+            f"The founder asked for posts of about {target_len} characters. That is the "
+            f"length to write, on every platform whose limit can hold it.\n"
+            if target_len else "")
+        # AN ANNOUNCEMENT GETS A DIFFERENT BRIEF. Kept as an exception inside the
+        # content-first rule, it lost three times running: a reader who has never heard
+        # of us does not need the state of the market, and the writer gave it to them
+        # anyway because the rule above the exception was louder.
+        if announcement:
+            lead = (
+                "SAY WHAT HAPPENED, FIRST. This post IS our news - a launch, or the "
+                "first thing on an account nobody follows yet. Open with what we are and "
+                "what just went live, plainly, in the first sentence. Do not warm up to "
+                f"your own news with an observation about the industry.\n"
+                "One thing per post. A launch post that lists every feature is a "
+                f"brochure, and nobody reads the second half.\n"
+            )
+        else:
+            lead = (
+                "MOST POSTS SHOULD NOT BE ABOUT US. Lead with something true and useful "
+                "in the world our buyers work in - what is changing in their field, what "
+                "a new release means for them, what people get wrong - and let us arrive "
+                "at the end, as what you would do about it. Ours is the last thought, "
+                f"not the first.\n"
+            )
+
+        parts: list[str] = [
+            lead
+            # A CAP IS NOT A TARGET. "Twitter 280" told the writer where to stop and
+            # nothing about where to aim: tweets came out at 114 characters of an
+            # available 280, LinkedIn posts at 250 of an available 3000.
+            + "WRITE TO THESE LENGTHS. Targets, not ceilings - a limit says where to "
+              "stop, a target says where to aim.\n"
+            + lengths
+            + asked_line
+            + "Short is only better when there is nothing more worth saying. A post far "
+              "under its target is usually missing the example, the consequence, or the "
+              f"reason a reader should care.\n"
+            + "Anything you assert about the WORLD - a release, a number, what someone "
+              "shipped - has to come from research in context, never from memory."
+        ]
+        if recent:
+            parts.append(
+                "These are how our recent posts OPENED. Start differently - a different "
+                "angle, a different first noun, a different shape of sentence. Repeating "
+                "an opening is how separate posts read as one post sent again:\n"
+                + "\n".join(f"- {o}" for o in recent))
+        rivals = self.rival_read()
+        if rivals:
+            parts.append(
+                "WHAT OUR RIVALS PUBLISH, and the opening we decided is ours:\n"
+                + rivals
+                + "\nDo not copy them. Use it to stay off ground they own and to take "
+                  "the angle they are leaving alone.")
+        return "\n\n".join(parts)
+
+    def rival_read(self) -> str:
+        """The competitor teardown, if one has been done. Empty is a normal answer."""
+        try:
+            from app.agents.marketing.social_media_manager import SocialMediaManager
+            rows = self._memory.search_by_type(
+                self.company_id, "what rivals publish and our opening",
+                SocialMediaManager.RIVAL_POSTS_MEMORY_TYPE, limit=1)
+            return (rows[0].get("content") or "").strip()[:1200] if rows else ""
+        except Exception as e:
+            log.debug(f"rival read unavailable: {e}")
+            return ""
+
+    def recent_post_openings(self, limit: int = 8) -> list[str]:
+        """How our last posts began, from the calendar every writer's posts land on."""
+        try:
+            from app.db.client import supabase
+            rows = (supabase.table("marketing_calendar_items")
+                    .select("body,created_at")
+                    .eq("company_id", self.company_id)
+                    .order("created_at", desc=True)
+                    .limit(limit * 3).execute()).data or []
+        except Exception as e:
+            log.debug(f"recent openings unavailable: {e}")
+            return []
+        seen: set = set()
+        out: list[str] = []
+        for r in rows:
+            body = str(r.get("body") or "").strip()
+            if not body:
+                continue
+            first = body.splitlines()[0].strip()
+            # Compared on the opening clause: two posts beginning "Agentra - the
+            # marketplace that turns..." and "...where..." are the same habit, and a
+            # whole-line match would call them different.
+            key = first[:60].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(first[:120])
+            if len(out) >= limit:
+                break
+        return out
+
+    #: What a post on each platform should aim for, as (floor, ceiling) of the target
+    #: band. Under the floor is not a failure - it is a post that left most of its room
+    #: unused, which on LinkedIn is the difference between a thought and a slogan.
+    POST_TARGETS = {"twitter": (200, 260), "x": (200, 260),
+                    "linkedin": (1000, 1800), "instagram": (400, 900),
+                    "facebook": (400, 900), "tiktok": (300, 700)}
+
+    def post_targets(self, asked: int | None = None) -> dict:
+        """Where a post should AIM on each platform, for THIS account.
+
+        One source for every place a length is stated - the brief the writer reads and
+        the check that measures what came back. They were separate constants and they
+        drifted: the brief asked for 900-1500 while nothing complained above 450, so a
+        633-character LinkedIn post cleared a 900 target in silence.
+
+        A TARGET IS NOT A CAP, and only the target is open to being asked for. A founder
+        who wants a longer post gets one. Nobody moves the ceiling here - founder or
+        model - because a post over the platform's limit cannot be published at all.
+        """
+        caps = self.account_post_limits()
+        bands: dict = {}
+        for plat, (lo, hi) in self.POST_TARGETS.items():
+            cap = caps.get(plat) or hi
+            if asked and 0 < asked <= cap:
+                # The founder's own number, as a band around it. A single figure is a
+                # target nobody hits exactly, and a rewrite loop over one character is
+                # noise.
+                #
+                # Only where the platform can hold it. Clamped instead, "write 1400"
+                # became "Twitter: aim 280-280" - a band collapsed onto the ceiling,
+                # which is both self-contradictory and a guaranteed over-limit rewrite.
+                # A platform too small for their number keeps its own.
+                lo, hi = int(asked * 0.9), int(asked * 1.15)
+            elif plat in ("twitter", "x") and cap > self.POST_LIMITS.get("twitter", 280):
+                # The one platform whose ceiling depends on what the account pays for.
+                # Not a fraction of the cap: three-quarters of a Premium 25,000 asked
+                # for an 18,000-character tweet. The extra room buys an argument
+                # instead of a claim, not an essay.
+                lo, hi = 700, min(1500, cap)
+            bands[plat] = (min(lo, cap), min(hi, cap))
+        return bands
+
+    def grow_thin(self, posts: list, bands: dict, topic: str = "") -> list:
+        """Bring every post that came back short up to the length it was asked for.
+
+        One call per short post - see grow_post. Posts already inside their band are not
+        sent anywhere, so a batch where only LinkedIn is short costs exactly one extra
+        call.
+        """
+        out = list(posts or [])
+        for i, p in enumerate(out):
+            if not isinstance(p, dict):
+                continue
+            band = bands.get(str(p.get("platform") or "").strip().lower())
+            if not band:
+                continue
+            if len(str(p.get("copy") or p.get("post_copy") or "")) < band[0]:
+                out[i] = self.grow_post(p, band[0], topic=topic)
+        return out
+
+    def grow_post(self, post: dict, minimum: int, topic: str = "") -> dict:
+        """Rewrite ONE post at the length it should have had.
+
+        Given the whole batch and told which member was short, the writer left the short
+        one at 596 characters and lengthened its neighbour to 767 - on a platform whose
+        limit is 280. One post per prompt removes the choice.
+
+        Returns the original unchanged if the rewrite comes back no longer than what it
+        was given, which is the honest reading of a failed attempt.
+        """
+        copy = str(post.get("copy") or post.get("post_copy") or "")
+        plat = post.get("platform") or "social"
+        try:
+            out = self._llm_json_ctx(
+                f"This {plat} post is {len(copy)} characters long. It must be at least "
+                f"{minimum}, and as written it leaves most of the platform's room "
+                f"unused.\n"
+                "Rewrite it in full at that length. Keep the point, the voice and the "
+                "opening sentence. What is missing is usually the mechanism - how the "
+                "thing actually works - the consequence for the reader, or the reason "
+                f"they should care.\n"
+                "THE EXTRA LENGTH COMES FROM THE CONTEXT, NEVER FROM INVENTION. Asked "
+                "once for an example, a writer supplied a customer, a timeframe and a "
+                "revenue figure, none of which had happened. If the context holds no "
+                "example, explain the mechanism or the consequence instead - both are "
+                "true and both take words. Do not pad with adjectives and do not repeat "
+                f"a sentence you have already written.\n"
+                f"The post:\n{copy}\n"
+                'Return JSON: {"copy": str, "hashtags": str}',
+                recall_query=f"social post {topic}",
+                max_tokens=1800,
+            ) or {}
+        except Exception as e:
+            log.warning(f"could not lengthen the {plat} post: {e}")
+            return post
+        grown = self.plain_social(out.get("copy"))
+        if len(grown) <= len(copy):
+            log.info(f"{plat} post came back no longer ({len(grown)} vs {len(copy)}) - "
+                     f"keeping the original")
+            return post
+        merged = dict(post)
+        merged["copy"] = grown
+        tags = self.plain_social(out.get("hashtags"))
+        if tags:
+            merged["hashtags"] = tags
+        return merged
+
+    @staticmethod
+    def merge_rewrite(original: list, rewritten: list, platforms) -> list:
+        """Keep the rewrite only for the platforms it was asked about.
+
+        A rewrite prompt names the posts that need changing and says to leave the rest
+        alone. That held until it did not: told one LinkedIn post was short, the writer
+        returned a 1000-character tweet as well, and the 280-character limit was found
+        out at publish time. The prompt still asks - this makes the asking true.
+
+        Matched per platform and in order, so two LinkedIn posts in one batch keep their
+        own rewrites rather than both taking the first.
+        """
+        wanted = {str(p).strip().lower() for p in (platforms or [])}
+        queues: dict = {}
+        for p in rewritten or []:
+            if not isinstance(p, dict):
+                continue
+            plat = str(p.get("platform") or "").strip().lower()
+            if plat in wanted:
+                queues.setdefault(plat, []).append(p)
+        out: list = []
+        for p in original or []:
+            plat = (str(p.get("platform") or "").strip().lower()
+                    if isinstance(p, dict) else "")
+            queue = queues.get(plat)
+            out.append(queue.pop(0) if queue else p)
+        return out
+
+    @classmethod
+    def under_target(cls, posts: list, targets: dict | None = None) -> list[dict]:
+        """Posts that came back under the room they had.
+
+        The floor itself, with no discount. It was half, then four-fifths, and each
+        time the slack quietly became the real target: against a 1000-character floor a
+        post came back at 862 and passed, because 862 clears 800. A floor marked down by
+        a fifth is not the floor, it is a different floor nobody chose. The band comes
+        from the caller so the number enforced is the one the writer was asked for,
+        including when the founder set it.
+        """
+        thin: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            plat = str(p.get("platform") or "").strip().lower()
+            band = (targets or cls.POST_TARGETS).get(plat)
+            if not band:
+                continue
+            length = len(str(p.get("copy") or p.get("post_copy") or ""))
+            if length < band[0]:
+                thin.append({"platform": p.get("platform"), "actual": length,
+                              "target": band[0]})
+        return thin
+
+    def account_post_limits(self) -> dict:
+        """Platform limits for THIS workspace: the defaults, with any override applied.
+
+        A method rather than a constant because the answer is per company. Read once per
+        call and never from a tool argument - a writer that can raise its own ceiling has
+        no ceiling.
+        """
+        limits = dict(self.POST_LIMITS)
+        try:
+            from app.services.company.guardrail_service import GuardrailService
+            rails = GuardrailService().get_guardrails(self.company_id) or {}
+        except Exception as e:
+            log.debug(f"post limit override unavailable: {e}")
+            return limits
+        for plat in ("twitter", "linkedin", "instagram", "facebook"):
+            raw = rails.get(f"post_char_limit_{plat}")
+            try:
+                value = int(raw) if raw else 0
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                limits[plat] = value
+                if plat == "twitter":
+                    limits["x"] = value
+        return limits
+
+    @classmethod
+    def enforce_post_limits(cls, posts: list, limits: dict | None = None) -> list[dict]:
         """Clean each post, record its REAL length, and return the ones still too long.
 
         Counted as it will be published - caption plus hashtags - because that is the
@@ -1026,7 +1628,7 @@ class ContentBaseAgent(EmployeeAgent):
             p["hashtags"] = tags = cls.plain_social(p.get("hashtags"))
             joined = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
             p["char_count"] = str(len(joined))
-            cap = cls.POST_LIMITS.get(plat)
+            cap = (limits or cls.POST_LIMITS).get(plat)
             if cap and len(joined) > cap:
                 p["over_limit_by"] = len(joined) - cap
                 over.append({"platform": p.get("platform"), "limit": cap,

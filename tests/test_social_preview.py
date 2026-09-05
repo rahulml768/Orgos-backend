@@ -33,6 +33,20 @@ def test_infer_adapt_instagram_does_not_need_pasted_copy():
     assert plats == ["Instagram"]
 
 
+def test_infer_adapt_keeps_x_and_linkedin():
+    from app.agents.marketing.social_preview import infer_adapt_from_task
+    _topic, plats = infer_adapt_from_task(
+        "Adapt the launch post for X/Twitter and LinkedIn"
+    )
+    assert plats == ["Twitter", "LinkedIn"]
+
+
+def test_infer_adapt_does_not_read_dimensions_as_x():
+    from app.agents.marketing.social_preview import infer_adapt_from_task
+    _topic, plats = infer_adapt_from_task("resize image to 1200 x 628")
+    assert plats == ["LinkedIn"]  # existing no-platform fallback
+
+
 def test_empty_adapt_is_not_a_card():
     assert posts_for_founder([{"platform": "LinkedIn", "copy": ""}]) == []
     assert harvest_social_posts({"actions": []}) is None

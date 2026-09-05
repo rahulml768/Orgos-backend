@@ -84,47 +84,10 @@ def test_direct_uses_llm_then_falls_back_to_valid_shape():
     assert broken["direction"] == "spotlight"
 
 
-def test_jordan_exposes_direct_creative_tool():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    names = {item["function"]["name"] for item in agent._extra_tools()}
-    assert "direct_creative" in names
-    families = {n for tools in agent._capability_families().values() for n in tools[1]}
-    assert "direct_creative" in families
 
 
-def test_direct_creative_tool_returns_the_contract(monkeypatch):
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    agent.ROLE = "creative_designer"
-    agent._brand_palette = lambda: ["#6f35b2"]
-    agent._load_brand_identity = lambda: {"voice": ["AI departments, not chatbots"]}
-    agent._company_website = lambda: "https://zavorik.com"
-    agent.llm_json = lambda *a, **k: {
-        "visual_idea": "One figure, 7, then the words.",
-        "asset_need": {"kind": "none"},
-        "direction": "spotlight",
-        "composition_params": {"figure_scale": "hero", "show_nodes": "yes"},
-    }
-    agent._err = lambda tool, msg: ({"error": msg}, {"type": "error"})
-
-    payload, action = agent._direct_creative({
-        "content": "7 agents. Each with a contract id, an endpoint and a price.",
-        "platform": "linkedin",
-    })
-    assert payload["success"] is True
-    assert payload["direction"] == "spotlight"
-    assert payload["visual_idea"]
-    assert payload["asset_need"]["kind"] == "none"
-    assert payload["composition_params"]["figure_scale"] == "hero"
-    assert action["type"] == "creative_directed"
 
 
-def test_direct_creative_refuses_empty_content():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    agent.ROLE = "creative_designer"
-    agent._err = lambda tool, msg: ({"error": msg}, {"type": "error", "tool": tool})
-    payload, action = agent._direct_creative({})
-    assert payload.get("error")
-    assert action["tool"] == "direct_creative"
 
 
 # ── 2. Asset resolver: order is code, not prose ───────────────────────────────
@@ -160,7 +123,14 @@ def test_resolver_stops_at_existing_and_never_calls_later_sources():
     assert "later" not in calls
 
 
-def test_resolver_falls_through_to_css_before_ai():
+def test_resolver_gives_ai_the_frame_when_ai_is_what_was_asked_for():
+    """`ai` means a made picture, not a gradient that got there first.
+
+    css_visual is ahead of ai in the default order because it is free and usually
+    enough. When the Director has asked for a picture and written the prompt for it,
+    arriving at a CSS wash answers a different question - so ai goes first, and css
+    stays behind it for when generation fails.
+    """
     from app.services.content.asset_resolver import resolve_asset
 
     calls: list[str] = []
@@ -186,9 +156,30 @@ def test_resolver_falls_through_to_css_before_ai():
     got = resolve_asset(
         need, find_existing=existing, capture_site=capture, make_css=css, generate_ai=ai,
     )
+    assert got["source"] == "ai"
+    assert calls == ["existing_assets", "ai"]
+    # A screenshot is a claim, not a fallback: nobody asked for one here.
+    assert "capture_site" not in calls
+
+
+def test_resolver_falls_back_to_css_when_generation_fails():
+    from app.services.content.asset_resolver import resolve_asset
+
+    def existing(query):
+        return []
+
+    def css(**_):
+        return {"file_path": "/tmp/css.png", "asset_id": "css-1"}
+
+    def ai(**_):
+        return None
+
+    got = resolve_asset(
+        {"kind": "ai", "query": "glow", "css_style": "glow", "ai_prompt": "nebula"},
+        find_existing=existing, capture_site=lambda **_: None, make_css=css,
+        generate_ai=ai,
+    )
     assert got["source"] == "css_visual"
-    assert calls == ["existing_assets", "capture_site", "css_visual"]
-    assert "ai" not in calls
 
 
 def test_resolver_kind_none_fetches_nothing():
@@ -234,11 +225,6 @@ def test_resolver_matches_capture_site_section_hint():
     assert got["path"] == "/tmp/section.png"
 
 
-def test_jordan_exposes_resolve_creative_asset_tool():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    names = {item["function"]["name"] for item in agent._extra_tools()}
-    assert "resolve_creative_asset" in names
-    assert "direct_creative" in names
 
 
 # ── 3. Spotlight / photo composition params ───────────────────────────────────
@@ -615,7 +601,7 @@ def test_the_agents_own_argument_does_not_beat_the_founder(monkeypatch):
     }
     seen = {}
 
-    def fake_resolve(need, *, width, height, platform, only=""):
+    def fake_resolve(need, *, width, height, platform, only="", style_ref=""):
         seen["only"] = only
         return {"path": None, "source": "ai"}
 

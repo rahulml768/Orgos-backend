@@ -18,7 +18,11 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-from app.agents.brief_checks import _LANDING_PAGE_MARKERS, visual_requested, platform_post_implies_visual
+from app.agents.brief_checks import (
+    _LANDING_PAGE_MARKERS, _TEXT_ONLY_MARKERS,
+    asked_to_publish, default_social_platforms, platform_post_implies_visual,
+    requested_post_count, social_pack_request, visual_requested,
+)
 
 _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 
@@ -27,10 +31,149 @@ _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 #: 'run instagram ads' or 'our linkedin strategy' are not posts, and sweeping those in
 #: would move real work off the specialists who own it.
 _SOCIAL_POST_RE = re.compile(
-    r"\b(instagram|instgram|linkedin|facebook|twitter|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
-    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|instgram|linkedin|facebook|twitter|tiktok)\b",
+    r"\b(instagram|instgram|linkedin|facebook|twitter|x|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
+    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|instgram|linkedin|facebook|twitter|x|tiktok)\b",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+def is_social_production(task: str) -> bool:
+    """A new social artefact — named-platform post OR a pack with no network named."""
+    return bool(_SOCIAL_POST_RE.search(task or "") or social_pack_request(task))
+
+
+def social_production_platforms(task: str, profile: dict | None = None) -> list[str]:
+    """Channels the founder named, or the ones the director must invent."""
+    named = requested_social_platforms(task)
+    if named:
+        return named
+    if social_pack_request(task):
+        return default_social_platforms(profile)
+    return []
+
+
+def requested_social_platforms(task: str) -> list[str]:
+    """Exact channels named by the founder, including standalone X.
+
+    X is intentionally accepted only near social-post language. Treating every
+    standalone "x" as Twitter would turn dimensions such as 1200 x 628 into a channel.
+    """
+    text = task or ""
+    low = text.lower()
+    found: list[tuple[int, str]] = []
+    aliases = (
+        (r"\binstagram\b|\binstgram\b|\binsta\b|\big\b", "Instagram"),
+        (r"\blinkedin\b|\blinkdin\b", "LinkedIn"),
+        (r"\btwitter\b", "Twitter"),
+        (r"\bfacebook\b|\bfb\b", "Facebook"),
+        (r"\btiktok\b", "TikTok"),
+    )
+    for pattern, label in aliases:
+        for match in re.finditer(pattern, low):
+            found.append((match.start(), label))
+    if re.search(r"\b(post|tweet|thread|social|platform|channel)\b", low):
+        for match in re.finditer(r"(?<![/\w])x(?![/\w])", low):
+            found.append((match.start(), "Twitter"))
+    found.sort()
+    out: list[str] = []
+    for _, label in found:
+        if label not in out:
+            out.append(label)
+    return out
+
+
+def repair_social_subtasks(
+    task: str, sub_tasks: list[dict], profile: dict | None = None,
+) -> list[dict]:
+    """Carry every requested channel and the production tool across delegation.
+
+    The decomposition model twice changed "Twitter or LinkedIn" into LinkedIn-only,
+    and a generic Blake task bypassed write_social_posts, losing its cleanup/length
+    gates. These are facts in the original task, so repair them deterministically.
+    A pack with no network named still has channels — the director invents them.
+    """
+    if not is_social_production(task):
+        return sub_tasks
+    platforms = social_production_platforms(task, profile)
+    if not platforms:
+        return sub_tasks
+    named = ", ".join(platforms)
+    count = requested_post_count(task) if social_pack_request(task) else max(1, len(platforms))
+    out: list[dict] = []
+    for sub in sub_tasks:
+        fixed = dict(sub)
+        role = (fixed.get("role") or "").strip().lower()
+        current = (fixed.get("task") or "").strip()
+        if role == "content_writer":
+            fixed["task"] = (
+                f"{current}\n\nREQUIRED: call write_social_posts with platforms "
+                f"{platforms!r}. Produce {count} complete draft(s) across {named}; "
+                "do not answer with generic prose. No markdown emphasis or "
+                "decorative launch emoji. Include no URL unless it appears in the "
+                "founder's original request or the stored company website."
+            )
+        elif role in {"social_media_manager", "social_manager"}:
+            publish = asked_to_publish(task)
+            fixed["task"] = (
+                f"{current}\n\nREQUIRED PLATFORMS: {named}. Call "
+                "adapt_posts_for_platforms for every one; Twitter means X and must not "
+                "be dropped when LinkedIn is also present. "
+                + ("Publish or schedule only after approval."
+                   if publish else
+                   "DRAFTS ONLY — do not publish or schedule unless the founder asked.")
+            )
+        out.append(fixed)
+    return out
+
+
+def apply_social_pack_brief(
+    task: str, sub_tasks: list[dict], profile: dict | None = None,
+) -> list[dict]:
+    """A founder saying 'make 3 posts' is a complete brief. The team invents the rest.
+
+    Channels, topics, and pictures are craft decisions. Adding paid ads / SEO / email
+    is inventing a different project. This writes the first kind into the sub-tasks
+    so Blake, Jordan and Quinn do not wait for a shot list nobody will type.
+    """
+    if not social_pack_request(task) or not sub_tasks:
+        return sub_tasks
+    n = requested_post_count(task)
+    platforms = social_production_platforms(task, profile)
+    named = ", ".join(platforms) or "LinkedIn, Twitter"
+    text_only = any(m in (task or "").lower() for m in _TEXT_ONLY_MARKERS)
+    writer_note = (
+        f"INVENT the campaign. The founder named a pack, not a shot list. "
+        f"Produce exactly {n} distinct posts for {named}. If they did not name "
+        "topics, invent different angles from company facts on file (what we sell, "
+        "how it is priced, how someone uses it). Do not write the same announcement "
+        f"{n} times."
+    )
+    designer_note = (
+        f"INVENT a distinct visual for each of the {n} posts from Blake's copy and "
+        "the brand. Call direct_creative per post. Do not ask what the picture "
+        "should show — that is your job. Do not reuse one layout for all of them."
+    )
+    quinn_note = (
+        f"Package all {n} posts for {named}. "
+        + ("Publish or schedule only if the founder asked."
+           if asked_to_publish(task) else
+           "Drafts only — do not publish or schedule.")
+    )
+    out: list[dict] = []
+    for sub in sub_tasks:
+        fixed = dict(sub)
+        role = (fixed.get("role") or "").strip().lower()
+        current = (fixed.get("task") or "").rstrip()
+        if role == "content_writer" and "INVENT the campaign" not in current:
+            fixed["task"] = f"{current}\n\n{writer_note}"
+        elif role == "creative_designer" and not text_only \
+                and "INVENT a distinct visual" not in current:
+            fixed["task"] = f"{current}\n\n{designer_note}"
+        elif role in {"social_media_manager", "social_manager"} \
+                and "Package all" not in current:
+            fixed["task"] = f"{current}\n\n{quinn_note}"
+        out.append(fixed)
+    return out
 
 
 def keep_posts_away_from_the_page_builder(task: str, sub_tasks: list[dict]) -> list[dict]:
@@ -41,7 +184,7 @@ def keep_posts_away_from_the_page_builder(task: str, sub_tasks: list[dict]) -> l
     landing-page spreadsheet attached. The founder asked for a post and got a web page.
     Nothing errored - the wrong specialist did their own job perfectly.
     """
-    if not _SOCIAL_POST_RE.search(task or ""):
+    if not is_social_production(task):
         return sub_tasks
     # Mentions a page AT ALL - checked directly rather than through
     # `landing_page_request`, whose own guard reads "linkedin post" as proof that a page
@@ -123,6 +266,44 @@ def handoff_assets(prior: dict | None = None, *, all_delegations: list | None = 
               "not listed here, say so plainly instead of inventing an id.")
 
 
+def carry_picture_brief(task: str, sub_tasks: list[dict]) -> list[dict]:
+    """Give the designer the founder's own words, not a summary of them.
+
+    A sub-task is written by a summariser, and a summariser keeps what a PLAN needs - the
+    platform, the size, the brand - while dropping the sentence that says what the picture
+    IS. Measured: a founder described a launch crowd and a glass sculpture, both survived
+    Alex's summary and reached this director, and the designer was briefed "Create image
+    for LinkedIn post #1 using correct size, Agentra logo". It rendered type on a
+    gradient, correctly - nothing it could see described a picture.
+
+    The WHOLE request is carried, not an extracted fragment. Deciding which sentence is
+    "the picture one" is the same summarising that lost it, and the designer's own
+    creative director already knows how to read a request for what it says about the
+    picture - and for what it does not.
+    """
+    brief = (task or "").strip()
+    if not brief or not sub_tasks:
+        return sub_tasks
+    out: list[dict] = []
+    carried = 0
+    for st in sub_tasks:
+        role = str((st or {}).get("role") or "").strip().lower()
+        body = str((st or {}).get("task") or "")
+        if role == "creative_designer" and brief not in body:
+            st = dict(st)
+            st["task"] = (
+                body.rstrip()
+                + "\n\nTHE FOUNDER'S OWN REQUEST, in full. Read it for what it says "
+                  "about the PICTURE - and note that asking for an image says nothing "
+                  "about what should be in it:\n" + brief)
+            carried += 1
+        out.append(st)
+    if carried:
+        log.info(f"decompose_task: carried the founder's request into {carried} "
+                 f"designer sub-task(s)")
+    return out
+
+
 def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> list[dict]:
     """Give a requested visual someone to make it.
 
@@ -144,7 +325,12 @@ def add_missing_designer(task: str, sub_tasks: list[dict], team: list[dict]) -> 
     Adds nothing when the department has no designer: a sub-task for an empty seat is a
     gap pretending to be a plan.
     """
-    needs_visual = visual_requested(task) or platform_post_implies_visual(task)
+    text_only = any(m in (task or "").lower() for m in _TEXT_ONLY_MARKERS)
+    needs_visual = (
+        visual_requested(task)
+        or platform_post_implies_visual(task)
+        or (social_pack_request(task) and not text_only)
+    )
     if not needs_visual:
         return sub_tasks
     if any("creative_designer" in (s.get("role") or "").lower() for s in sub_tasks):
@@ -170,7 +356,7 @@ def add_missing_writer(task: str, sub_tasks: list[dict], team: list[dict]) -> li
     deliverable - asking for work instead of producing it. When the plan has Quinn (or
     only Quinn) for a named-platform post and no content_writer, insert Blake.
     """
-    if not _SOCIAL_POST_RE.search(task or ""):
+    if not is_social_production(task):
         return sub_tasks
     if any("content_writer" in (s.get("role") or "").lower() for s in sub_tasks):
         return sub_tasks
@@ -202,7 +388,7 @@ def add_missing_social_manager(task: str, sub_tasks: list[dict], team: list[dict
     founder is a draft caption with no platform adaptation, no schedule, and no path to
     publish - even when Jordan's image id is waiting to be attached.
     """
-    if not _SOCIAL_POST_RE.search(task or ""):
+    if not is_social_production(task):
         return sub_tasks
     if any("social_media_manager" in (s.get("role") or "").lower() for s in sub_tasks):
         return sub_tasks
@@ -756,9 +942,25 @@ class MarketingDirector(EmployeeAgent):
         ) or "  - (no specialists available)"
 
         try:
-            brand_profile_on_file = bool(self._recall_brand_profile())
+            brand_profile = self._recall_brand_profile()
         except Exception:
-            brand_profile_on_file = False
+            brand_profile = None
+        brand_profile_on_file = bool(brand_profile)
+        pack = social_pack_request(task)
+        pack_platforms = social_production_platforms(task, brand_profile) if pack else []
+        pack_count = requested_post_count(task) if pack else 0
+        pack_rule = ""
+        if pack:
+            pack_rule = (
+                f"  - THIS IS A SOCIAL PACK. The founder saying \"make {pack_count} posts\" is a\n"
+                f"    complete brief. YOU invent the channels (default {', '.join(pack_platforms)}),\n"
+                f"    {pack_count} distinct angles from company facts on file, and you send\n"
+                "    creative_designer to invent the pictures. Do NOT ask what each picture\n"
+                "    should look like — that is Jordan's job. Do NOT add paid ads, SEO, email\n"
+                "    or a brand-strategy step. Do NOT publish unless they asked to publish.\n"
+                "    Craft decisions (channel, angle, picture) are the reason they hired a\n"
+                "    director. Extra departments of work are a different, larger project.\n"
+            )
 
         prompt = (
             "You are a marketing director. Break the task below into concrete sub-tasks, then\n"
@@ -775,6 +977,7 @@ class MarketingDirector(EmployeeAgent):
             "    single audit, and never quietly leave one out because the other is bigger. If a\n"
             "    report and an audit are both asked for, BOTH appear in your sub-tasks or you\n"
             "    have failed the founder.\n"
+            + pack_rule +
             "  - AND INVENT NOTHING THEY DID NOT ASK FOR. The rule above is one half of the\n"
             "    job and this is the other, because only one of them has been failing: told to\n"
             "    drop nothing, the safe-looking move is to add, and adding has no cost written\n"
@@ -785,9 +988,12 @@ class MarketingDirector(EmployeeAgent):
             "    that was asked for. Before each sub-task, point at the words that asked for\n"
             "    it. If you cannot, it does not exist. In particular: no paid channel unless\n"
             "    they asked to PAY to reach people, no strategy step unless they asked what to\n"
-            "    do rather than to do it, and no channel they did not name. A near-miss here is\n"
+            "    do rather than to do it. A near-miss here is\n"
             "    not free - each invented sub-task spends a specialist, delays the answer, and\n"
             "    buries the thing they actually wanted inside work they did not want.\n"
+            "    Craft decisions inside a social pack (which channel, which angle, which picture)\n"
+            "    are NOT invented work — they are the director's job when the founder did not\n"
+            "    name them. Extra functions (ads, SEO, email, brand strategy) still are.\n"
             "  - Decompose ONLY the actual production work the founder asked for. Do NOT add a\n"
             "    sub-task for combining, synthesising, packaging, formatting or 'creating a\n"
             "    polished deliverable' from the other sub-tasks' outputs - that is YOUR job as\n"
@@ -895,7 +1101,11 @@ class MarketingDirector(EmployeeAgent):
         sub_tasks = keep_posts_away_from_the_page_builder(task, sub_tasks)
         sub_tasks = add_missing_writer(task, sub_tasks, team)
         sub_tasks = add_missing_designer(task, sub_tasks, team)
+        # Briefed last and summarised hardest - see carry_picture_brief.
+        sub_tasks = carry_picture_brief(task, sub_tasks)
         sub_tasks = add_missing_social_manager(task, sub_tasks, team)
+        sub_tasks = repair_social_subtasks(task, sub_tasks, brand_profile)
+        sub_tasks = apply_social_pack_brief(task, sub_tasks, brand_profile)
         sub_tasks = wire_research_and_copy_depends(sub_tasks)
 
         summary_lines = [f"  • [{s['role']}] {s['task']}" for s in sub_tasks]

@@ -242,6 +242,18 @@ class SocialMediaManager(ContentBaseAgent):
                     "source_topic": {"type": "string"},
                     "platforms": {"type": "array", "items": {"type": "string"}},
                     "source_copy": {"type": "string", "description": "Optional - else pulled from memory"},
+                    "target_length": {"type": "integer",
+                                      "description": "Characters per post, ONLY when the "
+                                                     "founder named a length or asked for "
+                                                     "longer or shorter posts. Their number "
+                                                     "beats our default. Leave unset "
+                                                     "otherwise - do not guess one."},
+                    "announcement": {"type": "boolean",
+                                     "description": "true when the post IS our news - a launch, "
+                                                    "a first post on a new account, something "
+                                                    "that just went live. Then the post opens "
+                                                    "with what we are and what happened, "
+                                                    "instead of with the industry."},
                 },
                 [],
             ),
@@ -1175,6 +1187,37 @@ class SocialMediaManager(ContentBaseAgent):
               "competitors": names, "angles": len(moves)},
         )
 
+    def _handoff_assets(self) -> dict:
+        """Images the director already had made, by the platform each was made for.
+
+        They arrive as ids appended to the task text, and were read only when scheduling
+        an Instagram post - so every other draft was stored with no picture, and a reply
+        covering two platforms showed one image twice.
+        """
+        import re as _re
+        ids = _re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                          str(self._task or ""), _re.I)
+        if not ids:
+            return {}
+        by_platform: dict = {}
+        spare: list[str] = []
+        try:
+            from app.services.content.asset_generation_service import AssetGenerationService
+            rows = AssetGenerationService()._db.table("creative_assets").select(
+                "id,platform").in_("id", list(dict.fromkeys(ids))).execute().data or []
+        except Exception as e:
+            log.debug(f"could not read handed-down assets: {e}")
+            return {}
+        for r in rows:
+            plat = str(r.get("platform") or "").strip().lower()
+            if plat and plat not in ("general", "social") and plat not in by_platform:
+                by_platform[plat] = r.get("id")
+            else:
+                spare.append(r.get("id"))
+        if spare:
+            by_platform["_spare"] = spare
+        return by_platform
+
     def _store_drafts(self, topic: str, posts: list) -> None:
         """Put the drafted copy on the calendar, where posts live.
 
@@ -1187,6 +1230,8 @@ class SocialMediaManager(ContentBaseAgent):
             from app.db.client import supabase
         except Exception:
             return
+        assets = self._handoff_assets()
+        spare = list(assets.get("_spare") or [])
         for p in posts or []:
             if not isinstance(p, dict):
                 continue
@@ -1195,16 +1240,24 @@ class SocialMediaManager(ContentBaseAgent):
                 continue
             tags = str(p.get("hashtags") or "").strip()
             body = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
+            plat = str(p.get("platform") or "").strip().lower() or None
+            # This platform's own image, or one nobody has claimed - never another
+            # platform's. The post carries it too, so what the founder is shown and what
+            # was stored are the same thing.
+            asset_id = assets.get(plat) or (spare.pop(0) if spare else None)
+            if asset_id:
+                p["asset_id"] = asset_id
             try:
                 supabase.table("marketing_calendar_items").insert({
                     "company_id": self.company_id,
                     "title": topic[:200],
                     "body": body,
-                    "platform": str(p.get("platform") or "").strip().lower() or None,
+                    "platform": plat,
                     "content_type": "social_post",
                     "status": "draft",
                     "author_role": self.ROLE,
                     "department_id": self._dept_id,
+                    "metadata": {"asset_id": asset_id} if asset_id else {},
                 }).execute()
             except Exception as e:
                 log.debug(f"could not store draft: {e}")
@@ -1221,6 +1274,18 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
 
+        # The founder's own signal, not a guess from the words. A launch is theirs to
+        # declare: everything reads a bit like news to whoever wrote it.
+        announce = bool(args.get("announcement"))
+        # A length the founder named. Sanity-bounded rather than trusted outright: this
+        # is a target, so a wrong one costs a badly-sized post, and the platform cap is
+        # applied on top of it by post_targets either way.
+        try:
+            asked_len = int(args.get("target_length") or 0)
+        except (TypeError, ValueError):
+            asked_len = 0
+        asked_len = asked_len if 80 <= asked_len <= 25000 else 0
+        bands = self.post_targets(asked_len or None)
         recent = self._recent_openings()
         # The teardown is only worth running if it reaches the copy. Read here rather
         # than left as a report the founder saw once and the writer never did.
@@ -1232,33 +1297,30 @@ class SocialMediaManager(ContentBaseAgent):
             rivals = (rows[0].get("content") or "").strip()[:1200] if rows else ""
         except Exception as e:
             log.debug(f"rival teardown unavailable: {e}")
+        caps = self.account_post_limits()
+        hard = ("HARD limits, counted with the hashtags you write: "
+                + ", ".join(f"{name} {caps.get(key, dflt)}" for key, name, dflt in
+                            (("linkedin", "LinkedIn", 3000), ("twitter", "Twitter", 280),
+                             ("instagram", "Instagram", 2200)))
+                + f".\n")
+        if caps.get("twitter", 280) <= 280:
+            # True of a free account and false of a paid one, so it is said only where
+            # it is true. Told this about a 25,000-character account, the writer cut a
+            # post it had all the room in the world to finish.
+            hard += ("The Twitter one is small - write to it, do not write a LinkedIn "
+                     f"post and call it a tweet.\n")
         data = self._llm_json_ctx(
             f"Adapt social content for topic '{topic}' on: {', '.join(platforms)}.\n"
             f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
-            + (("These are how our recent posts OPENED. Start this one differently - a "
-                "different angle, a different first noun, a different shape of sentence. "
-                "Repeating an opening is how a feed of separate posts reads as one "
-                "post sent again:\n"
-                + "\n".join(f"- {o}" for o in recent) + "\n\n") if recent else "")
-            + ((f"WHAT OUR RIVALS PUBLISH, and the opening we decided is ours:\n"
-                + rivals + "\nDo not copy them. Use it to stay off ground they already "
-                "own and to take the angle they are leaving alone.\n\n") if rivals else "")
-            + "HARD limits, counted with the hashtags you write: LinkedIn 3000, Twitter "
-            "280, Instagram 2200. The Twitter one is small - write to it, do not write a "
-            "LinkedIn post and call it a tweet.\n"
-            "MOST POSTS SHOULD NOT BE ABOUT US. A feed where every post announces our own "
-            "product is a feed nobody follows, however well each post is written. Lead "
-            "with something true and useful in the world our buyers work in - what is "
-            "changing in their field, what a new tool or release means for them, what "
-            "people are getting wrong - and let us arrive at the end, as what you would "
-            "do about it. Ours is the last thought, not the first.\n"
-            "The exception is a genuine announcement: when the post IS our news, say it "
-            "first and plainly. A launch buried under a think-piece helps nobody.\n"
-            "Anything you assert about the WORLD - a release, a number, what a company "
-            "shipped - has to come from the research in context. Do not write it from "
-            "memory: a confident wrong claim about someone else's product is the fastest "
-            "way to lose the audience this post was written to earn.\n"
-            "Say only what this company has actually said about itself. The context above "
+            # One brief for both writers - see ContentBase.social_shape_brief.
+            + self.social_shape_brief(recent=recent, announcement=announce,
+                                      target_len=asked_len or None) + "\n\n"
+            # THE CEILINGS THIS ACCOUNT HAS. This sentence used to name 3000/280/2200
+            # while the brief above it named whatever the account actually has - two
+            # different numbers for one platform in a single prompt, and on a Premium X
+            # account the more specific-looking one was the wrong one.
+            + hard
+            + "Say only what this company has actually said about itself. The context above "
             "is what we know; anything absent from it is not ours to assert, and that "
             "includes what is unfinished. A post claiming parts of the product are 'in "
             "beta' or 'in development' is a claim about their roadmap, and if they did "
@@ -1272,11 +1334,61 @@ class SocialMediaManager(ContentBaseAgent):
         if not posts:
             return self._empty_llm("adapt_posts_for_platforms")
 
+        # ONLY THE PLATFORMS THAT WERE ASKED FOR. Handed a sub-task reading "Adapt copy
+        # for X platform" - where X is the platform's actual name and also the letter a
+        # summariser uses for a placeholder - this produced an Instagram post nobody
+        # wanted, carrying an agent's own hedge about pricing as its caption. The
+        # requested list is known here and is not a matter of interpretation.
+        # X and Twitter are one platform under two names, and the two names arrive from
+        # different places - the founder writes X, the tool schema says twitter. Compared
+        # raw, the filter drops exactly the post it was asked to keep.
+        def _plat(name) -> str:
+            n = str(name or "").strip().lower()
+            return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
+
+        # A REFUSAL IS NOT A POST. "I don't have a confirmed price I can quote here" is
+        # the right thing to say to a person who asked us for one; as a caption it is
+        # nothing. One reached the drafts table, was recalled as context on the next run,
+        # and opened a brand new LinkedIn post - a bad draft that is kept becomes an
+        # example. Dropped here so it is never stored, never shown, never learned from.
+        from app.agents.marketing.reply_claims import is_holding_line
+        real = [p for p in posts
+                if not is_holding_line(str((p or {}).get("copy") or ""))]
+        if len(real) != len(posts):
+            log.warning(f"dropped {len(posts) - len(real)} post(s) that were a holding "
+                        f"reply rather than copy")
+            posts = real
+        if not posts:
+            return self._err("adapt_posts_for_platforms",
+                             "every draft came back as a refusal to guess rather than "
+                             "copy - nothing was written")
+
+        asked = {_plat(p) for p in platforms if str(p).strip()}
+        if asked:
+            kept = [p for p in posts if _plat((p or {}).get("platform")) in asked]
+            dropped = len(posts) - len(kept)
+            if kept and dropped:
+                log.info(f"dropped {dropped} post(s) for platforms nobody asked for: "
+                         f"wanted {sorted(asked)}")
+                posts = kept
+
+        posts = self.ensure_social_platforms(posts, platforms, topic=topic)
+        posts = self.ground_social_urls(
+            posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
+        )
+
+        # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
+        # told which post was short, the writer grew the wrong one.
+        posts = self.grow_thin(posts, bands, topic)
+        posts = self.ground_social_urls(
+            posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
+        )
+
         # ONE RE-ASK, WITH THE REAL NUMBERS. The instruction to respect the limit is in
         # the prompt above and was ignored; a measured overage is harder to argue with
         # than a guideline. If the second attempt is still over, the founder is told
         # rather than handed a post that silently cannot be published.
-        over = self.enforce_post_limits(posts)
+        over = self.enforce_post_limits(posts, self.account_post_limits())
         if over:
             detail = "; ".join(
                 f"{o['platform']} is {o['actual']} characters against a {o['limit']} "
@@ -1297,13 +1409,19 @@ class SocialMediaManager(ContentBaseAgent):
                 max_tokens=2800,
             )
             if retry.get("posts"):
-                posts = retry["posts"]
-            over = self.enforce_post_limits(posts)
+                posts = self.merge_rewrite(posts, retry["posts"],
+                                           [o["platform"] for o in over])
+            over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
                 log.warning(f"posts still over limit after one rewrite: {detail}")
 
-        preview = posts_for_founder(posts)
+        # The same check Blake's path runs - see ContentBase.strip_unsourced.
+        unsourced = self.strip_unsourced(posts)
+
+        # Stored first: _store_drafts is what pairs each post with its image, and the
+        # preview card should show the same pairing that was saved.
         self._store_drafts(topic, posts)
+        preview = posts_for_founder(posts)
 
         rows = [[p.get("platform"), p.get("copy"), p.get("hashtags"),
                  p.get("format"), p.get("char_count"), p.get("cta")] for p in posts]
@@ -1324,12 +1442,19 @@ class SocialMediaManager(ContentBaseAgent):
         result = {"success": True, "topic": topic, "posts_count": len(posts),
                   "posts": self._sample(posts),
                   "over_limit": over or None,
+                  "unsourced_claims": unsourced or None,
                   "status": "DRAFT - needs user approval before publishing",
-                  "instruction": "Present the adapted post copy itself, in full, per "
-                                 "platform. The CSV/xlsx is a convenience export - never "
-                                 "describe the file or its columns in place of the actual "
-                                 "post. A feed preview card is shown next to your reply — "
-                                 "do not re-type the caption as a wall of text."}
+                  "instruction": "REPRODUCE THIS COPY, DO NOT REWRITE IT. The text in "
+                                 "`posts` is the deliverable, and it has already been "
+                                 "checked for length, for markdown, for emoji and for "
+                                 "claims we cannot support. Re-wording undoes all of it: "
+                                 "a clean stored draft reached a founder as an "
+                                 "emoji-laden paraphrase nobody had checked. Quote it "
+                                 "exactly, per platform. The CSV/xlsx is a convenience "
+                                 "export - never describe the file or its columns in "
+                                 "place of the post. A feed preview card is shown next "
+                                 "to your reply — do not re-type the caption as a wall "
+                                 "of text."}
         actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE,
                    "social_posts": preview}
 
@@ -1780,6 +1905,26 @@ class SocialMediaManager(ContentBaseAgent):
             if platform not in _SOCIAL_PLATFORMS:
                 skipped.append({"index": i, "platform": platform,
                                 "reason": f"unsupported platform (use {', '.join(_SOCIAL_PLATFORMS)})"})
+                continue
+
+            # THE THIRD WAY SOCIAL COPY REACHES A PLATFORM, and the one that was still
+            # unguarded. A 354-character tweet was packed into a batch, approved, and only
+            # then discovered - at which point the founder had already said yes to
+            # something that cannot be sent. Cleaned and measured here like everywhere
+            # else; still too long is a skip with the number in it, not a silent truncation
+            # that posts half a sentence.
+            checked = [{"platform": platform, "copy": copy,
+                        "hashtags": raw.get("hashtags") or ""}]
+            over = self.enforce_post_limits(checked, self.account_post_limits())
+            copy = checked[0]["copy"]
+            if over:
+                o = over[0]
+                skipped.append({
+                    "index": i, "platform": platform,
+                    "reason": (f"{o['actual']} characters against {platform}'s "
+                               f"{o['limit']} limit - {o['over_by']} too many. Shorten it "
+                               "and submit again."),
+                })
                 continue
 
             asset_id = (raw.get("asset_id") or "").strip()

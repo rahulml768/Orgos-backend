@@ -114,6 +114,11 @@ class CompanyGuardrailsRequest(BaseModel):
     # DEFAULT_GUARDRAILS: this model is what the PATCH body is parsed into, so a field absent
     # from it never reaches save_guardrails at all.
     auto_publish_organic: Optional[bool] = None
+    # What THIS account may post. Same reason as the field above: this model is what the
+    # PATCH body parses into, so a key missing here never reaches save_guardrails and the
+    # setting silently stays null however many times it is sent.
+    post_char_limit_twitter: Optional[int] = None
+    post_char_limit_linkedin: Optional[int] = None
 
 
 class InstallDepartmentsRequest(BaseModel):

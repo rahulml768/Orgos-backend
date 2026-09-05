@@ -17,6 +17,12 @@ from app.utils.money import parse_inr
 log = get_logger(__name__)
 
 DEFAULT_GUARDRAILS: dict = {
+    # What THIS account may post, where the platform's answer depends on the account.
+    # 280 is X's free limit; a Premium account writes far more, and hardcoding the free
+    # number turned a fact about the platform into a rule we imposed. None means "use the
+    # built-in default for that platform".
+    "post_char_limit_twitter": None,
+    "post_char_limit_linkedin": None,
     "max_workflow_runtime_minutes": 180,
     "max_workflow_step_failures": 3,
     "max_paid_spend_inr": None,

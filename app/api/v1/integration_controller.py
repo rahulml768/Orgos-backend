@@ -164,6 +164,21 @@ async def save_integration(
         backend=body.get("backend"),
     )
     log.info(f"Integration saved: {body['provider']} for company {company_id}")
+
+    # ASK THE ACCOUNT WHAT IT MAY POST, now that there is an account to ask. X's limit
+    # depends on whether this one is paying, and until it was connected there was no way
+    # to know - so the code carried the free number and every writer wrote to it. Fails
+    # closed and never raises: a connection must not fail because a limit could not be
+    # read. See app/services/social/post_limits.
+    if str(body.get("provider") or "").strip().lower() in ("twitter", "x"):
+        try:
+            from app.services.social.post_limits import apply as detect_post_limit
+            found = detect_post_limit(company_id, "twitter")
+            saved = {**(saved or {}), "post_char_limit": found.get("limit"),
+                     "post_limit_basis": found.get("basis")}
+        except Exception as e:
+            log.warning(f"post limit detection skipped for {company_id}: {e}")
+
     return success(data=saved, message="Integration connected")
 
 

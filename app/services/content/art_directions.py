@@ -437,6 +437,10 @@ def build(
           .said{{flex:1;min-width:0;display:flex;flex-direction:column;
                 justify-content:flex-end;gap:26px;padding-bottom:4px}}
           .said div{{font-size:{said_size}px;font-weight:800;line-height:1.06;letter-spacing:-.025em}}
+          /* Sized to their own text so the fit pass can measure them. As full-width
+             blocks every line reports the container's width and there is nothing to
+             measure - which is how a headline sat at half the room it had. */
+          .words>div{{width:max-content;max-width:100%}}
           .said div+div{{color:{accent}}}
           .nodes{{display:flex;gap:9px;margin:0}}
           .nodes i{{width:34px;height:5px;border-radius:99px;background:{accent};opacity:.85}}
@@ -450,7 +454,7 @@ def build(
         <div class="meta"><span>{kicker}</span><span>{eyebrow}</span></div>
         <div class="wrapline">
           <div class="{hero_cls}">{f'<div class="num">{big}</div>' if big else ''}
-            <div class="said"><div class="words">{''.join(f'<div>{ln}</div>' for ln in rest)}</div>{nodes}</div></div>
+            <div class="said" data-fill-box><div class="words">{''.join(f'<div data-fill>{ln}</div>' for ln in rest)}</div>{nodes}</div></div>
         </div>
         <div class="bottom">
           <p>{' '.join(sub_lines)}</p>
@@ -581,6 +585,40 @@ def build(
     shot_block = (
         f'<div class="frame"><img src="{shot}"></div>' if shot else
         f'<div class="frame empty"><span>product screenshot</span></div>')
+
+    # THE FRAME IS MEASURED TO THE PICTURE. Left at a fixed height, a 16:9 capture fitted
+    # by width and left a dark band beneath it - and switching to `cover` would have
+    # cropped the right-hand third off the page instead. The image's real proportions are
+    # on disk, so neither guess is necessary.
+    frame_top = 52
+    # The shot column of the 1fr / 1.12fr grid, inside the body's 64px left padding, at
+    # the frame's own 96%. Measured off the actual rule rather than the page width - the
+    # padding left out of it made the frame 26px taller than its picture, which is a thin
+    # dark strip along the bottom of the device.
+    frame_w = (width - 64) * (1.12 / 2.12) * 0.96
+    frame_h = height - frame_top
+    if screenshot_path:
+        try:
+            from PIL import Image as _Image
+            with _Image.open(screenshot_path) as _im:
+                sw, sh = _im.size
+            if sw and sh:
+                natural = frame_w * sh / sw
+                # Shorter than the space: end where it ends. Taller: keep the full
+                # height and let it run off the bottom edge.
+                frame_h = min(frame_h, natural) if natural < frame_h else frame_h
+        except Exception as e:
+            log.debug(f"could not measure the product shot: {e}")
+    frame_h = max(int(frame_h), 160)
+    # WHERE THE SLACK GOES. A frame the full height of the canvas bleeds off the bottom
+    # and reads as "there is more of this". A frame measured shorter than the canvas
+    # cannot, and pinned to the top it puts every spare pixel in one dark strip along the
+    # bottom - the "we ran out" reading, arriving from the other side. So a short frame
+    # is centred and closes its left corners: a deliberate panel rather than a cut-off one.
+    short = frame_h < (height - frame_top) - 12
+    frame_place = "center" if short else "start"
+    frame_radius = "16px 0 0 16px" if short else "16px 0 0 0"
+    frame_margin = "0" if short else f"{frame_top}px"
     return base + f"""<style>
       body{{background:linear-gradient(160deg,#131019 0%,#0a0810 100%);color:#fff;
             display:grid;grid-template-columns:1fr 1.12fr;align-items:center;
@@ -599,15 +637,16 @@ def build(
          in the middle at 78% height. Centred, it left an empty band above and below and
          the composition read as unfinished - the same complaint the earlier layouts drew.
          Bleeding off two edges says "there is more of this" instead of "we ran out". */
-      .frame{{margin-left:auto;margin-top:52px;width:96%;height:calc(100% - 52px);
-              border-radius:16px 0 0 0;
+      .frame{{margin-left:auto;margin-top:{frame_margin};width:96%;height:{frame_h}px;
+              align-self:{frame_place};
+              border-radius:{frame_radius};
               border:1px solid #ffffff22;border-right:none;border-bottom:none;
               overflow:hidden;background:#16121f;box-shadow:-34px 24px 90px #00000085}}
-      /* Contain, not cover. Cover was still slicing the UI after the taller capture
-         whenever the live page's aspect missed the frame by a few percent. Empty
-         band on a product shot is honest; a cut-off dashboard is not. */
-      .frame img{{width:100%;height:100%;display:block;object-fit:contain;
-                  object-position:left top}}
+      /* Full width, natural height, anchored top-left. The frame above was measured to
+         this image, so nothing is letterboxed and nothing is cropped sideways - a page
+         taller than the frame simply continues past the bottom edge, which is the
+         reading the frame was designed for. */
+      .frame img{{width:100%;height:auto;display:block;object-position:left top}}
       .frame.empty{{display:grid;place-items:center;color:#5b5470;font-size:14px;
                     font-weight:600;letter-spacing:.14em;text-transform:uppercase}}
     </style>

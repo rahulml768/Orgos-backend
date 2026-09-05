@@ -72,6 +72,13 @@ def empty_asset_need(*, kind: str = "none", query: str = "") -> dict:
         "css_style": "",
         "ai_prompt": "",
         "founder_asked": "",
+        # PEOPLE ARE THE FOUNDER'S CALL, NOT AN INSTINCT. Asked for a picture of
+        # "seven agents" the Director twice reached for humanoid figures - once
+        # seven translucent bodies in a row, once a glass man at a lectern with a
+        # malformed hand - because an abstract noun invites a literal drawing of
+        # it. Said in a prompt not to, it did it anyway, twice. So it answers here
+        # and the code acts on the answer.
+        "people": False,
     }
 
 
@@ -113,6 +120,7 @@ def normalize_brief(raw: dict | None, *, content: str = "") -> dict:
     css = str(need_raw.get("css_style") or "").strip().lower()
     need["css_style"] = css if css in ("gradient", "glow", "wash", "grid", "solid") else ""
     need["ai_prompt"] = str(need_raw.get("ai_prompt") or "").strip()
+    need["people"] = bool(need_raw.get("people"))
     asked = str(need_raw.get("founder_asked") or "").strip().lower()
     need["founder_asked"] = asked if asked in FOUNDER_ASKED else ""
 
@@ -266,20 +274,74 @@ Read it for what it says about the PICTURE and answer asset_need.founder_asked:
 Answer for what they asked, not for what would look good. Where they said nothing, leave
 it empty - an empty answer is the honest one, and the direction then decides alone.
 
+ASKING FOR A GRAPHIC IS NOT ASKING FOR A PICTURE. Every request that reaches you is a
+request for an image; that a founder said "make an image", "branded image for the post",
+"a graphic", "a creative" or "a visual" tells you nothing about what should be IN it.
+Read "branded image for the LinkedIn post" as picture and every post in a set comes back
+the same way - the same photograph, the same layout, three copies of one poster. This
+field is only for something said about the PICTURE ITSELF: a photo behind the words, a
+real photograph, a shot of the product, no picture at all, one MADE rather than fetched.
+Nothing said about the picture means empty, however plainly they asked for the graphic.
+
 asset_need.kind is a HINT of what the frame needs, never where to get it:
   none         - type is the visual, no picture
   existing     - something like this may already be in the library
   site_section - a real page/section of the product
   css_visual   - a designed CSS ground is enough (gradient/glow/wash/grid/solid)
-  ai           - a made picture, and it must be MATERIAL, never a scene
+  ai           - a made picture
 Never ask for a stock photo.
 
-When you write ai_prompt, name a SUBSTANCE and a LIGHT - what the surface is made
-of, how it is lit, how it moves. Never a place, an activity, or anyone in it. A
-picture with people or recognisable objects in it is the one thing a reader clocks
-as machine-made on sight, and it is refused downstream anyway, so a scene here only
-buys a worse picture: the generator is held to material by code, and a prompt that
-fights that constraint produces the muddle you would expect.
+A SCREENSHOT IS EVIDENCE, NOT DECORATION. site_section earns its place when the point is
+that the thing WORKS - a dashboard, a flow, a number on a real page a reader can go and
+check. An announcement, a claim, a statement of what the company believes is not evidence
+of anything, and a screenshot behind it is the same picture every time. Where there is
+nothing to show, the direction is the visual (none) or the picture is made (ai).
+
+WRITE ai_prompt LIKE A PHOTOGRAPHER'S BRIEF, NOT A DESCRIPTION OF A DIAGRAM. This is the
+single thing that decides whether the picture looks bought or generated, and the generator
+is far better than the prompts it usually gets. "A modern illustration of seven abstract
+agent figures on a luminous registry background, using the brand palette" is what a weak
+brief looks like: it names a concept, asks for an "illustration", and leaves everything a
+camera would decide unsaid. Name four things instead, every time:
+
+  MATERIAL - what the thing is made of. Glass, polished resin, brushed metal, liquid,
+             smoke, silk. Translucent or opaque, glossy or matte.
+  LIGHT    - where it comes from and what it does. A single studio key, rim light from
+             behind, volumetric glow, soft falloff into near-black.
+  LENS     - how it is seen. Macro, shallow depth of field, cinematic, ultra clean,
+             high polish, subtle grain.
+  SPACE    - the composition, including where NOT to put anything, because type is
+             placed over this afterwards and needs somewhere quiet to sit.
+  GROUND   - what the subject sits against, named in the brand's own colours. Left
+             unsaid, the generator reaches for studio grey and the brand survives only
+             inside the object: a violet company came back as a purple ball on a grey
+             floor. Say the ground, and say it in hex. One clean field, nothing floating
+             in it - stray bokeh and lens flares are the generator filling a gap you
+             left, and they read as machine-made.
+
+One subject, not a collection. Seven of something is a diagram; one form that carries the
+idea is a picture. Do not use the words "illustration", "graphic", "design" or "infographic"
+- they pull the generator toward flat vector art. Say what a camera would see.
+
+NEVER DRAW AN ABSTRACT NOUN AS A PERSON. "Seven agents" is not seven people, "the network"
+is not a crowd, "the team" is not four figures at a desk. Asked for seven agents, this
+produced seven faceless translucent humanoids standing in a row - which is the single
+fastest way to be clocked as machine-made, and it says nothing a reader did not already
+know from the headline. A picture earns its place by showing something the words cannot.
+
+ANSWER `people` HONESTLY - it is the one that decides. true ONLY when the founder's
+own request describes a scene with people in it. Not when the copy mentions agents,
+users, teams, developers or customers; not when a figure would "bring it to life".
+If you are answering true because the subject felt like it wanted a person, the
+answer is false.
+
+People belong in the frame when the FOUNDER asked for a scene with people in it - a launch
+night, a room, a moment they described. That is a real instruction and it is theirs to
+give. Reaching for figures on your own to illustrate a concept is not the same thing, and
+it is the one to avoid. When a scene is called for, describe it with the same five things.
+
+The one hard rule is that the picture carries NO WRITING of any kind: the headline is
+composited over it afterwards and generated letters collide with real type.
 
 Return JSON only:
 {
@@ -290,8 +352,9 @@ Return JSON only:
     "url": "",
     "section_hint": "",
     "css_style": "gradient|glow|wash|grid|solid|",
-    "ai_prompt": "abstract material only, empty unless kind is ai",
-    "founder_asked": "|picture|generated_picture|no_picture"
+    "ai_prompt": "the picture to make, empty unless kind is ai",
+    "founder_asked": "|picture|generated_picture|no_picture",
+    "people": false
   },
   "direction": "editorial|spotlight|product|quote|grid|photo",
   "composition_params": {}
@@ -329,7 +392,13 @@ def direct(
     if site_url:
         evidence_parts.append(f"COMPANY SITE: {site_url}")
     if palette:
-        evidence_parts.append("PALETTE: " + ", ".join(str(c) for c in palette[:6]))
+        # THE LEADING FEW, NOT THE WHOLE CAPTURE. A stylesheet yields the brand's colours
+        # and also its success-greens and link-blues; handed all six, the Director wrote
+        # them all into the image prompt and a violet brand came back with green and blue
+        # in it. The capture is ordered by how much the site actually uses each one, so
+        # the front of the list is the brand and the tail is state colour.
+        evidence_parts.append("PALETTE (use these and no others): "
+                              + ", ".join(str(c) for c in palette[:3]))
     if brand_voice:
         evidence_parts.append("THEIR WORDS:\n" + "\n".join(f"- {v}" for v in brand_voice[:8]))
     try:
@@ -340,6 +409,44 @@ def direct(
     if not isinstance(raw, dict) or not raw:
         return fallback
     brief = normalize_brief(raw, content=content)
+    brief["asset_need"]["people"] = _people_confirmed(
+        brief["asset_need"].get("people"), request, llm_json)
     if site_url and not brief["asset_need"]["url"] and brief["asset_need"]["kind"] == "site_section":
         brief["asset_need"]["url"] = site_url
     return brief
+
+
+def _people_confirmed(claimed, request: str, llm_json) -> bool:
+    """Check a `people: true` against the founder's request alone.
+
+    One field among eight in a large JSON is the least reliable part of the answer, and
+    this is the field that decides whether a chrome humanoid appears in the frame.
+    Measured: identical content and request returned false three times and then true, and
+    the true run produced a figure nobody had asked for.
+
+    So the claim is re-asked as the only question in its own call, against the founder's
+    words and nothing else. A narrow question is answered far more consistently than a
+    wide one - the same lesson as rewriting one post per call instead of a whole batch.
+
+    Fails closed. No request means nobody asked; an unreadable answer is not a yes.
+    """
+    if not claimed:
+        return False
+    text = (request or "").strip()
+    if not text:
+        return False
+    try:
+        out = llm_json(
+            "Answer one question about a request for an image.\n"
+            "Did the person ASK for people to appear in the picture - a crowd, a face, a "
+            "figure, someone doing something? Describing a product, a concept, a mood or "
+            "a material is not asking for people. Neither is a noun that merely NAMES "
+            "people - agents, users, teams, developers, customers - when nothing says to "
+            "show one. But asking to SHOW one is asking: 'a developer at a laptop', 'a "
+            "founder on stage', 'a crowd' all count, however briefly they are put.\n"
+            'Return ONLY: {"people": true} or {"people": false}',
+            text[:1200], max_tokens=40)
+        return bool(isinstance(out, dict) and out.get("people") is True)
+    except Exception as e:
+        log.warning(f"people check unavailable, assuming no: {e}")
+        return False

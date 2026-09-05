@@ -18,23 +18,14 @@ from app.services.content.image_adapt import (
 )
 
 
-NEW_TOOLS = {
-    "adapt_asset_to_platforms",
-    "generate_product_mockup",
-    "generate_in_style",
-    "design_infographic",
-    "cutout_product_shot",
-}
-
+#: The toolkit Jordan is expected to expose. It was 33 tools; measured over 19 recorded
+#: runs, 10 were ever called and five of those bounced off the unbranded-image guard on
+#: every call. What is left is one way to do each job - a model choosing between four
+#: ways to make the same image picks wrong sometimes, and with one way it cannot.
 PRIORITY_TOOLS = {
     "edit_image",
-    "save_creative_template",
-    "list_creative_templates",
-    "apply_creative_template",
+    "adapt_asset_to_platforms",
     "generate_creative_concepts",
-    "generate_creative_variations",
-    "optimize_thumbnail",
-    "campaign_creative_package",
     "note_winning_creative",
     "creative_performance",
     "analyze_competitor_visual",
@@ -109,12 +100,6 @@ def test_html_renderer_fits_type_before_screenshot():
     assert "fontSize" in FIT_TYPE_JS
 
 
-def test_jordan_exposes_the_five_new_tools():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    names = {item["function"]["name"] for item in agent._extra_tools()}
-    assert NEW_TOOLS <= names
-    families = {n for tools in agent._capability_families().values() for n in tools[1]}
-    assert NEW_TOOLS <= families
 
 
 def test_jordan_exposes_priority_tools_and_keeps_decks_off_jordan():
@@ -126,21 +111,15 @@ def test_jordan_exposes_priority_tools_and_keeps_decks_off_jordan():
     assert "slide decks" in brief
     families = agent._capability_families()
     assert "edit_image" in families["REWORK"][1]
-    assert "save_creative_template" in families["TEMPLATE"][1]
     assert "analyze_competitor_visual" in families["LEARN"][1]
+    # Every name a family opens has to be a tool that exists. A family listing a removed
+    # tool is a routing decision that leads nowhere, and it is silent - the model asks
+    # for the family, gets a name, and calls something the dispatcher has never heard of.
+    for label, (_desc, tools) in families.items():
+        assert isinstance(tools, tuple), label
+        assert set(tools) <= names, (label, set(tools) - names)
 
 
-def test_social_graphic_with_logo_goes_straight_to_renderer(monkeypatch):
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    agent._brand_logo_path = lambda: "/tmp/logo.png"
-    monkeypatch.setattr(
-        "app.services.content.html_render.renderer_available", lambda: True,
-    )
-    payload, action = agent._before_dispatch(
-        "generate_social_graphic", {"concept": "launch"},
-    )
-    assert payload["use_instead"] == "design_creative"
-    assert action["deferred"] is True
 
 
 def test_edit_image_refuses_vague_instruction():
@@ -154,10 +133,6 @@ def test_edit_image_refuses_vague_instruction():
     assert "vague" in str(payload).lower() or "instruction" in str(payload).lower()
 
 
-def test_variations_need_a_base():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    payload, _ = agent._generate_creative_variations({})
-    assert "concept" in str(payload).lower() or "asset" in str(payload).lower()
 
 
 def test_competitor_visual_needs_a_source():
@@ -181,20 +156,5 @@ def test_adapt_refuses_unknown_asset():
     assert "missing" in str(payload).lower() or "no asset" in str(payload).lower()
 
 
-def test_style_lock_refuses_empty_concept():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    agent.company_id = "co-1"
-    agent._assets = MagicMock()
-    rec = {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "company_id": "co-1"}
-    agent._assets.get_company_asset.return_value = rec
-    agent._assets.resolve_asset_file.return_value = MagicMock()
-    payload, _action = agent._generate_in_style({
-        "reference_asset_id": rec["id"], "concept": "  ",
-    })
-    assert "concept" in str(payload).lower()
 
 
-def test_infographic_refuses_invented_points():
-    agent = CreativeDesigner.__new__(CreativeDesigner)
-    payload, _action = agent._design_infographic({"topic": "Our funnel", "points": []})
-    assert "points" in str(payload).lower()

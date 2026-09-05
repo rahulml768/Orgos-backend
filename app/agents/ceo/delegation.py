@@ -239,6 +239,9 @@ class DelegationMixin:
         # ran, and the user who asked for 1,500 words got "connect WordPress first?"
         # instead. They were going to paste it in themselves. Do the work, then mention
         # the connection if publishing is what they actually wanted.
+        # The same restore the department path does - see restore_named_platforms. A
+        # specialist handed a task that lost a platform loses it just as completely.
+        task = self.restore_named_platforms(task)
         missing_integrations = self._detect_missing_integrations(task)
 
         pre_flight_missing = self._detect_platforms_in_task(task)
@@ -470,6 +473,22 @@ class DelegationMixin:
             ),
         }
 
+        # The same carry the department path does. A specialist's copy is lost exactly
+        # as completely when `deliverable` is prose about it and the strings are absent.
+        if social_posts:
+            spec_result["social_posts"] = social_posts
+            spec_result["instruction"] = (
+                (spec_result.get("instruction") or "")
+                + "\n\nQUOTE `social_posts` EXACTLY. That is the deliverable, and every "
+                  "check that matters already ran on those strings. Reproduce each one "
+                  "verbatim under its platform - do not re-word it, do not add emoji or "
+                  "markdown, do not merge two platforms into one caption. A post's "
+                  "asset_id is ITS image and no other post's: one with no asset_id has "
+                  "no image, and the honest line is to say so. Shown the Twitter "
+                  "graphic a second time under the LinkedIn copy, a founder uploads it "
+                  "at the wrong size to the wrong feed."
+            )
+
         if _spec_ephemeral and _spec_eph_session:
             spec_result["session_id"] = _spec_eph_session
             spec_result["created_departments"] = [dept["name"]]
@@ -544,6 +563,11 @@ class DelegationMixin:
                 {"error": "task is required"},
                 {"type": "error", "tool": "delegate_to_department", "message": "missing args"},
             )
+
+        # Destinations first - see restore_named_platforms. The gate below, the
+        # director's decomposition and every specialist all read this string, so a
+        # platform missing from it is missing from all of them.
+        task = self.restore_named_platforms(task)
 
         # ── Dynamic integration gate ─────────────────────────────────────────
         missing_integrations = self._detect_missing_integrations(task)
@@ -867,6 +891,25 @@ class DelegationMixin:
                 dept_name=dept["name"],
             ),
         }
+
+        # THE COPY ITSELF, NOT A SUMMARY OF IT. `deliverable` is the director's prose
+        # about the run; the posts were written by the specialist and, missing from here,
+        # never reached the reply at all. So a clean stored draft - length-checked,
+        # markdown-stripped, emoji-stripped, claims-judged - was shown to the founder as
+        # a third paraphrase with emoji and markdown in it, written by whoever spoke last.
+        if social_posts:
+            tool_result["social_posts"] = social_posts
+            tool_result["instruction"] = (
+                (tool_result.get("instruction") or "")
+                + "\n\nQUOTE `social_posts` EXACTLY. That is the deliverable, and every "
+                  "check that matters already ran on those strings. Reproduce each one "
+                  "verbatim under its platform - do not re-word it, do not add emoji or "
+                  "markdown, do not merge two platforms into one caption. A post's "
+                  "asset_id is ITS image and no other post's: one with no asset_id has "
+                  "no image, and the honest line is to say so. Shown the Twitter "
+                  "graphic a second time under the LinkedIn copy, a founder uploads it "
+                  "at the wrong size to the wrong feed."
+            )
 
         if _is_ephemeral and _eph_session:
             tool_result["session_id"] = _eph_session

@@ -92,11 +92,17 @@ def test_it_is_wired_into_the_planner():
     src = inspect.getsource(MarketingDirector._decompose_task)
     assert "add_missing_designer" in src
     assert "add_missing_writer" in src
+    assert "apply_social_pack_brief" in src
 
 
 # ── Instagram implies a visual + writer ───────────────────────────────────────
 
-from app.agents.marketing.director import add_missing_writer, add_missing_social_manager
+from app.agents.marketing.director import (
+    add_missing_writer,
+    add_missing_social_manager,
+    repair_social_subtasks,
+    requested_social_platforms,
+)
 from app.agents.brief_checks import platform_post_implies_visual
 
 
@@ -137,6 +143,25 @@ def test_full_instagram_backstop_chain():
     assert "content_writer" in r
     assert "creative_designer" in r
     assert "social_media_manager" in r
+
+
+def test_twitter_and_linkedin_are_both_preserved_in_subtasks():
+    task = "Make the seven-agent launch post for X/Twitter or LinkedIn"
+    plan = [
+        {"role": "content_writer", "task": "Draft launch copy", "depends_on": None},
+        {"role": "social_media_manager", "task": "Adapt the draft",
+         "depends_on": "content_writer"},
+    ]
+    assert requested_social_platforms(task) == ["Twitter", "LinkedIn"]
+    fixed = repair_social_subtasks(task, plan)
+    assert "write_social_posts" in fixed[0]["task"]
+    assert "Twitter" in fixed[0]["task"] and "LinkedIn" in fixed[0]["task"]
+    assert "adapt_posts_for_platforms" in fixed[1]["task"]
+    assert "Twitter" in fixed[1]["task"] and "LinkedIn" in fixed[1]["task"]
+
+
+def test_dimensions_do_not_turn_x_into_twitter():
+    assert requested_social_platforms("Make an image 1200 x 628") == []
 
 
 # ── A post is not a page ────────────────────────────────────────────────────────

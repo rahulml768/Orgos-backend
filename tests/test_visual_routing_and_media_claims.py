@@ -340,6 +340,17 @@ def test_bare_social_create_asks_format(monkeypatch):
     assert d.action == "ask_media"
 
 
+def test_a_social_pack_does_not_ask_the_founder_to_be_the_art_director(monkeypatch):
+    """'Make 3 posts for Agentra' is a complete brief. Asking which format, or what
+    each picture should look like, is the product making them do the job they paid
+    the director and designer for."""
+    d = _decide(_router(), "Make 3 posts for Agentra",
+                [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
+    assert d.action == "delegate"
+    assert d.department == "Marketing"
+    assert d.role is None
+
+
 def test_positioning_is_not_left_as_chat(monkeypatch):
     from app.agents.intent_router import RouteDecision
     d = _decide(_router(), "hamari positioning kya honi chahiye market me",

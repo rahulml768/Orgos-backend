@@ -4762,6 +4762,22 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 or a.get("best_times") or a.get("evergreen"))
                for a in actions):
             return ""
+        # A caption is an artefact, not Alex's activity log. "Seven agents are
+        # now live" inside launch copy was repeatedly interpreted as Alex claiming
+        # to have launched them. Keep real operational claims detectable.
+        has_social_draft = any(
+            isinstance(a, dict) and bool(a.get("social_posts"))
+            for a in actions
+        )
+        operational_claim = re.search(
+            r"(?i)\b(?:i|we|i've|we've)\s+(?:just\s+)?"
+            r"(?:posted|published|scheduled|sent|launched|changed|updated|paused|enabled)\b"
+            r"|\b(?:post|campaign|ad)\s+(?:is|are)\s+now\s+"
+            r"(?:live|published|scheduled)\b",
+            reply or "",
+        )
+        if has_social_draft and not operational_claim:
+            return ""
         # WHAT RAN, NOT HOW MUCH. The first version of this asked only whether the run
         # wrote anything, and two shapes walked straight past it: "I checked the ad copy
         # against Google's policy" on a turn that never opened an ad, and "the old ad is
@@ -4795,6 +4811,11 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     "blocked, listing what is still missing, naming what is waiting on an "
                     "approval, or putting a question to the reader are all ways of "
                     "reporting that nothing happened - the opposite of claiming it did. "
+                    "COPY INSIDE A DRAFT IS NOT A REPORT OF THIS TURN. A social caption "
+                    "may say 'seven agents are now live' because that is the announcement "
+                    "being drafted; it does not claim this assistant launched those agents. "
+                    "Only flag operational prose outside the artefact, such as 'I published "
+                    "the post' or 'I launched the agents', when no listed tool did that. "
                     "Measured: a reply opening 'two things are still missing' was flagged, "
                     "and the note appended under it informed the reader nothing had been "
                     "changed - which the reply had just said itself, better. A caveat stuck "

@@ -8,6 +8,7 @@ SEO keyword research (Reese), or brand voice guidelines (Skylar).
 
 from __future__ import annotations
 
+import json as _json
 import re
 
 from app.agents.base import tool, MEM_SNIPPET_CHARS
@@ -656,6 +657,12 @@ class ContentWriter(ContentBaseAgent):
                 f"\n\n{brand_ctx}\n"
                 "Follow the brand voice EXACTLY - match the tone, vocabulary, personality above.\n"
             )
+        # THE SAME BRIEF QUINN WRITES TO. Ten posts came out of here all carrying the
+        # company tagline and all cut to tweet length on a 3000-character platform -
+        # the complaint that was fixed next door and never reached this caller.
+        brand_instruction += (
+            "\n\n" + self.social_shape_brief(recent=self.recent_post_openings())
+            + "\n")
         if self._research_handoff_from_task():
             brand_instruction += (
                 "\nGround every claim in the RESEARCH HANDOFF in the evidence. Prefer its "
@@ -729,11 +736,26 @@ class ContentWriter(ContentBaseAgent):
         if not posts:
             return self._empty_llm("write_social_posts")
 
+        # A multi-channel brief is not satisfied by whichever channel the model
+        # happened to return. Recover missing channels one at a time, then remove
+        # invented destinations before the copy reaches exports or previews.
+        posts = self.ensure_social_platforms(posts, platforms, topic=topic)
+        posts = self.ground_social_urls(
+            posts, f"{getattr(self, '_task', '')}\n{topic}",
+        )
+
+        # SHORT POSTS ARE REWRITTEN ONE AT A TIME - see grow_thin. Sent the batch and
+        # told which post was short, the writer grew the wrong one.
+        posts = self.grow_thin(posts, self.post_targets(), topic)
+        posts = self.ground_social_urls(
+            posts, f"{getattr(self, '_task', '')}\n{topic}",
+        )
+
         # THE SAME RULES QUINN'S PATH ENFORCES. This is the other way social copy gets
         # written, and for a while it was the unguarded one: a tweet went out of here at
         # 301 characters with markdown bold in it, after both problems were fixed next
         # door. Whoever writes the post, the platform's limit is the same.
-        over = self.enforce_post_limits(posts)
+        over = self.enforce_post_limits(posts, self.account_post_limits())
         if over:
             detail = "; ".join(
                 f"{o['platform']} is {o['actual']} characters against a {o['limit']} limit "
@@ -749,8 +771,19 @@ class ContentWriter(ContentBaseAgent):
                 max_tokens=2800,
             )
             if retry.get("posts"):
-                posts = retry["posts"]
-            over = self.enforce_post_limits(posts)
+                posts = self.merge_rewrite(posts, retry["posts"],
+                                           [o["platform"] for o in over])
+            over = self.enforce_post_limits(posts, self.account_post_limits())
+
+        # WHAT THE COPY CLAIMS ABOUT US, CHECKED AGAINST WHAT WE HAVE SAID. Three times a
+        # prompt was told not to invent product facts and three times something got
+        # through - a roadmap nobody published, a guarantee nobody made, shipped features
+        # demoted to "in beta". Reported, never silently cut: the founder gets the quote
+        # and decides, because a sentence removed without a word is a post that says less
+        # than its author meant.
+        unsourced = self.strip_unsourced(posts)
+        if unsourced:
+            log.info(f"unsourced claims in {len(unsourced)} post(s) for '{topic}'")
 
         rows = [[p.get("platform"), p.get("post_number"), p.get("copy"),
                  p.get("hashtags"), p.get("cta"), p.get("format_hint")] for p in posts]
@@ -761,7 +794,14 @@ class ContentWriter(ContentBaseAgent):
             {"success": True, "topic": topic, "posts_count": len(posts),
              "posts": self._sample(posts),
              "over_limit": over or None,
-             "status": "DRAFT - needs user approval before publishing"},
+             "unsourced_claims": unsourced or None,
+             "status": "DRAFT - needs user approval before publishing",
+             "instruction": (
+                 "Present the posts. Then, because unsourced_claims is set: name the post "
+                 "and quote the exact words. Those are claims about US that our own site "
+                 "and notes do not support, and only the founder can confirm or cut them. "
+                 "Do not call them minor."
+                 if unsourced else None)},
             {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
         )
 

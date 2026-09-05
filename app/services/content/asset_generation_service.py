@@ -1033,6 +1033,8 @@ class AssetGenerationService:
         eyebrow: str = "",
         composition_params: dict | None = None,
         photo_treatment: object | None = None,
+        platform: str = "general",
+        backdrop_asset_id: str = "",
         agent_role: str = "",
         department_id: str | None = None,
     ) -> dict:
@@ -1071,10 +1073,20 @@ class AssetGenerationService:
         self._save_to_db(
             asset_id=asset_id, company_id=company_id, asset_type="image",
             prompt=(headline or "")[:500], full_prompt=f"art direction / {direction}",
-            platform="general", style=f"direction-{direction}",
+            # THE PLATFORM IT WAS MADE FOR, not a constant. Recorded as "general", an
+            # image made for an X post was indistinguishable from one made for LinkedIn -
+            # so pairing each post with its own image had nothing to match on, and one
+            # graphic was shown twice under two different captions.
+            platform=(platform or "general").strip().lower() or "general",
+            style=f"direction-{direction}",
             dimensions=f"{shot['width']}x{shot['height']}", file_path=str(out_path),
             agent_role=agent_role, department_id=department_id,
-            tags=["branded", "art-direction", direction],
+            # THE CLEAN LAYER THIS WAS BUILT ON. A finished creative carries a composited
+            # logo and real type, so it can never be a style reference - handed one, the
+            # generator paints the mark INTO the next picture. The backdrop underneath it
+            # is the usable layer, and this is the only record of which one it was.
+            tags=(["branded", "art-direction", direction]
+                  + ([f"backdrop:{backdrop_asset_id}"] if backdrop_asset_id else [])),
         )
         return {"success": True, "asset_id": asset_id, "file_path": str(out_path),
                 "direction": direction, "width": shot["width"], "height": shot["height"],

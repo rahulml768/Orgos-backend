@@ -22,6 +22,29 @@ log = get_logger(__name__)
 
 LAYOUTS = ("announcement", "quote", "stat", "split", "photo")
 
+#: Where each arrangement puts its type, phrased for whoever generates the picture
+#: underneath it. This module draws the words, so this module is what knows - a
+#: background generator that guesses puts its subject exactly where the headline lands,
+#: which is how a launch card came back with "SEVEN AGENTS ARE LIVE" printed across a
+#: sculpture.
+TEXT_ZONE = {
+    "announcement": ("the right half", "the left third"),
+    "split": ("the right half", "the left third"),
+    "quote": ("the middle band", "the edges"),
+    "stat": ("the middle band", "the edges"),
+    "photo": ("the lower third", "the upper two thirds"),
+}
+
+
+def clear_zone_note(layout: str = "announcement") -> str:
+    """What to tell an image model so the type has somewhere to sit."""
+    busy, free = TEXT_ZONE.get(layout if layout in LAYOUTS else "announcement",
+                               TEXT_ZONE["announcement"])
+    return (f"COMPOSITION: {busy} of the frame must stay quiet and almost empty - "
+            f"gradient and light only, no subject, no detail, no bright highlight there, "
+            f"because type will be placed over it. Put the subject in {free}, and keep it "
+            f"clear of the quiet area entirely.")
+
 _INK = (255, 255, 255, 255)
 _MUTED = (214, 200, 238, 236)
 

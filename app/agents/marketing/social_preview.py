@@ -26,7 +26,14 @@ def posts_for_founder(posts) -> list[dict]:
         if key in seen:
             continue
         seen.add(key)
-        out.append({"platform": plat, "copy": copy})
+        card = {"platform": plat, "copy": copy}
+        # The image belongs to the post, not to the reply. Dropped here, both posts in a
+        # two-platform answer ended up showing the same graphic - whichever id the model
+        # happened to repeat.
+        asset = str(p.get("asset_id") or "").strip()
+        if asset:
+            card["asset_id"] = asset
+        out.append(card)
     return out
 
 
@@ -35,20 +42,35 @@ def infer_adapt_from_task(task: str) -> tuple[str, list[str]]:
     t = (task or "").strip()
     low = t.lower()
     aliases = (
-        ("instagram", "Instagram"), ("linkedin", "LinkedIn"),
-        ("twitter", "Twitter"), ("facebook", "Facebook"),
+        (r"\binstagram\b|\binstgram\b|\binsta\b|\big\b", "Instagram"),
+        (r"\blinkedin\b|\blinkdin\b", "LinkedIn"),
+        (r"\btwitter\b", "Twitter"),
+        (r"\bfacebook\b|\bfb\b", "Facebook"),
+        (r"\btiktok\b", "TikTok"),
     )
+    found: list[tuple[int, str]] = []
+    import re
+    for pattern, name in aliases:
+        for match in re.finditer(pattern, low):
+            found.append((match.start(), name))
+    # Standalone X is a channel only in a social-shaped task. This avoids reading
+    # "1200 x 628" as Twitter.
+    if re.search(r"\b(post|tweet|thread|social|platform|channel)\b", low):
+        for match in re.finditer(r"(?<![/\w])x(?![/\w])", low):
+            found.append((match.start(), "Twitter"))
+    found.sort()
     platforms: list[str] = []
-    for key, name in aliases:
-        if key in low and name not in platforms:
+    for _, name in found:
+        if name not in platforms:
             platforms.append(name)
     topic = t
     if "adapt " in low:
         topic = t[low.find("adapt ") + len("adapt "):].strip()
     elif "reshape " in low:
         topic = t[low.find("reshape ") + len("reshape "):].strip()
-    for p in (" for instagram", " for linkedin", " for twitter", " for facebook",
-              " to instagram", " to twitter", " to facebook", " to linkedin"):
+    for p in (" for instagram", " for linkedin", " for twitter", " for x",
+              " for facebook", " for tiktok", " to instagram", " to twitter",
+              " to x", " to facebook", " to linkedin", " to tiktok"):
         if topic.lower().endswith(p):
             topic = topic[: -len(p)].strip()
     topic = topic.strip(" .") or "existing social copy"
@@ -66,8 +88,14 @@ def harvest_social_posts(result: dict | None) -> list[dict] | None:
                 continue
             for p in a.get("social_posts") or []:
                 if isinstance(p, dict) and (p.get("copy") or "").strip():
-                    found.append({"platform": p.get("platform") or "social",
-                                  "copy": str(p["copy"]).strip()})
+                    card = {"platform": p.get("platform") or "social",
+                            "copy": str(p["copy"]).strip()}
+                    # Carried, not re-derived. This is the last point where the real
+                    # copy exists before the reply is written about it.
+                    asset = str(p.get("asset_id") or "").strip()
+                    if asset:
+                        card["asset_id"] = asset
+                    found.append(card)
         for d in delegations or []:
             if isinstance(d, dict):
                 walk(d.get("actions"), d.get("delegations"))

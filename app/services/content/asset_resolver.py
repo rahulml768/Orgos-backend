@@ -94,6 +94,24 @@ def resolve_asset(
     # make the picture, walking to a site capture first is disobedience, not thrift.
     # `only` is that instruction and nothing else - the order is untouched without it.
     walk = (only,) if only in RESOLVE_ORDER else RESOLVE_ORDER
+
+    # A SCREENSHOT IS NOT SOMETHING YOU ARRIVE AT BY ACCIDENT. Every other source here
+    # produces decoration - a texture, a gradient, a made picture - and landing on the
+    # wrong one costs a duller frame. A capture is a claim: this is our product, here it
+    # is, go and look. Reached as a fallback because the library happened to be empty, it
+    # put the same homepage behind three different posts, and behind announcements that
+    # were not about the product at all. So it runs when it was asked for - the Director
+    # said `site_section`, or the caller named it - and not because nothing else answered.
+    if kind != "site_section" and only != "capture_site":
+        walk = tuple(n for n in walk if n != "capture_site")
+
+    # AND `ai` MEANS A MADE PICTURE, not a gradient that got there first. css_visual sits
+    # ahead of ai in the default order because it is free and usually enough - but when
+    # the Director has asked for a picture and written the prompt for it, arriving at a
+    # CSS wash instead answers a different question. css stays behind it as the fallback
+    # for when generation fails.
+    if kind == "ai" and not only:
+        walk = tuple(n for n in ("existing_assets", "ai", "css_visual") if n in walk)
     for name in walk:
         fn = sources.get(name)
         if fn is None:

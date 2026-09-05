@@ -1801,7 +1801,8 @@ class IntentRouter:
         if decision.action != "ask_media":
             return decision
         from app.agents.brief_checks import (
-            platform_post_implies_visual, refers_to_existing_copy, visual_requested,
+            platform_post_implies_visual, refers_to_existing_copy,
+            social_pack_request, visual_requested,
         )
 
         msg = (message or "").lower()
@@ -1815,6 +1816,12 @@ class IntentRouter:
             "listening", "who mentioned", "cadence", "influencer", "crisis",
             "monitor", "recycle", "evergreen",
         ))
+        if social_pack_request(message):
+            return RouteDecision(
+                action="delegate", department=marketing, role=None,
+                task=(decision.task or message).strip(), source=decision.source,
+                reason="ask_media skipped - social pack, team invents the brief",
+            )
         if ops or refers_to_existing_copy(message):
             return RouteDecision(
                 action="delegate", department=marketing, role="social_media_manager",
@@ -1931,7 +1938,11 @@ class IntentRouter:
         msg = (message or "").lower()
         if "ads" in msg:
             return False
-        from app.agents.brief_checks import _TEXT_ONLY_MARKERS, visual_requested
+        from app.agents.brief_checks import (
+            _TEXT_ONLY_MARKERS, social_pack_request, visual_requested,
+        )
+        if social_pack_request(message):
+            return False
         if visual_requested(message) or any(m in msg for m in _TEXT_ONLY_MARKERS):
             return False
         if any(k in msg for k in (
@@ -2422,15 +2433,17 @@ class IntentRouter:
         probe = (task or reason or "")
         from app.agents.marketing.director import _SOCIAL_POST_RE
         from app.agents.brief_checks import (platform_post_implies_visual,
-                                             refers_to_existing_copy)
+                                             refers_to_existing_copy,
+                                             social_pack_request)
         # CREATING is what Quinn cannot do alone; adapting, scheduling and rolling out
         # copy that exists is precisely her job, and the comment above says so. The guard
         # could not tell the two apart, because matching a platform next to the word
         # "post" catches "adapt our launch post for Instagram" just as readily as "write a
         # LinkedIn post" - so every request to reshape existing copy was pushed to the
         # director, and the adapt tools it was meant to protect never ran.
-        if role_key in _SOLO_SOCIAL and _SOCIAL_POST_RE.search(probe) \
-                and not refers_to_existing_copy(probe):
+        if role_key in _SOLO_SOCIAL and (
+                _SOCIAL_POST_RE.search(probe) or social_pack_request(probe)
+        ) and not refers_to_existing_copy(probe):
             log.info("router: social post create → Marketing director (not solo Quinn)")
             role = None
         elif role_key == "content_writer" and platform_post_implies_visual(probe):
@@ -2463,7 +2476,7 @@ class IntentRouter:
             "post" in msg and not self._is_hire_or_job_listing(message)
         )
         has_action = any(k in msg for k in _ACTION_KW)
-        from app.agents.brief_checks import platform_post_implies_visual
+        from app.agents.brief_checks import platform_post_implies_visual, social_pack_request
         if self._is_quinn_ops(message):
             return RouteDecision(
                 action="delegate", department=marketing, role="social_media_manager",
@@ -2474,6 +2487,12 @@ class IntentRouter:
             "text only", "text-only", "just text", "no image", "no graphic",
             "no media", "caption only",
         ))
+        if social_pack_request(message) and not text_only:
+            return RouteDecision(
+                action="delegate", department=marketing, role=None,
+                task=message.strip(), source="keyword",
+                reason="social pack → Marketing director invents the brief",
+            )
         if is_social and text_only and (has_action or "likh" in msg or "caption" in msg):
             return RouteDecision(
                 action="delegate", department=marketing, role="content_writer",

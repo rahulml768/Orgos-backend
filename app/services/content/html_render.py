@@ -35,9 +35,19 @@ FIT_TYPE_JS = """
   const H = document.documentElement.clientHeight;
   const tooBig = (el) => {
     const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    // A BOX THAT CLIPS NOTHING CANNOT OVERFLOW ITSELF. Tight leading is a deliberate
+    // choice all through these directions - a figure at line-height .78, a headline at
+    // 1.06 - and a glyph line box is taller than the content box it sits in whenever
+    // leading is under about 1.2. Read as overflow, that shrank a 340px figure to 292
+    // and a headline from 78px to 43px on a frame with 126px of clear space beside it
+    // and 180px below, which is why spotlight cards kept coming back half empty. With
+    // overflow visible nothing is hidden, so there is nothing to fix; what actually
+    // matters - running off the frame, or past a sibling - is the width and page checks.
+    const clips = cs.overflowY !== "visible";
     return (
       el.scrollWidth > el.clientWidth + 2 ||
-      el.scrollHeight > el.clientHeight + 2 ||
+      (clips && el.scrollHeight > el.clientHeight + 2) ||
       r.right > W + 2 || r.bottom > H + 2 ||
       r.left < -2 || r.top < -2
     );
@@ -52,6 +62,43 @@ FIT_TYPE_JS = """
       el.style.fontSize = size + "px";
     }
   };
+  // GROW BEFORE SHRINKING, for the lines that asked to fill their box. The size they
+  // arrive with is a Python estimate of what a font Python cannot see will measure; the
+  // browser knows. Correcting only downward left a headline at half the width it had.
+  //
+  // A GROUP GROWS AS ONE. Sized line by line, the two halves of a single headline came
+  // back at 202px and 160px - each correct on its own and wrong together, because a
+  // headline is one type size.
+  //
+  // And the room is measured BEFORE anything moves. A content-sized box grows with the
+  // text inside it, so a box measured after each step never says stop: the copy grew
+  // until it made the row tall enough to push the figure beside it off the frame.
+  const groups = new Map();
+  document.querySelectorAll("[data-fill]").forEach((el) => {
+    const box = el.closest("[data-fill-box]") || el.parentElement;
+    if (!box) return;
+    if (!groups.has(box)) groups.set(box, []);
+    groups.get(box).push(el);
+  });
+  groups.forEach((els, box) => {
+    const b = box.getBoundingClientRect();
+    const availW = b.width, availH = b.height;
+    let size = parseFloat(getComputedStyle(els[0]).fontSize);
+    if (!size || !availW || !availH) return;
+    const widest = () => Math.max.apply(null, els.map((e) => e.scrollWidth));
+    const stack = () => els.reduce((h, e) => h + e.getBoundingClientRect().height, 0);
+    const cap = size * 2.2;
+    const setAll = (px) => els.forEach((e) => { e.style.fontSize = px + "px"; });
+    for (const step of [8, 2]) {
+      let guard = 60;
+      while (size + step <= cap && guard-- > 0) {
+        setAll(size + step);
+        if (widest() > availW || stack() > availH) { setAll(size); break; }
+        size += step;
+      }
+    }
+  });
+
   document.querySelectorAll(
     "[data-fit], h1, h1 div, blockquote, blockquote div, .num, .said, .said div, .card .t, p, .aside"
   ).forEach(shrink);

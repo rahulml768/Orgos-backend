@@ -63,6 +63,22 @@ _HOLD_PRICE_HI = (
 )
 
 
+#: The holding lines above, as a set to recognise later. A refusal to guess is the right
+#: thing to SAY to a person who asked; it is never a social post, and it must never be
+#: stored as one - a post whose first line was "I don't have a confirmed price I can
+#: quote here" was written to the drafts table, recalled as context on the next run, and
+#: copied into the opening of a new post. A bad draft that is kept becomes an example.
+HOLDING_LINES = (_HOLD_FEATURE_EN, _HOLD_FEATURE_HI, _HOLD_PRICE_EN, _HOLD_PRICE_HI)
+
+
+def is_holding_line(text: str) -> bool:
+    """Whether this text is one of our own refusals rather than copy."""
+    head = (text or "").strip().lower()[:160]
+    if not head:
+        return False
+    return any(h.strip().lower()[:60] in head for h in HOLDING_LINES)
+
+
 def _hi(text: str) -> bool:
     return bool(_HINGLISH_RE.search(text or ""))
 
