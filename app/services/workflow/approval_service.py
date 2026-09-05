@@ -1423,6 +1423,46 @@ class ApprovalService:
             except Exception as e:
                 log.warning(f"[social_campaign] reject cancel failed for {item_id}: {e}")
 
+    @staticmethod
+    def _scheduled_for(payload: dict):
+        """The future time this post was approved FOR, or None to publish now.
+
+        "asap" and a time already past both mean now: a founder approving a slot that has
+        slipped wants it out, not held for a moment that will never arrive.
+        """
+        raw = str(payload.get("scheduled_at") or "").strip()
+        if not raw or raw.lower() in ("asap", "now", "immediately"):
+            return None
+        from datetime import datetime, timezone
+        try:
+            when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except Exception:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return when if when > datetime.now(timezone.utc) else None
+
+    def _hold_until(self, company_id: str, payload: dict, when) -> dict:
+        """Mark the post approved and waiting for its slot, without publishing."""
+        item_id = payload.get("calendar_item_id")
+        if item_id:
+            try:
+                from app.services.scheduling.calendar_service import CalendarService
+                CalendarService().update_item(company_id, item_id, {
+                    "status": "scheduled",
+                    "metadata": {**(payload.get("metadata") or {}), "approved": True},
+                })
+            except Exception as e:
+                log.warning(f"could not mark {item_id} approved-and-waiting: {e}")
+        return {
+            "status": "scheduled",
+            "publish_at": when.isoformat(),
+            "calendar_item_id": item_id,
+            "message": (
+                f"Approved. It publishes at {when.isoformat()} - nothing goes out before "
+                "then, and cancelling it in the planner stops it."),
+        }
+
     def _execute_social_post(self, payload: dict) -> dict:
         """Publish an approved social post via the existing Pipedream integration (free,
         already connected) - never a paid aggregator. Honest by construction: a bare
@@ -1434,6 +1474,16 @@ class ApprovalService:
         copy = (payload.get("post_copy") or "").strip()
         if not company_id or not platform or not copy:
             return {"status": "error", "message": "missing platform or post copy"}
+
+        # A TIME WAS ASKED FOR, SO HONOUR IT. Approving used to publish immediately even
+        # when the post was scheduled for next Tuesday - which made the schedule a label
+        # rather than an instruction, and gave the founder no way to say "yes, but later".
+        # Held posts are picked up by `due_posts` when their slot arrives, and a calendar
+        # row cancelled before then never goes out at all.
+        if not payload.get("publish_now"):
+            when = self._scheduled_for(payload)
+            if when:
+                return self._hold_until(company_id, payload, when)
 
         image_url, image_err = self._stage_social_image(company_id, payload)
         if platform == "instagram" and not image_url:

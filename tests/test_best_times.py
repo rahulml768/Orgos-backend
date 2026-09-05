@@ -58,11 +58,27 @@ def test_stamp_overwrites_an_invented_10am():
         {"week": 1, "date_slot": "Tue 10:00", "platform": "LinkedIn", "theme": "Launch"},
     ], pack)
     assert out
+    # The point of this test, and the only thing that was ever really at stake: a time
+    # the model invented does not survive the stamp, and what replaces it does not
+    # pretend to be measured.
     assert "10:00" not in (out[0].get("date_slot") or "")
-    assert "09:00" in (out[0].get("date_slot") or "")
     assert "unmeasured" in (out[0].get("date_slot") or "")
+
+    # NOT a fixed 09:00 any more. Asserting one hour was asserting the bug that replaced
+    # the first one: every post in a month landed on the same minute, which this module
+    # elsewhere treats as the signature of defaulted data. Unmeasured slots are now spread
+    # across the working day, so what is checked is the window and the determinism.
+    from app.agents.marketing.best_times import _SPREAD_HOURS, _SPREAD_MINUTES
+
     dt = datetime.fromisoformat(out[0]["scheduled_at"])
-    assert dt.hour == 9
+    assert dt.hour in _SPREAD_HOURS
+    assert dt.minute in _SPREAD_MINUTES
+
+    again = stamp_slots([
+        {"week": 1, "date_slot": "Tue 10:00", "platform": "LinkedIn", "theme": "Launch"},
+    ], pack)
+    assert again[0]["scheduled_at"] == out[0]["scheduled_at"], (
+        "the same slot must keep the same time across renders")
 
 
 def test_harvest_finds_best_times_on_the_calendar_action():

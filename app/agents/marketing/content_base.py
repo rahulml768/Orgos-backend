@@ -993,6 +993,46 @@ class ContentBaseAgent(EmployeeAgent):
         """Subclass hook - e.g. Blake injects brand voice snippets."""
         return ""
 
+    #: What each platform accepts. Here rather than on one agent: it is a property of
+    #: where the post is going, and both Blake and Quinn write social copy.
+    POST_LIMITS = {"twitter": 280, "x": 280, "linkedin": 3000,
+                   "instagram": 2200, "facebook": 5000, "tiktok": 2200}
+
+    #: Markdown emphasis, which no social platform renders and every one shows literally.
+    _MD_EMPH = re.compile(r"\*{1,3}(.+?)\*{1,3}", re.S)
+    _MD_HEAD = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
+
+    @classmethod
+    def plain_social(cls, text: str) -> str:
+        """Strip what a feed will print as punctuation rather than render."""
+        out = cls._MD_EMPH.sub(r"\1", str(text or ""))
+        out = cls._MD_HEAD.sub("", out)
+        return out.replace("`", "").strip()
+
+    @classmethod
+    def enforce_post_limits(cls, posts: list) -> list[dict]:
+        """Clean each post, record its REAL length, and return the ones still too long.
+
+        Counted as it will be published - caption plus hashtags - because that is the
+        string the platform measures. A model asked for its own character count reports
+        what it believed: one came back claiming 272 for copy that was 337.
+        """
+        over: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            plat = str(p.get("platform") or "").strip().lower()
+            p["copy"] = copy = cls.plain_social(p.get("copy"))
+            p["hashtags"] = tags = cls.plain_social(p.get("hashtags"))
+            joined = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
+            p["char_count"] = str(len(joined))
+            cap = cls.POST_LIMITS.get(plat)
+            if cap and len(joined) > cap:
+                p["over_limit_by"] = len(joined) - cap
+                over.append({"platform": p.get("platform"), "limit": cap,
+                             "actual": len(joined), "over_by": len(joined) - cap})
+        return over
+
     def _brand_voice_snippet(self, *, limit: int = 1) -> str:
         """Compact brand-voice line for ops agents (Elliot, Quinn) adapting copy."""
         try:

@@ -84,6 +84,26 @@ def delete_calendar_item(
 # and takes out of this calendar.
 
 
+@router.post("/hold")
+def hold_upcoming(
+    resume: bool = Query(default=False, description="true puts held slots back"),
+    auth: dict = Depends(get_current_user_with_session),
+):
+    """Hold every upcoming slot, or release them.
+
+    One switch because the moment this is wanted - connecting an account, going away,
+    something looking wrong - is never about one post, and holding twenty-seven of them
+    by hand is not a stop button.
+    """
+    company_id = auth["session"]["active_company_id"]
+    try:
+        out = container.calendar.hold_upcoming(company_id, resume=resume)
+    except ValueError as e:
+        return error(str(e), status_code=400)
+    verb = "released" if resume else "held"
+    return success(data=out, message=f"{out['changed']} slot(s) {verb}")
+
+
 @router.get("/google/status")
 def google_calendar_status(auth: dict = Depends(get_current_user_with_session)):
     """Whether it is connected, whose account, and when it last reconciled."""

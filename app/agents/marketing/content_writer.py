@@ -729,13 +729,38 @@ class ContentWriter(ContentBaseAgent):
         if not posts:
             return self._empty_llm("write_social_posts")
 
+        # THE SAME RULES QUINN'S PATH ENFORCES. This is the other way social copy gets
+        # written, and for a while it was the unguarded one: a tweet went out of here at
+        # 301 characters with markdown bold in it, after both problems were fixed next
+        # door. Whoever writes the post, the platform's limit is the same.
+        over = self.enforce_post_limits(posts)
+        if over:
+            detail = "; ".join(
+                f"{o['platform']} is {o['actual']} characters against a {o['limit']} limit "
+                f"- rewrite it to land under {int(o['limit'] * 0.9)}" for o in over)
+            retry = self._llm_json_ctx(
+                f"These posts cannot be published as written: {detail}.\n"
+                "Rewrite ONLY those, same point and same voice, short enough WITH their "
+                "hashtags. Cut the sentence, not the hashtags.\n"
+                f"The posts: {_json.dumps(posts)[:2500]}\n"
+                'Return JSON: {"posts": [{"platform": str, "post_number": str, '
+                '"copy": str, "hashtags": str, "cta": str, "format_hint": str}]}',
+                recall_query=f"social posts {topic}",
+                max_tokens=2800,
+            )
+            if retry.get("posts"):
+                posts = retry["posts"]
+            over = self.enforce_post_limits(posts)
+
         rows = [[p.get("platform"), p.get("post_number"), p.get("copy"),
                  p.get("hashtags"), p.get("cta"), p.get("format_hint")] for p in posts]
         self._publish_table(f"Social posts - {topic}",
                             ["platform", "post_number", "copy", "hashtags", "cta", "format_hint"], rows)
         self._auto_save(f"Social posts for '{topic}': {len(posts)} posts across {', '.join(platforms)}")
         return (
-            {"success": True, "topic": topic, "posts_count": len(posts), "posts": self._sample(posts),
+            {"success": True, "topic": topic, "posts_count": len(posts),
+             "posts": self._sample(posts),
+             "over_limit": over or None,
              "status": "DRAFT - needs user approval before publishing"},
             {"type": "write_social_posts", "topic": topic, "agent": self.ROLE},
         )

@@ -99,6 +99,7 @@ async def _heartbeat_loop():
                         "GoogleAdsAutomation")
     community = _service("community pass", "app.services.social.community_pass",
                          "CommunityPass")
+    due_posts = _service("due posts", "app.services.social.due_posts", "DuePosts")
     monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
     proactive = _service("proactive review", "app.services.company.proactive_service",
@@ -215,6 +216,14 @@ async def _heartbeat_loop():
             # same as not answering. Idempotent by construction: the sweep skips every
             # comment it has already handled, so a quiet tick reads and stops.
             comm = await _step("community pass", community, "run_for_all_companies") or {}
+
+            # Posts the founder approved FOR a time, now that the time has come. Its own
+            # step so a slow platform cannot hold up the rest of the tick, and so a
+            # failure here is reported as itself rather than as "community pass failed".
+            due = await _step("due posts", due_posts, "run_for_all_companies") or {}
+            if due.get("published") or due.get("failed"):
+                log.info(f"[tick] due posts: {due.get('published')} published, "
+                         f"{due.get('failed')} failed")
             if comm.get("leads") or comm.get("asked"):
                 log.info(f"Community tick: {comm}")
 

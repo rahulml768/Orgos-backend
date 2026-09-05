@@ -12,7 +12,15 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-_VALID_STATUS = frozenset({"draft", "scheduled", "published", "cancelled"})
+#: Every state a row can be in, including the three the publisher introduced. Missing
+#: them here is not a cosmetic gap: `update_item` validates against this set, so pausing
+#: a post raised "Invalid status" and the planner's stop button quietly did nothing.
+#:
+#: `publishing` is held for the moment between claiming a row and the platform answering.
+#: It exists so a second tick cannot pick up a post that is already going out.
+_VALID_STATUS = frozenset({
+    "draft", "scheduled", "paused", "publishing", "published", "cancelled", "failed",
+})
 # 'event' is a real meeting - an interview, a call - rather than something to be
 # published. It was missing, so every interview slot the hiring pipeline booked was
 # stored as 'other' and counted as content in anything that reads this calendar.
@@ -89,6 +97,34 @@ class CalendarService:
             raise ValueError("Calendar item not found")
         return row
 
+    def hold_upcoming(self, company_id: str, *, resume: bool = False) -> dict:
+        """Hold every slot still ahead, or release the ones being held.
+
+        Only forward of now. Rewriting a published row would erase the one record that
+        it went out, and a founder pressing Hold is asking about what happens next, not
+        about last week.
+        """
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc).isoformat()
+        want, become = ("paused", "scheduled") if resume else ("scheduled", "paused")
+        try:
+            q = (self._repo._db.table("marketing_calendar_items")
+                 .update({"status": become})
+                 .eq("company_id", company_id)
+                 .eq("status", want))
+            # Resuming takes back everything held, including a slot that slipped past
+            # while it was held - the founder can then move it or let it go. Holding only
+            # touches the future.
+            if not resume:
+                q = q.gte("scheduled_at", now)
+            rows = q.execute().data or []
+        except Exception as e:
+            log.warning(f"hold_upcoming failed for {company_id}: {e}")
+            raise ValueError("Could not change the schedule") from e
+        log.info(f"calendar {company_id[:8]}: {'released' if resume else 'held'} {len(rows)} slots")
+        return {"changed": len(rows), "status": become}
+
     def delete_item(self, company_id: str, item_id: str) -> None:
         if not self._repo.delete_item(item_id, company_id):
             raise ValueError("Calendar item not found")
@@ -107,6 +143,7 @@ class CalendarService:
         """Persist LLM-generated calendar rows from Blake / Quinn tools."""
         created: list[dict] = []
         base = base_date or datetime.now(timezone.utc)
+        existing = self._planned_keys(company_id)
         for slot in slots:
             try:
                 record = self._slot_to_record(
@@ -114,12 +151,55 @@ class CalendarService:
                     author_name=author_name, author_role=author_role,
                     default_status=default_status, base=base,
                 )
+                # A DATE MEANS SCHEDULED. Everything a planning tool produced arrived as
+                # `draft`, so a month of real slots rendered as one undifferentiated grey
+                # block and nothing could ever be picked up for publishing. Approval is
+                # still what decides whether a scheduled row goes out - see `due_posts` -
+                # so this changes what the planner SAYS, not what it sends.
+                if record.get("scheduled_at") and record.get("status") == "draft":
+                    record["status"] = "scheduled"
+
+                key = self._slot_key(record)
+                if key in existing:
+                    # Re-planning the same day is a correction, not a second post. Seen
+                    # live: running the calendar tool twice put two identical pills on
+                    # five different days.
+                    log.debug(f"calendar: slot already planned, skipped - {key}")
+                    continue
                 row = self._repo.create_item(record)
                 if row:
+                    existing.add(key)
                     created.append(row)
             except Exception as e:
                 log.warning(f"calendar ingest slot skipped: {e}")
         return created
+
+    @staticmethod
+    def _slot_key(record: dict) -> tuple:
+        """What makes two slots the same slot: one subject, one channel, one day.
+
+        The day rather than the minute - two posts of the same thing to the same place
+        four hours apart is the duplicate this is here to stop, not a deliberate choice
+        anybody made.
+        """
+        return (
+            str(record.get("title") or "").strip().lower(),
+            str(record.get("platform") or "").strip().lower(),
+            str(record.get("scheduled_at") or "")[:10],
+        )
+
+    def _planned_keys(self, company_id: str) -> set:
+        """Slots already on this company's calendar, so a re-run adds only what is new."""
+        try:
+            rows = (self._repo._db.table("marketing_calendar_items")
+                    .select("title,platform,scheduled_at,status")
+                    .eq("company_id", company_id)
+                    .neq("status", "cancelled")
+                    .limit(500).execute()).data or []
+        except Exception as e:
+            log.debug(f"calendar: could not read planned slots: {e}")
+            return set()
+        return {self._slot_key(r) for r in rows}
 
     def _normalize_record(self, company_id: str, data: dict) -> dict:
         status = (data.get("status") or "draft").lower()

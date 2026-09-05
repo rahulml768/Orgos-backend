@@ -18,6 +18,15 @@ import re
 
 MIN_POSTS = 5
 PLAN_HOUR = 9  # local. 10:00 is the number the old default invented.
+
+#: The hours a business publishes in, local. NOT a claim that anyone is listening then -
+#: unmeasured we cannot know that. It is the window a working day makes available, and
+#: the point of having a window at all is that our own posts stop landing on one minute.
+_SPREAD_HOURS = (8, 9, 10, 11, 13, 14, 15, 16, 17)
+
+#: Quarter hours. A post at 09:07 reads as jitter; one at 09:15 reads as a choice, and
+#: the difference costs nothing.
+_SPREAD_MINUTES = (0, 15, 30, 45)
 _PUBLISHED = frozenset({"published", "posted", "live"})
 _DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _PLAN = {
@@ -215,6 +224,21 @@ def hour_for(pack: dict | None, platform: str) -> tuple[int, str]:
     return PLAN_HOUR, "unknown"
 
 
+def spread_slot(company_id: str, platform: str, seed: str) -> tuple[int, int]:
+    """An hour and minute for one unmeasured slot: varied, and the same on every reload.
+
+    Deterministic on purpose. Random times would spread just as well and would move every
+    time the page was drawn, so a founder could never point at a slot and say "that one" -
+    and two runs of the planner would disagree about a schedule they both wrote down.
+    """
+    import hashlib
+
+    digest = hashlib.sha256(
+        f"{company_id}|{norm_platform(platform)}|{seed}".encode("utf-8")).digest()
+    return (_SPREAD_HOURS[digest[0] % len(_SPREAD_HOURS)],
+            _SPREAD_MINUTES[digest[1] % len(_SPREAD_MINUTES)])
+
+
 def _date_from_slot(slot: dict, base: datetime, tz) -> datetime:
     """Keep the day the model chose; replace the clock."""
     raw = slot.get("scheduled_at") or ""
@@ -258,13 +282,21 @@ def stamp_slots(slots: list | None, pack: dict, *, company_id: str = "") -> list
         row = dict(slot)
         plat = row.get("platform") or "linkedin"
         hour, basis = hour_for(pack, plat)
-        local = _date_from_slot(row, base, tz).replace(
-            hour=hour, minute=0, second=0, microsecond=0)
+        when = _date_from_slot(row, base, tz)
+        minute = 0
+        if basis == "unknown":
+            # Measurement wins wherever it exists; this only shapes the slots we admit we
+            # are guessing at. Seeded on the DAY as well as the theme, so two posts on one
+            # date land at different times instead of on top of each other.
+            seed = f"{when:%Y-%m-%d}|{row.get('theme') or row.get('title') or ''}"
+            hour, minute = spread_slot(company_id, plat, seed)
+        local = when.replace(hour=hour, minute=minute, second=0, microsecond=0)
         row["hour"] = hour
+        row["minute"] = minute
         row["time_basis"] = basis
         row["scheduled_at"] = local.astimezone(timezone.utc).isoformat()
         day = _DAY_NAMES[local.weekday()]
-        tag = f"{day} {hour:02d}:00"
+        tag = f"{day} {hour:02d}:{minute:02d}"
         if basis == "unknown":
             tag += " (unmeasured plan)"
         else:
@@ -291,7 +323,8 @@ def format_best_times_card(pack: dict | None) -> str:
     lines = [
         f"When to post — {zone}.",
         "Measured = when we actually published. Unknown = not a peak. "
-        "Unmeasured plan slots are not a best time.",
+        "Unmeasured plan slots are a cadence, not a best time - the days are the "
+        "recommendation, and the times are spread so our own posts do not stack.",
         "",
     ]
     for row in pack.get("platforms") or []:
@@ -305,10 +338,14 @@ def format_best_times_card(pack: dict | None) -> str:
                 f"  {s.get('weekday')} {int(s.get('hour') or 0):02d}:00 "
                 f"({s.get('label') or 'measured'})"
             )
+        # THE CARD MUST NOT NAME AN HOUR IT DOES NOT DECIDE. Unmeasured slots are
+        # spread across the working day when they are stamped (see `spread_slot`), so
+        # printing "Tue 09:00" here promised a time the calendar then contradicted. The
+        # cadence - which days, how often - is the part this actually knows.
         for s in row.get("plan") or []:
             lines.append(
-                f"  {s.get('weekday')} {int(s.get('hour') or PLAN_HOUR):02d}:00 "
-                f"— {s.get('label') or 'unmeasured plan'}"
+                f"  {s.get('weekday')} — {s.get('label') or 'unmeasured plan'}, "
+                "time spread across the working day"
             )
         lines.append("")
     return "\n".join(lines).strip()

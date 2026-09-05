@@ -812,8 +812,17 @@ class EmployeeAgent:
             return "; ".join(o for o in out if o)
         bits: list[str] = []
         if p.get("company_category"):
-            bits.append(f"LEAD with our category - we ARE: {p['company_category']}. Position us "
-                        "here, never in a nearby category.")
+            # A CATEGORY IS WHICH BOX WE ARE IN, NOT THE FIRST WORDS OF EVERY PIECE.
+            # Written as "LEAD with our category", this reached every writer as an
+            # instruction about sentence one, and the voice guide dutifully turned it
+            # into "all copy must start with the primary message". The visible result was
+            # eight social posts opening with the identical category line - a feed of one
+            # post sent repeatedly. What the strategist actually meant is preserved here:
+            # when we describe ourselves, describe us as THIS, never as the neighbour.
+            bits.append(f"When this piece says what we are, we ARE: {p['company_category']}. "
+                        "Never a nearby category. This is about which box we are filed "
+                        "in, not about which sentence comes first - a post may open "
+                        "wherever it earns attention.")
         if p.get("category_is_not"):
             bits.append("We are NOT these adjacent categories - do not frame us as one, and do "
                         "not describe what we do in their vocabulary either (a category's "
@@ -823,7 +832,12 @@ class EmployeeAgent:
             bits.append(f"Carry our worldview: {p['core_worldview']}")
         mh = p.get("messaging_hierarchy") or {}
         if isinstance(mh, dict) and mh.get("primary_message"):
-            bits.append(f"Primary message (lead the hero with this): {mh['primary_message']}")
+            # "lead the hero with this" is a LANDING PAGE instruction, and it was being
+            # handed to whoever was writing - including a 280-character post, where the
+            # hero line spends most of the budget before the post has said anything.
+            bits.append(f"Primary message - the thing every piece must ultimately land: "
+                        f"{mh['primary_message']}. On a long page it can open; in a post "
+                        "it is where the copy arrives, not where it starts.")
             if mh.get("secondary_messages"):
                 bits.append("Secondary messages (for section heads): " + _names(mh["secondary_messages"]))
         elif p.get("company_positioning"):

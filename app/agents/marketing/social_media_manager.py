@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+import json
+
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.marketing.content_base import ContentBaseAgent
 from app.agents.marketing.quinn_prompt import DELEGATED_SUFFIX, SPECIALTY_BRIEF
@@ -181,10 +183,12 @@ class SocialMediaManager(ContentBaseAgent):
         return {
             "STRATEGY": (
                 "deciding what to post and where - the social strategy, the posting "
-                "calendar, hashtags, trends worth riding, influencers to work with, and "
-                "the engagement playbook",
+                "calendar, hashtags, trends worth riding, what rivals are publishing and "
+                "what is working for them, influencers to work with, and the engagement "
+                "playbook",
                 ("social_strategy", "social_publishing_calendar", "hashtag_strategy",
-                 "trend_analyzer", "influencer_discovery", "engagement_playbook"),
+                 "trend_analyzer", "competitor_post_teardown", "influencer_discovery",
+                 "engagement_playbook"),
             ),
             "PRODUCE": (
                 "turning content into platform-ready posts and getting them out - adapt "
@@ -390,6 +394,21 @@ class SocialMediaManager(ContentBaseAgent):
                 ["niche"],
             ),
             tool(
+                "competitor_post_teardown",
+                "Read what named competitors actually PUBLISH and turn it into what we "
+                "should post. Covers what they return to, how their pieces open, whether "
+                "they lead with their product or the reader's world, and anything of "
+                "theirs that visibly got picked up elsewhere - then the angle they are "
+                "leaving open for us.\n"
+                "It does NOT read their engagement: we have no access to their analytics, "
+                "so there are no like counts here and it says so rather than estimating "
+                "any. Defaults to the competitors already on file.",
+                {"competitors": {"type": "array", "items": {"type": "string"},
+                                 "description": "Leave empty to use the ones on file"},
+                 "platform": {"type": "string", "description": "linkedin, twitter, ..."}},
+                [],
+            ),
+            tool(
                 "social_report",
                 "The social report for the founder, grounded in what actually happened: how many "
                 "posts went out and were scheduled this period, by platform and status, plus "
@@ -469,6 +488,7 @@ class SocialMediaManager(ContentBaseAgent):
             "social_strategy": self._social_strategy,
             "community_reply": self._community_reply,
             "trend_analyzer": self._trend_analyzer,
+            "competitor_post_teardown": self._competitor_post_teardown,
             "influencer_discovery": self._influencer_discovery,
             "crisis_monitor": self._crisis_monitor,
             "reply_on_linkedin": self._reply_on_linkedin,
@@ -975,6 +995,221 @@ class SocialMediaManager(ContentBaseAgent):
              "calendar_items_saved": len(saved), "best_times": pack},
         )
 
+    # Platform limits, the markdown strip and the measuring all live on
+    # ContentBase now: Blake writes social copy too, and a rule kept beside one
+    # caller is a rule the other caller ships without.
+
+    #: Where a teardown lives. Its own type, so the post writer can ask for exactly this
+    #: and not be handed a competitor intel row about their pricing page instead.
+    RIVAL_POSTS_MEMORY_TYPE = "rival_post_teardown"
+
+    #: How many recent drafts to show the writer. Enough to reveal a habit, few enough
+    #: that the prompt is not mostly old copy.
+    _RECENT_OPENINGS = 8
+
+    def _recent_openings(self) -> list[str]:
+        """The first line of each post this company has recently drafted or published.
+
+        Sameness is a property of the SET, and one generation cannot see the set: eight
+        posts opened with the identical sentence because each call was blind to the last.
+        Read from the marketing calendar, where every post this agent writes already
+        lands. Failure is silent - variety is worth asking for and never worth failing a
+        draft over.
+        """
+        try:
+            from app.db.client import supabase
+            rows = (supabase.table("marketing_calendar_items")
+                    .select("body,created_at")
+                    .eq("company_id", self.company_id)
+                    .order("created_at", desc=True)
+                    .limit(self._RECENT_OPENINGS * 3).execute()).data or []
+        except Exception as e:
+            log.debug(f"recent openings unavailable: {e}")
+            return []
+        seen: set[str] = set()
+        out: list[str] = []
+        for r in rows:
+            body = str(r.get("body") or "").strip()
+            if not body:
+                continue
+            first = body.splitlines()[0].strip()
+            # Compared on the opening CLAUSE, not the whole line: two posts that begin
+            # "Agentra - the marketplace that turns..." and "Agentra - the marketplace
+            # where..." are the same habit, and a whole-line match calls them different.
+            key = first[:60].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(first[:120])
+            if len(out) >= self._RECENT_OPENINGS:
+                break
+        return out
+
+    def _competitor_post_teardown(self, args: dict):
+        """What rivals publish, what appears to travel, and what we should do differently."""
+        names = [str(c).strip() for c in (args.get("competitors") or []) if str(c).strip()]
+        if not names:
+            # The ones already researched at signup. Asking the founder to retype names
+            # the workspace already holds is how a tool goes unused.
+            try:
+                from app.services.memory.contextual_search import ContextualSearch
+                names = [str(c) for c in
+                         (ContextualSearch().profile(self.company_id) or {}).get("competitors") or []]
+            except Exception as e:
+                log.debug(f"competitor list unavailable: {e}")
+        names = names[:3]
+        if not names:
+            return self._err(
+                "competitor_post_teardown",
+                "No competitors on file and none given. Name two or three and I will read "
+                "what they publish.")
+
+        platform = (args.get("platform") or "").strip()
+        # THE PLATFORM NARROWS, IT MUST NOT DOMINATE. Asked with platform="linkedin",
+        # every query anchored on LinkedIn - which is barely indexed - and the whole
+        # research came back empty, so the teardown had nothing to say about companies
+        # that publish constantly. Run without it, the same three rivals produced real
+        # subject matter. So the broad questions always run and the platform is one extra
+        # query on top, never a filter on all of them.
+        queries: list[str] = []
+        for n in names:
+            queries.append(f"{n} blog OR news what they published recently")
+            queries.append(f"{n} announcement launch 2026 what they are telling developers")
+            if platform:
+                queries.append(f"{n} {platform} posts 2026")
+        research = self.web_research(queries)
+
+        data = self._llm_json_ctx(
+            "Read the research below and work out what these companies PUBLISH and how: "
+            f"{', '.join(names)}"
+            f"{(' on ' + platform) if platform else ''}.\n"
+            "Separate what you can SEE from what you are guessing. You have no access to "
+            "their like counts, impressions or follower numbers - never state or estimate "
+            "one. Evidence of reach is a piece being picked up, quoted or written about "
+            "elsewhere; say which piece and where.\n"
+            "For each: what subjects they return to, how a typical piece OPENS, whether "
+            "they lead with their product or with the reader's world, and anything of "
+            "theirs that visibly travelled.\n"
+            "Then the part that matters: what should WE do differently. Not 'post more' - "
+            "a specific angle or subject they are leaving alone that we can own, given "
+            "who we are.\n"
+            "Ground every line in the research. If it says too little about a company, "
+            "say so for that company rather than filling the gap.\n"
+            'Return JSON: {"rivals": [{"competitor": str, "posts_about": str, '
+            '"typical_opening": str, "leads_with": "product|reader|unclear", '
+            '"what_travelled": str, "evidence": str}], '
+            '"our_move": [{"angle": str, "why_open": str}], "thin_on": [str]}',
+            evidence=research,
+            recall_query=f"competitor posts {' '.join(names[:2])}",
+            max_tokens=2600,
+        )
+        rivals = [r for r in (data.get("rivals") or []) if isinstance(r, dict)]
+        moves = data.get("our_move") or []
+        read_any = any(str(r.get("posts_about") or "").strip()
+                       or str(r.get("typical_opening") or "").strip() for r in rivals)
+        if not rivals and not moves:
+            return self._empty_llm("competitor_post_teardown")
+
+        rows = [[r.get("competitor"), r.get("posts_about"), r.get("typical_opening"),
+                 r.get("leads_with"), r.get("what_travelled"), r.get("evidence")]
+                for r in rivals if isinstance(r, dict)]
+        if rows:
+            self._publish_table(
+                "What our rivals publish",
+                ["competitor", "posts about", "typical opening", "leads with",
+                 "what travelled", "evidence"], rows)
+
+        # KEPT, not just shown. A teardown read once in a chat and dropped is a teardown
+        # that changes nothing about the next post - which is the whole reason it was
+        # asked for.
+        # ONLY WHAT WE ACTUALLY LEARNED. A rival the research said nothing about came out
+        # as "Virtuals Protocol: posts about . Opens like: . Leads with the unclear." -
+        # scaffolding with no content in it, stored and then fed to the post writer as
+        # though it were a finding. An empty answer is worth keeping as silence, not as a
+        # sentence with the nouns missing.
+        keep: list[str] = []
+        for r in rivals:
+            if not isinstance(r, dict):
+                continue
+            about = str(r.get("posts_about") or "").strip()
+            opening = str(r.get("typical_opening") or "").strip()
+            leads = str(r.get("leads_with") or "").strip().lower()
+            if not about and not opening:
+                continue
+            line = f"{r.get('competitor')}: posts about {about}." if about else f"{r.get('competitor')}:"
+            if opening:
+                line += f" Opens like: {opening}."
+            if leads and leads != "unclear":
+                line += f" Leads with the {leads}."
+            keep.append(line)
+        keep += [f"OUR MOVE - {m.get('angle')}: {m.get('why_open')}"
+                 for m in moves if isinstance(m, dict)]
+        if keep:
+            try:
+                self._memory.save(
+                    company_id=self.company_id,
+                    memory_type=self.RIVAL_POSTS_MEMORY_TYPE,
+                    title="What rivals publish, and our opening",
+                    content="\n".join(keep),
+                    source=self.ROLE,
+                )
+            except Exception as e:
+                log.warning(f"could not store teardown: {e}")
+
+        return (
+            {"success": True, "rivals": rivals, "our_move": moves,
+              "thin_on": data.get("thin_on") or [],
+              "measured": False,
+              # Said plainly, because "we found nothing about them" and "they publish
+              # nothing" are opposite findings and only one of them is ours to report.
+              "read_their_content": read_any,
+              "instruction": (
+                  "Give the founder the angles first - that is what they can act on - then "
+                  "what each rival publishes. Be explicit that engagement numbers were NOT "
+                  "read: we have no access to their analytics, and what we have is what "
+                  "they publish plus anything of theirs that got picked up elsewhere. If "
+                  "the research was thin on a company, say which - and if read_their_content "
+                  "is false, say we could not read what they publish rather than implying "
+                  "they publish nothing.")},
+            {"type": "competitor_post_teardown", "agent": self.ROLE,
+              "competitors": names, "angles": len(moves)},
+        )
+
+    def _store_drafts(self, topic: str, posts: list) -> None:
+        """Put the drafted copy on the calendar, where posts live.
+
+        It used to be returned and dropped. That cost two things: a founder who liked a
+        post had nowhere to find it again, and the next run could not see what the last
+        one wrote - which is why eight posts opened with the same sentence. Stored as
+        `draft`; nothing about this schedules or publishes anything.
+        """
+        try:
+            from app.db.client import supabase
+        except Exception:
+            return
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            copy = str(p.get("copy") or "").strip()
+            if len(copy) < 8:
+                continue
+            tags = str(p.get("hashtags") or "").strip()
+            body = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
+            try:
+                supabase.table("marketing_calendar_items").insert({
+                    "company_id": self.company_id,
+                    "title": topic[:200],
+                    "body": body,
+                    "platform": str(p.get("platform") or "").strip().lower() or None,
+                    "content_type": "social_post",
+                    "status": "draft",
+                    "author_role": self.ROLE,
+                    "department_id": self._dept_id,
+                }).execute()
+            except Exception as e:
+                log.debug(f"could not store draft: {e}")
+                return
+
     def _adapt_posts_for_platforms(self, args: dict):
         from app.agents.marketing.social_preview import infer_adapt_from_task, posts_for_founder
         topic = (args.get("source_topic") or "").strip()
@@ -986,10 +1221,48 @@ class SocialMediaManager(ContentBaseAgent):
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
 
+        recent = self._recent_openings()
+        # The teardown is only worth running if it reaches the copy. Read here rather
+        # than left as a report the founder saw once and the writer never did.
+        rivals = ""
+        try:
+            rows = self._memory.search_by_type(
+                self.company_id, "what rivals publish and our opening",
+                self.RIVAL_POSTS_MEMORY_TYPE, limit=1)
+            rivals = (rows[0].get("content") or "").strip()[:1200] if rows else ""
+        except Exception as e:
+            log.debug(f"rival teardown unavailable: {e}")
         data = self._llm_json_ctx(
             f"Adapt social content for topic '{topic}' on: {', '.join(platforms)}.\n"
             f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
-            "Respect platform limits (LinkedIn ~3000, Twitter ~280, Instagram caption ~2200).\n"
+            + (("These are how our recent posts OPENED. Start this one differently - a "
+                "different angle, a different first noun, a different shape of sentence. "
+                "Repeating an opening is how a feed of separate posts reads as one "
+                "post sent again:\n"
+                + "\n".join(f"- {o}" for o in recent) + "\n\n") if recent else "")
+            + ((f"WHAT OUR RIVALS PUBLISH, and the opening we decided is ours:\n"
+                + rivals + "\nDo not copy them. Use it to stay off ground they already "
+                "own and to take the angle they are leaving alone.\n\n") if rivals else "")
+            + "HARD limits, counted with the hashtags you write: LinkedIn 3000, Twitter "
+            "280, Instagram 2200. The Twitter one is small - write to it, do not write a "
+            "LinkedIn post and call it a tweet.\n"
+            "MOST POSTS SHOULD NOT BE ABOUT US. A feed where every post announces our own "
+            "product is a feed nobody follows, however well each post is written. Lead "
+            "with something true and useful in the world our buyers work in - what is "
+            "changing in their field, what a new tool or release means for them, what "
+            "people are getting wrong - and let us arrive at the end, as what you would "
+            "do about it. Ours is the last thought, not the first.\n"
+            "The exception is a genuine announcement: when the post IS our news, say it "
+            "first and plainly. A launch buried under a think-piece helps nobody.\n"
+            "Anything you assert about the WORLD - a release, a number, what a company "
+            "shipped - has to come from the research in context. Do not write it from "
+            "memory: a confident wrong claim about someone else's product is the fastest "
+            "way to lose the audience this post was written to earn.\n"
+            "Say only what this company has actually said about itself. The context above "
+            "is what we know; anything absent from it is not ours to assert, and that "
+            "includes what is unfinished. A post claiming parts of the product are 'in "
+            "beta' or 'in development' is a claim about their roadmap, and if they did "
+            "not say it, we do not know it.\n"
             "Return JSON: {\"posts\": [{\"platform\": str, \"copy\": str, \"hashtags\": str, "
             "\"format\": str, \"char_count\": str, \"cta\": str}]}",
             recall_query=f"social posts {topic}",
@@ -999,7 +1272,38 @@ class SocialMediaManager(ContentBaseAgent):
         if not posts:
             return self._empty_llm("adapt_posts_for_platforms")
 
+        # ONE RE-ASK, WITH THE REAL NUMBERS. The instruction to respect the limit is in
+        # the prompt above and was ignored; a measured overage is harder to argue with
+        # than a guideline. If the second attempt is still over, the founder is told
+        # rather than handed a post that silently cannot be published.
+        over = self.enforce_post_limits(posts)
+        if over:
+            detail = "; ".join(
+                f"{o['platform']} is {o['actual']} characters against a {o['limit']} "
+                # AIM UNDER THE CAP. Asked to fit 280 the rewrite came back at 301, then
+                # 288 - a model writing to a ceiling lands on it or just past it. A target
+                # with headroom is the same instruction with room to be slightly wrong.
+                f"limit - rewrite it to land under {int(o['limit'] * 0.9)} characters"
+                for o in over)
+            retry = self._llm_json_ctx(
+                f"These posts are too long to publish: {detail}.\n"
+                "Rewrite ONLY those, keeping the same point and the same voice, short "
+                "enough to fit WITH their hashtags. Do not drop the hashtags to make "
+                "room - cut the sentence.\n"
+                f"The posts: {json.dumps(posts)[:2500]}\n"
+                'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str, '
+                '"format": str, "char_count": str, "cta": str}]}',
+                recall_query=f"social posts {topic}",
+                max_tokens=2800,
+            )
+            if retry.get("posts"):
+                posts = retry["posts"]
+            over = self.enforce_post_limits(posts)
+            if over:
+                log.warning(f"posts still over limit after one rewrite: {detail}")
+
         preview = posts_for_founder(posts)
+        self._store_drafts(topic, posts)
 
         rows = [[p.get("platform"), p.get("copy"), p.get("hashtags"),
                  p.get("format"), p.get("char_count"), p.get("cta")] for p in posts]
@@ -1019,6 +1323,7 @@ class SocialMediaManager(ContentBaseAgent):
 
         result = {"success": True, "topic": topic, "posts_count": len(posts),
                   "posts": self._sample(posts),
+                  "over_limit": over or None,
                   "status": "DRAFT - needs user approval before publishing",
                   "instruction": "Present the adapted post copy itself, in full, per "
                                  "platform. The CSV/xlsx is a convenience export - never "

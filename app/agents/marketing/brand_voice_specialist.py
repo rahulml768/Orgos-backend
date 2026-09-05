@@ -343,6 +343,21 @@ class BrandVoiceSpecialist(ContentBaseAgent):
             f"{self._opt('product', product)}"
             f"{self._opt('audience', audience)}"
             f"{self._opt_list('values', values)}.\n"
+            # A VOICE IS HOW TO SOUND, NOT A SENTENCE TO PASTE. Written without this,
+            # the guide's channel_notes came back as "all copy across web, social and
+            # docs must start with the primary message" - obeyed exactly, which
+            # produced eight social posts opening with the identical line. On a website
+            # hero that rule is right; in a feed the same first sentence twice a week
+            # stops being positioning and becomes the thing people scroll past.
+            "The brand line is an ANCHOR, not an opening. Say what every piece must "
+            "convey and what it must never claim - never that a particular sentence "
+            "has to come first. A rule that fixes the first line of every piece "
+            "produces a feed of identical posts, and the founder notices long before "
+            "the audience does.\n"
+            "Where a rule genuinely differs by channel, say so per channel: a long-form "
+            "page can carry the full positioning up front, while a post has one "
+            "scroll-stopping line to spend and it should be the one thing THAT post "
+            "is about.\n"
             "Return JSON: {\"guidelines\": [{\"dimension\": str (personality/tone/vocabulary/"
             "rules/channel_notes), \"guideline\": str, \"do_example\": str, "
             "\"dont_example\": str, \"notes\": str}]}",
