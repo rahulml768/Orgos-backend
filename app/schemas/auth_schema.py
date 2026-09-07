@@ -9,6 +9,7 @@ class SyncUserRequest(BaseModel):
     # "not provided, leave it alone"; an empty string means "remove it" - a distinction the
     # other fields don't need but this one does, because unlinking must be possible.
     phone_number: Optional[str] = None
+    avatar_url: Optional[str] = None
 
 
 class SignupRequest(BaseModel):

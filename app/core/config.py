@@ -36,6 +36,19 @@ ZEROG_API_KEY = os.getenv("ZEROG_API_KEY")
 ZEROG_BASE_URL = os.getenv("ZEROG_BASE_URL", "https://router-api.0g.ai/v1").rstrip("/")
 ZEROG_VIDEO_MODEL = os.getenv("ZEROG_VIDEO_MODEL", "bytedance/seedance-2.5")
 ZEROG_IMAGE_MODEL = os.getenv("ZEROG_IMAGE_MODEL", "z-image-turbo")
+#: The same router also serves text models, on a SEPARATE key - a media key answers
+#: "model not allowed for this api key" to a chat model. Falls back to the media key for
+#: anyone whose single key does both.
+ZEROG_LLM_API_KEY = os.getenv("ZEROG_LLM_API_KEY") or ZEROG_API_KEY
+#: qwen is the only family on this router that survived the two checks that matter: a
+#: small structured call that comes back EMPTY (glm-5.3 and deepseek-v4-pro both spent
+#: the whole budget thinking, the documented Cerebras failure) and JSON mode at all
+#: (gpt-5.5 rejects it outright).
+ZEROG_LLM_MODEL = os.getenv("ZEROG_LLM_MODEL", "qwen3.7-max")
+#: A second pair of eyes for describe_image. Vision was Gemini-only, so with its
+#: credits gone the designer's QA pass judged a placeholder sentence instead of
+#: the image it had just made.
+ZEROG_VISION_MODEL = os.getenv("ZEROG_VISION_MODEL", "qwen3-vl-30b")
 # Recraft style: digital_illustration | vector_illustration | realistic_image | icon
 RECRAFT_STYLE = os.getenv("RECRAFT_STYLE", "digital_illustration").strip()
 HF_IMAGE_MODEL = os.getenv(

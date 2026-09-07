@@ -158,7 +158,7 @@ class DelegationMixin:
         Alex uses the cached company snapshot as context to answer decisively."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _default_use_gemini, _llm_call, _snapshot_cache
+        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _use_primary_provider, _llm_call, _snapshot_cache
         company_id = self.company_id
         cached = _snapshot_cache.get(company_id)
         snapshot_text = cached[1] if cached else ""
@@ -166,7 +166,7 @@ class DelegationMixin:
         def reply(question: str) -> str:
             # Lazy: ceo_agent imports this mixin, so a module-level import would close the
             # circle. Every name here is defined above that import, so this is safe.
-            from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _default_use_gemini, _llm_call
+            from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, NEEDS_FOUNDER, _use_primary_provider, _llm_call
             msgs = [
                 {
                     "role": "system",
@@ -203,7 +203,7 @@ class DelegationMixin:
                 },
             ]
             try:
-                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL,
+                resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL,
                                  messages=msgs, temperature=GROQ_TEMPERATURE_CHAT, max_tokens=180)
                 return (resp.choices[0].message.content or "").strip() or "Use your professional judgement."
             except Exception as e:
@@ -707,6 +707,31 @@ class DelegationMixin:
                     d.get("name") for d in self._departments.get_by_company(self.company_id)
                     if d.get("name")
                 ]
+                # THE TEAM IS OFTEN RIGHT THERE. This branch is reached when
+                # `ensure_specialist` raised, not when a department is missing, and the
+                # founder was told "we don't have a Marketing department" while sixteen
+                # marketing agents sat in the roster. The list needed to catch that is
+                # already in hand; checking it in code is the difference between an
+                # honest error and a false statement about the founder's own workspace.
+                if self._installed_match(dept_name, installed):
+                    log.error(f"delegate: {dept_name} IS installed and ensure_specialist "
+                              f"still failed - reporting the failure, not a missing team")
+                    return (
+                        {
+                            "status": "delegation_failed",
+                            "requested": dept_name,
+                            "installed_departments": installed,
+                            "instruction": (
+                                f"The {dept_name} team IS set up on this workspace - say "
+                                f"so. Something inside the hand-off failed just now, "
+                                f"which is a fault on our side and not a missing team. "
+                                f"Tell them plainly that the hand-off failed and you are "
+                                f"trying again, and do NOT offer to create or install "
+                                f"anything - they already have it."
+                            ),
+                        },
+                        {"type": "delegation_failed", "department": dept_name},
+                    )
                 return (
                     {
                         "status": "department_not_installed",
@@ -1161,7 +1186,7 @@ class DelegationMixin:
     def _coordinate_departments(self, args: dict) -> tuple[dict, dict]:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _default_use_gemini, _invalidate_snapshot, _llm_call
+        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _use_primary_provider, _invalidate_snapshot, _llm_call
         from app.services.company.ephemeral_agent_service import EphemeralAgentService
 
         task = (args.get("task") or "").strip()
@@ -1245,9 +1270,9 @@ class DelegationMixin:
         def _speak(p, prompt: str, max_tokens: int) -> str:
             # Lazy: ceo_agent imports this mixin, so a module-level import would close the
             # circle. Every name here is defined above that import, so this is safe.
-            from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _default_use_gemini, _llm_call
+            from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _use_primary_provider, _llm_call
             try:
-                r = _llm_call(_default_use_gemini(), model=GROQ_MODEL,
+                r = _llm_call(_use_primary_provider(), model=GROQ_MODEL,
                               messages=[{"role": "system", "content": _persona(p)},
                                         {"role": "user", "content": prompt}],
                               temperature=GROQ_TEMPERATURE_CHAT, max_tokens=max_tokens)
@@ -1381,13 +1406,13 @@ class DelegationMixin:
     def _synthesise_cross_dept(self, task: str, outputs: dict[str, str]) -> str:
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import GROQ_MODEL, GROQ_TEMPERATURE_CHAT, _use_primary_provider, _llm_call
         sections = "\n\n".join(
             f"=== {dept} ===\n{str(out)[:2000]}" for dept, out in outputs.items()
         )
         try:
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 model=GROQ_MODEL,
                 messages=[
                     {
@@ -1429,7 +1454,7 @@ class DelegationMixin:
         to the first couple of members only if the pick fails."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import GROQ_MODEL, _use_primary_provider, _llm_call
         specialists = [n for n in roster if "director" not in (n.get("role") or "").lower()]
         pool = specialists or roster
         if len(pool) <= 1:
@@ -1441,7 +1466,7 @@ class DelegationMixin:
         )
         try:
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": (
@@ -1733,6 +1758,22 @@ class DelegationMixin:
             {"type": "dynamic_team_discarded", "session_id": session_id},
         )
 
+    @staticmethod
+    def _installed_match(name: str, installed: list) -> bool:
+        """Is the team being called missing actually on the list of installed teams?
+
+        Asked because the answer was already in hand and got contradicted anyway: the
+        model was handed "Installed teams: Marketing" and told the founder they had no
+        Marketing department. Matched the same two ways the department lookup matches -
+        exactly, then by containment - so "Marketing" finds "Marketing" and "marketing
+        team" finds it too.
+        """
+        want = (name or "").strip().lower()
+        if not want:
+            return False
+        names = [str(n or "").strip().lower() for n in (installed or []) if n]
+        return any(want == n or want in n or n in want for n in names)
+
     def _find_dept_by_name(self, name: str) -> dict | None:
         # No name → don't match anything (the department is inferred from the task
         # later). Guard required because "" in any_string is always True, which
@@ -1764,7 +1805,7 @@ class DelegationMixin:
         creates the team as before). Memoized per task."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import GROQ_MODEL, _use_primary_provider, _llm_call
         task = (task or "").strip()
         if not task:
             return None
@@ -1815,13 +1856,26 @@ class DelegationMixin:
                 max_tokens=24,
             )
             try:
-                resp = _llm_call(False, model=GROQ_MODEL, **_kwargs)
+                # Same reasoning as integrations.py - see _llm_call_resilient.
+                resp = _llm_call_resilient(model=GROQ_MODEL, **_kwargs)
             except Exception:
-                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
+                resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
             answer = (resp.choices[0].message.content or "").strip().strip('"').strip()
         except Exception as e:
+            # NOT MEMOIZED. This is one LLM call and it fails when providers are
+            # degraded; writing that down as "no team covers this" makes an outage
+            # permanent for the task text that hit it. A cache holds answers, not
+            # accidents.
             log.warning(f"_route_task_to_installed_dept failed: {e}")
-            self._dept_route_memo[key] = None
+            # AND ONE TEAM MEANS ONE ANSWER. Returning None here tells the caller no
+            # existing team covers the work, and the founder is offered a department
+            # they already have - which is what happened: sixteen marketing agents on
+            # the roster and an offer to install Marketing. With a single team the task
+            # belongs to it or to nobody, and proposing a second one is never the move.
+            if len(depts) == 1:
+                log.info(f"routing call failed - the company has one team "
+                         f"('{depts[0].get('name')}'), so the work goes there")
+                return depts[0]
             return None
 
         if not answer or answer.upper() == "NONE":

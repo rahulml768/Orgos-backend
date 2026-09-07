@@ -13,6 +13,7 @@ own output, which is exactly why this is code.
 """
 from __future__ import annotations
 
+from app.services.content.colour import is_light
 from PIL import Image, ImageDraw
 
 from app.core.logger import get_logger
@@ -45,8 +46,46 @@ def clear_zone_note(layout: str = "announcement") -> str:
             f"because type will be placed over it. Put the subject in {free}, and keep it "
             f"clear of the quiet area entirely.")
 
+#: The type colours for a dark card - the only kind this composer used to receive.
 _INK = (255, 255, 255, 255)
 _MUTED = (214, 200, 238, 236)
+
+
+
+
+
+def _ink_pair(ink_hex: str, ground_hex: str = "") -> tuple:
+    """Headline ink and its muted partner, for the ground this will sit on.
+
+    The brand's own text colour when it is on file and it actually reads against the
+    ground; otherwise black or white, whichever the ground can carry. Never the stored
+    ink blindly - a company with white body text on a dark site would get white type on
+    the cream card this same capture produces.
+    """
+    h = (ink_hex or "").strip().lstrip("#")
+    ground = None
+    g = (ground_hex or "").strip().lstrip("#")
+    if len(g) == 6:
+        try:
+            ground = tuple(int(g[i:i + 2], 16) for i in (0, 2, 4))
+        except ValueError:
+            ground = None
+    if ground is None:
+        return _INK, _MUTED
+
+    ink = None
+    if len(h) == 6:
+        try:
+            ink = tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        except ValueError:
+            ink = None
+    if ink is None or is_light(ink) == is_light(ground):
+        ink = (24, 20, 30) if is_light(ground) else (255, 255, 255)
+
+    # The muted line is the ink relaxed toward the ground, which keeps the pair related
+    # instead of introducing a third colour.
+    muted = tuple(int(ink[i] + (ground[i] - ink[i]) * 0.38) for i in range(3))
+    return (*ink, 255), (*muted, 236)
 
 
 def _rgba(hex_value: str, fallback=(255, 255, 255)) -> tuple:
@@ -68,6 +107,34 @@ def _fitted(draw, text: str, box_w: int, *, weight: int, start: int, floor: int 
     return load_font(floor, weight=weight), floor
 
 
+def _paragraph(draw, x: int, y: int, text: str, box_w: int, fill, *,
+               start: int = 26, floor: int = 21, leading: float = 1.42) -> int:
+    """Draw `text` inside `box_w`, wrapping where it has to. Returns the new y.
+
+    Shrinks first, because one tidy line beats two, but stops at a size that is still
+    comfortable rather than shrinking to nothing - past that point the answer is a second
+    line, not smaller type.
+    """
+    for line in _lines(text):
+        font, size = _fitted(draw, line, box_w, weight=600, start=start, floor=floor)
+        words, row = line.split(), ""
+        rows: list[str] = []
+        for word in words:
+            trial = f"{row} {word}".strip()
+            if not row or draw.textbbox((0, 0), trial, font=font)[2] <= box_w:
+                row = trial
+            else:
+                rows.append(row)
+                row = word
+        if row:
+            rows.append(row)
+        for r in rows:
+            draw.text((x, y), r, font=font, fill=fill)
+            y += int(size * leading)
+        y += int(size * 0.18)
+    return y
+
+
 def _lines(value: str) -> list[str]:
     return [ln.strip() for ln in (value or "").split("\n") if ln.strip()]
 
@@ -81,23 +148,31 @@ def compose(
     headline: str = "",
     subline: str = "",
     accent_hex: str = "#ffffff",
+    ink_hex: str = "",
+    ground_hex: str = "",
 ) -> Image.Image:
     """Place the mark and the words on `canvas` in the named arrangement."""
     layout = layout if layout in LAYOUTS else "announcement"
     img = canvas.convert("RGBA")
     W, H = img.size
     accent = _rgba(accent_hex)
+    _INK, _MUTED = _ink_pair(ink_hex, ground_hex)
+    light = bool(ground_hex) and is_light(_rgba(ground_hex)[:3])
 
-    if layout in ("announcement", "split"):
-        img = Image.alpha_composite(img, scrim((W, H), side="right"))
-    elif layout == "photo":
-        img = Image.alpha_composite(img, scrim((W, H), side="bottom", strength=205))
+    # The scrim exists to darken a busy background so WHITE type can sit on it. On a
+    # light card the type is already dark and the veil only muddies the ground.
+    if not light:
+        if layout in ("announcement", "split"):
+            img = Image.alpha_composite(img, scrim((W, H), side="right"))
+        elif layout == "photo":
+            img = Image.alpha_composite(img, scrim((W, H), side="bottom", strength=205))
 
     d = ImageDraw.Draw(img)
 
     if layout == "split":
         # A solid panel rather than a veil: the type side stops competing entirely.
-        panel = Image.new("RGBA", (W - int(W * 0.44), H), (14, 12, 18, 246))
+        panel_rgb = (_rgba(ground_hex)[:3] if light else (14, 12, 18))
+        panel = Image.new("RGBA", (W - int(W * 0.44), H), (*panel_rgb, 246))
         img.alpha_composite(panel, (int(W * 0.44), 0))
         d = ImageDraw.Draw(img)
 
@@ -110,7 +185,7 @@ def compose(
             y += logo.height + 18
         if kicker:
             f, _ = _fitted(d, kicker.upper(), box, weight=600, start=28)
-            d.text((x, y), kicker.upper(), font=f, fill=(226, 216, 240, 255))
+            d.text((x, y), kicker.upper(), font=f, fill=_MUTED)
             y += 48
         head = _lines(headline)
         if head:
@@ -120,10 +195,7 @@ def compose(
                        fill=_INK if i == 0 else accent)
                 y += int(size * 1.16)
             y += int(size * 0.30)
-        for ln in _lines(subline):
-            f, _ = _fitted(d, ln, box, weight=600, start=26)
-            d.text((x, y), ln, font=f, fill=_MUTED)
-            y += 40
+        y = _paragraph(d, x, y, subline, box, _MUTED)
         return img
 
     if layout == "quote":
@@ -141,10 +213,7 @@ def compose(
             d.text((x, y), ln, font=load_font(size, weight=800), fill=_INK)
             y += int(size * 1.2)
         y += 16
-        for ln in _lines(subline) or ([kicker] if kicker else []):
-            f, _ = _fitted(d, ln, box, weight=600, start=26)
-            d.text((x, y), ln, font=f, fill=accent)
-            y += 38
+        y = _paragraph(d, x, y, subline or (kicker if kicker else ""), box, accent)
         if logo is not None:
             img.alpha_composite(logo, (x, H - logo.height - int(H * 0.09)))
         return img
@@ -159,14 +228,11 @@ def compose(
             img.alpha_composite(logo, (x, int(H * 0.11)))
         d.text((x, y), big, font=load_font(size, weight=800), fill=accent)
         y += int(size * 1.08)
-        rest = _lines(headline)[1:] + _lines(subline)
-        for ln in rest:
-            f, _ = _fitted(d, ln, box, weight=600, start=30)
-            d.text((x, y), ln, font=f, fill=_MUTED)
-            y += 42
+        rest = "\n".join(_lines(headline)[1:] + _lines(subline))
+        y = _paragraph(d, x, y, rest, box, _MUTED, start=30)
         if kicker:
             f, _ = _fitted(d, kicker.upper(), box, weight=600, start=24)
-            d.text((x, int(H * 0.86)), kicker.upper(), font=f, fill=(226, 216, 240, 235))
+            d.text((x, int(H * 0.86)), kicker.upper(), font=f, fill=_MUTED)
         return img
 
     # photo: full-bleed behind, everything anchored bottom-left

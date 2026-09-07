@@ -77,13 +77,15 @@ def embed_text(text: str) -> list[float] | None:
     if hit is not None:
         return hit
 
+    if _resting():
+        return None
     payload = {"model": EMBED_MODEL, "input": text[:8000], "dimensions": EMBED_DIM}
     url, headers = _request_target()
     try:
         with httpx.Client(timeout=30) as c:
             res = c.post(url, headers=headers, json=payload)
         if res.status_code >= 400:
-            log.error(f"Embedding error {res.status_code}: {res.text[:200]}")
+            _stand_aside(res.status_code, res.text)
             return None
         data = res.json()
         vec = data["data"][0]["embedding"]
@@ -96,6 +98,33 @@ def embed_text(text: str) -> list[float] | None:
         return None
 
 
+#: When the embedding provider has told us it has nothing, stop asking for a while.
+#: Without this a depleted key was re-asked 320 times in twenty minutes, each a live HTTP
+#: call with a 30s timeout, while every caller quietly accepted "no vector" and moved on.
+_QUIET_UNTIL = 0.0
+#: Billing does not resolve in the next second; a rate limit might.
+_REST_BILLING = 900
+_REST_RATELIMIT = 60
+
+
+def _resting() -> bool:
+    """True while the provider is being left alone. Logged once, not per call."""
+    import time
+    return time.monotonic() < _QUIET_UNTIL
+
+
+def _stand_aside(status: int, body: str) -> None:
+    global _QUIET_UNTIL
+    import time
+    depleted = "deplete" in (body or "").lower() or status in (402, 403)
+    rest = _REST_BILLING if depleted else _REST_RATELIMIT
+    if not _resting():
+        log.error(f"embeddings unavailable ({status}) - standing aside for {rest}s. "
+                  f"Semantic recall is off until then, so agents cannot see what was "
+                  f"written before.")
+    _QUIET_UNTIL = time.monotonic() + rest
+
+
 async def embed_text_async(text: str) -> list[float] | None:
     """Async variant for the streaming path."""
     if not GEMINI_API_KEY:
@@ -104,13 +133,15 @@ async def embed_text_async(text: str) -> list[float] | None:
     if not text:
         return None
 
+    if _resting():
+        return None
     payload = {"model": EMBED_MODEL, "input": text[:8000], "dimensions": EMBED_DIM}
     url, headers = _request_target()
     try:
         async with httpx.AsyncClient(timeout=30) as c:
             res = await c.post(url, headers=headers, json=payload)
         if res.status_code >= 400:
-            log.error(f"Embedding error {res.status_code}: {res.text[:200]}")
+            _stand_aside(res.status_code, res.text)
             return None
         data = res.json()
         return data["data"][0]["embedding"]

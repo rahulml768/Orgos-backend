@@ -14,6 +14,9 @@ Every row carries where it came from and when, so a wrong line can be found and 
 rather than argued with - which is the only way a memory that drifts ever gets fixed.
 """
 
+import json
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.dependencies import get_current_user_with_session
@@ -39,6 +42,127 @@ SECTIONS: list[tuple[str, str, tuple[str, ...]]] = [
 
 _FIELDS = ("id, title, content, memory_type, source, source_url, created_at, "
            "confidence_score, verified, times_referenced")
+
+
+def _shorten(text: str, limit: int = 320) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
+#: A line that only counts what a run produced. "Adapted social posts for 'X': 2
+#: platforms" is a receipt, not something known about the company - and twelve of them
+#: bury the two lines on the page that are.
+_RECEIPT = re.compile(
+    r":\s*\d+\s+(platform|post|variant|slide|asset|image|keyword|row|item)s?\b"
+    r"|\b\d+\s+(posts?|variants?)\s+across\b",
+    re.IGNORECASE)
+
+
+#: The other shape a receipt takes: a run outcome with no number in it at all.
+#: "Social post on twitter queued for approval" is what happened during a run, not
+#: something learned about the company - and it slipped through a filter that was
+#: looking for a count.
+_RUN_OUTCOME = re.compile(
+    r"\b(queued|scheduled|submitted|exported|drafted|generated|delivered|created)\b"
+    r".{0,40}\b(for approval|for review|successfully|to the calendar|to drafts)\b"
+    r"|\bqueued for approval\b",
+    re.IGNORECASE)
+
+
+def _is_receipt(row: dict) -> bool:
+    text = str(row.get("content") or row.get("title") or "")
+    return bool(_RECEIPT.search(text) or _RUN_OUTCOME.search(text))
+
+
+def _readable_profile(row: dict) -> dict:
+    """A brand profile as sentences, not as the JSON it is stored in.
+
+    The profile is written by a model into one JSON column, which is the right way to
+    store it and the wrong way to show it: the page printed the whole blob, unicode
+    escapes included, and the three lines a founder actually wants were somewhere in the
+    middle of it.
+    """
+    raw = str(row.get("content") or "")
+    start = raw.find("{")
+    if start < 0:
+        return row
+    try:
+        data = json.loads(raw[start:])
+    except Exception:
+        return row
+    if not isinstance(data, dict):
+        return row
+    bits: list[str] = []
+    for label, value in (
+        ("Category", data.get("company_category")),
+        ("Positioning", data.get("company_positioning")),
+        ("Mission", data.get("mission")),
+        ("What we believe", data.get("core_worldview")),
+        ("Primary message", (data.get("messaging_hierarchy") or {}).get("primary_message")),
+        ("Audience", ", ".join(data.get("target_audience") or [])),
+        ("Taglines", ", ".join(data.get("taglines") or [])),
+        ("Competitors", ", ".join(data.get("competitors") or [])),
+    ):
+        text = " ".join(str(value or "").split())
+        if text:
+            bits.append(f"{label}: {text}")
+    if not bits:
+        return row
+    out = dict(row)
+    out["content"] = "\n".join(bits)
+    return out
+
+
+#: Words that say nothing about which entry this is. Without them, two unrelated lines
+#: about a company can look alike simply because both are English.
+_COMMON = frozenset("""
+that this with from they them their there then than have will would could should about
+your yours ours what when where which while because founder alex company team asked said
+would need needs want wants make made create created using used also into over more most
+""".split())
+
+
+def _dedupe(rows: list[dict]) -> list[dict]:
+    """One line per thing known, with a count when it was recorded more than once.
+
+    The same decision was written four times and the same conversation summarised twelve,
+    because the same work was repeated - which is true, and is not four things to know.
+    Newest kept, because that is the wording that survived.
+    """
+    kept: list[dict] = []
+    sigs: list[set] = []
+    for r in rows:
+        text = " ".join(str(r.get("content") or r.get("title") or "").split()).lower()
+        if not text.strip():
+            continue
+        # WHAT THEY SHARE IS THEIR VOCABULARY, not their opening. Twelve summaries of the
+        # same twelve-times-tested request began twelve different ways, so a prefix key
+        # saw twelve different things and printed all of them.
+        words = {w for w in re.findall(r"[a-z0-9']{4,}", text) if w not in _COMMON}
+        if not words:
+            words = {text[:60]}
+        for i, prev in enumerate(sigs):
+            shared = len(words & prev)
+            # TWO RULERS, BECAUSE THE QUESTION CHANGES WITH LENGTH. For short lines,
+            # near-identical wording is the only safe signal - Jaccard, which punishes
+            # any difference. For long ones it is the wrong ruler: twelve summaries of
+            # the same request scored 0.42 against each other and all twelve printed,
+            # because each phrases the same events differently and every extra word
+            # counts against the union. Containment asks the question actually being
+            # asked - how much of the shorter entry appears in the longer one - and the
+            # same pairs score 0.55-0.59 by it.
+            same = (len(words) >= 30 and len(prev) >= 30
+                    and shared / max(min(len(words), len(prev)), 1) >= 0.55) \
+                or shared / max(len(words | prev), 1) >= 0.6
+            if same:
+                kept[i]["repeats"] = kept[i].get("repeats", 1) + 1
+                break
+        else:
+            row = dict(r)
+            row["repeats"] = 1
+            kept.append(row)
+            sigs.append(words)
+    return kept
 
 
 def _decisions(company_id: str, limit: int) -> list[dict]:
@@ -75,21 +199,34 @@ def company_knowledge(limit_per_section: int = 12,
                       auth: dict = Depends(get_current_user_with_session)):
     """Everything worth showing, grouped, newest first."""
     company_id = auth["session"]["active_company_id"]
-    out = [{"key": "decisions", "label": "Decisions on the record",
-            "entries": _decisions(company_id, limit_per_section)}]
+    out: list[dict] = []
+    decisions = _dedupe(_decisions(company_id, limit_per_section * 4))[:limit_per_section]
+    if decisions:
+        out.append({"key": "decisions", "label": "Decisions on the record",
+                    "entries": decisions})
     for key, label, kinds in SECTIONS:
         try:
             rows = (supabase.table("memories").select(_FIELDS)
                     .eq("company_id", company_id)
                     .in_("memory_type", list(kinds))
                     .order("created_at", desc=True)
-                    .limit(limit_per_section).execute().data) or []
+                    # Read wider than we show. Receipts and repeats are dropped below,
+                    # and a section that fetched exactly its limit came back half empty.
+                    .limit(limit_per_section * 4).execute().data) or []
         except Exception as e:
             # One section failing is not a reason to show the founder an error page for
             # the whole of what the product knows.
             log.warning(f"knowledge section {key} unavailable: {e}")
             rows = []
-        out.append({"key": key, "label": label, "entries": rows})
+        if key == "learned":
+            rows = [r for r in rows if not _is_receipt(r)]
+        if key == "company":
+            rows = [_readable_profile(r) for r in rows]
+        rows = _dedupe(rows)[:limit_per_section]
+        # An empty section reads as "the product knows nothing about you", when what
+        # happened is that nothing worth showing was ever filed under that name.
+        if rows:
+            out.append({"key": key, "label": label, "entries": rows})
     return success(data={"sections": out})
 
 

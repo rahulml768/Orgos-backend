@@ -147,7 +147,7 @@ class IntegrationsMixin:
         the second lookup is free."""
         # Lazy: ceo_agent imports this mixin, so a module-level import would close the
         # circle. Every name here is defined above that import, so this is safe.
-        from app.agents.ceo.agent import GROQ_MODEL, _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import _llm_call_resilient, GROQ_MODEL, _use_primary_provider, _llm_call
         # Keyed on the conversation too. Memoised on the task alone, the answer from
         # before the founder replied would be served back after they replied - which is
         # the exact bug this context was added to fix.
@@ -209,9 +209,14 @@ class IntegrationsMixin:
                 response_format={"type": "json_object"},
             )
             try:
-                resp = _llm_call(False, model=GROQ_MODEL, **_kwargs)
+                # Was a direct Groq call with a keyword fallback behind it, so a
+                # Groq outage silently became keyword matching while other
+                # providers sat idle. _llm_call_resilient walks the chain and
+                # still raises at the end, so the keyword path stays as the last
+                # resort it was meant to be.
+                resp = _llm_call_resilient(model=GROQ_MODEL, **_kwargs)
             except Exception:
-                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
+                resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL, grok_fast=True, **_kwargs)
             raw = (resp.choices[0].message.content or "").strip()
             raw = re.sub(r"^```(json)?|```$", "", raw, flags=re.MULTILINE).strip()
             data = json.loads(raw)

@@ -544,7 +544,7 @@ class BriefingService:
         try:
             # Same primary model the live chat uses - the briefing is a flagship
             # surface and was previously written by the smallest model in the stack.
-            from app.agents.ceo.agent import _llm_call, _default_use_gemini
+            from app.agents.ceo.agent import _llm_call, _use_primary_provider
             user = f"Today's state:\n{structured}\n\n"
             if prior:
                 user += (
@@ -558,7 +558,7 @@ class BriefingService:
             else:
                 user += "Write the briefing.\n"
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 grok_fast=True,
                 messages=[
                     {"role": "system", "content": self._BRIEFING_SYSTEM},

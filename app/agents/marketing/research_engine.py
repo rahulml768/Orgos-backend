@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+
 from app.agents.base import llm, GROQ_TEMPERATURE_CHAT, GROQ_TEMPERATURE_TOOL
 from app.agents.marketing.schemas import OUTPUT_MODELS, Verdict, parse_report
 from app.core.logger import get_logger

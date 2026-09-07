@@ -190,12 +190,12 @@ class InboxJudge:
     # ── The model call ─────────────────────────────────────────────────────────
 
     def _judge(self, batch: list[dict]) -> dict[str, dict] | None:
-        from app.agents.ceo.agent import _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import _use_primary_provider, _llm_call
         from app.services.content.content_critic import _loads
 
         try:
             resp = _llm_call(
-                _default_use_gemini(), grok_fast=True,
+                _use_primary_provider(), grok_fast=True,
                 messages=[{"role": "system", "content": _SYSTEM},
                           {"role": "user", "content": self._as_prompt(batch)}],
                 temperature=0, max_tokens=900, reasoning_effort="low",

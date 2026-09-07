@@ -157,6 +157,7 @@ class AssetGenerationService:
                 "zerog": self._call_zerog_image,
                 "huggingface": self._call_huggingface,
             }
+            drawn_by = ""
             have = {"recraft": RECRAFT_API_KEY, "gemini": GEMINI_API_KEY,
                     "zerog": ZEROG_API_KEY, "huggingface": HF_TOKEN}
             chain = [provider] + ([p for p in self._PROVIDER_ORDER
@@ -165,6 +166,9 @@ class AssetGenerationService:
             for name in chain:
                 image_bytes = attempt[name](full_prompt, aspect_ratio)
                 if image_bytes:
+                    drawn_by = name
+                    if name != chain[0]:
+                        log.info(f"image drawn by {name} after {chain[0]} declined")
                     break
                 log.warning(f"image provider {name} produced nothing")
 
@@ -193,6 +197,8 @@ class AssetGenerationService:
         return {
             "success": True,
             "asset_id": asset_id,
+            # Which engine actually answered, not which one was asked first.
+            "provider": drawn_by,
             "file_path": str(file_path),
             "relative_path": f"storage/assets/{company_id}/{asset_id}.png",
             "prompt": prompt,
@@ -851,21 +857,195 @@ class AssetGenerationService:
             return {**out, "error": f"could not read the site: {e}"}
 
         palette = self._palette_from_css(css)
-        voice = self._copy_from_rendered(url) or self._copy_from_page(html)
+        # One browser launch answers both: the page's words, and the colour it is
+        # actually painted. The stylesheet cannot answer the second - a brand ground is
+        # usually low-saturation on purpose and _palette_from_css drops it as grey.
+        rendered = self._render_once(url)
+        rendered_html = rendered.get("html") or ""
+        voice = (self._copy_from_page(rendered_html)
+                 or self._copy_from_page(html))
+        # READ, NOT INTERPRETED. Their vocabulary and their published numbers were both
+        # sitting in the page this function already had in hand.
+        terms = self._terms_from_page(rendered_html) or self._terms_from_page(html)
+        facts = self._facts_from_page(rendered_html) or self._facts_from_page(html)
+        surface = self._surface_colours(rendered.get("surface") or {})
+        # Ordered against the ground now that there is one - see _rank_accents.
+        palette = self._rank_accents(palette, surface.get("ground") or "") or palette
 
-        if not (logo_path or palette):
+        if not (logo_path or palette or surface.get("ground")):
             return {**out, "error": "found neither a logo nor a palette on that site"}
         return {
             "success": True, "site": url,
             "logo_path": str(logo_path) if logo_path else None,
             "logo_source": logo_url,
             "palette": palette,
+            "ground": surface.get("ground") or "",
+            "ink": surface.get("ink") or "",
+            "font": surface.get("font") or "",
             "voice": voice,
+            "terms": terms,
+            "facts": facts,
             "instruction": (
                 "These came off the site itself, not from a guess. Use this palette in "
                 "every generated background for this company, and composite the logo file "
                 "rather than asking a model to draw it."),
         }
+
+    @staticmethod
+    def _rank_accents(palette: list, ground: str) -> list:
+        """Usable accents for this ground, strongest first, state colours dropped.
+
+        Returns the palette untouched when there is no ground to judge against - a guess
+        about which colour is a state colour is worse than the frequency order, because
+        it is applied with confidence.
+        """
+        import colorsys
+
+        def rgb(h):
+            h = (h or "").strip().lstrip("#")
+            if len(h) != 6:
+                return None
+            try:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                return None
+
+        def lum(c):
+            def ch(v):
+                v /= 255
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            return 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+
+        g = rgb(ground)
+        if not g:
+            return palette
+        gl = lum(g)
+
+        usable = []
+        for hexv in palette:
+            c = rgb(hexv)
+            if not c:
+                continue
+            cl = lum(c)
+            contrast = (max(cl, gl) + 0.05) / (min(cl, gl) + 0.05)
+            if contrast < 2.0:
+                continue
+            hue = colorsys.rgb_to_hsv(*(v / 255 for v in c))[0] * 360
+            usable.append((hexv, hue))
+        if not usable:
+            return palette
+
+        lead_hue = usable[0][1]
+
+        def near(h):
+            d = abs(h - lead_hue) % 360
+            return min(d, 360 - d) <= 45
+
+        return [h for h, hue in usable if near(hue)]
+
+    @staticmethod
+    def _rank_accents(palette: list, ground: str) -> list:
+        """Usable accents for this ground, strongest first, state colours dropped.
+
+        Returns the palette untouched when there is no ground to judge against - a guess
+        about which colour is a state colour is worse than the frequency order, because
+        it is applied with confidence.
+        """
+        import colorsys
+
+        def rgb(h):
+            h = (h or "").strip().lstrip("#")
+            if len(h) != 6:
+                return None
+            try:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                return None
+
+        def lum(c):
+            def ch(v):
+                v /= 255
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            return 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+
+        g = rgb(ground)
+        if not g:
+            return palette
+        gl = lum(g)
+
+        usable = []
+        for hexv in palette:
+            c = rgb(hexv)
+            if not c:
+                continue
+            cl = lum(c)
+            contrast = (max(cl, gl) + 0.05) / (min(cl, gl) + 0.05)
+            if contrast < 2.0:
+                continue
+            hue = colorsys.rgb_to_hsv(*(v / 255 for v in c))[0] * 360
+            usable.append((hexv, hue))
+        if not usable:
+            return palette
+
+        lead_hue = usable[0][1]
+
+        def near(h):
+            d = abs(h - lead_hue) % 360
+            return min(d, 360 - d) <= 45
+
+        return [h for h, hue in usable if near(hue)]
+
+    @staticmethod
+    def _render_once(url: str) -> dict:
+        """The page after its scripts run: html and painted colours, one launch."""
+        from app.core.page_render import render_page
+        return render_page(url, surface=True) or {}
+
+    @staticmethod
+    def _surface_colours(surface: dict) -> dict:
+        """The ground, the ink and the face, as the browser reports them.
+
+        The ground is the first background that is actually opaque - a page's outermost
+        elements are usually rgba(0,0,0,0), and taking that would say a cream site is
+        transparent. The ink is the text colour used most, which on every real page is
+        body copy.
+        """
+        def to_hex(css: str) -> str:
+            import re as _re
+            m = _re.match(r"rgba?\(([^)]+)\)", str(css or "").strip())
+            if not m:
+                return ""
+            parts = [p.strip() for p in m.group(1).replace("/", ",").split(",")]
+            try:
+                r, g, b = (int(float(p)) for p in parts[:3])
+            except Exception:
+                return ""
+            if len(parts) > 3:
+                try:
+                    if float(parts[3]) < 0.5:
+                        return ""
+                except Exception:
+                    pass
+            return "#%02x%02x%02x" % (max(0, min(255, r)), max(0, min(255, g)),
+                                      max(0, min(255, b)))
+
+        if not surface:
+            return {}
+        ground = ""
+        for candidate in ([surface.get("body"), surface.get("root")]
+                          + list(surface.get("bg") or [])):
+            ground = to_hex(candidate)
+            if ground:
+                break
+        ink = ""
+        for candidate in (surface.get("fg") or []):
+            ink = to_hex(candidate)
+            if ink:
+                break
+        fonts = [f for f in (surface.get("font") or [])
+                 if f and f.lower() not in ("sans-serif", "serif", "monospace",
+                                            "system-ui", "inherit")]
+        return {"ground": ground, "ink": ink, "font": fonts[0] if fonts else ""}
 
     @staticmethod
     def _copy_from_rendered(url: str) -> list[str]:
@@ -884,6 +1064,68 @@ class AssetGenerationService:
         html = render_page_html(url)
         return AssetGenerationService._copy_from_page(html) if html else []
 
+
+    @staticmethod
+    def _terms_from_page(html: str) -> list[str]:
+        """The company's own short vocabulary: nav, capability names, section titles.
+
+        A brand's nouns are short - "Deploy Studio", "MCP Protocol", "iNFT Asset
+        Standard" - and `_copy_from_page` cannot see them, because it starts at eighteen
+        characters and only reads h1, h2 and p. On a real page that removes the whole
+        vocabulary while keeping the prose about it, which is how a system ends up
+        knowing what a company sounds like and not what it makes.
+        """
+        if not html:
+            return []
+        body = re.sub(r"<(script|style|svg)[^>]*>.*?</\1>", " ", html,
+                      flags=re.S | re.I)
+        found: list[str] = []
+        for tag in ("a", "h3", "h4", "li", "span"):
+            for m in re.finditer(rf"<{tag}[^>]*>(.*?)</{tag}>", body, re.S | re.I):
+                text = re.sub(r"<[^>]+>", " ", m.group(1))
+                text = re.sub(r"\s+", " ", text).strip()
+                # Long enough to be a name, short enough not to be a sentence, and it has
+                # to contain a letter - a bare "2024" or "->" is not vocabulary.
+                if 2 <= len(text) <= 34 and re.search(r"[A-Za-z]", text) \
+                        and not text.lower().startswith("http"):
+                    found.append(text)
+        seen: set[str] = set()
+        out: list[str] = []
+        for term in found:
+            key = term.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(term)
+        return out[:40]
+
+    @staticmethod
+    def _facts_from_page(html: str) -> list[dict]:
+        """Numbers this company publishes about itself, each with the words beside it.
+
+        Their page says "7 Live Agents" and "170+ Total Calls". Nothing read them, so a
+        post naming a count could only get it from whoever wrote the headline - which is
+        how a card went out saying seven when the real number had moved to six. A figure
+        read off their own page is a fact with a source and a date; a figure written into
+        a headline weeks ago is neither.
+
+        Their numbered flow arrives through the same reader - "1 Deploy", "2 Mint iNFT",
+        "3 Route" - because on the page it has the same shape. It is a sequence, not a
+        statistic, and the labels say which is which.
+        """
+        if not html:
+            return []
+        body = re.sub(r"<(script|style|svg)[^>]*>.*?</\1>", " ", html,
+                      flags=re.S | re.I)
+        flat = re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", "\n", body))
+        lines = [ln.strip() for ln in flat.split("\n") if ln.strip()]
+        out: list[dict] = []
+        for i, line in enumerate(lines[:-1]):
+            if not re.fullmatch(r"[0-9][0-9,.]*\s*[+%kKmM]?", line):
+                continue
+            label = lines[i + 1]
+            if 2 <= len(label) <= 40 and re.search(r"[A-Za-z]", label):
+                out.append({"value": line, "label": label})
+        return out[:12]
 
     @staticmethod
     def _copy_from_page(html: str) -> list[str]:
@@ -955,10 +1197,22 @@ class AssetGenerationService:
         headline: str = "",
         subline: str = "",
         accent_hex: str = "#ffffff",
+        ground_hex: str = "",
+        ink_hex: str = "",
         agent_role: str = "",
         department_id: str | None = None,
     ) -> dict:
         """Place the real logo and real type over a background - built, or supplied.
+
+        ONE OF TWO COMPOSERS, AND THE SECOND CHOICE. render_art_direction does the same
+        job as a web page and wins whenever chromium is available, because CSS can do
+        things PIL cannot - a rule that sits tight under a word, a screenshot clipped into
+        a device. This one needs no browser, which is why it is kept: it is what runs when
+        the renderer is not installed.
+
+        The choice is made in CreativeDesigner._before_dispatch, not here. A post written
+        in chat goes through the renderer; do not test a change here and conclude the chat
+        path is fixed - that mistake cost an afternoon.
 
         `background_path` is now optional, and that is the point. Given nothing, this draws
         a ground from the brand's own hexes in about a fifth of a second for nothing, and
@@ -979,7 +1233,8 @@ class AssetGenerationService:
             except Exception as e:
                 return {"success": False, "error": f"background unreadable: {e}"}
         else:
-            canvas = make_ground(size, palette or [], style=ground)
+            canvas = make_ground(size, palette or [], style=ground,
+                                 ground=ground_hex)
 
         W, H = canvas.size
         logo_img = None
@@ -997,6 +1252,8 @@ class AssetGenerationService:
             layout=layout if layout in LAYOUTS else "announcement",
             logo=logo_img, kicker=kicker, headline=headline, subline=subline,
             accent_hex=accent_hex,
+            ink_hex=ink_hex,
+            ground_hex=ground_hex,
         )
 
         asset_id = str(uuid.uuid4())
@@ -1015,6 +1272,11 @@ class AssetGenerationService:
         return {"success": True, "asset_id": asset_id, "file_path": str(out_path),
                 "width": W, "height": H, "logo_used": bool(logo_img),
                 "layout": layout, "generated_background": bool(background_path)}
+
+    #: The canvas every art direction was drawn against. Its pixel values - margins,
+    #: type sizes, the 760 constant in the headline fit - only mean what they were meant
+    #: to mean at this width, so the page is laid out here and scaled afterwards.
+    _DESIGN_WIDTH = 1200
 
     def render_art_direction(
         self,
@@ -1035,10 +1297,18 @@ class AssetGenerationService:
         photo_treatment: object | None = None,
         platform: str = "general",
         backdrop_asset_id: str = "",
+        ground_hex: str = "",
+        ink_hex: str = "",
+        typeface: str = "",
         agent_role: str = "",
         department_id: str | None = None,
     ) -> dict:
         """Build a creative as a web page and photograph it.
+
+        ONE OF TWO COMPOSERS, AND THE ONE THAT USUALLY RUNS. compose_branded_image does
+        the same job with PIL and takes over only when chromium is unavailable. Everything
+        a post gets in chat comes through here, because _before_dispatch sends
+        design_creative this way whenever the renderer is up and a logo is on file.
 
         This is the path that stopped the output reading as generated. The PIL composer
         placed a mark and some words correctly and could go no further; a rule that sits
@@ -1055,18 +1325,33 @@ class AssetGenerationService:
                               "compose_branded_image still works and needs nothing.")}
 
         direction = direction if direction in DIRECTIONS else "editorial"
+
+        # ONE RULER FOR EVERY PLATFORM. Every measurement in art_directions is an
+        # absolute pixel value tuned against a 1200-wide canvas, and the viewport is
+        # whatever the platform asks for - so the same margin was 6% of a LinkedIn card
+        # and 4.5% of an X one, and the type covered 14.3% of the frame on LinkedIn and
+        # 8% on X. Laying out at the design width and letting the browser scale the
+        # result keeps the proportions the values were written for, at any aspect ratio,
+        # without touching eighty-three of them.
+        design_w = self._DESIGN_WIDTH
+        design_h = max(1, round(design_w * height / max(width, 1)))
+        # Same output pixels as before: the platform size at 2x.
+        shot_scale = (width * 2) / design_w
+
         html = build(
-            direction, width=width, height=height, palette=palette or [],
+            direction, width=design_w, height=design_h, palette=palette or [],
             logo_path=logo_path, screenshot_path=screenshot_path,
             kicker=kicker, headline=headline, subline=subline,
             footer=footer, eyebrow=eyebrow,
             composition_params=composition_params,
             photo_treatment=photo_treatment,
+            ground=ground_hex, ink=ink_hex, typeface=typeface,
         )
         asset_id = str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id
         out_path = base / f"{asset_id}.png"
-        shot = render_html(html, out_path, width=width, height=height, scale=2)
+        shot = render_html(html, out_path, width=design_w, height=design_h,
+                           scale=shot_scale)
         if not shot.get("success"):
             return shot
 

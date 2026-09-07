@@ -62,6 +62,77 @@ async def send_verification_email(to: str, first_name: str, verification_url: st
         return False
 
 
+async def send_welcome_email(
+    to: str,
+    first_name: str,
+    *,
+    company_name: str = "",
+    learned: dict | None = None,
+    app_url: str = "",
+) -> bool:
+    """The first thing the product sends, with what it read off their site in it.
+
+    `learned` is the onboarding read - see onboarding_learned_service.learned(). Passing
+    nothing still sends: a plain welcome is better than silence, and a company with no
+    website was never going to have facts in it.
+    """
+    mail = _get_mail()
+    if not mail:
+        log.warning(f"SMTP not configured - skipped welcome email to {to}")
+        return False
+    from fastapi_mail import MessageSchema, MessageType
+
+    from app.core.config import FRONTEND_URL
+
+    data = learned or {}
+    brand = data.get("brand") or {}
+    # Only what their site actually STATES. A gap is a question to ask, not a fact to
+    # print back at them as though it were one.
+    facts = [f for f in (data.get("facts") or []) if f.get("stated") and f.get("value")][:6]
+    gaps = [g for g in (data.get("gaps") or []) if g][:8]
+    rivals = [c.get("name") for c in (data.get("competitors") or []) if c.get("name")][:4]
+    site = str(data.get("site") or "").replace("https://", "").replace("http://", "").rstrip("/")
+    company = company_name or str(data.get("company") or "")
+
+    # The subject is the one line that decides whether this is opened, so it carries the
+    # specific thing - their own site - rather than the word "welcome".
+    subject = f"We read {site} — here is what we took" if site else "Your Zavorik AI workspace is ready"
+
+    message = MessageSchema(
+        subject=subject,
+        recipients=[to],
+        template_body={
+            "subject": subject,
+            "eyebrow": "Your workspace",
+            "headline": (f"We read {site}" if site
+                         else f"{company or 'Your workspace'} is ready"),
+            "preheader": (
+                f"{len(facts)} things off your own site, and "
+                f"{len(gaps)} we could not find." if facts
+                else "Your team is set up and ready for the first thing you ask."),
+            "first_name": first_name or "there",
+            "company_name": company,
+            "site_label": site,
+            "fact_count": len(facts),
+            "facts": facts,
+            "gaps": " · ".join(gaps),
+            "competitors": ", ".join(rivals),
+            "category": brand.get("category") or "",
+            "primary_message": brand.get("primary_message") or "",
+            # FRONTEND_URL is the origin the founder is actually signed in on.
+            "app_url": app_url or FRONTEND_URL,
+        },
+        subtype=MessageType.html,
+    )
+    try:
+        await mail.send_message(message, template_name="welcome.html")
+        log.info(f"Welcome email sent to {to} ({len(facts)} facts, {len(gaps)} gaps)")
+        return True
+    except Exception as e:
+        log.error(f"Failed to send welcome email to {to}: {e}")
+        return False
+
+
 async def send_task_overdue_email(
     to: str, task_title: str, days_overdue: int, *, draft: str | None = None,
 ) -> bool:

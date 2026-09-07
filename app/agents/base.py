@@ -192,17 +192,18 @@ def llm(messages: list, tools: list | None, temperature: float,
             log.info(f"provider_override {provider_override} unavailable - normal routing")
 
     # The primary (non-Groq) provider and whether its key is configured.
-    from app.core.config import QWEN_API_KEY
+    from app.core.config import QWEN_API_KEY, ZEROG_LLM_API_KEY
     primary_key = (
         DEEPSEEK_API_KEY if LLM_PROVIDER == "deepseek" else
         CEREBRAS_API_KEY if LLM_PROVIDER == "cerebras" else
         XAI_API_KEY if LLM_PROVIDER == "grok" else
         QWEN_API_KEY if LLM_PROVIDER == "qwen" else
+        ZEROG_LLM_API_KEY if LLM_PROVIDER == "zerog" else
         GEMINI_API_KEY
     )
 
     def _primary():
-        # _llm_call(use_gemini=True) routes to the configured primary (Gemini,
+        # _llm_call(use_primary=True) routes to the configured primary (Gemini,
         # DeepSeek, or Cerebras). Bump the token floor so long deliverables aren't
         # truncated.
         pk = dict(kwargs)
@@ -211,34 +212,57 @@ def llm(messages: list, tools: list | None, temperature: float,
 
     # Primary-first (default gemini, or deepseek/cerebras): Groq only as a fallback,
     # except Cerebras which tries DeepSeek first if that key is also configured.
+    def _recoverable(exc) -> bool:
+        """Worth trying somebody else: throttled, out of credit, or malformed tools."""
+        return bool(_is_rate_limit(exc) or _is_tool_malformed(exc)
+                    or _is_billing_error(exc))
+
+    def _walk_chain(first_error):
+        """Try each fallback in order. Raise the ORIGINAL error if none answers.
+
+        The original, not the last: "Groq is rate limited" is what the operator needs to
+        read, and burying it under whatever the third provider said is how an outage gets
+        diagnosed as the wrong thing.
+
+        The order comes from attempt_order, not from here - four call paths used to keep
+        private versions of it and they drifted, which is how the reply path ended up
+        with a dead provider as its only fallback.
+        """
+        from app.agents.ceo.agent import attempt_order
+        for name in attempt_order(primary_first=False):
+            log.info(f"{LLM_PROVIDER} unavailable - trying {name}")
+            try:
+                pk = dict(kwargs)
+                pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
+                if name == "groq":
+                    return _llm_call(False, **pk)
+                return _llm_call(True, provider_override=name, **pk)
+            except Exception as e2:
+                if not _recoverable(e2):
+                    raise
+                log.info(f"{name} unavailable too ({str(e2)[:80]})")
+        raise first_error
+
     if LLM_PROVIDER != "groq" and primary_key:
         try:
             return _primary()
         except Exception as e:
-            if _is_rate_limit(e) or _is_tool_malformed(e) or _is_billing_error(e):
-                secondary = _fallback_primary_provider()
-                if secondary:
-                    log.info(f"{LLM_PROVIDER} unavailable - falling back to {secondary}")
-                    try:
-                        pk = dict(kwargs)
-                        pk["max_tokens"] = max(pk.get("max_tokens") or 0, 4096)
-                        return _llm_call(True, provider_override=secondary, **pk)
-                    except Exception as e2:
-                        if not ((_is_rate_limit(e2) or _is_tool_malformed(e2) or _is_billing_error(e2)) and GROQ_API_KEY):
-                            raise
-                if GROQ_API_KEY:
-                    log.info("Primary LLM unavailable - falling back to Groq")
-                    return _llm_call(False, **kwargs)
-            raise
+            if not _recoverable(e):
+                raise
+            # Groq is in attempt_order when it is not already the primary, so there
+            # is no separate reach for it here any more - one sequence, one place.
+            return _walk_chain(e)
 
-    # Groq-first (LLM_PROVIDER=groq): primary path, primary-provider fallback.
+    # Groq-first (LLM_PROVIDER=groq), which is the configured default: Groq, then the
+    # chain. This branch used to fall back to _primary(), and with groq configured that
+    # resolves to Gemini - whose model now 404s - so there was effectively nothing behind
+    # Groq at all.
     try:
         return _llm_call(False, **kwargs)
     except Exception as e:
-        if (_is_rate_limit(e) or _is_tool_malformed(e)) and primary_key:
-            log.info("Groq unavailable - falling back to primary LLM")
-            return _primary()
-        raise
+        if not _recoverable(e):
+            raise
+        return _walk_chain(e)
 
 
 def _tool_activity_label(name: str, args: dict) -> str:

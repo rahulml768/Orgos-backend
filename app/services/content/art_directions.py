@@ -25,8 +25,66 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.logger import get_logger
+from app.services.content.colour import (is_light, mix, readable_on, to_hex, to_rgb)
 
 log = get_logger(__name__)
+
+
+def _frame_scale(width: int, height: int) -> dict:
+    """Padding and type size for THIS frame, rather than for a 1200x628 one.
+
+    Everything in the type-led directions was measured against the letterbox: 64px of
+    padding, a 78px ceiling on the headline, a 760px notional line length. Handed a square
+    the same numbers leave the type small and marooned, with a third of the frame empty
+    above it and a third below - which is exactly how the one live square card came back.
+
+    `boost` is the deliberate part. A taller frame does not merely need the same
+    composition re-spaced; it needs MORE type, because vertical room a composition cannot
+    use is what reads as unfinished. It is 1.0 at the letterbox ratio and rises from there,
+    capped so a 9:16 story does not turn into a shout.
+    """
+    ratio = height / max(width, 1)
+    boost = 1.0 + min(0.30, max(0.0, ratio - 0.55) * 0.55)
+    return {
+        "pad_y": int(height * 0.10),
+        "pad_x": int(width * 0.06),
+        "cap": int(width * 0.065 * boost),
+        "floor": int(width * 0.037),
+        "base": width * 0.63 * boost,
+        "boost": boost,
+    }
+
+
+def _rgba(hex_value: str, alpha: float) -> str:
+    """A CSS colour with an alpha. The palette is stored as hex and overlays need both."""
+    r, g, b = to_rgb(hex_value) or (0, 0, 0)
+    return f"rgba({r},{g},{b},{alpha:g})"
+
+
+def _art_panel_css(ground: str, raised: str, *, seam: int = 190,
+                   tint: float = 0.16) -> str:
+    """The picture half of a card, made to belong to the card.
+
+    A generated picture comes back on a studio floor - grey, every time, whatever the
+    brief says about the brand's own ground, and that has not moved in days of trying to
+    say it better. So the card treats the picture instead of asking the generator again:
+
+      the seam  - a wide wash of the card's ground, so the two halves meet in a gradient
+                  rather than at a hard vertical line
+      the tint  - the same ground at low alpha over the whole panel, which pulls a grey
+                  floor toward cream on a light brand and toward near-black on a dark one
+
+    Both are the card's own colour, so this cannot invent a colour the brand does not
+    have. Kept in one function because the second copy is the one that stops matching.
+    """
+    return f"""
+      .art{{flex:1;position:relative;overflow:hidden;background:{raised}}}
+      .art img{{width:100%;height:100%;object-fit:cover;display:block}}
+      .art:before{{content:"";position:absolute;inset:0;pointer-events:none;
+                   background:{_rgba(ground, tint)}}}
+      .art:after{{content:"";position:absolute;inset:0 auto 0 0;width:{seam}px;
+                  background:linear-gradient(90deg,{ground} 0%,
+                             {_rgba(ground, 0.55)} 45%,transparent 100%)}}"""
 
 
 def _px(img) -> list:
@@ -36,18 +94,58 @@ def _px(img) -> list:
 
 DIRECTIONS = ("editorial", "spotlight", "product", "quote", "grid", "photo")
 
-#: The only two directions with somewhere to PUT a picture - `photo` bleeds it to
-#: the edges, `product` clips it into a device. The other four are type on a
-#: designed ground and drop `screenshot_path` on the floor, so fetching one for
-#: them costs a browser launch, or an image model's fee, for a file nothing reads.
-DIRECTIONS_WITH_PICTURE = ("photo", "product")
+#: Where a picture CARRIES the frame - `photo` bleeds it to all four edges and lays the
+#: headline over it, `product` clips it into a device. This is what a founder means by "a
+#: real picture behind the words", and it is what the override rules key on.
+DIRECTIONS_PICTURE_LED = ("photo", "product")
 
-_FONT_LINK = (
-    '<link rel="preconnect" href="https://fonts.googleapis.com">'
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-    '<link href="https://fonts.googleapis.com/css2?'
-    'family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">'
-)
+#: Everywhere a picture has somewhere to GO, which is a larger set and a different
+#: question - it decides whether fetching one, or paying a model for one, buys anything.
+#: A direction outside it drops `screenshot_path` on the floor, so resolving an asset for
+#: it costs a browser launch or an image fee for a file nothing reads.
+#:
+#: `editorial` and `spotlight` joined it because their absence was the whole shape of the
+#: problem: with only
+#: the two picture-led directions in here, a post was either a full-bleed photograph of one
+#: object or a headline on flat colour, and nothing in between. The in-between is what a
+#: brand card actually looks like.
+DIRECTIONS_WITH_PICTURE = DIRECTIONS_PICTURE_LED + ("editorial", "spotlight")
+
+#: The face every card fell back to before the brand's own was carried through. Kept as
+#: the fallback, never again as the answer.
+_DEFAULT_FACE = "Inter"
+
+
+def _font_link(family: str = "") -> str:
+    """The Google Fonts link for this brand's face, with Inter behind it.
+
+    The typeface is captured off the company's own site and was then dropped here - every
+    card rendered in Inter while the site was in Geist. Both faces are requested so a
+    brand whose font is not on Google Fonts still lands on Inter rather than on whatever
+    the rendering machine happens to have installed.
+    """
+    fams = []
+    fam = (family or "").strip()
+    if fam and fam.lower() != _DEFAULT_FACE.lower():
+        fams.append(fam.replace(" ", "+"))
+    fams.append(_DEFAULT_FACE)
+    query = "&".join(f"family={f}:wght@400;500;600;700;800;900" for f in fams)
+    return (
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        f'<link href="https://fonts.googleapis.com/css2?{query}&display=swap" '
+        'rel="stylesheet">'
+    )
+
+
+def _font_stack(family: str = "") -> str:
+    """What CSS should ask for: the brand's face, then Inter, then the system."""
+    fam = (family or "").strip()
+    head = f'"{fam}",' if fam and fam.lower() != _DEFAULT_FACE.lower() else ""
+    return f'{head}{_DEFAULT_FACE},"Segoe UI","Helvetica Neue",system-ui,sans-serif'
+
+
+_FONT_LINK = _font_link()
 
 
 def _data_uri(path: str | None) -> str:
@@ -204,6 +302,77 @@ def _pal(palette: list[str] | None) -> tuple[str, str]:
     return accent, deep
 
 
+#: Numbers a founder writes as words. A headline opening "Seven agents" wants the same
+#: treatment as one opening "7 agents"; only the notation differs, and refusing the first
+#: sent a perfectly good spotlight headline to a direction with a hole in it.
+_WORD_NUMBERS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+    "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11",
+    "twelve": "12", "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50",
+    "hundred": "100", "thousand": "1000", "million": "1M", "billion": "1B",
+}
+
+
+def _leading_figure(line: str) -> str:
+    """The number a headline opens with, digits or words, or "" if it opens with neither."""
+    import re as _re
+    m = _re.match(r"\s*(\d{1,4}(?:[.,]\d+)?[%+x]?)\b", line or "")
+    if m:
+        return m.group(1)
+    first = _re.match(r"\s*([A-Za-z]+)\b", line or "")
+    return _WORD_NUMBERS.get(first.group(1).lower(), "") if first else ""
+
+
+def _surface(ground: str, ink: str, accent: str = "") -> dict:
+    """The card's ground, its type colour, and the veil that goes over a photograph.
+
+    Defaults are the near-black world these directions were drawn in, so a company with
+    no ground on file renders exactly as it did before. Given a ground, everything else
+    follows it: the ink is the brand's own text colour when it reads against that ground,
+    and otherwise near-black or white, whichever the ground can carry.
+    """
+    g = to_rgb(ground)
+    if not g:
+        return {"ground": "#0b0910", "ink": "#ffffff", "veil": "#07060b",
+                "raised": "#16121f", "hairline": "#ffffff14", "muted": "#b6afc4",
+                "dim": "#8f88a3", "on_accent": "#0b0810", "light": False}
+
+    light = is_light(g)
+    k = to_rgb(ink)
+    if not k or is_light(k) == light:
+        k = (20, 18, 26) if light else (255, 255, 255)
+    # A raised surface and a hairline, both relative to the ground so neither has to be
+    # written twice. A card on cream steps down; a card on near-black steps up.
+    step = -0.06 if light else 0.09
+    raise_rgb = tuple(max(0, min(255, int(v + (255 - v) * step if step > 0
+                                          else v * (1 + step)))) for v in g)
+
+    # Body copy and labels are the ink relaxed toward the ground, not separate colours.
+    # Relaxing keeps them in the same family as the headline on any ground; picking a grey
+    # is what tied every one of these to a near-black card.
+    def toward_ground(t: float) -> str:
+        return to_hex(tuple(int(k[i] + (g[i] - k[i]) * t) for i in range(3)))
+
+    # Text that sits ON the accent has to read against the accent, which has nothing to
+    # do with the ground - a violet button wants white on it whatever the page is.
+    # Text ON the accent reads against the accent, which has nothing to do with
+    # the ground - a bright button wants dark type whatever the page is.
+    on_accent = readable_on(to_rgb(accent) or (111, 53, 178))
+    return {
+        "ground": ground,
+        "raised": to_hex(raise_rgb),
+        "hairline": ("#00000018" if light else "#ffffff14"),
+        "muted": toward_ground(0.30),
+        "dim": toward_ground(0.52),
+        "on_accent": on_accent,
+        "ink": "#%02x%02x%02x" % k,
+        # The veil exists to separate type from a photograph. It has to be the same
+        # family as the ground or the card reads as two designs stacked.
+        "veil": ground if light else "#07060b",
+        "light": light,
+    }
+
+
 def _spotlight_params(params: dict | None) -> dict:
     p = params if isinstance(params, dict) else {}
     return {
@@ -234,19 +403,37 @@ def _photo_veil(anchor: str, overlay: str, light: bool) -> str:
     heavy = bool(light)
     if overlay == "band":
         if anchor in ("right", "bottom-right"):
-            return "linear-gradient(90deg,transparent 18%,#07060bEE 64%)"
+            return "linear-gradient(90deg,transparent 18%,{VEIL}EE 64%)"
         if anchor == "left":
-            return "linear-gradient(270deg,transparent 18%,#07060bEE 64%)"
-        return "linear-gradient(0deg,#07060bF2 0%,#07060bD8 52%,transparent 82%)"
+            return "linear-gradient(270deg,transparent 18%,{VEIL}EE 64%)"
+        return "linear-gradient(0deg,{VEIL}F2 0%,{VEIL}D8 52%,transparent 82%)"
     if anchor in ("right", "bottom-right"):
-        return ("linear-gradient(90deg,transparent 16%,#07060bF0 100%)" if heavy else
-                "linear-gradient(90deg,transparent 30%,#07060bC0 100%)")
+        return ("linear-gradient(90deg,transparent 16%,{VEIL}F0 100%)" if heavy else
+                "linear-gradient(90deg,transparent 30%,{VEIL}C0 100%)")
     if anchor == "left":
-        return ("linear-gradient(270deg,transparent 16%,#07060bF0 100%)" if heavy else
-                "linear-gradient(270deg,transparent 30%,#07060bC0 100%)")
-    return ("linear-gradient(0deg,#07060bFA 12%,#07060bE0 42%,#07060b70 72%,#07060b30 100%)"
+        return ("linear-gradient(270deg,transparent 16%,{VEIL}F0 100%)" if heavy else
+                "linear-gradient(270deg,transparent 30%,{VEIL}C0 100%)")
+    return ("linear-gradient(0deg,{VEIL}FA 12%,{VEIL}E0 42%,{VEIL}70 72%,{VEIL}30 100%)"
             if heavy else
-            "linear-gradient(0deg,#07060bF0 4%,#07060b90 34%,transparent 66%)")
+            "linear-gradient(0deg,{VEIL}F0 4%,{VEIL}90 34%,transparent 66%)")
+
+
+def _photo_box_width(anchor: str, treatment=None) -> float:
+    """How wide the copy column is, as a fraction of the canvas.
+
+    The type has to be sized to this. Without it the headline kept a fixed 56px and
+    overflowed the very box that was measured to keep it off the subject.
+    """
+    if anchor == "auto":
+        box = getattr(treatment, "text_safe", None) if treatment is not None else None
+        if box and len(box) == 4:
+            return max(0.32, float(box[2]))
+        anchor = (getattr(treatment, "text_anchor", None) or "bottom-left") if treatment else "bottom-left"
+    if anchor == "bottom-right":
+        return 0.48
+    if anchor in ("right", "left"):
+        return 0.42
+    return 0.86          # full-width bottom bar, minus the side margins
 
 
 def _photo_copy_css(anchor: str, treatment=None) -> str:
@@ -305,9 +492,17 @@ def build(
     eyebrow: str = "",
     composition_params: dict | None = None,
     photo_treatment: object | None = None,
+    ground: str = "",
+    ink: str = "",
+    typeface: str = "",
 ) -> str:
     """The full HTML for one creative. Everything is embedded; nothing is fetched later."""
     accent, deep = _pal(palette)
+    surface = _surface(ground, ink, accent)
+    GROUND, INK, VEIL, LIGHT = (surface["ground"], surface["ink"],
+                                surface["veil"], surface["light"])
+    RAISED, HAIRLINE = surface["raised"], surface["hairline"]
+    MUTED, DIM, ON_ACCENT = surface["muted"], surface["dim"], surface["on_accent"]
     logo = _data_uri(logo_path)
     shot = _data_uri(screenshot_path)
     head_lines = [ln.strip() for ln in (headline or "").split("\n") if ln.strip()]
@@ -319,10 +514,24 @@ def build(
     sub_lines = [ln.strip() for ln in (subline or "").split("\n") if ln.strip()]
     direction = direction if direction in DIRECTIONS else "editorial"
 
-    base = f"""<!doctype html><html><head><meta charset="utf-8">{_FONT_LINK}<style>
+    # SPOTLIGHT WITHOUT A FIGURE IS A HOLE. The direction gives one number two thirds of
+    # the frame; with no number there is nothing to give, and the composition keeps the
+    # space anyway - the first live card came back on-brand and a third empty. Swapped
+    # here rather than asked for, the same way `photo` swaps to `product` for a site
+    # capture below: which direction suits which content is not a matter of taste.
+    if direction == "spotlight" and not _leading_figure(
+            head_lines[0] if head_lines else ""):
+        log.info("spotlight has no figure to build on - rendering as editorial")
+        direction = "editorial"
+
+    # THE BRAND'S OWN FACE. Captured off their site and dropped here until now - every
+    # card rendered in Inter while the company's site was in Geist.
+    font_link = _font_link(typeface)
+    font_stack = _font_stack(typeface)
+    base = f"""<!doctype html><html><head><meta charset="utf-8">{font_link}<style>
       *{{margin:0;padding:0;box-sizing:border-box}}
       html,body{{width:{width}px;height:{height}px;overflow:hidden;
-                 font-family:Inter,"Segoe UI","Helvetica Neue",system-ui,sans-serif;
+                 font-family:{font_stack};
                  -webkit-font-smoothing:antialiased}}
       /* `anywhere` let the renderer break mid-word to avoid overflow, which is how a
          brand name could arrive split in half. Type is now fitted to the frame before
@@ -335,28 +544,81 @@ def build(
     if direction == "editorial":
         # Near-white, black type, one hairline rule. The point is that it shares nothing
         # with the dark-violet world - a feed with both in it does not look templated.
+        #
+        # AND, WHEN THERE IS ONE, A PICTURE IN THE OTHER HALF. Without this the whole
+        # system had two settings - a photograph over the entire frame, or type on flat
+        # colour - and every piece was one or the other. The type keeps its own column so
+        # nothing is ever laid over the image and no veil is needed; the picture bleeds
+        # off three edges so it reads as part of the card rather than as a pasted panel.
         head = "".join(
             f'<div class="l{i}">{ln}</div>' for i, ln in enumerate(head_lines))
         subs = "".join(f"<p>{ln}</p>" for ln in sub_lines)
+        if shot:
+            # The type column is a little over half the frame, so the headline is fitted
+            # to that column rather than to the full width - measured against the same
+            # longest line, from a narrower box.
+            col = 0.54
+            size = min(64, max(38, int(760 * col / max(
+                len(max(head_lines, key=len, default="")), 1) * 1.9)))
+            return base + f"""<style>
+              body{{background:{GROUND};color:{INK};display:flex}}
+              .copy{{width:{int(col * 100)}%;padding:60px 48px 56px 68px;display:flex;
+                     flex-direction:column;justify-content:space-between}}
+              {_art_panel_css(GROUND, RAISED)}
+              .top{{display:flex;align-items:center;gap:14px}}
+              .top img{{height:26px;opacity:.9}}
+              .top span{{font-size:13px;font-weight:600;letter-spacing:.16em;
+                         text-transform:uppercase;color:{DIM}}}
+              .eyebrow{{font-size:13px;font-weight:700;letter-spacing:.18em;
+                        text-transform:uppercase;color:{accent};margin-bottom:18px}}
+              h1{{font-size:{size}px;font-weight:800;line-height:1.05;
+                  letter-spacing:-.035em}}
+              h1 .l1{{color:{MUTED}}}
+              .rule{{width:80px;height:3px;background:{accent};margin:22px 0 16px}}
+              p{{font-size:17px;line-height:1.5;color:{MUTED}}}
+              .foot{{font-size:14px;font-weight:600;color:{DIM};letter-spacing:.02em}}
+            </style>
+            <div class="copy">
+              <div class="top">{f'<img src="{logo}">' if logo else ''}
+                {f'<span>{kicker}</span>' if kicker else ''}</div>
+              <div>
+                {f'<div class="eyebrow">{eyebrow}</div>' if eyebrow else ''}
+                <h1>{head}</h1><div class="rule"></div>{subs}
+              </div>
+              <div class="foot">{footer}</div>
+            </div>
+            <div class="art"><img src="{shot}"></div></body></html>"""
+        # SIZED TO THIS FRAME, not to the letterbox all these numbers were chosen for.
+        fs = _frame_scale(width, height)
+        ed_size = min(fs["cap"], max(fs["floor"], int(
+            fs["base"] / max(len(max(head_lines, key=len, default="")), 1) * 1.9)))
         return base + f"""<style>
-          body{{background:#f6f5f2;color:#14131a;padding:64px 72px;
+          body{{background:{GROUND};color:{INK};padding:{fs['pad_y']}px {fs['pad_x']}px;
                 display:flex;flex-direction:column;justify-content:space-between}}
           .top{{display:flex;align-items:center;gap:14px}}
           .top img{{height:26px;opacity:.9}}
           .top span{{font-size:13px;font-weight:600;letter-spacing:.16em;
-                     text-transform:uppercase;color:#6c6a76}}
+                     text-transform:uppercase;color:{DIM}}}
           .eyebrow{{font-size:13px;font-weight:700;letter-spacing:.18em;
                     text-transform:uppercase;color:{accent};margin-bottom:20px}}
-          h1{{font-size:{min(78, max(44, int(760 / max(len(max(head_lines, key=len, default='')), 1) * 1.9)))}px;
+          h1{{font-size:{ed_size}px;
               font-weight:800;line-height:1.04;letter-spacing:-.035em;max-width:15ch}}
-          h1 .l1{{color:#57545f}}
+          h1 .l1{{color:{MUTED}}}
           .rule{{width:96px;height:3px;background:{accent};margin:26px 0 18px}}
-          p{{font-size:19px;line-height:1.5;color:#4c4a55;max-width:46ch}}
-          .foot{{font-size:14px;font-weight:600;color:#8a8792;letter-spacing:.02em}}
+          p{{font-size:19px;line-height:1.5;color:{MUTED};max-width:46ch}}
+          .foot{{font-size:14px;font-weight:600;color:{DIM};letter-spacing:.02em}}
+          /* A LETTERBOX IS SPREAD; A POSTER IS NOT. `space-between` across three blocks
+             works at 1200x628 and falls apart on a square: the middle block ends up
+             marooned with a third of the frame empty above it and a third below - two
+             awkward halves instead of one deliberate silence. Taller than 4:5, the copy
+             is pushed down to sit with the footer, the mark stays at the top, and the
+             space becomes a single quiet field where a poster puts it. */
+          {(f'.say{{margin-top:auto;margin-bottom:{int(height * 0.06)}px}}'
+            if height / max(width, 1) >= 0.8 else '')}
         </style>
         <div class="top">{f'<img src="{logo}">' if logo else ''}
           {f'<span>{kicker}</span>' if kicker else ''}</div>
-        <div>
+        <div class="say">
           {f'<div class="eyebrow">{eyebrow}</div>' if eyebrow else ''}
           <h1>{head}</h1><div class="rule"></div>{subs}
         </div>
@@ -373,13 +635,16 @@ def build(
         import re as _re
         first = head_lines[0] if head_lines else ""
         rest = list(head_lines[1:])
-        m = _re.match(r"\s*(\d{1,4}(?:[.,]\d+)?[%+x]?)\s*(.*)$", first)
-        if m:
-            big, tail = m.group(1), m.group(2).strip()
+        big = _leading_figure(first)
+        if big:
+            # Whatever shared the line with the number goes back to the copy, where it
+            # belongs - see the note above about "7 Agents" set at 290px.
+            tail = _re.sub(r"^\s*[\w.,%+]+\s*", "", first, count=1).strip()
             if tail:
                 rest.insert(0, tail)
         else:
-            # No figure at all: this direction has no hero, so it must not pretend to one.
+            # Unreachable now - build() swaps this direction out above when there is no
+            # figure - and kept because a direction must still be safe if called directly.
             big, rest = "", head_lines
         sp = _spotlight_params(composition_params)
         digits = _re.sub(r"[^0-9]", "", big)
@@ -402,10 +667,17 @@ def build(
             num_size = 170
         else:
             num_size = 340 if len(big) <= 2 else (250 if len(big) <= 4 else 170)
+        # A PICTURE TAKES PART OF THE FRAME, so the figure gives some back. At 340px in
+        # a 58% column the numeral is not a hero, it is an overflow.
+        col = 0.58 if shot else 1.0
+        if shot:
+            num_size = min(num_size, 240)
         # The figure is measured, not guessed: what is left after it is what the
         # words get, and the words are then set to fill it. Short copy comes out
         # large and long copy small, which is what keeps the frame full either way.
-        _room = 1200 - 128 - (num_size * 0.60 * max(len(big), 1)) - 34
+        # Measured against the COLUMN, not the frame - written against the full 1200px
+        # with a picture beside it, the words are set to a width they do not have.
+        _room = int(1200 * col) - 128 - (num_size * 0.60 * max(len(big), 1)) - 34
         _longest = max((len(x) for x in rest), default=1)
         said_size = int(max(34, min(104, _room / max(_longest, 1) / 0.53)))
         hero_cls = "hero"
@@ -413,13 +685,30 @@ def build(
             hero_cls += " figure-center"
         if sp["copy_place"] == "below":
             hero_cls += " copy-below"
+        # The ground, the padding and the column behaviour belong to whichever element is
+        # actually the column - the body when it is the whole card, `.copy` when a picture
+        # has taken the other half.
+        _stack = ("padding:56px 64px;display:flex;flex-direction:column;"
+                  "justify-content:space-between")
+        _bg = (f"background:radial-gradient(120% 90% at 78% 18%,{deep}55 0%,"
+               f"{GROUND} 62%),{GROUND};color:{INK}")
+        if shot:
+            # A HOLE OPENS WHERE THE FRAME USED TO BE FULL. Everything in this direction
+            # is sized to the room it has, so in a 58% column the figure and the words
+            # both come back smaller - and `space-between` then pushes the shrunken hero
+            # to the top and leaves a third of the card empty in the middle. The middle
+            # band takes what is spare and centres the hero inside it.
+            shell = (f"body{{{_bg};display:flex}}"
+                     f".copy{{width:{int(col * 100)}%;{_stack}}}"
+                     ".copy .wrapline{flex:1;display:flex;align-items:center}"
+                     + _art_panel_css(GROUND, RAISED))
+        else:
+            shell = f"body{{{_bg};{_stack}}}"
         return base + f"""<style>
-          body{{background:radial-gradient(120% 90% at 78% 18%,{deep}55 0%,#0b0910 62%),#0b0910;
-                color:#fff;padding:56px 64px;display:flex;flex-direction:column;
-                justify-content:space-between}}
+          {shell}
           .meta{{display:flex;justify-content:space-between;align-items:center;
                  font-size:13px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
-                 color:#a49db4}}
+                 color:{MUTED}}}
           .hero{{display:flex;align-items:stretch;gap:38px;width:100%}}
           .hero.figure-center{{justify-content:center}}
           /* justify-content cannot move a child that is still allowed to grow. With
@@ -432,7 +721,7 @@ def build(
           .wrapline{{display:block}}
           .num{{font-size:{num_size}px;font-weight:900;line-height:.78;letter-spacing:-.05em;
                 white-space:nowrap;
-                background:linear-gradient(180deg,#fff 34%,{accent} 100%);
+                background:linear-gradient(180deg,{INK} 34%,{accent} 100%);
                 -webkit-background-clip:text;background-clip:text;color:transparent}}
           .said{{flex:1;min-width:0;display:flex;flex-direction:column;
                 justify-content:flex-end;gap:26px;padding-bottom:4px}}
@@ -446,11 +735,12 @@ def build(
           .nodes i{{width:34px;height:5px;border-radius:99px;background:{accent};opacity:.85}}
           .bottom{{display:flex;justify-content:space-between;align-items:flex-end;
                    gap:50px}}
-          .bottom p{{font-size:19px;color:#b9b2c6;max-width:46ch;line-height:1.45}}
+          .bottom p{{font-size:19px;color:{MUTED};max-width:46ch;line-height:1.45}}
           .tail{{display:flex;align-items:center;gap:14px;font-size:15px;font-weight:600;
-                 color:#8f88a3;white-space:nowrap}}
+                 color:{DIM};white-space:nowrap}}
           .tail img{{height:24px;opacity:.8}}
         </style>
+        {'<div class="copy">' if shot else ''}
         <div class="meta"><span>{kicker}</span><span>{eyebrow}</span></div>
         <div class="wrapline">
           <div class="{hero_cls}">{f'<div class="num">{big}</div>' if big else ''}
@@ -461,6 +751,7 @@ def build(
           <div class="tail">{f'<span>{footer}</span>' if footer else ''}
             {f'<img src="{logo}">' if logo else ''}</div>
         </div>
+        {f'</div><div class="art"><img src="{shot}"></div>' if shot else ''}
         </body></html>"""
 
     if direction == "quote":
@@ -471,7 +762,7 @@ def build(
         said = "".join(f"<div>{ln}</div>" for ln in head_lines)
         who = sub_lines[0] if sub_lines else kicker
         return base + f"""<style>
-          body{{background:linear-gradient(155deg,#faf8f5 0%,#f0ebe4 100%);color:#17151d;
+          body{{background:linear-gradient(155deg,{GROUND} 0%,{RAISED} 100%);color:{INK};
                 padding:70px 78px;display:flex;flex-direction:column;
                 justify-content:center;position:relative}}
           .mark{{position:absolute;top:-58px;left:44px;font-size:340px;font-weight:900;
@@ -484,11 +775,11 @@ def build(
           blockquote div{{font-size:{min(70, max(30, int((width * 0.80) / max(len(max(head_lines, key=len, default='x')), 1) * 1.78)))}px;
                           font-weight:800;line-height:1.16;letter-spacing:-.03em}}
           .who{{margin-top:30px;display:flex;align-items:center;gap:12px;
-                font-size:17px;font-weight:600;color:#5d5866}}
+                font-size:17px;font-weight:600;color:{MUTED}}}
           .who .dash{{width:26px;height:2px;background:{accent}}}
           .foot{{position:absolute;right:70px;bottom:56px;display:flex;align-items:center;
                  gap:10px;font-size:13px;font-weight:600;letter-spacing:.14em;
-                 text-transform:uppercase;color:#8b8694}}
+                 text-transform:uppercase;color:{DIM}}}
           .foot img{{height:24px;opacity:.85}}
         </style>
         <div class="mark">&ldquo;</div>
@@ -508,20 +799,20 @@ def build(
             f'<span class="t">{it}</span></div>'
             for i, it in enumerate(items[:8]))
         return base + f"""<style>
-          body{{background:#0e0c14;color:#fff;padding:52px 60px;
+          body{{background:{GROUND};color:{INK};padding:52px 60px;
                 display:flex;flex-direction:column;gap:26px}}
           .head{{display:flex;justify-content:space-between;align-items:baseline}}
           h1{{font-size:44px;font-weight:800;letter-spacing:-.028em;max-width:18ch}}
           h1 span{{color:{accent}}}
           .head .k{{font-size:12px;font-weight:700;letter-spacing:.18em;
-                    text-transform:uppercase;color:#8f88a3}}
+                    text-transform:uppercase;color:{DIM}}}
           .grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;flex:1}}
-          .card{{background:#16121f;border:1px solid #ffffff14;border-radius:12px;
+          .card{{background:{RAISED};border:1px solid {HAIRLINE};border-radius:12px;
                  padding:18px;display:flex;flex-direction:column;justify-content:space-between}}
           .card .n{{font-size:12px;font-weight:800;letter-spacing:.1em;color:{accent}}}
-          .card .t{{font-size:17px;font-weight:600;line-height:1.3;color:#e6e2ee}}
+          .card .t{{font-size:17px;font-weight:600;line-height:1.3;color:{MUTED}}}
           .foot{{display:flex;justify-content:space-between;align-items:center;
-                 font-size:14px;font-weight:600;color:#8f88a3}}
+                 font-size:14px;font-weight:600;color:{DIM}}}
           .foot img{{height:22px;opacity:.8}}
         </style>
         <div class="head"><h1>{head_lines[0] if head_lines else ''}
@@ -550,27 +841,44 @@ def build(
         copy_css = _photo_copy_css(pp["text_anchor"], photo_treatment)
         fit = "contain" if pp["crop"] == "contain" else "cover"
         pos = _photo_object_position(photo_treatment)
-        sub_col = "#d6cfe2" if light else "#cdc6d8"
-        type_col = "#14131a" if light and pp["overlay"] == "none" else "#fff"
+        # FIT THE TYPE TO THE BOX IT WAS GIVEN. 0.52 is the width a bold character
+        # occupies at a given size in this face - the same ratio _fitted measures in the
+        # PIL composer, used here as arithmetic because CSS cannot measure before it
+        # paints. Capped at 56 so a two-word headline does not balloon, floored at 26 so
+        # a long one stays a headline.
+        _box_px = _photo_box_width(pp["text_anchor"], photo_treatment) * width
+        _longest = max((len(ln) for ln in head_lines), default=1) or 1
+        head_px = max(26, min(56, int(_box_px / (_longest * 0.52))))
+        sub_px = max(14, min(18, int(head_px * 0.34)))
+        # `light` here is about the PHOTOGRAPH being light, which is a different
+        # question from the brand's ground - both can force dark type.
+        type_col = (INK if LIGHT else
+                    ("#14131a" if light and pp["overlay"] == "none" else "#fff"))
+        # THE SUBLINE FOLLOWS THE HEADLINE. It used to be "#d6cfe2" on a light photo and
+        # "#cdc6d8" otherwise - two shades of the same pale lilac, so a subline on a pale
+        # photograph was invisible while the headline above it had gone dark. Relaxed
+        # toward whatever it is sitting on, the way every other muted line here is.
+        sub_col = mix(type_col, "#ffffff" if type_col.lower() in
+                         ("#14131a", INK.lower()) else "#000000", 0.28)
         return base + f"""<style>
-          body{{background:#0b0910;color:{type_col};position:relative}}
+          body{{background:{GROUND};color:{type_col};position:relative}}
           .bg{{position:absolute;inset:0;width:100%;height:100%;
                object-fit:{fit};object-position:{pos}}}
-          .bg.none{{background:linear-gradient(140deg,{deep} 0%,#0b0910 70%)}}
+          .bg.none{{background:linear-gradient(140deg,{deep} 0%,{GROUND} 70%)}}
           .scrim{{position:absolute;inset:0;background:{veil}}}
           .copy{{position:absolute;{copy_css}}}
           .k{{font-size:12px;font-weight:800;letter-spacing:.2em;text-transform:uppercase;
               color:{accent};margin-bottom:14px}}
-          h1{{font-size:56px;font-weight:800;line-height:1.06;letter-spacing:-.03em;
-              max-width:17ch}}
+          h1{{font-size:{head_px}px;font-weight:800;line-height:1.06;
+              letter-spacing:-.03em;overflow-wrap:break-word}}
           h1 .l1{{color:{accent}}}
-          p{{margin-top:14px;font-size:18px;color:{sub_col};max-width:44ch;line-height:1.45}}
+          p{{margin-top:14px;font-size:{sub_px}px;color:{sub_col};line-height:1.45}}
           .topveil{{position:absolute;top:0;left:0;right:0;height:190px;
-                    background:linear-gradient(180deg,#07060bC0 0%,transparent 100%)}}
+                    background:linear-gradient(180deg,{VEIL}C0 0%,transparent 100%)}}
           .mark{{position:absolute;top:52px;left:62px;display:flex;align-items:center;gap:11px}}
           .mark img{{height:24px}}
           .mark span{{font-size:12px;font-weight:700;letter-spacing:.18em;
-                      text-transform:uppercase;color:#ffffffcc}}
+                      text-transform:uppercase;color:{INK};opacity:.8}}
         </style>
         {bg}<div class="scrim"></div><div class="topveil"></div>
         <div class="mark">{f'<img src="{logo}">' if logo else ''}
@@ -620,19 +928,19 @@ def build(
     frame_radius = "16px 0 0 16px" if short else "16px 0 0 0"
     frame_margin = "0" if short else f"{frame_top}px"
     return base + f"""<style>
-      body{{background:linear-gradient(160deg,#131019 0%,#0a0810 100%);color:#fff;
+      body{{background:linear-gradient(160deg,{GROUND} 0%,{GROUND} 100%);color:{INK};
             display:grid;grid-template-columns:1fr 1.12fr;align-items:center;
             padding:0 0 0 64px;overflow:hidden}}
       .left{{padding-bottom:8px}}
       .left{{padding-right:34px}}
       .badge{{display:inline-block;font-size:12px;font-weight:800;letter-spacing:.18em;
-              text-transform:uppercase;color:#0b0810;background:{accent};
+              text-transform:uppercase;color:{ON_ACCENT};background:{accent};
               padding:6px 11px;border-radius:5px;margin-bottom:20px}}
       h1{{font-size:56px;font-weight:800;line-height:1.06;letter-spacing:-.03em;max-width:13ch}}
       h1 .l1{{color:{accent}}}
       .rule{{width:70px;height:3px;background:{accent};margin:22px 0 18px}}
-      p{{font-size:17px;line-height:1.5;color:#b6afc4;max-width:38ch}}
-      .url{{margin-top:30px;font-size:15px;font-weight:600;color:#8f88a0}}
+      p{{font-size:17px;line-height:1.5;color:{MUTED};max-width:38ch}}
+      .url{{margin-top:30px;font-size:15px;font-weight:600;color:{DIM}}}
       /* The frame is anchored to the top and runs off the bottom, rather than floating
          in the middle at 78% height. Centred, it left an empty band above and below and
          the composition read as unfinished - the same complaint the earlier layouts drew.
@@ -641,13 +949,14 @@ def build(
               align-self:{frame_place};
               border-radius:{frame_radius};
               border:1px solid #ffffff22;border-right:none;border-bottom:none;
-              overflow:hidden;background:#16121f;box-shadow:-34px 24px 90px #00000085}}
+              overflow:hidden;background:{RAISED};
+              box-shadow:-34px 24px 90px {'#00000022' if LIGHT else '#00000085'}}}
       /* Full width, natural height, anchored top-left. The frame above was measured to
          this image, so nothing is letterboxed and nothing is cropped sideways - a page
          taller than the frame simply continues past the bottom edge, which is the
          reading the frame was designed for. */
       .frame img{{width:100%;height:auto;display:block;object-position:left top}}
-      .frame.empty{{display:grid;place-items:center;color:#5b5470;font-size:14px;
+      .frame.empty{{display:grid;place-items:center;color:{DIM};font-size:14px;
                     font-weight:600;letter-spacing:.14em;text-transform:uppercase}}
     </style>
     <div class="left">

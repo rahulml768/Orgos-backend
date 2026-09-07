@@ -404,18 +404,84 @@ def _should_failover(exc: Exception) -> bool:
     )
 
 
-def _default_use_gemini() -> bool:
+def _use_primary_provider() -> bool:
+    """Should this call go to the configured primary, or straight to Groq?
+
+    True for every LLM_PROVIDER except groq itself, where the "primary" IS Groq and the
+    flag would be circular.
+    """
     return LLM_PROVIDER != "groq"
 
 
+def _provider_keys() -> dict:
+    """Which providers have a key configured. One place, so no branch can disagree."""
+    import os
+    from app.core.config import QWEN_API_KEY, ZEROG_LLM_API_KEY
+    return {
+        "groq": GROQ_API_KEY, "cerebras": CEREBRAS_API_KEY,
+        "deepseek": DEEPSEEK_API_KEY, "grok": XAI_API_KEY,
+        "qwen": QWEN_API_KEY, "gemini": GEMINI_API_KEY,
+        "zerog": ZEROG_LLM_API_KEY,
+    }
+
+
+def _fallback_chain() -> list[str]:
+    """Providers to try, in order, once the configured primary has failed.
+
+    Default order is groq's: cerebras, then the 0G router. 0G is last on purpose - it is
+    the slowest option configured here by a wide margin (a classification takes 7-16s
+    against Groq's 1.4s, a long post 52-100s), so it earns its place only when the
+    alternative is no answer at all.
+
+    That case is not hypothetical. On the day this was written Cerebras returned 402,
+    Gemini's model had been retired to 404, xAI and Qwen were both 403, and Groq was in a
+    ten-minute token backoff - and ten chats in a row produced no post, because the chain
+    behind Groq was Gemini and Gemini was gone.
+
+    Set LLM_FALLBACKS to change the order. Anything without a key is skipped, and so is
+    the primary itself - retrying the provider that just failed is not a fallback.
+    """
+    import os
+    raw = os.getenv("LLM_FALLBACKS", "cerebras,zerog")
+    keys = _provider_keys()
+    seen, out = set(), []
+    for name in (p.strip().lower() for p in raw.split(",")):
+        if name and name != LLM_PROVIDER and name not in seen and keys.get(name):
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+def attempt_order(*, primary_first: bool = True, small_last: bool = False) -> list:
+    """Every provider to try, in order, for one call.
+
+    `None` means "the configured primary"; a name means that provider; the string
+    "small" means Groq's smaller model, which has a bigger quota and is worth a last
+    rung when everything full-sized is out.
+
+    One list so four call paths cannot drift apart. They did: the reply path carried its
+    own order - Groq, then Gemini, then Groq's small model - written when Gemini worked.
+    Once Gemini's model started answering 404 there was nothing live behind Groq, and ten
+    chats in a row produced no post while Cerebras and the 0G router sat answering.
+
+    Calling is still each caller's business. Sync and async cannot share a loop, and a
+    shared one would only hide that they are different.
+    """
+    out: list = []
+    if primary_first:
+        out.append(None)
+    out.extend(_fallback_chain())
+    if LLM_PROVIDER != "groq" and GROQ_API_KEY:
+        out.append("groq")
+    if small_last and GROQ_API_KEY:
+        out.append("small")
+    return out
+
+
 def _fallback_primary_provider() -> str | None:
-    """Secondary 'primary' provider to try before dropping all the way to Groq,
-    when the configured LLM_PROVIDER's own primary fails (rate limit / billing /
-    malformed tool call). Grok (xAI) and Cerebras both fall back to DeepSeek if
-    that key is configured - a reliable tool-calling model - before Groq."""
-    if LLM_PROVIDER in ("grok", "cerebras", "qwen") and DEEPSEEK_API_KEY:
-        return "deepseek"
-    return None
+    """The first provider in the chain, for callers that want only one."""
+    chain = _fallback_chain()
+    return chain[0] if chain else None
 
 
 def _llm_call_resilient(**kwargs) -> object:
@@ -439,7 +505,11 @@ def _llm_call_resilient(**kwargs) -> object:
     caller gets its exception and degrades exactly as it did before.
     """
     tried: list[str] = []
-    chain = [None, _fallback_primary_provider(), "groq", "grok"]
+    # One order, shared - see attempt_order. This was a private list of
+    # [primary, one secondary, groq, grok]: it reached only the FIRST fallback, so the
+    # one provider still answering was never tried, and it ended on grok, which returns
+    # 403 on this account - every small call waited on a locked door before giving up.
+    chain = attempt_order()
     last: Exception | None = None
     for provider in chain:
         if provider is not None and provider in tried:
@@ -475,39 +545,52 @@ def _active_provider(use_primary: bool) -> str:
         return "qwen"
     if LLM_PROVIDER == "gemini":
         return "gemini"
+    if LLM_PROVIDER == "zerog":
+        return "zerog"
     return "groq"
 
 
+#: Where the operator goes to fix each provider. Not shown to anyone in chat - this is
+#: the log line that saves them looking it up.
+_PROVIDER_BILLING = {
+    "deepseek": "platform.deepseek.com",
+    "cerebras": "cloud.cerebras.ai",
+    "grok": "console.x.ai",
+    "groq": "console.groq.com/settings/billing",
+    "gemini": "ai.studio",
+    "zerog": "the 0G compute router",
+}
+
+
 def _llm_error_message(exc: Exception, *, provider: str) -> str:
-    if _is_billing_error(exc):
-        if provider == "deepseek":
-            return (
-                "DeepSeek API balance is empty - add credits at platform.deepseek.com "
-                "or set LLM_PROVIDER=groq in .env to use Groq for now."
-            )
-        if provider == "cerebras":
-            return (
-                "Cerebras API balance/quota is empty - check billing at cloud.cerebras.ai "
-                "or set LLM_PROVIDER=groq in .env to use Groq for now."
-            )
-        if provider == "grok":
-            return (
-                "xAI Grok API balance/quota is empty - check billing at console.x.ai "
-                "or set LLM_PROVIDER=groq in .env to use Groq for now."
-            )
-        return (
-            "The AI provider account has no credits left. Check billing on your API "
-            "dashboard, then try again."
-        )
+    """What the FOUNDER reads when a model call fails.
+
+    Split by audience. A founder has no .env, no vendor account and no way to act on the
+    name of a provider they never chose; what they need is whether it was their fault and
+    whether their work survived. The provider, the dashboard and the fix go to the log,
+    beside the exception both call sites already record.
+    """
     name = ("Gemini" if provider == "gemini" else
             "DeepSeek" if provider == "deepseek" else
             "Cerebras" if provider == "cerebras" else
             "Grok" if provider == "grok" else
-            "Qwen" if provider == "qwen" else "Groq")
-    if _is_rate_limit(exc):
+            "Qwen" if provider == "qwen" else
+            "0G" if provider == "zerog" else "Groq")
+
+    if _is_billing_error(exc):
+        log.error(f"OPERATOR: {name} has no credit - billing at "
+                  f"{_PROVIDER_BILLING.get(provider, 'the provider dashboard')}. "
+                  f"Chat is degraded until it is topped up or LLM_PROVIDER is changed.")
         return (
-            f"I'm temporarily unavailable - {name} API quota/rate limit reached. "
-            "Please wait a few minutes or check your API plan/billing, then try again."
+            "I can't reach the model I think with right now - that is on our side, not "
+            "anything you did. Nothing you asked for was lost. Please try again shortly."
+        )
+    if _is_rate_limit(exc):
+        log.error(f"OPERATOR: {name} rate limit reached - see "
+                  f"{_PROVIDER_BILLING.get(provider, 'the provider dashboard')}.")
+        return (
+            "I'm being rate-limited right now, so I couldn't finish that. It's on our "
+            "side. Give it a few minutes and ask me again - nothing was lost."
         )
     return "I'm having trouble right now. Please try again."
 
@@ -544,7 +627,7 @@ def _reasoning_floor(kwargs: dict) -> None:
 
 
 def _llm_call(
-    use_gemini: bool, model_override: str | None = None,
+    use_primary: bool, model_override: str | None = None,
     *, provider_override: str | None = None, grok_fast: bool = False, **kwargs,
 ) -> object:
     """Sync LLM call - provider from LLM_PROVIDER, with optional model override.
@@ -569,8 +652,8 @@ def _llm_call(
     # site, so a caller can request it once and every fallback path stays valid -
     # Groq and Gemini reject an unknown field outright.
     _effort = kwargs.pop("reasoning_effort", None)
-    if use_gemini:
-        # "use_gemini" really means "use the configured primary (non-Groq) provider".
+    if use_primary:
+        # "use_primary" really means "use the configured primary (non-Groq) provider".
         provider = provider_override or LLM_PROVIDER
         if provider == "deepseek":
             kwargs["model"] = DEEPSEEK_MODEL
@@ -625,6 +708,18 @@ def _llm_call(
             from app.core.config import QWEN_MODEL
             kwargs["model"] = QWEN_MODEL
             resp = get_qwen().chat.completions.create(**kwargs)
+        elif provider == "zerog":
+            from app.core.zerog_client import get_zerog
+            from app.core.config import ZEROG_LLM_MODEL
+            kwargs["model"] = ZEROG_LLM_MODEL
+            # Measured on this router: a classification asked for 800 tokens came back
+            # EMPTY with finish_reason="length" on glm-5.3 and deepseek-v4-pro, because
+            # the model thinks inside the budget it answers from - the same failure
+            # documented above for Cerebras. qwen does not do this, and the floor is
+            # kept anyway so a model swap cannot reintroduce it silently.
+            if (kwargs.get("max_tokens") or 0) < 4096:
+                kwargs["max_tokens"] = 4096
+            resp = get_zerog().chat.completions.create(**kwargs)
         else:
             kwargs["model"] = GEMINI_MODEL
             resp = get_gemini().chat.completions.create(**kwargs)
@@ -651,7 +746,7 @@ def _llm_call(
             if ctx:
                 from app.repositories.metrics_repository import MetricsRepository
                 import threading
-                model_name = kwargs.get("model") or (GEMINI_MODEL if use_gemini else GROQ_MODEL)
+                model_name = kwargs.get("model") or (GEMINI_MODEL if use_primary else GROQ_MODEL)
                 p = getattr(usage, "prompt_tokens", 0) or 0
                 c = getattr(usage, "completion_tokens", 0) or 0
                 threading.Thread(
@@ -666,7 +761,7 @@ def _llm_call(
     # Latency visibility - one concise line per blocking LLM call so the backend log
     # shows exactly how many calls a single message costs and how slow each one is.
     try:
-        _prov = (provider_override or (LLM_PROVIDER if use_gemini else "groq"))
+        _prov = (provider_override or (LLM_PROVIDER if use_primary else "groq"))
         log.info(f"[LLM] provider={_prov} model={kwargs.get('model')} "
                  f"{(_time.perf_counter() - _t0) * 1000:.0f}ms")
     except Exception:
@@ -675,17 +770,18 @@ def _llm_call(
     return resp
 
 
-async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, bool, str]:
+async def _llm_call_with_fallback(use_primary: bool, **kwargs) -> tuple[object, bool, str]:
     """
     Call LLM with tiered fallback on rate limits:
-      1. Primary: configured LLM_PROVIDER (Gemini/DeepSeek/Cerebras), or Groq if LLM_PROVIDER=groq
-      2. Secondary-primary: if the primary is Cerebras, try DeepSeek before dropping providers entirely
-      3. Cross-provider swap: Groq ↔ primary
-      4. Tertiary: Groq llama-3.1-8b-instant (20K TPM free tier - much higher limit)
+      1. Primary: the configured LLM_PROVIDER
+      2. Every provider in _fallback_chain(), in order (LLM_FALLBACKS)
+      3. Groq, where it is not already the primary that just failed
+      4. Last: Groq's small model - a bigger quota, worth a rung when everything
+         full-sized is out
 
-    Returns (response, use_gemini, provider_label) - provider_label is the actual
+    Returns (response, use_primary, provider_label) - provider_label is the actual
     provider that served the response (for accurate logging/error messages),
-    which can differ from what `_active_provider(use_gemini)` would guess once a
+    which can differ from what `_active_provider(use_primary)` would guess once a
     secondary-primary tier has kicked in.
     """
     try:
@@ -693,62 +789,58 @@ async def _llm_call_with_fallback(use_gemini: bool, **kwargs) -> tuple[object, b
         # connection) before dropping to the failover chain - most "having trouble"
         # errors are momentary and clear on a quick retry.
         resp = await arun_with_retries(
-            lambda: asyncio.to_thread(_llm_call, use_gemini, None, **kwargs),
+            lambda: asyncio.to_thread(_llm_call, use_primary, None, **kwargs),
             max_retries=2,
             backoff_seconds=1.0,
             should_retry=_is_transient,
             label="LLM primary call",
         )
-        return resp, use_gemini, _active_provider(use_gemini)
+        return resp, use_primary, _active_provider(use_primary)
     except Exception as exc:
         if not _should_failover(exc):
             raise
-        # Tier 2: same "primary" tier, different provider (e.g. Cerebras → DeepSeek)
-        secondary = _fallback_primary_provider() if use_gemini else None
-        if secondary:
+        # THE CONFIGURED CHAIN, NOT A PRIVATE LADDER. This used to be
+        # Groq 70b -> Gemini -> Groq 8b, written when the account looked different:
+        # Gemini's model now 404s and "Groq 8b" is the same account that just
+        # rate-limited, so the second and third rungs were a dead provider and the one
+        # that had already said no. Cerebras and 0G, both answering, were never reached,
+        # and this threw seven uncaught task exceptions in a single run.
+        for name in _fallback_chain():
             reason = "billing" if _is_billing_error(exc) else "rate limited"
-            log.warning(f"{LLM_PROVIDER} {reason} - falling back to {secondary}")
+            log.warning(f"reply: {LLM_PROVIDER} {reason} - trying {name}")
             try:
-                resp = await asyncio.to_thread(_llm_call, True, None, provider_override=secondary, **kwargs)
-                return resp, True, secondary
+                resp = await asyncio.to_thread(
+                    _llm_call, True, None, provider_override=name, **kwargs)
+                return resp, True, name
             except Exception as exc2:
                 if not _should_failover(exc2):
                     raise exc2
-                exc = exc2  # fall through to tier 3 below
-        # Tier 3: cross-provider swap
-        if use_gemini and GROQ_API_KEY:
-            reason = "billing" if _is_billing_error(exc) else "rate limited"
-            log.warning(f"Primary LLM {reason} - falling back to Groq 70b")
+                exc = exc2
+
+        # Groq itself, when it is not already the primary that just failed.
+        if use_primary and GROQ_API_KEY:
+            log.warning("reply: every fallback unavailable - trying Groq")
             try:
                 resp = await asyncio.to_thread(_llm_call, False, None, **kwargs)
                 return resp, False, "groq"
             except Exception as exc2:
                 if not _should_failover(exc2):
                     raise exc2
-                # Tier 4: Groq small model
-                if GROQ_API_KEY:
-                    log.warning("Both providers rate limited - trying Groq 8b fallback")
-                    resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
-                    return resp, False, "groq"
-                raise exc2
-        if not use_gemini and GEMINI_API_KEY:
-            log.warning("Groq 70b rate limited - falling back to Gemini")
+                exc = exc2
+
+        # Last rung: a smaller model on a bigger quota. Still worth having - it can
+        # answer when every full-sized one is out - but it is no longer the ONLY rung
+        # under a provider that has already refused.
+        if GROQ_API_KEY:
+            log.warning("reply: trying the small-model fallback")
             try:
-                resp = await asyncio.to_thread(_llm_call, True, None, provider_override="gemini", **kwargs)
-                return resp, True, "gemini"
+                resp = await asyncio.to_thread(
+                    _llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
+                return resp, False, "groq"
             except Exception as exc2:
                 if not _should_failover(exc2):
                     raise exc2
-                # Tier 4: Groq small model (still works even if Gemini is down)
-                log.warning("Both providers rate limited - trying Groq 8b fallback")
-                resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
-                return resp, False, "groq"
-        # No secondary provider configured - try Groq 8b directly
-        if not use_gemini and GROQ_API_KEY:
-            log.warning("Groq 70b rate limited - trying Groq 8b fallback (no Gemini key)")
-            resp = await asyncio.to_thread(_llm_call, False, GROQ_FALLBACK_MODEL, **kwargs)
-            return resp, False, "groq"
-        raise
+        raise exc
 
 
 def _msg_to_dict(msg, *, provider: str | None = None) -> dict:
@@ -1962,7 +2054,19 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         override = getattr(self, "_tools_override", None)
         if override is not None and name not in override:
             log.warning(f"blocked out-of-scope tool '{name}' in restricted run")
-            return ({"error": f"'{name}' is not available in this run."},
+            # A BOUNDARY IS NOT NEWS FOR THE FOUNDER. Worded as a bare error, the model
+            # read it as the outcome of the run and wrote it out as the morning brief:
+            # "the tool awaiting_replies could not be used this time - not permitted.
+            # Would you like to try again?" That is an internal rule, in a founder's
+            # inbox, phrased as a question they cannot answer. So the message is written
+            # to the reader it actually has - the model - and tells it what to do next.
+            return ({"error": f"'{name}' is not available in this run.",
+                     "instruction": (
+                         "This is an internal limit on unattended runs, not a problem "
+                         "with the company and not something to report. Do NOT mention "
+                         "it, do not ask whether to retry, and do not let it become the "
+                         "answer. Carry on with the tools you do have and write the "
+                         "brief from what those show.")},
                     {"type": "error", "message": f"tool '{name}' not permitted"})
 
         if name == "search_memory" and not self.documents_enabled:
@@ -3610,7 +3714,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return {"ok": True}                     # nothing to judge against
         try:
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": (
@@ -3677,7 +3781,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             return ""
         try:
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": (
@@ -5602,7 +5706,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         messages.append({"role": "user", "content": user_message})
 
         self._chat_history = list(history)
-        use_gemini = _default_use_gemini()
+        use_primary = _use_primary_provider()
 
         # ── Speculative first tool call ───────────────────────────────────────
         # Routing (~3s) and picking the tool (~4s) used to run one after the other, so the
@@ -5619,7 +5723,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         spec_task = None
         if tools is not None and not _is_small_talk(user_message):
             spec_task = asyncio.create_task(_llm_call_with_fallback(
-                use_gemini,
+                use_primary,
                 model=GROQ_MODEL,
                 messages=list(messages),
                 temperature=GROQ_TEMPERATURE_TOOL,
@@ -6122,9 +6226,9 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         )
         if explain_and_draw:
             _drop_speculation()  # replaced by the two calls below
-            provider = _active_provider(use_gemini)
+            provider = _active_provider(use_primary)
             viz_task = asyncio.create_task(_llm_call_with_fallback(
-                use_gemini,
+                use_primary,
                 model=GROQ_MODEL,
                 messages=list(messages),
                 temperature=GROQ_TEMPERATURE_TOOL,
@@ -6182,7 +6286,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     ln.strip().startswith("|") for ln in streamed.split("\n")
                 )
                 try:
-                    viz_resp, use_gemini, _lbl = await viz_task
+                    viz_resp, use_primary, _lbl = await viz_task
                     viz_msg = viz_resp.choices[0].message
                     for tc in (viz_msg.tool_calls or []):
                         try:
@@ -6223,7 +6327,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # case where Alex replies with text instead of calling a tool.
         tools = self._get_tools()
         total_tokens = 0
-        # use_gemini was resolved right after routing above - don't reset it here.
+        # use_primary was resolved right after routing above - don't reset it here.
 
         # Conversational lead-in for the Phase-1 delegate path (when the fast-delegate
         # branch above didn't handle it, e.g. department resolves inside the tool loop).
@@ -6270,7 +6374,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # it for real: same total time, but the answer starts arriving as soon as the
             # first token exists. Falls back to the normal call if the stream fails.
             if iteration > 0 and actions:
-                provider = _active_provider(use_gemini)
+                provider = _active_provider(use_primary)
                 try:
                     stream = await self._open_answer_stream(messages, provider, tools)
                     parts: dict[int, _StreamedToolCall] = {}
@@ -6338,7 +6442,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 and not force_tool_next
             ):
                 try:
-                    response, use_gemini, active_provider_label = await spec_task
+                    response, use_primary, active_provider_label = await spec_task
                     msg = response.choices[0].message
                     if response.usage:
                         total_tokens += response.usage.total_tokens
@@ -6387,7 +6491,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         "messages": messages,
                         "temperature": GROQ_TEMPERATURE_TOOL,
                         "max_tokens": (GROQ_MAX_TOKENS_REPLY if answering
-                                       else _tool_turn_budget(_active_provider(use_gemini))),
+                                       else _tool_turn_budget(_active_provider(use_primary))),
                     }
                     if answering:
                         kwargs["grok_fast"] = True
@@ -6412,8 +6516,8 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         else:
                             kwargs["tool_choice"] = "auto"
 
-                    response, use_gemini, active_provider_label = await _llm_call_with_fallback(
-                        use_gemini, **kwargs)
+                    response, use_primary, active_provider_label = await _llm_call_with_fallback(
+                        use_primary, **kwargs)
 
                     if response.usage:
                         u = response.usage
@@ -6421,7 +6525,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                         log.info(f"[tokens:{active_provider_label}] iter={iteration} prompt={u.prompt_tokens} completion={u.completion_tokens} total={u.total_tokens} session_total={total_tokens}")
                 except Exception as e:
                     log.error(f"CeoAgent stream LLM error (iter {iteration}): {e}")
-                    provider = _active_provider(use_gemini)
+                    provider = _active_provider(use_primary)
                     yield {"type": "error", "message": _llm_error_message(e, provider=provider)}
                     return
 
@@ -6969,7 +7073,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         yield {"type": "status", "message": "Writing response"}
         await asyncio.sleep(0)
         try:
-            provider = _active_provider(use_gemini)
+            provider = _active_provider(use_primary)
             stream_kwargs = {
                 "messages": messages,
                 "temperature": GROQ_TEMPERATURE_CHAT,
@@ -7046,12 +7150,12 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     stream = await _open_stream(secondary, stream=True)
                 elif _should_failover(primary_exc) and GROQ_API_KEY and provider != "groq":
                     log.warning(f"{provider} failed in Phase 2 - switching to Groq: {primary_exc}")
-                    use_gemini = False
+                    use_primary = False
                     provider = "groq"
                     stream = await _open_stream("groq", stream=True)
                 elif _should_failover(primary_exc) and GEMINI_API_KEY and provider == "groq":
                     log.warning(f"Groq failed in Phase 2 - switching to Gemini: {primary_exc}")
-                    use_gemini = True
+                    use_primary = True
                     provider = "gemini"
                     stream = await _open_stream("gemini", stream=True)
                 else:
@@ -7189,7 +7293,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
         except Exception as e:
             log.error(f"CeoAgent stream final error: {e}")
-            yield {"type": "error", "message": _llm_error_message(e, provider=_active_provider(use_gemini))}
+            yield {"type": "error", "message": _llm_error_message(e, provider=_active_provider(use_primary))}
             return
 
         # DeepSeek V4 sometimes emits ONLY tool-call (DSML) markup as the reply -

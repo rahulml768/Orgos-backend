@@ -105,10 +105,10 @@ def _model_steps(req: dict, terms: dict) -> list:
     ] if p)
 
     try:
-        from app.agents.ceo.agent import _llm_call, _default_use_gemini
+        from app.agents.ceo.agent import _llm_call, _use_primary_provider
 
         resp = _llm_call(
-            _default_use_gemini(), grok_fast=True,
+            _use_primary_provider(), grok_fast=True,
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": user}],
             temperature=0.2, max_tokens=900,

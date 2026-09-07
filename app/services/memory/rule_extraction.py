@@ -104,12 +104,12 @@ def extract_rule(feedback: str, *, what: str = "a piece of work") -> str | None:
     if len(text) < MIN_FEEDBACK_CHARS:
         return None
 
-    from app.agents.ceo.agent import _default_use_gemini, _llm_call
+    from app.agents.ceo.agent import _use_primary_provider, _llm_call
     from app.services.content.content_critic import _loads
 
     try:
         resp = _llm_call(
-            _default_use_gemini(), grok_fast=True,
+            _use_primary_provider(), grok_fast=True,
             messages=[{"role": "system", "content": _SYSTEM},
                       {"role": "user",
                        "content": f"They rejected {what}. They wrote:\n{text[:1200]}"}],

@@ -179,9 +179,9 @@ class WorkflowPlannerService:
                 # died with "Could not plan this right now" whenever Groq was out.
                 # Planning is the heart of the product - fall back to the fast primary.
                 log.warning(f"planner Groq call failed, falling back to primary: {groq_err}")
-                from app.agents.ceo.agent import _llm_call, _default_use_gemini
+                from app.agents.ceo.agent import _llm_call, _use_primary_provider
                 resp = _llm_call(
-                    _default_use_gemini(), grok_fast=True,
+                    _use_primary_provider(), grok_fast=True,
                     messages=[
                         {"role": "system", "content": system},
                         {"role": "user", "content": user},

@@ -241,7 +241,12 @@ _SOCIAL_PROOF_RE = re.compile(
 #: Markdown links are excluded - `[text](url)` is a link, not a blank.
 _PLACEHOLDER_RE = re.compile(
     r"\[\s*\](?!\()|\[(?:[A-Za-z0-9 _%/.\-]{0,30})\](?!\()|_{3,}"
-    r"|\bby\s+X+\s+(?:weeks?|days?|months?|hours?|%|percent)\b",
+    r"|\bby\s+X+\s+(?:weeks?|days?|months?|hours?|%|percent)\b"
+    # A PRICE LEFT BLANK. "no hidden fees, just $X each time an AI agent is called"
+    # shipped as finished copy: the writer had no price on file, correctly refused to
+    # invent one, and left the gap in the sentence rather than saying there was one.
+    r"|[$\u00a3\u20ac\u20b9]\s?X+(?![A-Za-z])"    # "$X", "$XX", "GBP X" - the shape a missing price actually takes.
+    r"|\b(?:USD|EUR|GBP|INR)\s+X+\b",
     re.IGNORECASE,
 )
 
@@ -254,6 +259,25 @@ _ANON_CUSTOMER_RE = re.compile(
     r"(?:startup|client|customer|company|business|brand|team|agency|smb|firm)s?\b",
     re.IGNORECASE,
 )
+
+
+def placeholders_left(text: str) -> list[str]:
+    """Gaps still in the copy where a fact belonged.
+
+    invented_in_rewrite catches these too, but only as a DIFFERENCE - it exists to reject
+    a rewrite that introduced one. A placeholder written into the first draft was never
+    compared against anything, so it shipped: a tweet went out reading "just $X each time
+    an AI agent is called".
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _PLACEHOLDER_RE.finditer(text or ""):
+        raw = m.group(0).strip()
+        if raw.lower() in seen:
+            continue
+        seen.add(raw.lower())
+        out.append(raw)
+    return out[:4]
 
 
 def invented_in_rewrite(before: str, after: str, sources: str) -> list[str]:
@@ -1122,11 +1146,33 @@ class ContentBaseAgent(EmployeeAgent):
 
                 fixed[key] = re.sub(r"[ \t]{2,}", " ", self._SOCIAL_URL_RE.sub(replace, text)).strip()
             if not emoji_requested:
-                fixed["copy"] = re.sub(
-                    r"^[\s🚀🎉✨🔥📣📢💥⭐🌟]+", "", str(fixed.get("copy") or ""),
-                ).lstrip()
+                for key in ("copy", "cta"):
+                    if fixed.get(key):
+                        fixed[key] = self._no_emoji(str(fixed[key]))
             grounded.append(fixed)
         return grounded
+
+    #: Pictographic emoji: the emoticon, symbol, transport, supplemental and dingbat
+    #: blocks, plus the joiner and variation selector that glue sequences together.
+    #: Deliberately NOT a list of the ones seen so far - the next post pads with one that
+    #: is not on the list. Currency, arrows, (c)(r)(tm) and typographic dashes are not in
+    #: these ranges and are left where they are.
+    _EMOJI = re.compile(
+        "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]+")
+
+    @classmethod
+    def _no_emoji(cls, text: str) -> str:
+        """Take the emoji out and close the gap they leave.
+
+        Removing a character mid-sentence leaves either a double space or a space sitting
+        in front of the full stop, and a post with " ." in it reads worse than the emoji
+        did.
+        """
+        out = cls._EMOJI.sub("", text or "")
+        out = re.sub(r"[ 	]{2,}", " ", out)
+        out = re.sub(r"[ 	]+([.,;:!?)\]])", r"\1", out)
+        out = re.sub(r"([(\[])[ 	]+", r"\1", out)
+        return re.sub(r"[ 	]+$", "", out, flags=re.MULTILINE).strip()
 
     #: A run of words repeated immediately after itself. Three words minimum: "had had"
     #: and "that that" are English, "confidence in provenance and confidence in
@@ -1158,7 +1204,12 @@ class ContentBaseAgent(EmployeeAgent):
 
     #: The kinds of claim someone can come back and hold a company to. Everything else
     #: is description, and description is what marketing copy is made of.
-    _HELD_TO = frozenset({"guarantee", "roadmap", "number"})
+    #:
+    #: `named` was added after a post listed seven agents by name - "Agent Alpha",
+    #: "Agent Zeta" - none of which exists. The judge saw them and labelled them `other`,
+    #: so the filter dropped them as description. A name is not a description: it asserts
+    #: that a specific thing exists, and a reader can go and look for it.
+    _HELD_TO = frozenset({"guarantee", "roadmap", "number", "named"})
 
     def claim_sources(self) -> str:
         """Everything we have actually said about ourselves, for a claim to be checked against."""
@@ -1239,9 +1290,18 @@ class ContentBaseAgent(EmployeeAgent):
                 '  "guarantee" - a promise about reliability, support, uptime, outcomes\n'
                 '  "roadmap"   - what is coming, in beta, in development, planned\n'
                 '  "number"    - a price, a count, a percentage, a customer figure\n'
+                # A NAME IS NOT A DESCRIPTION. A post listed seven agents by name and not
+                # one of them existed; each was labelled "other" and dropped as
+                # description. Saying what a product does in fresh words is description.
+                # Saying a thing called X exists is a claim a reader can check by going
+                # and looking for X.
+                '  "named"     - a specific NAME presented as real: a product, feature, '
+                'agent, plan, tier, integration or customer. Use this whenever the copy '
+                'names a thing and that exact name is not in the sources - even if the '
+                'description beside it sounds plausible.\n'
                 '  "other"     - anything else\n'
                 'Return JSON: {"claims": [{"quote": "the exact words", '
-                '"about": "us|world", "kind": "guarantee|roadmap|number|other", '
+                '"about": "us|world", "kind": "guarantee|roadmap|number|named|other", '
                 '"why": "one short sentence"}]}',
                 max_tokens=500,
             )
@@ -1634,6 +1694,103 @@ class ContentBaseAgent(EmployeeAgent):
                 over.append({"platform": p.get("platform"), "limit": cap,
                              "actual": len(joined), "over_by": len(joined) - cap})
         return over
+
+    #: Where one sentence ends and the next begins, or a line break of any size. The
+    #: separator is captured so re.split hands back the exact whitespace to rejoin with.
+    _SENTENCE_SPLIT = re.compile(r"((?<=[.!?\u2026])[ \t]*\n+|(?<=[.!?\u2026])[ \t]+|\n+)")
+
+    @classmethod
+    def _published_length(cls, copy: str, tags: str) -> int:
+        """Length as the platform counts it - see enforce_post_limits."""
+        joined = copy if (not tags or tags.lower() in copy.lower()) else f"{copy}\n\n{tags}"
+        return len(joined)
+
+    @classmethod
+    def fit_to_limit(cls, posts: list, limits: dict | None = None) -> list[dict]:
+        """Cut whole sentences off the end until the post can actually be published.
+
+        The last thing tried, after the rewrite has already had its turn. Nothing here is
+        reworded and nothing is added: the only operation is removing text from the end,
+        which cannot change what the sentences that remain mean.
+
+        Hashtags are kept - they are cheap, they are the part a founder notices missing,
+        and the rewrite prompt already says to cut the sentence rather than the tags. If a
+        single sentence is itself longer than the whole allowance it is cut at the last
+        word that fits, because a short post publishes and a long one does not.
+
+        Returns one entry per post it touched, so the caller can say so out loud.
+        """
+        trimmed: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            plat = str(p.get("platform") or "").strip().lower()
+            cap = (limits or cls.POST_LIMITS).get(plat)
+            copy = str(p.get("copy") or "")
+            tags = str(p.get("hashtags") or "")
+            before = cls._published_length(copy, tags)
+            if not cap or before <= cap:
+                continue
+
+            # CHEAPEST REMOVAL FIRST. A trailing hashtag costs about twelve characters
+            # and says the least of anything in the post; a sentence costs sixty and
+            # carries an idea. Over by one character, cutting the sentence was both the
+            # larger loss and the wrong one.
+            dropped_tags: list = []
+            tag_list = tags.split()
+            if len(tag_list) > 1 and tags.lower() not in copy.lower():
+                keep = list(tag_list)
+                floor_n = max(1, len(tag_list) // 2)
+                while (len(keep) > floor_n
+                       and cls._published_length(copy, " ".join(keep)) > cap):
+                    dropped_tags.append(keep.pop())
+                if cls._published_length(copy, " ".join(keep)) <= cap:
+                    p["hashtags"] = tags = " ".join(keep)
+                    p["char_count"] = str(cls._published_length(copy, tags))
+                    p.pop("over_limit_by", None)
+                    trimmed.append({"platform": p.get("platform"), "limit": cap,
+                                    "was": before, "now": cls._published_length(copy, tags),
+                                    "removed": " ".join(reversed(dropped_tags))[:300]})
+                    continue
+                # Not enough on its own - put them back and cut the caption instead.
+                dropped_tags = []
+
+            # The room the caption itself has, once the hashtags are paid for.
+            room = cap - (0 if (not tags or tags.lower() in copy.lower())
+                          else len(tags) + 2)
+
+            # Ending on a full stop is the nicer cut, so it is tried first.
+            bits = cls._SENTENCE_SPLIT.split(copy)
+            whole = ""
+            for i in range(0, len(bits), 2):
+                sep = bits[i - 1] if i else ""
+                candidate = whole + sep + bits[i]
+                if cls._published_length(candidate.strip(), tags) <= cap:
+                    whole = candidate
+                else:
+                    break
+            whole = whole.strip()
+
+            # And the most text that fits, ending at a word.
+            part = copy[:max(room, 0)].rsplit(" ", 1)[0].rstrip(" ,;:-\u2014")
+            if part and part[-1] not in ".!?\u2026":
+                part += "."
+
+            # NICER IS NOT THE SAME AS BETTER. A post whose first sentence is two words
+            # has a sentence boundary right at the start, and taking it threw away four
+            # hundred characters to save a full stop - 415 in, 13 out, under the cap and
+            # no longer a post. The clean ending is worth having only while it is not
+            # costing most of the room.
+            kept = whole if len(whole) >= 0.7 * len(part) else part
+
+            removed = copy[len(kept):].strip()
+            p["copy"] = kept
+            p["char_count"] = str(cls._published_length(kept, tags))
+            p.pop("over_limit_by", None)
+            trimmed.append({"platform": p.get("platform"), "limit": cap,
+                            "was": before, "now": cls._published_length(kept, tags),
+                            "removed": removed[:300]})
+        return trimmed
 
     def _brand_voice_snippet(self, *, limit: int = 1) -> str:
         """Compact brand-voice line for ops agents (Elliot, Quinn) adapting copy."""
@@ -2406,3 +2563,133 @@ class ContentBaseAgent(EmployeeAgent):
                 if names:
                     base["output"] = out.rstrip() + "\n\n**Files:** " + ", ".join(names)
         return base
+
+    # ── asking the designer for a picture ──────────────────────────────────────
+    #
+    # THIS BELONGS TO WHAT IS BEING MADE, NOT TO A JOB TITLE. It lived on the social media
+    # manager, so a post written by the content writer - which is where a founder's "tell
+    # people what we do" actually lands - could not have a picture at all. Both writers
+    # produce things that get posted; both can ask.
+
+    def _request_image(self, args: dict):
+        """Ask the creative designer for one image, with nothing summarised in between.
+
+        The designer is reached as an agent, not as a plan: same company, same brand, its
+        own creative director and QA loop intact. What changes is who asks - the person
+        who wrote the post, holding the exact words, rather than a decomposition three
+        restatements away from them.
+        """
+        headline = (args.get("headline") or "").strip()
+        if not headline:
+            return self._err("request_image", "give me the exact words for the image")
+        try:
+            from app.agents.registry import agent_for
+            from app.repositories.agent_repository import AgentRepository
+            row = next((a for a in (AgentRepository().get_all_by_company(self.company_id) or [])
+                        if (a.get("role") or "").strip().lower() == "creative_designer"), None)
+        except Exception as e:
+            log.warning(f"request_image: could not read the roster: {e}")
+            row = None
+        if not row:
+            # NAMED, NOT SILENT. A post that quietly comes back without its picture is
+            # the failure this whole path exists to remove.
+            return self._err(
+                "request_image",
+                "This company has no creative designer on the roster, so there is nobody "
+                "to make the image. Say that plainly - do not return the post as though "
+                "the picture were coming.")
+
+        designer = agent_for(self.company_id, row)
+        designer._task = self._task or f"image for a {args.get('platform') or 'social'} post"
+        brief = {
+            "headline": headline,
+            "subline": (args.get("subline") or "").strip(),
+            "platform": (args.get("platform") or "linkedin").strip(),
+            "footer": (self._company_website() or "").replace("https://", "").rstrip("/"),
+            "request": (args.get("request") or "").strip(),
+            "style_from": (args.get("style_from") or "").strip(),
+        }
+        # TWICE, BECAUSE THE DESIGNER REFUSES ONCE ON PURPOSE. Its copy judge bounces a
+        # headline it reads as generic and hands back the brand's own sentences to write
+        # from - then renders on the next call whatever comes back. Called once from here,
+        # that deliberate first refusal looked like a failure and the post lost its image.
+        for _ in (1, 2):
+            out = designer._design_creative(brief)
+            result = out[0] if isinstance(out, tuple) else out
+            if isinstance(result, dict) and result.get("success"):
+                break
+        if not isinstance(result, dict) or not result.get("success"):
+            why = str((result or {}).get("error") or (result or {}).get("why") or "")[:200]
+            return self._err("request_image", why or "the designer returned nothing")
+
+        asset_id = result.get("asset_id")
+        self._record_asset_from_designer(asset_id, args.get("platform") or "")
+        return (
+            {"success": True, "asset_id": asset_id,
+             "art_direction": result.get("art_direction"),
+             "url": f"/api/v1/assets/{asset_id}/file",
+             "instruction": (
+                 "The image exists and is stored. Attach this asset_id to the post it was "
+                 "made for - it belongs to that post and to no other. Say what the image "
+                 "shows; do not claim it was published.")},
+            {"type": "asset_generated", "asset_id": asset_id, "agent": self.ROLE})
+
+    def _record_asset_from_designer(self, asset_id, platform: str) -> None:
+        """Carry the asset into this run's own generated list, so the reply can show it."""
+        if not asset_id:
+            return
+        # Created on first use, the way the base recorder does it. Appending to an
+        # attribute that only the designer ever initialises raised AttributeError here,
+        # which the except below swallowed - so the image existed and the reply could
+        # not show it.
+        if not hasattr(self, "_generated_assets"):
+            self._generated_assets = []
+        try:
+            self._generated_assets.append({
+                "asset_id": asset_id,
+                "platform": (platform or "").strip().lower(),
+                "prompt": "image for a social post",
+                "url": f"/api/v1/assets/{asset_id}/file",
+            })
+        except Exception as e:
+            log.debug(f"request_image: could not record the asset locally: {e}")
+            return
+        self._attach_to_written_posts(asset_id, platform)
+
+    def _attach_to_written_posts(self, asset_id: str, platform: str) -> None:
+        """Give this image to a post already written this turn that has none.
+
+        _store_drafts pairs posts with the images made SO FAR, which is only half the
+        problem: the model may write the post first and ask for the picture second, and
+        in the live run it did - the post was written fifty seconds before the image was
+        requested, so the pairing ran against an empty list.
+
+        Same rule from the other end: this platform's post first, then any post still
+        without a picture. Never a post that already has one - two images for one post is
+        how a founder ends up publishing the wrong picture.
+        """
+        want = self._norm_platform(platform)
+
+        def claim(rows: list) -> bool:
+            for match_platform in (True, False):
+                for p in rows or []:
+                    if not isinstance(p, dict) or p.get("asset_id"):
+                        continue
+                    if match_platform and want and \
+                            self._norm_platform(p.get("platform")) != want:
+                        continue
+                    p["asset_id"] = asset_id
+                    return True
+            return False
+
+        posts = getattr(self, "_posts_this_turn", None)
+        preview = getattr(self, "_preview_this_turn", None)
+        if not posts and not preview:
+            return
+        # Both, because posts_for_founder copies into fresh dicts - patching only the
+        # post would leave the card the founder actually sees without its picture.
+        took = claim(posts)
+        took = claim(preview) or took
+        if took:
+            log.info(f"attached {asset_id[:8]} to a post written earlier this turn")
+

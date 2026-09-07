@@ -1,0 +1,145 @@
+{% extends "_layout.html" %}
+{% block title %}{{ subject }}{% endblock %}
+
+{#
+  The first email a founder gets, sent once onboarding has actually read their site.
+
+  Sent AFTER the read, not on signup, and that is the whole idea. A welcome email that
+  arrives the instant an account exists can only say "welcome" - a paragraph about what
+  the product will one day do for a company it has never looked at. This one arrives with
+  their own category, their own facts and the names of their real competitors in it, so
+  the first thing the product ever sends is evidence that it paid attention.
+
+  It also asks for exactly the things their site does not say. That is the cheapest moment
+  to ask: the founder has just signed up, they are already thinking about their company,
+  and every gap they fill is one the whole team writes with from then on.
+#}
+
+{% block hero_extra %}
+  {% if fact_count %}
+  <div style="margin-top:16px;display:inline-block;background:#7C3AED;border-radius:999px;padding:6px 14px;">
+    <span style="color:#ffffff;font-size:12.5px;font-weight:700;">
+      {{ fact_count }} thing{{ 's' if fact_count != 1 else '' }} read off {{ site_label }}
+    </span>
+  </div>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+  <tr>
+    <td class="gutter" style="padding:28px 34px 0;">
+      <p class="t-primary" style="margin:0 0 18px;color:#26272B;font-size:15.5px;line-height:1.65;">
+        {{ first_name }}, your team is set up{% if company_name %} for {{ company_name }}{% endif %}.
+        Before anyone writes a word for you, they read your site — so the copy sounds like
+        you rather than like a template.
+      </p>
+    </td>
+  </tr>
+
+  {% if category %}
+  <tr>
+    <td class="gutter" style="padding:0 34px;">
+      <table role="presentation" class="panel" cellpadding="0" cellspacing="0" border="0" width="100%"
+             style="background:#F7F7F9;border-radius:12px;">
+        <tr>
+          <td style="padding:16px 18px;">
+            <p style="margin:0 0 4px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
+              What you are
+            </p>
+            <p class="t-primary" style="margin:0;color:#0F0F12;font-size:15px;font-weight:700;">{{ category }}</p>
+            {% if primary_message %}
+            <p class="t-muted" style="margin:10px 0 0;color:#6B7280;font-size:13.5px;line-height:1.6;">
+              &ldquo;{{ primary_message }}&rdquo;
+            </p>
+            {% endif %}
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  {% endif %}
+
+  {% if facts %}
+  <tr>
+    <td class="gutter" style="padding:20px 34px 0;">
+      <p style="margin:0 0 10px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
+        What we took from your site
+      </p>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+        {% for f in facts %}
+        <tr>
+          <td class="rule" style="padding:9px 0;border-bottom:1px solid #F1F1F3;">
+            <p style="margin:0 0 2px;color:#9CA3AF;font-size:11px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;">
+              {{ f.label }}
+            </p>
+            <p class="t-primary" style="margin:0;color:#26272B;font-size:14px;line-height:1.6;">{{ f.value }}</p>
+          </td>
+        </tr>
+        {% endfor %}
+      </table>
+    </td>
+  </tr>
+  {% endif %}
+
+  {% if gaps %}
+  <tr>
+    <td class="gutter" style="padding:22px 34px 0;">
+      {#
+        The ask, and the reason this email is worth opening. These are the questions a
+        buyer asks that nothing on their site answers, so nothing the team writes can
+        answer them either - and a founder can close the whole list in one reply.
+      #}
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"
+             style="background:#FDF8EC;border:1px solid #F0E3BE;border-radius:12px;">
+        <tr>
+          <td style="padding:16px 18px;">
+            <p style="margin:0 0 6px;color:#8A6D1F;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
+              Your site does not say
+            </p>
+            <p style="margin:0 0 8px;color:#5F4D1A;font-size:14px;line-height:1.65;">{{ gaps }}</p>
+            <p style="margin:0;color:#8A6D1F;font-size:13px;line-height:1.6;">
+              Reply with any of these and the whole team writes with them from then on.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  {% endif %}
+
+  {% if competitors %}
+  <tr>
+    <td class="gutter" style="padding:22px 34px 0;">
+      <p style="margin:0 0 8px;color:#9CA3AF;font-size:10.5px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;">
+        Who we are watching
+      </p>
+      <p class="t-primary" style="margin:0;color:#26272B;font-size:14px;line-height:1.6;">{{ competitors }}</p>
+    </td>
+  </tr>
+  {% endif %}
+
+  <tr>
+    <td class="gutter" style="padding:26px 34px 30px;">
+      {#
+        A single button. Two calls to action in a welcome email means neither is the one
+        thing to do next, and the one thing to do next is to say something to Alex.
+      #}
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          <td style="background:#0F0F12;border-radius:10px;">
+            <a href="{{ app_url }}" style="display:inline-block;padding:13px 26px;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;">
+              Open your workspace
+            </a>
+          </td>
+        </tr>
+      </table>
+      <p class="t-muted" style="margin:14px 0 0;color:#9CA3AF;font-size:13px;line-height:1.6;">
+        Anything above wrong? Tell Alex and it is corrected everywhere at once.
+      </p>
+    </td>
+  </tr>
+</table>
+{% endblock %}
+
+{% block footer %}Zavorik AI · You are getting this because you just created a workspace.{% endblock %}

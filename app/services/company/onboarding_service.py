@@ -312,6 +312,17 @@ class OnboardingService:
                 except Exception as e:
                     log.warning(f"Competitor auto-research failed for '{name}': {e}")
 
+            # THE COMPANY'S OWN LOOK, from the same site the crawl just read. It sits
+            # here, with strategy and voice, because it is the same kind of thing: read
+            # once from evidence, then relied on by everyone. Left out, every image made
+            # in the founder's first weeks is built by a system that knows how they sound
+            # and not what they look like.
+            if website:
+                try:
+                    cls._ensure_brand_visuals(company_id, website=website)
+                except Exception as e:
+                    log.warning(f"Brand visual auto-capture failed for {company_id}: {e}")
+
             # Brand strategy AFTER crawl/knowledge - demand gen and every writer read this.
             # Measured: Nucleo onboard crawled knowledge fine but brand_profile stayed empty,
             # so positioning decisions had nothing real to stand on.
@@ -385,6 +396,80 @@ class OnboardingService:
         log.info(f"Brand voice auto-write for {company_id}: "
                  f"{'ok, ' + str(result.get('guidelines_count')) + ' guidelines' if ok else result.get('error')}")
         return {"ok": ok, "guidelines": result.get("guidelines_count")}
+
+    #: How long a reading of a company's own site stays current. Colours and a logo
+    #: hardly move; what a company says about itself, and the numbers on its page, move
+    #: constantly - and the reading is one act, so its shortest-lived part sets the age.
+    _VISUALS_STALE_DAYS = 21
+
+    @classmethod
+    def _ensure_brand_visuals(cls, company_id: str, *, website: str,
+                              force: bool = False) -> dict:
+        """Read the company's visual identity off their own site, once, at signup.
+
+        Strategy says what we claim and voice says how it sounds; this is the third of the
+        same kind and it was the one nobody wrote. Without it the teams have the founder's
+        words and no idea what their work looks like - so the first images are competent,
+        on-palette by accident, and could belong to anyone.
+
+        The capture takes the real logo, the colours the page is actually painted, the
+        typeface, the nouns the product is made of and the figures the page publishes,
+        then derives the visual vocabulary from them. Nothing here asks the founder
+        anything: they typed a URL, and everything else is read.
+
+        Synthetic node, like the strategist above - the identity is company memory, not a
+        department artifact, and Marketing is usually not installed yet at signup.
+        """
+        if not (website or "").strip():
+            return {"ok": False, "error": "no website"}
+        import uuid
+        from app.agents.marketing.creative_designer import CreativeDesigner
+
+        node = {
+            "id": str(uuid.uuid4()),
+            "role": "creative_designer",
+            "name": "Jordan",
+            "department_id": None,
+            "system_prompt": "",
+            "field": "brand visuals",
+        }
+        jordan = CreativeDesigner(company_id, node)
+        # A PRODUCT MOVES, AND A READING DOES NOT. Skipping whenever colours exist meant
+        # a company read once at signup was read once forever: the figures on file kept
+        # saying seven agents while their own page said six. Colours and a logo rarely
+        # change and are not worth re-reading often; what they say about themselves does,
+        # so the age of the reading decides.
+        ident = jordan._load_brand_identity() or {}
+        if not force and ident.get("colors"):
+            age = None
+            read_on = str((ident.get("facts") or {}).get("read_on") or "")
+            if read_on:
+                try:
+                    from datetime import date
+                    y, m, d = (int(x) for x in read_on.split("-"))
+                    age = (date.today() - date(y, m, d)).days
+                except Exception:
+                    age = None
+            if age is not None and age <= cls._VISUALS_STALE_DAYS:
+                log.info(f"Brand visuals read {age}d ago for {company_id} - skip")
+                return {"ok": True, "skipped": True, "reason": "recent"}
+            log.info(f"Brand visuals for {company_id} are "
+                     f"{'undated' if age is None else str(age) + 'd old'} - re-reading")
+        try:
+            result = jordan._capture_brand_from_site({"url": website})
+        except Exception as e:
+            log.warning(f"Brand visual capture failed for {company_id}: {e}")
+            return {"ok": False, "error": str(e)[:160]}
+        first = result[0] if isinstance(result, (list, tuple)) and result else result
+        first = first if isinstance(first, dict) else {}
+        ok = bool(first.get("success"))
+        ident = jordan._load_brand_identity() or {}
+        log.info(f"Brand visuals for {company_id}: "
+                 f"{'ok' if ok else first.get('error')}, "
+                 f"{len(ident.get('terms') or [])} terms, "
+                 f"{len(ident.get('visual_vocabulary') or [])} vocabulary pairs")
+        return {"ok": ok, "terms": len(ident.get("terms") or []),
+                "vocabulary": len(ident.get("visual_vocabulary") or [])}
 
     @staticmethod
     def _ensure_brand_strategy(
@@ -613,4 +698,57 @@ from Available Departments (exactly as spelled above), ordered most relevant fir
             )
         except Exception as e:
             log.warning(f"Profile research re-kick on complete failed for {company_id}: {e}")
+        self._send_welcome_once(company_id)
         return updated
+
+    def _send_welcome_once(self, company_id: str) -> None:
+        """The first email, with what was actually read off their site in it.
+
+        Guarded on a flag rather than on being called once: complete_onboarding re-runs
+        as a net under the signup thread, and a founder who gets the same welcome three
+        times has learned something true about the product on day one.
+
+        Wrapped whole. Onboarding finishing is the thing that matters here; an email that
+        does not send is a log line, never a failed signup.
+        """
+        try:
+            from app.db.client import supabase
+            row = (supabase.table("companies")
+                   .select("name,owner_id,welcome_email_sent")
+                   .eq("id", company_id).maybe_single().execute())
+            company = (row.data if row else None) or {}
+            if company.get("welcome_email_sent"):
+                return
+
+            owner_id = company.get("owner_id")
+            if not owner_id:
+                log.info(f"welcome email: company {company_id[:8]} has no owner yet")
+                return
+            from app.repositories.user_repository import UserRepository
+            user = UserRepository().get_by_user_id(owner_id) or {}
+            to = (user.get("email") or "").strip()
+            if not to:
+                return
+
+            from app.services.company.onboarding_learned_service import learned
+            read = learned(company_id)
+            # NOTHING TO SAY YET IS A REASON TO WAIT, NOT TO SEND. Mid-crawl the payload
+            # is empty, and the whole point of this email is that it is not empty - it
+            # goes out on the next completion, once there is something in it.
+            if read.get("status") == "working":
+                log.info(f"welcome email held for {company_id[:8]} - still reading the site")
+                return
+
+            import asyncio
+            from app.core.email import send_welcome_email
+            sent = asyncio.run(send_welcome_email(
+                to,
+                (user.get("first_name") or "").strip(),
+                company_name=company.get("name") or "",
+                learned=read,
+            ))
+            if sent:
+                supabase.table("companies").update(
+                    {"welcome_email_sent": True}).eq("id", company_id).execute()
+        except Exception as e:
+            log.warning(f"welcome email skipped for {company_id}: {e}")

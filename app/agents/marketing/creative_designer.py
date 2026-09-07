@@ -15,7 +15,8 @@ from pathlib import Path
 from app.agents.base import tool, MEM_SNIPPET_CHARS
 from app.agents.brief_checks import vague_visual_request
 from app.agents.marketing.content_base import ContentBaseAgent
-from app.services.content.art_directions import DIRECTIONS_WITH_PICTURE
+from app.services.content.art_directions import (DIRECTIONS_PICTURE_LED,
+                                                 DIRECTIONS_WITH_PICTURE)
 from app.services.content.asset_generation_service import AssetGenerationService
 from app.core.logger import get_logger
 
@@ -705,6 +706,11 @@ class CreativeDesigner(ContentBaseAgent):
         if (name in self._UNBRANDED_IMAGE_TOOLS
                 and self._brand_logo_path()
                 and not args.get("unbranded")):
+            # THIS IS WHERE THE TWO COMPOSERS ARE CHOSEN BETWEEN. The renderer
+            # (design_creative -> render_art_direction) wins when chromium is up;
+            # the PIL composer (generate_branded_graphic -> compose_branded_image)
+            # is what runs when it is not. Both are real and neither is dead code.
+            #
             # One hop, not branded-graphic-then-renderer. Two defers is how a
             # LinkedIn ask still landed as an unbranded Gemini plate in the
             # images section: Jordan spent the turn bouncing and then shipped
@@ -779,7 +785,10 @@ class CreativeDesigner(ContentBaseAgent):
             return None
 
     def _store_captured_palette(self, url: str, palette: list,
-                                voice: list | None = None) -> None:
+                                voice: list | None = None, *,
+                                ground: str = "", ink: str = "",
+                                font: str = "", terms: list | None = None,
+                                facts: list | None = None) -> None:
         """Write a captured palette into the brand memory every generator already reads.
 
         Captured but not stored, the colours lived only in this tool's return value - so on
@@ -787,23 +796,69 @@ class CreativeDesigner(ContentBaseAgent):
         briefing #0A74DA and #00C1D4 for a brand whose site is violet. This puts them in the
         same place `set_brand_identity` writes to, which is where the design prompts look.
         """
-        if not palette and not voice:
+        if not palette and not voice and not ground:
             return
         import json as _json
+        # `use` says what a colour is FOR, and it was written empty every time - which is
+        # how a list of three violets reached a design prompt with nothing marked as the
+        # surface. The ground goes first because it is most of what a reader sees.
+        colors = []
+        if ground:
+            colors.append({"name": "ground", "hex": ground, "use": "background"})
+        if ink:
+            colors.append({"name": "ink", "hex": ink, "use": "text"})
+        colors += [{"name": "", "hex": c, "use": "accent"} for c in palette]
+        # WHAT WAS ALREADY KNOWN IS NOT LOST BY LOOKING AGAIN. This object is rebuilt
+        # from scratch every capture, so anything a capture cannot see - a visual
+        # vocabulary, an imagery note - disappears the next time anyone re-reads the
+        # site. Carried forward unless this capture has something better.
+        prior = self._load_brand_identity() or {}
         identity = {
-            "colors": [{"name": "", "hex": c, "use": ""} for c in palette],
-            "typography": [],
+            "colors": colors,
+            "typography": ([{"name": font, "use": "headline and body"}] if font else []),
             "logo_rules": (f"Real logo on file, captured from {url}. Composite the file - "
                            f"never let a model draw it."),
-            "imagery_style": "",
+            "imagery_style": prior.get("imagery_style") or "",
+            "visual_vocabulary": prior.get("visual_vocabulary") or [],
         }
+        # THEIR OWN NOUNS. Short by nature - "Deploy Studio", "MCP Protocol", "iNFT Asset
+        # Standard" - and invisible to a reader that starts at eighteen characters, so
+        # until now the system knew what a company sounded like and not what it made.
+        if terms:
+            identity["terms"] = list(terms)[:40]
+        elif prior.get("terms"):
+            identity["terms"] = prior["terms"]
+        # NUMBERS WITH A DATE ON THEM. "7 Live Agents" is a fact while it is current: a
+        # card went out saying seven after the real count had moved to six, because the
+        # only place a number could come from was whoever wrote the headline.
+        if facts:
+            from datetime import date as _date
+            identity["facts"] = {"read_on": _date.today().isoformat(),
+                                 "source": url, "figures": list(facts)[:12]}
+        elif prior.get("facts"):
+            identity["facts"] = prior["facts"]
         # THE WORDS TRAVEL WITH THE COLOURS. Captured and dropped, they changed nothing:
         # with the logo and palette on file, a post for an on-chain agent marketplace still
         # came back saying "AI-Powered Operations". A model writes the genre it recognises
         # unless the company's own nouns are in front of it, and this memory is what every
         # generator reads before it writes.
         identity["voice"] = list(voice or [])[:10]
-        summary = f"Brand visual identity - colours: {', '.join(palette)} (read from {url})"
+        fact_line = ""
+        if identity.get("facts", {}).get("figures"):
+            fact_line = "\nWHAT THEIR OWN PAGE SAYS TODAY (read " + \
+                identity["facts"]["read_on"] + " - quote these, never a remembered " \
+                "number): " + ", ".join(
+                    f"{f.get('value')} {f.get('label')}"
+                    for f in identity["facts"]["figures"][:8]
+                    if isinstance(f, dict))
+        term_line = ("\nTHEIR OWN NOUNS: " + ", ".join(identity["terms"][:24])
+                     if identity.get("terms") else "")
+        summary = (f"Brand visual identity (read from {url})"
+                   + (f"\nGROUND (what their pages sit on): {ground}" if ground else "")
+                   + (f"\nINK (their body text): {ink}" if ink else "")
+                   + (f"\nTYPEFACE: {font}" if font else "")
+                   + f"\nACCENTS: {', '.join(palette)}"
+                   + term_line + fact_line)
         if voice:
             summary += ("\nHOW THIS COMPANY DESCRIBES ITSELF - use these words, do not "
                         "invent a generic software line:\n"
@@ -909,13 +964,31 @@ class CreativeDesigner(ContentBaseAgent):
             return self._err("capture_brand_from_site", str(out.get("error"))[:200])
         palette = out.get("palette") or []
         voice = out.get("voice") or []
-        self._store_captured_palette(url, palette, voice)
+        ground, ink = out.get("ground") or "", out.get("ink") or ""
+        self._store_captured_palette(url, palette, voice, ground=ground, ink=ink,
+                                     font=out.get("font") or "",
+                                     terms=out.get("terms") or [],
+                                     facts=out.get("facts") or [])
+        # THE ONE STEP THAT IS UNDERSTANDING RATHER THAN READING, and it runs here so it
+        # runs once: their ideas paired with the forms that stand for them. Stored, then
+        # every brief for this company is built from the same grammar. A vocabulary
+        # derived per image would be a different opinion each time.
+        try:
+            vocab = self._derive_visual_vocabulary()
+            if vocab:
+                self._merge_brand_identity({"visual_vocabulary": vocab})
+        except Exception as e:
+            log.warning(f"visual vocabulary step skipped: {e}")
         rows = ([["logo", out.get("logo_source") or "-"]]
+                + ([["ground", ground]] if ground else [])
+                + ([["ink", ink]] if ink else [])
+                + ([["typeface", out.get("font")]] if out.get("font") else [])
                 + [["colour", c] for c in palette]
                 + [["their words", v[:70]] for v in voice[:5]])
         self._publish_table(f"Brand captured - {url}", ["what", "value"], rows)
         return (
             {"success": True, "site": out.get("site"), "palette": palette,
+             "ground": ground, "ink": ink, "typeface": out.get("font") or "",
              "logo_saved": bool(out.get("logo_path")),
              "voice": voice[:8],
              "instruction": (
@@ -984,12 +1057,17 @@ class CreativeDesigner(ContentBaseAgent):
             return self._err("generate_branded_graphic",
                              f"background failed: {str(bg.get('error'))[:160]}")
 
+        surface = self._brand_surface()
         out = self._assets.compose_branded_image(
             self.company_id,
             background_path=bg.get("file_path"),
             logo_path=logo,
             layout=layout,
             palette=palette,
+            # What their own pages are painted, so the card looks like it came from the
+            # same company as the site rather than from a house style.
+            ground_hex=surface.get("ground") or "",
+            ink_hex=surface.get("ink") or "",
             kicker=(args.get("kicker") or "").strip(),
             headline=headline,
             subline=(args.get("subline") or "").strip(),
@@ -1010,10 +1088,41 @@ class CreativeDesigner(ContentBaseAgent):
             {"type": "branded_graphic", "asset_id": out.get("asset_id"), "agent": self.ROLE})
 
     def _brand_palette(self) -> list[str]:
-        """The brand's hexes, from the identity capture_brand_from_site stored."""
+        """The brand's ACCENTS, from the identity capture_brand_from_site stored.
+
+        Accents, not every colour on file: the ground and the ink are now stored here too,
+        and callers slice the front of this list into image prompts and canvases. A ground
+        arriving where an accent is expected is how a background colour becomes the colour
+        of the subject. Captures made before colours carried a role have none marked, and
+        for those this returns the whole list exactly as it always did.
+        """
         ident = self._load_brand_identity() or {}
-        return [c.get("hex") for c in (ident.get("colors") or [])
-                if isinstance(c, dict) and c.get("hex")]
+        colors = [c for c in (ident.get("colors") or [])
+                  if isinstance(c, dict) and c.get("hex")]
+        accents = [c["hex"] for c in colors if c.get("use") == "accent"]
+        return accents or [c["hex"] for c in colors]
+
+    def _brand_surface(self) -> dict:
+        """The ground and the ink, when the capture recorded which was which.
+
+        Older captures stored every colour with an empty `use`, so this comes back empty
+        for them rather than guessing - a wrong ground is worse than none, because it is
+        applied with confidence.
+        """
+        ident = self._load_brand_identity() or {}
+        out: dict = {}
+        for c in (ident.get("colors") or []):
+            if not isinstance(c, dict) or not c.get("hex"):
+                continue
+            if c.get("use") == "background" and "ground" not in out:
+                out["ground"] = c["hex"]
+            elif c.get("use") == "text" and "ink" not in out:
+                out["ink"] = c["hex"]
+        fonts = [t.get("name") for t in (ident.get("typography") or [])
+                 if isinstance(t, dict) and t.get("name")]
+        if fonts:
+            out["font"] = fonts[0]
+        return out
 
     def _capture_site(self, args: dict):
         """Photograph a live page so a creative can show the real product."""
@@ -1157,10 +1266,22 @@ class CreativeDesigner(ContentBaseAgent):
         # nothing about the picture, while a description of a scene says everything. So
         # the text goes back, and the component whose job this is decides what it means.
         # An explicit `request` argument still wins when a caller has the founder's words.
+        surface = self._brand_surface()
         return direct(
             content,
             brand_voice=voice,
             palette=self._brand_palette(),
+            ground=surface.get("ground") or "",
+            ink=surface.get("ink") or "",
+            typeface=surface.get("font") or "",
+            # WHAT THE COMPANY WAS UNDERSTOOD TO BE, read once at signup and carried into
+            # every brief since - see _derive_visual_vocabulary.
+            vocabulary=(self._load_brand_identity() or {}).get("visual_vocabulary") or [],
+            figures=self._dated_figures(),
+            # THE STRATEGY THE WRITERS ALREADY HAVE. Jordan's own prompt carries it and
+            # the Director's did not, so the picture could be right about the product and
+            # silent about why the company exists.
+            stands_for=self._stands_for(),
             site_url=site,
             platform=(args.get("platform") or "").strip(),
             request=(args.get("request") or getattr(self, "_task", "") or "").strip(),
@@ -1254,33 +1375,167 @@ class CreativeDesigner(ContentBaseAgent):
             if not prompt:
                 return None
             hexes = [c for c in (self._brand_palette() or []) if str(c).startswith("#")][:3]
-            gen = self._assets.generate_image(
-                self.company_id,
-                prompt=(
-                    # The scene is whatever was asked for. Two things are added rather
-                    # than requested: generated TEXT is always refused, because type is
-                    # composited on afterwards - and PEOPLE are refused unless the
-                    # Director answered that the founder asked for them. That answer is
-                    # `asset_need.people`; told in the prompt not to draw an abstract
-                    # noun as a person, it drew one twice anyway, so the instruction is
-                    # applied here instead of hoped for.
+
+            # A BODY DESCRIBED AS A MATERIAL. The brief that produced a human figure on a
+            # card about software said "polished glass-like humanoid form" in MATERIAL,
+            # three lines above "no figures of any kind" - and the generator followed the
+            # specific instruction over the generic one, which is the right way to read a
+            # contradiction. Caught in the words, before an image is paid for; the vision
+            # check below still covers a figure that arrives unannounced.
+            if not need.get("people"):
+                from app.services.content.brand_fidelity import figure_words_in
+                named_body = figure_words_in(prompt)
+                if named_body:
+                    log.warning(f"brief asks for {named_body} while people is false - "
+                                f"rewriting it as an object")
+                    prompt = (
+                        f"{prompt}\n"
+                        f"CORRECTION: the description above names {', '.join(named_body)}. "
+                        f"There is to be no body, no figure and nothing humanoid in this "
+                        f"frame. Draw the same idea as an OBJECT or a MATERIAL - a form, a "
+                        f"structure, a surface - with no anatomy of any kind.")
+
+            # A SURFACE THAT WANTS LETTERING. The briefs got specific about what each
+            # company actually makes - which is the point - and specific subjects come
+            # with screens on them: "a screen glowing with payroll data", "a sensor
+            # panel displaying a live readout". The frame forbids characters because no
+            # generator can spell them, so the machine stays and the glass goes dark.
+            from app.services.content.brand_fidelity import lettered_surface_words_in
+            lettered = lettered_surface_words_in(prompt)
+            if lettered:
+                log.warning(f"brief names {lettered} in a frame that carries no letters - "
+                            f"keeping the object, emptying the surface")
+                prompt = (
                     f"{prompt}\n"
-                    + ("" if need.get("people") else
-                       "No people and no figures of any kind in the frame - not a "
-                       "silhouette, not a hand, not a crowd.\n")
-                    + "No writing, no letters, no numbers, no logos and no symbols "
-                      "anywhere in the frame - type is placed over this afterwards.\n"
-                    + (f"Colour is drawn from {', '.join(hexes)}. " if hexes else "")
-                    + "Broad shapes, deep shadow, one source of light."
-                ),
-                platform=platform, style="minimal",
-                # MATCH AN APPROVED PIECE WHEN ASKED TO. This is the free half of what a
-                # paid custom style sells: one look, approved once, carried across a set.
-                reference_image_path=style_ref or None,
-                dimensions=f"{width}x{height}",
-                agent_role=self.ROLE, department_id=self._dept_id,
-                tags=["resolved", "ai-backdrop"], text_in_image=None,
-            )
+                    f"CORRECTION: the description above names {', '.join(lettered)}. "
+                    f"NOTHING in this frame may signify - it may only exist. A screen is "
+                    f"dark or shows one field of colour; a panel is blank; a surface is "
+                    f"unmarked. Anything named as an icon, symbol or glyph becomes a "
+                    f"plain physical form with no meaning attached - a shape, a volume, "
+                    f"a material - never a mark that stands for something, because that "
+                    f"is drawn as broken type. Keep the objects themselves; they belong "
+                    f"in the frame. The words for this piece are set in real type "
+                    f"afterwards.")
+
+            # SAID FOR THIS PICTURE, NOT ONCE IN THE BRIEF. The rule about varying what
+            # sits inside a repeated container is in the Director's own instructions and
+            # the last generation ignored it - seven identical modules for a registry of
+            # different agents, which reads as servers. The corrections that hold are the
+            # ones appended here, against this subject.
+            if need.get("distinct_set"):
+                prompt = (
+                    f"{prompt}\n"
+                    f"THESE ARE DIFFERENT THINGS, NOT ONE THING REPEATED. The housing or "
+                    f"arrangement stays regular - same frame, same spacing, same light - "
+                    f"and each occupant is VISIBLY its own: vary the profile, the "
+                    f"proportion, the surface, the finish. One ribbed, one smooth, one "
+                    f"faceted, one rounded. Identical copies read as infrastructure; "
+                    f"these are meant to read as a set of distinct things held in one "
+                    f"system.")
+
+            def _ask(extra: str = ""):
+                return self._backdrop(
+                    prompt=prompt, width=width, height=height, hexes=hexes,
+                    platform=platform, style_ref=style_ref,
+                    allow_people=bool(need.get("people")), extra=extra)
+
+            gen = _ask()
+            if not (gen and gen.get("success") and hexes):
+                return gen if (gen and gen.get("success")) else None
+
+            # THE PALETTE WAS BRIEFED AND NEVER VERIFIED. The brief for a violet brand
+            # said "Colour is drawn from #6f35b2, #ac64f7" and a cobalt disc came back;
+            # the only check that reads the pixels asks whether visible TEXT names
+            # another company. See brand_fidelity - it is arithmetic on the pixels, costs
+            # no call, and declines to judge a piece with no large coloured area, since a
+            # cream ground with dark type is right and its only saturated pixels are the
+            # mark.
+            from app.services.content.brand_fidelity import (colour_note,
+                                                              colour_verdict,
+                                                              has_lettering,
+                                                              has_people)
+
+            # A WORD NOBODY WROTE. Three layers forbid lettering - the brief at length,
+            # the backdrop prompt in one line, the vocabulary filtered for anything that
+            # could carry type - and a card still came back with "Muia Coct" across the
+            # top, after a badge reading "ac64f" and a disc stamped B. Every layer said
+            # it; nothing looked. This looks, and it runs before the figure check because
+            # a figure is off-brand while a nonsense word is simply broken.
+            lettered = has_lettering(gen.get("file_path") or "")
+            if lettered:
+                log.warning("backdrop came back with lettering in it - asking once more "
+                            "without it")
+                again = _ask("THE LAST ATTEMPT PUT WRITING IN THE FRAME - letters, a "
+                             "word or a number, which came out as nonsense because no "
+                             "generator can spell. There must be NO type anywhere: not "
+                             "on the object, not on a surface, not floating, not partial "
+                             "or cut off at an edge. Only material, structure and light.")
+                if again and again.get("success"):
+                    if has_lettering(again.get("file_path") or "") is not True:
+                        gen = again
+                    else:
+                        log.error("lettering again on the second attempt - refusing the "
+                                  "backdrop, falling back to a designed ground")
+                        return None
+                else:
+                    return None
+            elif lettered is None:
+                log.info("lettering check unavailable for this backdrop")
+
+            # A PERSON NOBODY ASKED FOR. The prompt forbids figures in as many words and
+            # this generator drew a translucent human body on a card about software -
+            # the same way it letters a hex into a frame that forbids writing. Stated
+            # twice already; checking the result is what worked for colour.
+            if not need.get("people"):
+                found = has_people(gen.get("file_path") or "")
+                if found:
+                    log.warning("backdrop came back with a human figure in it - "
+                                "asking once more without one")
+                    again = _ask("THE LAST ATTEMPT PUT A HUMAN FIGURE IN THE FRAME. "
+                                 "There must be no body, no silhouette, no hands, no "
+                                 "humanoid or android form of any kind. Draw the OBJECT "
+                                 "or the material, alone.")
+                    if again and again.get("success"):
+                        if has_people(again.get("file_path") or "") is not True:
+                            gen = again
+                        else:
+                            log.error("a figure again on the second attempt - refusing "
+                                      "the backdrop, falling back to a designed ground")
+                            return None
+                    else:
+                        return None
+                elif found is None:
+                    # Could not look. Says so rather than passing it as clean.
+                    log.info("people check unavailable for this backdrop")
+
+            verdict = colour_verdict(gen.get("file_path") or "", hexes)
+            if verdict and verdict.get("off_brand"):
+                log.warning(
+                    f"backdrop came back {verdict['degrees_off']}deg off the brand "
+                    f"(hue {verdict['hue']}, {int(verdict['share'] * 100)}% of frame) - "
+                    f"asking once more")
+                again = _ask(colour_note(verdict, hexes))
+                if again and again.get("success"):
+                    second = colour_verdict(again.get("file_path") or "", hexes)
+                    # Keep whichever landed closer; a newer miss is not an improvement.
+                    if (not second or not second.get("off_brand")
+                            or second["degrees_off"] < verdict["degrees_off"]):
+                        gen, verdict = again, second
+                    else:
+                        log.info("second attempt was no closer - keeping the first")
+                if verdict and verdict.get("off_brand"):
+                    # REFUSED, NOT SHIPPED. Asked twice with the miss quoted back, the
+                    # generator returned a blue bottle for a violet brand and the photo
+                    # direction bled it to all four edges, taking the brand's cream ground
+                    # with it. Returning nothing sends this to the designed-ground path -
+                    # the one that made the cards that actually look like the company -
+                    # which the resolver already falls to when no image is produced.
+                    log.error(
+                        f"backdrop refused: {verdict['degrees_off']}deg off the brand "
+                        f"after two attempts (hue {verdict['hue']}, "
+                        f"{int(verdict['share'] * 100)}% of frame). Falling back to a "
+                        f"designed ground - the generator would not honour the palette.")
+                    return None
             return gen if gen.get("success") else None
 
         return resolve_asset(
@@ -1295,6 +1550,73 @@ class CreativeDesigner(ContentBaseAgent):
             only=only,
         )
 
+
+    @staticmethod
+    def _palette_words(hexes: list) -> str:
+        """The palette as words. NEVER as hex.
+
+        A backdrop came back with "AC64F" lettered across it in the same prompt that
+        forbids writing: the generator read "#ac64f7" as a string to draw. It does not
+        honour hex as colour either - measured 51.8 and 39.8 degrees off, twice running -
+        so the code is pure harm here. Words are the form it can follow, and no word in
+        the prompt looks like something to letter.
+
+        Hex stays everywhere it IS honoured: the drawn grounds, the HTML directions, the
+        composed cards. Those are code reading a colour, not a model reading a prompt.
+        """
+        from app.services.content.brand_fidelity import palette_words
+        return palette_words(hexes)
+
+    def _backdrop(self, *, prompt: str, width: int, height: int, hexes: list,
+                  platform: str, style_ref: str | None, allow_people: bool,
+                  extra: str = "") -> dict | None:
+        """Generate one background. `extra` is appended when asking a second time.
+
+        Written once and called twice on purpose: a retry that rebuilds the prompt from
+        memory is a second prompt, and the two drift.
+        """
+        return self._assets.generate_image(
+            self.company_id,
+            prompt=(
+                # The scene is whatever was asked for. Two things are added rather than
+                # requested: generated TEXT is always refused, because type is composited
+                # on afterwards - and PEOPLE are refused unless the Director answered that
+                # the founder asked for them. That answer is `asset_need.people`; told in
+                # the prompt not to draw an abstract noun as a person, it drew one twice
+                # anyway, so the instruction is applied here instead of hoped for.
+                f"{prompt}\n"
+                + ("" if allow_people else
+                   "No people and no figures of any kind in the frame - not a "
+                   "silhouette, not a hand, not a crowd.\n")
+                + "No writing, no letters, no numbers, no logos and no symbols "
+                  "anywhere in the frame - type is placed over this afterwards.\n"
+                + (f"Colour is drawn from {self._palette_words(hexes)}. " if hexes else "")
+                + (f"\n{extra}" if extra else "")
+            ),
+            platform=platform,
+            # NO STYLE HINT, BECAUSE THE BRIEF IS THE STYLE. Two fixed instructions used
+            # to close every prompt - "Broad shapes, deep shadow, one source of light."
+            # from here, and "Clean, minimal design with lots of whitespace. Simple
+            # geometry." from style="minimal" - and together they are a complete art
+            # direction that nobody chose for the piece. It is also the art direction that
+            # kept coming back: one simple form, one lamp, a lot of empty floor, and a
+            # near-black frame for a company whose own site is warm cream.
+            #
+            # They lose to nothing, because they arrive AFTER the brief and sound more
+            # specific: a brief asking for rim light and a gentle fill is answered by "one
+            # source of light" four lines later. "minimal design" also carries the word
+            # the brief bans outright, for pulling the generator toward flat vector art.
+            #
+            # The Director names material, light, lens, composition and ground, per piece.
+            # `general` is the existing way to say "add no style hint".
+            style="general",
+            # MATCH AN APPROVED PIECE WHEN ASKED TO. This is the free half of what a paid
+            # custom style sells: one look, approved once, carried across a set.
+            reference_image_path=style_ref or None,
+            dimensions=f"{width}x{height}",
+            agent_role=self.ROLE, department_id=self._dept_id,
+            tags=["resolved", "ai-backdrop"], text_in_image=None,
+        )
 
     def _design_creative(self, args: dict):
         """Render a branded asset as a web page - the path that stops it looking generated.
@@ -1372,7 +1694,7 @@ class CreativeDesigner(ContentBaseAgent):
         if (args.get("art_direction")
                 and (brief.get("asset_need") or {}).get("founder_asked") in (
                     "picture", "generated_picture")
-                and direction not in DIRECTIONS_WITH_PICTURE):
+                and direction not in DIRECTIONS_PICTURE_LED):
             direction = "photo"
         params = args.get("composition_params")
         if not isinstance(params, dict):
@@ -1408,31 +1730,29 @@ class CreativeDesigner(ContentBaseAgent):
         # AI art, which is the thing being avoided. Their own site does exactly this.
         backdrop = (args.get("backdrop") or "").strip()
         if backdrop and not shot_path:
-            direction = "photo"
+            # ONE PLACE BUILDS THIS PROMPT. `_backdrop` exists precisely so a second
+            # caller cannot write its own from memory - "the two drift", says its
+            # docstring - and this branch had drifted in every way the docstring warns
+            # about: a fixed art direction that flattened every scene, and an explanation
+            # about type sitting over the picture under a veil, which stopped being true
+            # when `editorial` and `spotlight` were given a picture half of their own.
+            #
+            # THE SCENE IS THE CALLER'S. This used to wrap whatever was asked for in
+            # "Abstract ... no subject: no people, no objects that can be named", so a
+            # brief describing a launch crowd came back as a texture. That was an
+            # aesthetic policy and the founder has taken it off; the one constraint that
+            # stays is technical, and it lives in `_backdrop` with the rest.
             hexes = [c for c in (self._brand_palette() or []) if str(c).startswith("#")][:3]
-            gen = self._assets.generate_image(
-                self.company_id,
-                prompt=(
-                    # THE SCENE IS THE CALLER'S. This used to wrap whatever was asked for
-                    # in "Abstract ... no subject: no people, no objects that can be
-                    # named", so a brief describing a launch crowd or a skyline came back
-                    # as a texture. That was an aesthetic policy, and the founder has
-                    # taken it off. What stays is the one constraint that is technical:
-                    # the headline is composited on top afterwards, so letters generated
-                    # INSIDE the picture collide with the type that lands over them.
-                    f"{backdrop}\n"
-                    "No writing, no letters, no numbers, no logos and no symbols anywhere "
-                    "in the frame - type is placed over this afterwards.\n"
-                    + (f"Colour is drawn from {', '.join(hexes)}. " if hexes else "")
-                    + "It will sit behind headline type under a dark veil, so it must read "
-                      "in one glance: broad shapes, deep shadow, one source of light, and "
-                      "no fine detail to compete with words. Leave the lower half quiet."
-                ),
-                platform=platform, style="minimal",
-                dimensions=f"{w}x{h}",
-                agent_role=self.ROLE, department_id=self._dept_id,
-                tags=["backdrop", "generated"], text_in_image=None,
-            )
+            # ONLY WHEN THERE IS NOWHERE ELSE TO PUT IT. Forcing `photo` unconditionally
+            # locked a piece into a full-bleed photograph even where the direction chosen
+            # for it has a picture half - which is now most of them.
+            if direction not in DIRECTIONS_WITH_PICTURE:
+                direction = "photo"
+            gen = self._backdrop(
+                prompt=backdrop, width=w, height=h, hexes=hexes, platform=platform,
+                style_ref=style_ref,
+                allow_people=bool((brief.get("asset_need") or {}).get("people")),
+            ) or {}
             if not gen.get("success"):
                 return self._err(
                     "design_creative",
@@ -1481,6 +1801,11 @@ class CreativeDesigner(ContentBaseAgent):
             return self._assets.render_art_direction(
                 self.company_id, direction=direction, width=w, height=h,
                 palette=self._brand_palette(), logo_path=logo, screenshot_path=shot_path,
+                # What their own pages are painted. Without it every direction here
+                # opened on a hardcoded near-black, whatever the brand looked like.
+                ground_hex=(self._brand_surface().get("ground") or ""),
+                ink_hex=(self._brand_surface().get("ink") or ""),
+                typeface=(self._brand_surface().get("font") or ""),
                 # THE KICKER IS THE BRAND'S NAME, AND THAT IS A FACT ON FILE, NOT
                 # SOMETHING TO WRITE. Left to the agent it came back "YOURCOMPANY" -
                 # a placeholder set beside the real logo, on an asset meant to ship.
@@ -1917,6 +2242,275 @@ class CreativeDesigner(ContentBaseAgent):
             return data if isinstance(data, dict) else None
         except Exception:
             return None
+
+    def _derive_visual_vocabulary(self) -> list:
+        """Their recurring ideas, each paired with the form that stands for it.
+
+        Built from what the company already published - the nouns their product is made
+        of, the sentences they wrote about it, the flow their own page lays out - so
+        nobody has to describe their visual world to us. That is the whole difference
+        between this and a prompt box: a prompt is typed for one picture, and this is
+        derived once and holds for every picture after it.
+
+        Written at capture and left alone afterwards. A vocabulary re-derived per image is
+        not a vocabulary - it is a fresh opinion each time, and the brand looks different
+        on Tuesday.
+        """
+        ident = self._load_brand_identity() or {}
+        terms = [t for t in (ident.get("terms") or []) if isinstance(t, str)]
+        voice = [v for v in (ident.get("voice") or []) if isinstance(v, str)]
+        # ENOUGH TO READ, OR NOTHING. A render that times out comes back as a shell -
+        # measured on a site that had given 37 terms an hour earlier and gave one
+        # sentence and no terms on the next call. Derived from that, the vocabulary was a
+        # single pair invented out of the company's name, and it would have been stored
+        # and read by every brief afterwards. A vocabulary from nothing is worse than
+        # none, because none leaves the Director working from the copy in front of it.
+        if len(terms) < 6 and len(voice) < 4:
+            log.info(f"visual vocabulary skipped - the capture returned "
+                     f"{len(terms)} terms and {len(voice)} sentences, too little to read")
+            return []
+        figures = ((ident.get("facts") or {}).get("figures") or [])
+        hexes = [str(c) for c in (self._brand_palette() or [])
+                 if str(c).startswith("#")][:3]
+        evidence = []
+        if terms:
+            evidence.append("THE NOUNS THEIR PRODUCT IS MADE OF:\n"
+                            + ", ".join(terms[:36]))
+        if voice:
+            evidence.append("WHAT THEY SAY THEY DO:\n"
+                            + "\n".join(f"- {v}" for v in voice[:10]))
+        if figures:
+            evidence.append("NUMBERED OR MEASURED ON THEIR OWN PAGE:\n"
+                            + ", ".join(f"{f.get('value')} {f.get('label')}"
+                                        for f in figures[:10] if isinstance(f, dict)))
+        try:
+            from app.services.content.creative_director import (FRAME_RULES,
+                                                               METAPHOR_RULE)
+            out = self.llm_json(
+                "You are building one company's VISUAL VOCABULARY: the handful of ideas "
+                "their work keeps returning to, and what each one should look like in a "
+                "photograph.\n\n"
+                "Read the evidence and find THEIR recurring ideas - the things this "
+                "company is actually about, in the words they themselves use. Do not "
+                "reach for the ideas a company in their industry usually has; reach for "
+                "the ones on their own page.\n\n"
+                "For each idea, say what form stands for it - what a camera would see. A "
+                "form is material and arrangement: how many things, how they sit, what "
+                "they are made of, what happens to them.\n\n"
+                # THE SAME RULES THE BRIEF IS BUILT FROM, not a shorter list written
+                # here. Given its own, this step asked in one call for a hand on a
+                # button, a web of nodes joined by lines, an avatar, a page of glowing
+                # ledger entries and a flowchart - every one of them forbidden, every
+                # one of them a failure already paid for once.
+                + FRAME_RULES + METAPHOR_RULE + "\n"
+                + (f"THEIR COLOURS, and no others: {', '.join(hexes)}. A form named "
+                   f"in a colour they do not use is not their vocabulary.\n\n"
+                   if hexes else "")
+                + "The test of a good pairing is that two different ideas get two "
+                "different "
+                "pictures. If a form would fit half the list, it is describing a mood "
+                "rather than an idea, and a mood is the same for every company on earth.\n\n"
+                "Six to nine pairs. Keep each form to one clause.\n"
+                'Return JSON: {"vocabulary": [{"idea": "their word for it", '
+                '"form": "what a camera would see"}]}',
+                "\n\n".join(evidence)[:4000], max_tokens=900)
+        except Exception as e:
+            log.warning(f"visual vocabulary could not be derived: {e}")
+            return []
+        pairs = self._vocabulary_faults(self._clean_vocabulary(out), hexes)
+        bad = [p for p in pairs if p["why"]]
+        if bad:
+            # RE-ASKED ONCE, NAMED. The same shape as a backdrop that came back the wrong
+            # colour: say what was wrong with which line, ask again for those only, and
+            # keep whatever comes back clean.
+            faults = "; ".join(p["idea"] + ": names " + ", ".join(p["why"])
+                               for p in bad)
+            log.info("vocabulary re-asked for " + str(len(bad)) + " ideas - "
+                     + faults[:160])
+            try:
+                again = self.llm_json(
+                    "Some pairings named things that cannot be photographed without "
+                    "breaking. Rewrite ONLY these, keeping the same idea.\n\n"
+                    "A form that works is material, arrangement and light and nothing "
+                    "else: what the things are made of, how many there are, how they sit "
+                    "together, how they are lit. No object with a job - no device, no "
+                    "coin, no screen, no console. A shape and a surface cannot carry "
+                    "lettering, and that is the whole point.\n\n"
+                    + FRAME_RULES + "\n\n"
+                    + "What was wrong: " + faults + "\n\n"
+                    + 'Return JSON: {"vocabulary": [{"idea": ..., "form": ...}]}',
+                    "\n".join(p["idea"] for p in bad)[:600], max_tokens=700)
+                fixed = {p["idea"]: p for p in self._vocabulary_faults(
+                    self._clean_vocabulary(again), hexes) if not p["why"]}
+                pairs = [fixed.get(p["idea"], p) for p in pairs]
+            except Exception as e:
+                log.debug("vocabulary re-ask skipped: " + str(e))
+        # WHAT STILL NAMES A BODY OR A LETTERED SURFACE IS DROPPED, because it would be
+        # stored and read by every brief this company ever gets.
+        keep = [{"idea": p["idea"], "form": p["form"]} for p in pairs if not p["why"]]
+        if len(keep) < len(pairs):
+            log.info("vocabulary: dropped " + str(len(pairs) - len(keep))
+                     + " pairs that still named a body or a lettered surface")
+        # THREE IS THE FLOOR. Tightened once too far, this returned a single surviving
+        # pair - and one pair is not a grammar, it is one opinion that would then be
+        # reached for on every post whatever the post said. Storing it would also replace
+        # a fuller vocabulary already on file with something worse. Below the floor
+        # nothing is stored, and the Director works from the copy in front of it, which is
+        # what it did before any of this existed.
+        if len(keep) < 3:
+            log.warning("vocabulary: only " + str(len(keep)) + " pairs survived the "
+                        "checks - keeping none rather than storing a grammar of one")
+            return []
+        return keep[:9]
+
+    def _vocabulary_faults(self, rows: list, hexes: list) -> list:
+        """Ask, once, which of these forms could not be photographed as written.
+
+        The word checks in `_clean_vocabulary` run first and cost nothing, and they are
+        why this is asked of a short list rather than of everything. What they cannot do
+        is recognise a phrasing nobody wrote down: "a screen showing a UI" is on the list
+        and "a curved screen filled with dynamic graphs" is the same fault in words the
+        list has never seen. Growing the list one phrasing at a time is a race it loses.
+
+        Asked here rather than at generation time because a vocabulary is derived once per
+        company and then read by every brief afterwards - one call against the whole list,
+        weighed against months of pictures built on it.
+
+        Fails OPEN: an unreadable answer leaves the word checks' verdict standing rather
+        than discarding a vocabulary the founder would otherwise have.
+        """
+        if not rows:
+            return rows
+        listing = "\n".join(f"{i + 1}. {r['idea']} -> {r['form']}"
+                            for i, r in enumerate(rows))
+        try:
+            out = self.llm_json(
+                "Each line pairs an idea with the picture meant to stand for it. Say "
+                "which lines could NOT be photographed as written.\n\n"
+                "A line fails if its picture contains: anything that displays or carries "
+                "characters, however phrased - a screen, a panel, a readout, a gauge, a "
+                "graph, code, a label, a symbol; a person or any part of one; or a "
+                "diagram - nodes joined by lines, a network web, arrows, a flow of steps. "
+                "A line also fails if its form is a thing the world normally STAMPS or "
+                "engraves - a coin, a token, a medal, a plaque, a seal. Nobody asks for "
+                "the lettering and it arrives anyway: asked for a translucent token, this "
+                "generator returned a violet disc with a large letter B on it, and the "
+                "post went out with it. Name the material and the shape instead of the "
+                "object that carries a mark. "
+                "Those are not style preferences: no image generator can draw type "
+                "without producing broken letters, and a diagram is a slide rather than a "
+                "photograph.\n"
+                + (f"A line also fails if it names a colour outside {', '.join(hexes)} - "
+                   f"gold, blue and neon are not this company's colours.\n" if hexes else "")
+                + "A line PASSES when its picture is material, arrangement and light: "
+                  "forms, surfaces, structure, how they sit, how they are lit. Made "
+                  "things PASS - a panel, a module, a rack, a port, a connector, a rail, "
+                  "a machined slot - as long as nothing on them reads. Things joined or "
+                  "ordered PASS: a cable, a row, one part seated in another. Only the "
+                  "text, the person and the slide-diagram fail. Be strict about those "
+                  "three and generous about everything else - a list where everything is "
+                  "a smooth featureless shape describes no company at all.\n"
+                  'Return JSON: {"failed": [{"n": 1, "fault": "three words"}]}',
+                listing[:2000], max_tokens=500)
+        except Exception as e:
+            log.debug(f"vocabulary judgement unavailable: {e}")
+            return rows
+        for row in ((out or {}).get("failed") or []):
+            if not isinstance(row, dict):
+                continue
+            try:
+                idx = int(row.get("n")) - 1
+            except Exception:
+                continue
+            if 0 <= idx < len(rows):
+                fault = str(row.get("fault") or "unphotographable").strip()[:60]
+                if fault not in rows[idx]["why"]:
+                    rows[idx]["why"] = list(rows[idx]["why"]) + [fault]
+        return rows
+
+    @staticmethod
+    def _clean_vocabulary(out: dict | None) -> list:
+        """Shape the answer, and say which forms name something unphotographable.
+
+        The two checks are the ones already run on a brief before an image is paid for: a
+        body named as a material, and a surface whose job is to carry characters. A
+        vocabulary is stored and reused, so catching it here is one level earlier and
+        costs nothing.
+        """
+        from app.services.content.brand_fidelity import (figure_words_in,
+                                                         lettered_surface_words_in)
+        rows = []
+        for row in ((out or {}).get("vocabulary") or []):
+            if not isinstance(row, dict):
+                continue
+            idea = str(row.get("idea") or "").strip()[:60]
+            form = str(row.get("form") or "").strip()[:200]
+            if not (idea and form):
+                continue
+            rows.append({"idea": idea, "form": form,
+                         "why": figure_words_in(form) + lettered_surface_words_in(form)})
+        return rows[:9]
+
+    def _merge_brand_identity(self, changes: dict) -> None:
+        """Change part of the stored identity without rebuilding the rest of it.
+
+        The capture writes the whole object; everything else that needs to add one field
+        goes through here, so adding a vocabulary cannot drop a palette.
+        """
+        import json as _json
+        ident = dict(self._load_brand_identity() or {})
+        ident.update({k: v for k, v in (changes or {}).items() if v})
+        if not ident:
+            return
+        try:
+            self._memory.save(
+                self.company_id, self._BRAND_TYPE,
+                "Brand visual identity\n" + _json.dumps(ident, ensure_ascii=False))
+        except Exception as e:
+            log.warning(f"could not update brand identity: {e}")
+
+    def _stands_for(self) -> str:
+        """The company's purpose, in the few lines a picture can act on.
+
+        The full strategy block is written for writers and is mostly about sentences -
+        which category to claim, which words to avoid, what a reader should end up
+        believing. A picture can use the last of those and the worldview; the rest would
+        just be noise in a brief about material and light.
+        """
+        try:
+            p = self._recall_brand_profile() or {}
+        except Exception as e:
+            log.debug(f"brand profile unavailable: {e}")
+            return ""
+        bits = []
+        if p.get("company_category"):
+            bits.append(f"They are: {p['company_category']}")
+        if p.get("core_worldview"):
+            bits.append(f"What they believe: {p['core_worldview']}")
+        mh = p.get("messaging_hierarchy") or {}
+        if isinstance(mh, dict) and mh.get("primary_message"):
+            bits.append("What a reader should leave believing: "
+                        + str(mh["primary_message"]))
+        return "\n".join(bits)[:900]
+
+    def _dated_figures(self) -> dict:
+        """The figures on file, with their age worked out.
+
+        A number read from a company's own page is a fact on the day it was read and a
+        guess a month later - the founder watched a card say seven agents when the site
+        said six. The reading has always carried its date; this is what makes anything
+        depend on it.
+        """
+        facts = dict((self._load_brand_identity() or {}).get("facts") or {})
+        read_on = str(facts.get("read_on") or "")
+        if read_on:
+            try:
+                from datetime import date
+                y, m, d = (int(x) for x in read_on.split("-"))
+                facts["days_old"] = (date.today() - date(y, m, d)).days
+            except Exception:
+                pass
+        return facts
 
     def _load_brand_identity(self) -> dict | None:
         import json

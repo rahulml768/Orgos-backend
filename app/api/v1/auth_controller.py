@@ -53,7 +53,18 @@ def sync_user(
         # only one of them can be the stored form.
         from app.messaging.adapters.whatsapp import normalise_phone
         update["phone_number"] = normalise_phone(body.phone_number) or None
-    profile = repo.update_profile(auth["user_id"], update) or repo.get_by_user_id(auth["user_id"])
+    if body.avatar_url is not None:
+        raw = (body.avatar_url or "").strip()
+        if raw and len(raw) > 700_000:
+            return error("Photo is too large. Try a smaller image.", code="AVATAR_TOO_LARGE", status_code=400)
+        update["avatar_url"] = raw or None
+    try:
+        profile = repo.update_profile(auth["user_id"], update) or repo.get_by_user_id(auth["user_id"])
+    except Exception as e:
+        # avatar_url lands only after migration 113. Name/phone must still save.
+        log.warning(f"auth sync update failed, retrying without avatar: {e}")
+        update.pop("avatar_url", None)
+        profile = repo.update_profile(auth["user_id"], update) or repo.get_by_user_id(auth["user_id"])
     return success(data=container.auth._public_profile(profile or {}), message="Profile updated")
 
 

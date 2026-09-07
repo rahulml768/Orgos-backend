@@ -353,7 +353,12 @@ class ContentCritic:
     def _judge(self, text: str, *, sources: str, company_name: str,
                channel: str) -> dict | None:
         try:
-            from app.agents.ceo.agent import _default_use_gemini, _llm_call
+            # WALKS THE CHAIN. This called _llm_call directly and returned None on any
+            # failure; the caller reads None as "no opinion" and publishes. So when the
+            # one provider it asked was rate-limited, the check that decides whether a
+            # post is publishable simply stopped having views - silently, on the same
+            # turn that shipped a post with two invented figures in it.
+            from app.agents.ceo.agent import _llm_call_resilient
 
             user = (
                 f"COMPANY: {company_name or 'unknown'}\n"
@@ -362,8 +367,8 @@ class ContentCritic:
                 f"{_proof_available_line(sources)}"
                 f"THE POST:\n{text[:4000]}\n\nJudge it."
             )
-            resp = _llm_call(
-                _default_use_gemini(), grok_fast=True,
+            resp = _llm_call_resilient(
+                grok_fast=True,
                 messages=[{"role": "system", "content": self._SYSTEM},
                           {"role": "user", "content": user}],
                 temperature=0.1, max_tokens=900,

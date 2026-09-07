@@ -358,9 +358,9 @@ class MeetingPrepService:
         property, not a saving: with no tools there is nothing for the model to "research",
         so it cannot dress a guess about the meeting up as a finding."""
         try:
-            from app.agents.ceo.agent import _llm_call, _default_use_gemini
+            from app.agents.ceo.agent import _llm_call, _use_primary_provider
             resp = _llm_call(
-                _default_use_gemini(), grok_fast=True,
+                _use_primary_provider(), grok_fast=True,
                 messages=[
                     {"role": "system", "content": _FOLLOWUP_SYSTEM},
                     {"role": "user", "content": f"{context}\n\nWrite the nudge."},

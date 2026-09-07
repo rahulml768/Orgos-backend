@@ -192,10 +192,10 @@ class SocialMediaManager(ContentBaseAgent):
             ),
             "PRODUCE": (
                 "turning content into platform-ready posts and getting them out - adapt "
-                "copy per platform, build the publish queue, plan a cross-platform "
-                "rollout, recycle evergreen copy by category, and schedule a post "
-                "(through approval)",
-                ("adapt_posts_for_platforms", "posting_queue", "cross_post_rollout",
+                "copy per platform, GET THE IMAGE for a post, build the publish queue, "
+                "plan a cross-platform rollout, recycle evergreen copy by category, and "
+                "schedule a post (through approval)",
+                ("adapt_posts_for_platforms", "request_image", "posting_queue", "cross_post_rollout",
                  "schedule_social_post", "submit_campaign_for_approval",
                  "evergreen_recycle"),
             ),
@@ -254,8 +254,47 @@ class SocialMediaManager(ContentBaseAgent):
                                                     "that just went live. Then the post opens "
                                                     "with what we are and what happened, "
                                                     "instead of with the industry."},
+                    "posts_per_platform": {
+                        "type": "integer",
+                        "description": "How many DIFFERENT posts to write for each platform "
+                                       "named. Set it only when the founder asked for more "
+                                       "than one - one per platform is what nearly every "
+                                       "request means, and extra posts nobody asked for "
+                                       "cost them review time.",
+                    },
                 },
                 [],
+            ),
+            tool(
+                "request_image",
+                "Get the branded image for a post you have written. Goes straight to the "
+                "creative designer with your exact words - no plan, no hand-off, no "
+                "summary in between - and returns the asset id to attach to the post. "
+                "Use it whenever a post needs a picture; you no longer have to hand the "
+                "whole request to the director to get one.",
+                {
+                    "headline": {"type": "string",
+                                 "description": "The exact words for the image. Two short "
+                                                "lines, separated by a newline, reads best. "
+                                                "This is NOT the post copy - it is the line "
+                                                "on the picture."},
+                    "subline": {"type": "string",
+                                "description": "One supporting line. Say something concrete "
+                                               "in the company's own language."},
+                    "platform": {"type": "string",
+                                 "description": "linkedin, twitter, instagram - decides the "
+                                                "dimensions."},
+                    "request": {"type": "string",
+                                "description": "The FOUNDER's own words about the PICTURE, "
+                                               "if they said any - 'a real photo behind the "
+                                               "words', 'no picture, just type'. Leave out "
+                                               "otherwise; asking for a graphic says nothing "
+                                               "about what should be in it."},
+                    "style_from": {"type": "string",
+                                   "description": "Asset id of an approved creative to "
+                                                  "match, so a set of posts looks like a set."},
+                },
+                ["headline", "platform"],
             ),
             tool(
                 "posting_queue",
@@ -489,6 +528,7 @@ class SocialMediaManager(ContentBaseAgent):
         handlers = {
             "social_publishing_calendar": self._social_publishing_calendar,
             "adapt_posts_for_platforms": self._adapt_posts_for_platforms,
+            "request_image": self._request_image,
             "posting_queue": self._posting_queue,
             "evergreen_recycle": self._evergreen_recycle,
             "hashtag_strategy": self._hashtag_strategy,
@@ -994,8 +1034,16 @@ class SocialMediaManager(ContentBaseAgent):
                              "content_source", "asset_needed"], rows)
         self._auto_save(f"Social calendar: {len(calendar)} slots over {weeks} weeks")
         saved = self._push_to_product_calendar(calendar, default_status="draft")
+        # AND THE FIRST SLOT GETS WRITTEN. A calendar names what will be posted and holds
+        # no copy - the tool returns week, date, platform, theme, nothing to publish. Told
+        # in the brief to write the first post anyway, the answer described "ready-to-copy
+        # captions" that existed only as prose in the reply: nothing stored, nothing to
+        # approve, nothing an image could attach to. `_store_drafts` is reached from one
+        # path in this file, so anything that skips it is a sentence rather than a post.
+        first_written = self._write_first_slot(calendar)
         return (
             {"success": True, "slots": len(calendar),
+             "first_post_written": first_written,
              "platforms": self._sample([str(p) for p in platforms]),
              "calendar_items_saved": len(saved),
              "best_times": pack,
@@ -1188,35 +1236,97 @@ class SocialMediaManager(ContentBaseAgent):
         )
 
     def _handoff_assets(self) -> dict:
-        """Images the director already had made, by the platform each was made for.
+        """Every image this run can attach to a post, by the platform it was made for.
 
-        They arrive as ids appended to the task text, and were read only when scheduling
-        an Instagram post - so every other draft was stored with no picture, and a reply
-        covering two platforms showed one image twice.
+        Two sources, and the order between them is the point:
+
+        1. Images made in THIS run, by asking the designer from inside the post
+           (`request_image`). They were drawn from this exact copy.
+        2. Ids appended to the task text, which is how the director hands down images it
+           had made before the writing started.
+
+        Only the second existed. When routing changed so that one post is one call and
+        Quinn asks the designer itself, the ids stopped arriving through the task text -
+        so every draft was stored with asset_id None while its picture sat in a separate
+        list, and nothing said the two belonged together.
         """
+        by_platform: dict = {}
+        spare: list[str] = []
+
+        def _claim(asset_id, platform) -> None:
+            aid = str(asset_id or "").strip()
+            if not aid or aid in spare or aid in by_platform.values():
+                return
+            plat = self._norm_platform(platform)
+            # "general" and "social" name no feed - they are as good for one post as the
+            # next, so they wait in spare rather than claiming a platform they were not
+            # made for.
+            if plat and plat not in ("general", "social") and plat not in by_platform:
+                by_platform[plat] = aid
+            else:
+                spare.append(aid)
+
+        for a in (getattr(self, "_generated_assets", None) or []):
+            if isinstance(a, dict):
+                _claim(a.get("asset_id"), a.get("platform"))
+
         import re as _re
         ids = _re.findall(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
                           str(self._task or ""), _re.I)
-        if not ids:
-            return {}
-        by_platform: dict = {}
-        spare: list[str] = []
-        try:
-            from app.services.content.asset_generation_service import AssetGenerationService
-            rows = AssetGenerationService()._db.table("creative_assets").select(
-                "id,platform").in_("id", list(dict.fromkeys(ids))).execute().data or []
-        except Exception as e:
-            log.debug(f"could not read handed-down assets: {e}")
-            return {}
-        for r in rows:
-            plat = str(r.get("platform") or "").strip().lower()
-            if plat and plat not in ("general", "social") and plat not in by_platform:
-                by_platform[plat] = r.get("id")
-            else:
-                spare.append(r.get("id"))
+        ids = [i for i in dict.fromkeys(ids)
+               if i not in spare and i not in by_platform.values()]
+        if ids:
+            try:
+                from app.services.content.asset_generation_service import AssetGenerationService
+                rows = AssetGenerationService()._db.table("creative_assets").select(
+                    "id,platform").in_("id", ids).execute().data or []
+            except Exception as e:
+                log.debug(f"could not read handed-down assets: {e}")
+                rows = []
+            for r in rows:
+                _claim(r.get("id"), r.get("platform"))
+
         if spare:
             by_platform["_spare"] = spare
         return by_platform
+
+    @staticmethod
+    def _norm_platform(name) -> str:
+        """X and Twitter are one feed. An image made for one fits a post on the other."""
+        n = str(name or "").strip().lower()
+        return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
+
+    def _write_first_slot(self, calendar: list) -> bool:
+        """Write the first slot on a new calendar as a real post, through the real path.
+
+        A plan the founder cannot act on is homework. This turns the first row into an
+        actual stored draft with its picture, so the turn ends with the plan AND the first
+        thing on it.
+
+        Only the first. A four-week calendar is twenty-odd posts, and writing them all is a
+        different job nobody asked for - what matters is that starting has started.
+        """
+        first = next((c for c in (calendar or []) if isinstance(c, dict)), None)
+        if not first:
+            return False
+        theme = str(first.get("theme") or first.get("post_type") or "").strip()
+        platform = str(first.get("platform") or "").strip()
+        if not theme:
+            return False
+        try:
+            out = self._adapt_posts_for_platforms({
+                "source_topic": theme,
+                "platforms": [platform] if platform else [],
+                "posts_per_platform": 1,
+            })
+        except Exception as e:
+            log.warning(f"first calendar slot could not be written: {e}")
+            return False
+        got = out[0] if isinstance(out, tuple) else out
+        ok = bool(isinstance(got, dict) and got.get("success"))
+        log.info(f"first calendar slot ({platform or 'no platform'} / {theme[:40]}): "
+                 f"{'written' if ok else 'not written'}")
+        return ok
 
     def _store_drafts(self, topic: str, posts: list) -> None:
         """Put the drafted copy on the calendar, where posts live.
@@ -1243,8 +1353,10 @@ class SocialMediaManager(ContentBaseAgent):
             plat = str(p.get("platform") or "").strip().lower() or None
             # This platform's own image, or one nobody has claimed - never another
             # platform's. The post carries it too, so what the founder is shown and what
-            # was stored are the same thing.
-            asset_id = assets.get(plat) or (spare.pop(0) if spare else None)
+            # was stored are the same thing. Looked up under the normalised name, because
+            # an "X" post and a "twitter" image are the same feed.
+            asset_id = (assets.get(self._norm_platform(plat))
+                        or (spare.pop(0) if spare else None))
             if asset_id:
                 p["asset_id"] = asset_id
             try:
@@ -1263,6 +1375,53 @@ class SocialMediaManager(ContentBaseAgent):
                 log.debug(f"could not store draft: {e}")
                 return
 
+    def _picture_for_the_set(self, topic: str, posts: list) -> bool:
+        """One picture for a set of posts that has none, made here rather than asked for.
+
+        ONE, not one each. A set of platform posts is one announcement said several ways,
+        and four near-identical cards for it cost four generations to deliver the same
+        thing once. `_attach_to_written_posts` gives it to the post it fits.
+
+        The line ON the card is written here because it is not the post: a caption is a
+        paragraph with hashtags and a card carries two short lines. Failing to write one
+        means no picture and the reminder below stands - the fallback is not removed by
+        this, only put second.
+        """
+        first = next((p for p in posts if isinstance(p, dict) and p.get("copy")), None)
+        if not first:
+            return False
+        try:
+            out = self.llm_json(
+                "Write the two lines that go ON a branded card for this post.\n"
+                "Not the caption - the caption is already written and sits beside the "
+                "card. This is the headline a reader sees in the image: short, concrete, "
+                "in the company's own words, no hashtags, no emoji, no quotation marks. "
+                "Two lines, the second continuing the first.\n"
+                "The subline is one supporting sentence, also concrete.\n"
+                'Return JSON: {"line1": str, "line2": str, "subline": str}',
+                f"TOPIC: {topic}\n\nTHE POST:\n{str(first.get('copy'))[:900]}",
+                max_tokens=300)
+        except Exception as e:
+            log.info(f"could not write the line for the set's picture: {e}")
+            return False
+        line1 = str((out or {}).get("line1") or "").strip()
+        line2 = str((out or {}).get("line2") or "").strip()
+        if not line1:
+            return False
+        res = self._request_image({
+            "headline": (line1 + "\n" + line2).strip(),
+            "subline": str((out or {}).get("subline") or "").strip(),
+            "platform": str(first.get("platform") or "linkedin").strip().lower(),
+            # THE FOUNDER STILL DECIDES. Their own words go down to the Creative Director,
+            # which is where "no picture, just type" is read - so asking for none still
+            # returns a type-led card.
+            "request": (self._task or "").strip(),
+        })
+        got = res[0] if isinstance(res, tuple) else res
+        ok = bool(isinstance(got, dict) and got.get("success"))
+        log.info(f"picture for the set: {'made' if ok else 'not made'} - {topic[:60]}")
+        return ok
+
     def _adapt_posts_for_platforms(self, args: dict):
         from app.agents.marketing.social_preview import infer_adapt_from_task, posts_for_founder
         topic = (args.get("source_topic") or "").strip()
@@ -1270,6 +1429,27 @@ class SocialMediaManager(ContentBaseAgent):
         inf_topic, inf_plats = infer_adapt_from_task(self._task or "")
         topic = topic or inf_topic
         platforms = platforms or inf_plats
+
+        # THE FOUNDER'S OWN WORDS OUTRANK THE MODEL'S CHOICE OF CHANNEL. Asked for "a
+        # LinkedIn post", this came back with four posts - twitter, linkedin, instagram
+        # and facebook - because the model passed four platforms and the only filter
+        # downstream compares what it RETURNED against what it ASKED FOR. Both were four.
+        #
+        # Narrowing only. A founder who named a channel did not ask for the others; a
+        # founder who named none is not overruled here.
+        # What they NAMED, which is empty when they named nothing - not what
+        # infer_adapt_from_task falls back to when it has to pick somewhere to publish.
+        from app.agents.marketing.social_preview import platforms_named_in
+        spoken = platforms_named_in(self._task or "")
+        if spoken and platforms:
+            named = {self.canonical_social_platform(p) for p in spoken}
+            kept = [p for p in platforms
+                    if self.canonical_social_platform(p) in named]
+            if kept and len(kept) != len(platforms):
+                dropped = [p for p in platforms
+                           if self.canonical_social_platform(p) not in named]
+                log.info(f"founder named {sorted(named)} - dropping {dropped}")
+                platforms = kept
         if not topic or not platforms:
             return self._err("adapt_posts_for_platforms", "source_topic and platforms required")
         source = (args.get("source_copy") or "").strip()
@@ -1309,9 +1489,34 @@ class SocialMediaManager(ContentBaseAgent):
             # post it had all the room in the world to finish.
             hard += ("The Twitter one is small - write to it, do not write a LinkedIn "
                      f"post and call it a tweet.\n")
+        # HOW MANY, AND WHAT MAKES THEM DIFFERENT. Asked for two LinkedIn posts this
+        # returned one - there was no count in the tool's shape, so the request could not
+        # be expressed at all. And saying "write two" without saying what the second one
+        # is FOR produces the same post reworded, which is worse than one post.
+        try:
+            per = max(1, min(5, int(args.get("posts_per_platform") or 1)))
+        except (TypeError, ValueError):
+            per = 1
+        # A NUMBER THE FOUNDER WROTE OUTRANKS ONE THE MODEL INFERRED. The parameter above
+        # exists and is honoured, and asked for "two LinkedIn posts" the model still sent
+        # one - so the count is read from their sentence the same way the channel is.
+        # Upward only: never trims a larger number the model chose for itself.
+        from app.agents.marketing.social_preview import posts_asked_for
+        spoken_count = posts_asked_for(self._task or "")
+        if spoken_count > per:
+            log.info(f"founder asked for {spoken_count} posts - model sent {per}")
+            per = spoken_count
+        many = ("" if per == 1 else
+                f"Write {per} DIFFERENT posts for each platform named. Each takes a "
+                f"different angle and could stand alone - its own point, its own opening, "
+                f"its own reason to be read. Posts that say the same thing in different "
+                f"words are one post twice; if there is genuinely only one thing to say, "
+                f"say it once and return one.\n")
+
         data = self._llm_json_ctx(
             f"Adapt social content for topic '{topic}' on: {', '.join(platforms)}.\n"
-            f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
+            + many
+            + f"{('Source copy: ' + source[:500]) if source else 'Use existing copy from context.'}\n"
             # One brief for both writers - see ContentBase.social_shape_brief.
             + self.social_shape_brief(recent=recent, announcement=announce,
                                       target_len=asked_len or None) + "\n\n"
@@ -1388,6 +1593,7 @@ class SocialMediaManager(ContentBaseAgent):
         # the prompt above and was ignored; a measured overage is harder to argue with
         # than a guideline. If the second attempt is still over, the founder is told
         # rather than handed a post that silently cannot be published.
+        trimmed: list = []
         over = self.enforce_post_limits(posts, self.account_post_limits())
         if over:
             detail = "; ".join(
@@ -1413,7 +1619,13 @@ class SocialMediaManager(ContentBaseAgent):
                                            [o["platform"] for o in over])
             over = self.enforce_post_limits(posts, self.account_post_limits())
             if over:
+                # The rewrite has had its turn and the post still cannot be published.
+                # Whole sentences come off the end until it fits - see fit_to_limit -
+                # and the founder is told what came off, because that is the only part
+                # of this they can actually judge.
                 log.warning(f"posts still over limit after one rewrite: {detail}")
+                trimmed = self.fit_to_limit(posts, self.account_post_limits())
+                over = self.enforce_post_limits(posts, self.account_post_limits())
 
         # The same check Blake's path runs - see ContentBase.strip_unsourced.
         unsourced = self.strip_unsourced(posts)
@@ -1422,6 +1634,11 @@ class SocialMediaManager(ContentBaseAgent):
         # preview card should show the same pairing that was saved.
         self._store_drafts(topic, posts)
         preview = posts_for_founder(posts)
+        # KEPT SO A LATER IMAGE CAN FIND THEM. The model decides whether it writes the
+        # post or asks for the picture first, and the pairing has to work either way -
+        # see _record_asset_from_designer.
+        self._posts_this_turn = posts
+        self._preview_this_turn = preview
 
         rows = [[p.get("platform"), p.get("copy"), p.get("hashtags"),
                  p.get("format"), p.get("char_count"), p.get("cta")] for p in posts]
@@ -1439,9 +1656,20 @@ class SocialMediaManager(ContentBaseAgent):
         missing = [p for p in wanted
                    if p in _SOCIAL_PLATFORMS and not self.provider_connected(p)]
 
+        # THE POSTS THAT HAVE NO PICTURE, named here rather than left to a step in the
+        # brief. Measured across ten founder messages: the step holds on a long turn and
+        # slips on a short one - four platform posts came back with two pictures, a single
+        # LinkedIn post came back with none. A gap is acted on when it is put in front of
+        # someone at the moment it opens, which is what this result already does for
+        # unsupported claims and unconnected platforms.
+        bare = [str(p.get("platform") or "?") for p in posts
+                if isinstance(p, dict) and not str(p.get("asset_id") or "").strip()]
+
         result = {"success": True, "topic": topic, "posts_count": len(posts),
                   "posts": self._sample(posts),
+                  "without_picture": bare or None,
                   "over_limit": over or None,
+                  "trimmed_to_fit": trimmed or None,
                   "unsourced_claims": unsourced or None,
                   "status": "DRAFT - needs user approval before publishing",
                   "instruction": "REPRODUCE THIS COPY, DO NOT REWRITE IT. The text in "
@@ -1455,6 +1683,54 @@ class SocialMediaManager(ContentBaseAgent):
                                  "place of the post. A feed preview card is shown next "
                                  "to your reply — do not re-type the caption as a wall "
                                  "of text."}
+
+        if bare and len(bare) == len(posts):
+            # NOT ONE OF THEM HAS A PICTURE, so this is not a judgement call and it is not
+            # left to the agent to remember. Measured: the notice below was delivered on
+            # the largest request and no image followed - on that turn `request_image` was
+            # never even planned. A reminder holds on a short turn and slips on a long one.
+            made = self._picture_for_the_set(topic, posts)
+            if made:
+                bare = [str(p.get("platform") or "?") for p in posts
+                        if isinstance(p, dict) and not str(p.get("asset_id") or "").strip()]
+        if bare:
+            # Logged so a run that produced no picture can be read afterwards: whether
+            # this notice was ever put in front of the agent, or the posts came from
+            # somewhere else entirely, are different faults with different fixes.
+            log.info(f"posts without a picture: {bare} - telling the agent to ask")
+            # SAID WITH THE POSTS, NOT BEFORE THEM. The founder asked for something to be
+            # said, and a picture is part of saying it - they rarely think to ask for one
+            # and should not have to.
+            result["instruction"] += (
+                f" These posts have no picture yet: {', '.join(bare[:6])}. Call "
+                f"`request_image` for each before you show them - one picture per post, "
+                f"in that post's own words. Skip it only where the founder asked for no "
+                f"picture.")
+
+        if unsourced:
+            # SAID BEFORE THE POST, NOT AFTER IT. A founder who has already read a post
+            # they like will publish it; the moment to say "these two sentences are not
+            # backed by anything we hold" is before they decide, not as a footnote.
+            quoted = "; ".join(
+                f"{u.get('platform')}: " + " | ".join(str(c) for c in (u.get('claims') or [])[:3])
+                for u in unsourced if isinstance(u, dict))
+            result["instruction"] = (
+                "BEFORE the post, say plainly that some of it is not supported by "
+                "anything on file, and quote the exact phrases: " + quoted[:600] +
+                ". Do not soften this into 'you may want to verify' - name the sentences "
+                "and say we could not source them, so they can fix or cut them. THEN give "
+                "the post. " + result["instruction"])
+
+        if trimmed:
+            # Said plainly, once, after the post. A cut nobody mentions is how a founder
+            # publishes a shorter post than they approved.
+            cut = "; ".join(f"{t['platform']} ({t['was']} -> {t['now']} of {t['limit']})"
+                            for t in trimmed)
+            result["instruction"] += (
+                f" THEN say, in one line after the post, that it would not fit and the "
+                f"last sentence was cut to make it publishable: {cut}. Quote what was "
+                f"removed so they can put it back a different way if it mattered.")
+
         actions = {"type": "adapt_posts_for_platforms", "topic": topic, "agent": self.ROLE,
                    "social_posts": preview}
 

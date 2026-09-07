@@ -479,11 +479,19 @@ def test_art_direction_is_optional_so_the_director_decides():
 
 def test_brief_asks_for_no_picture_when_the_direction_cannot_place_one():
     """A spotlight brief came back asking for a site_section, and the resolver drove a
-    real browser to fetch it - for a direction whose HTML never reads screenshot_path."""
+    real browser to fetch it - for a direction whose HTML never reads screenshot_path.
+
+    The list of directions that cannot place one has since shrunk: `editorial` and
+    `spotlight` were given a picture half, because with only the two picture-led
+    directions able to hold one, every post was either a full-bleed photograph or type on
+    flat colour and there was nothing in between. The guard is unchanged and still worth
+    having - `quote` and `grid` read no file, and fetching one for them costs a browser
+    launch or an image fee for nothing.
+    """
     from app.services.content.art_directions import DIRECTIONS_WITH_PICTURE
     from app.services.content.creative_director import normalize_brief
 
-    for direction in ("editorial", "spotlight", "quote", "grid"):
+    for direction in ("quote", "grid"):
         assert direction not in DIRECTIONS_WITH_PICTURE
         brief = normalize_brief(
             {"direction": direction,
@@ -537,16 +545,53 @@ def test_founder_saying_no_picture_is_obeyed_too():
 
 
 def test_silence_from_the_founder_leaves_the_director_alone():
+    """No claim about the founder means the direction is left exactly as chosen.
+
+    Asserted on `quote`, which has no picture half - on a direction that does have one,
+    "kind stays" and "kind is stripped" both look like silence being honoured, and the
+    test would pass whatever the code did.
+    """
     from app.services.content.creative_director import normalize_brief
 
     brief = normalize_brief(
-        {"direction": "spotlight",
+        {"direction": "quote",
          "visual_idea": "x",
          "asset_need": {"kind": "site_section"}},
         content="7 agents now live")
-    assert brief["direction"] == "spotlight"
+    assert brief["direction"] == "quote"
     assert brief["asset_need"]["kind"] == "none"
     assert brief["asset_need"]["founder_asked"] == ""
+
+
+def test_a_picture_claim_needs_the_founder_words_behind_it():
+    """`founder_asked` decides the layout in code, and it was answered from an internal
+    sub-task: handed "make a branded image for the LinkedIn post", eight briefs out of
+    eight claimed the founder wanted a picture, every direction collapsed to `photo`, and
+    a set of posts came back as one photograph each. So the claim has to cite the founder,
+    and the citation is checked against what they actually wrote."""
+    from app.services.content.creative_director import _drop_unfounded_claim
+
+    asked_for_a_graphic = "make a branded image for the LinkedIn post"
+    raw = {"direction": "editorial",
+           "asset_need": {"kind": "ai", "founder_asked": "picture",
+                          "founder_words": ""}}
+    _drop_unfounded_claim(raw, asked_for_a_graphic, None)
+    assert raw["asset_need"]["founder_asked"] == ""
+
+    # Words that are not in the request are not a quote, however plausible they read.
+    invented = {"direction": "editorial",
+                "asset_need": {"kind": "ai", "founder_asked": "picture",
+                               "founder_words": "a real photograph behind the words"}}
+    _drop_unfounded_claim(invented, asked_for_a_graphic, None)
+    assert invented["asset_need"]["founder_asked"] == ""
+
+    # A founder who described the frame keeps their instruction. The second gate is an
+    # LLM call and is not exercised here - passing None would raise, and the point of
+    # this case is that a true citation reaches it rather than being dropped first.
+    from app.services.content.creative_director import _quote_is_theirs
+    described = "shoot it like a packed launch night, confetti, a violet skyline"
+    assert _quote_is_theirs("a packed launch night, confetti", described)
+    assert _quote_is_theirs(described, described), "the whole request is a fair quote"
 
 
 def test_resolver_pinned_to_ai_does_not_go_shopping_first():

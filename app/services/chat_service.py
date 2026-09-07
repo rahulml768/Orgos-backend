@@ -1393,9 +1393,9 @@ class ChatService:
     def _feedback_lesson(self, content: str) -> str | None:
         """Name the specific defect in a reply the user just rejected."""
         try:
-            from app.agents.ceo.agent import _llm_call, _default_use_gemini
+            from app.agents.ceo.agent import _llm_call, _use_primary_provider
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 grok_fast=True,
                 messages=[
                     {"role": "system", "content": (

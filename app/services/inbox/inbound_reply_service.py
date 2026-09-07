@@ -333,12 +333,12 @@ class InboundReplyService:
     # ── The one model call ─────────────────────────────────────────────────────
 
     def _write(self, row: dict) -> dict | None:
-        from app.agents.ceo.agent import _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import _use_primary_provider, _llm_call
         from app.services.content.content_critic import _loads
 
         try:
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 messages=[{"role": "system", "content": _SYSTEM},
                           {"role": "user", "content": self._as_prompt(row)}],
                 temperature=0.3, max_tokens=1200,
@@ -378,11 +378,11 @@ class InboundReplyService:
             "override."
         )
         try:
-            from app.agents.ceo.agent import _default_use_gemini, _llm_call
+            from app.agents.ceo.agent import _use_primary_provider, _llm_call
             from app.services.content.content_critic import _loads
 
             resp = _llm_call(
-                _default_use_gemini(),
+                _use_primary_provider(),
                 messages=[{"role": "system", "content": _SYSTEM},
                           {"role": "user", "content": prompt}],
                 temperature=0.3, max_tokens=1200,

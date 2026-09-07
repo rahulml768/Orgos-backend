@@ -58,11 +58,44 @@ HORIZON_DAYS = 14
 # allowed and the variant that ran is checked after expansion, so this list keeps saying
 # exactly what it always said: resolve_commitment yes, resolve_open_question no - a
 # distinction that would vanish the moment the allowlist named the family instead.
+def brief_language(company_id: str) -> str:
+    """The register this founder writes in, decided once, from their own messages.
+
+    Every other reply takes its language from the founder's turn. A morning brief has no
+    turn to take it from, so with nothing in the prompt Alex picked - Devanagari one day,
+    English the next, in an English interface. Which language was never the complaint;
+    that it kept changing was.
+    """
+    from app.agents.language_pref import founder_register
+    try:
+        from app.repositories.memory_repository import MemoryRepository
+        rows = MemoryRepository().search_by_type(
+            company_id, "founder messages", "ceo_conversation", limit=12) or []
+    except Exception as e:
+        log.debug(f"no conversation to read a register from: {e}")
+        rows = []
+    text = " ".join(str(r.get("content") or "")[:400] for r in rows)
+    reg = founder_register(text) if text.strip() else "en"
+    if reg == "hi":
+        return ("WRITE THIS BRIEF IN HINDI, in Devanagari. That is the script this founder "
+                "writes in, and it does not change from one morning to the next.\n\n")
+    if reg == "hinglish":
+        return ("WRITE THIS BRIEF IN HINGLISH, in Roman script - the way this founder "
+                "writes. Not Devanagari, and not formal English. It does not change from "
+                "one morning to the next.\n\n")
+    return ("WRITE THIS BRIEF IN ENGLISH. It does not change from one morning to the "
+            "next.\n\n")
+
+
 SAFE_TOOLS = {
     # look
     "get_tasks", "get_approvals", "get_okrs", "get_commitments",
     "task_overview", "team_standup", "search_memory", "recall_conversations",
     "find_deliverable",
+    # Who wrote to us and has heard nothing back. Read-only, nothing leaves the company,
+    # and it belongs with the other look tools - it was simply missed. Left out, the pass
+    # reached for it every morning, was refused, and the refusal became the brief.
+    "awaiting_replies",
     # research (read-only external)
     "web_search", "deep_research", "analyze_competitor", "verify",
     # internal record / follow-up (all reversible, nothing leaves the company)
@@ -328,6 +361,7 @@ _REVIEW_PROMPT = (
     "TODAY'S CALENDAR (when present) outranks shelf work and outside noise for the morning. "
     "Name the next meeting and whether prep is ready; do not list every calendar title as "
     "a chore.\n\n"
+    "{LANG}"
     "End with a SHORT digest, in your own voice, these labelled parts and nothing else.\n\n"
 
     "THE LABELS ARE NOT OPTIONAL, and this is the instruction most often lost. A digest "
@@ -451,6 +485,7 @@ _WEEKLY_PROMPT = (
     "landing in the next two weeks, and what has moved outside. It is real; start there. "
     "Then fill in the rest with your own tools: task_overview and get_okrs for where things "
     "stand, team_standup to hear what each department actually did.\n\n"
+    "{LANG}"
     "Then write the review as a clear, skimmable brief with EXACTLY these sections (use a "
     "bold heading for each; drop a section only if it is genuinely empty):\n"
     "*1. Company summary* - 2-3 lines: the real state of the business this week - momentum, "
@@ -739,9 +774,18 @@ class ProactiveService:
         # tool silently promises the model a capability it doesn't have. Checked against
         # the HANDLER list, since that is what this allowlist names - see SAFE_TOOLS.
         real = {t.get("function", {}).get("name") for t in _HANDLER_TOOLS}
+        # Family targets are real tools too. `awaiting_replies` is reached by calling the
+        # `pending` family with scope=replies, so it never appears as a declared handler -
+        # and checking only the declared list reported a working tool as drift.
+        for fam in getattr(CeoAgent, "_FAMILIES", {}).values():
+            real.update((fam or {}).get("targets", {}).values())
         missing = SAFE_TOOLS - real
         if missing:
             log.warning(f"proactive: SAFE_TOOLS names not in TOOLS: {sorted(missing)}")
+
+        # Decided once, here, rather than left to the model each morning - see
+        # brief_language. Both review prompts carry the placeholder.
+        prompt = prompt.replace("{LANG}", brief_language(company["id"]))
 
         agent = CeoAgent(company["id"])
         # The capability boundary: this run can only see safe tools.

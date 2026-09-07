@@ -152,7 +152,9 @@ def test_a_visual_request_is_taken_off_someone_who_cannot_draw(monkeypatch):
                 _delegate("social_media_manager", "Create an Instagram post with an image"))
     assert d.action == "delegate"
     assert d.department == "Marketing"
-    assert d.role is None
+    # Kept with Quinn, who reaches the designer directly. The point was never the
+    # director - it was that the picture gets made by whoever ends up holding this.
+    assert d.role == "social_media_manager"
 
 
 def test_a_short_follow_up_carries_the_image_that_was_asked_for_a_turn_earlier(monkeypatch):
@@ -165,7 +167,9 @@ def test_a_short_follow_up_carries_the_image_that_was_asked_for_a_turn_earlier(m
     d = _decide(_router(), "connected now we cna start", history,
                 [QUINN, JORDAN, BLAKE], monkeypatch,
                 _delegate("social_media_manager", "Create the Instagram post"))
-    assert d.role is None
+    # The follow-up still carries the image from the turn it resumes; what changed is
+    # that carrying it no longer means handing the work to a director.
+    assert d.role == "social_media_manager"
 
 
 def test_a_long_brief_is_read_on_its_own_words(monkeypatch):
@@ -216,7 +220,9 @@ def test_ask_media_is_dropped_when_they_already_named_the_image(monkeypatch):
                 [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
     assert d.action == "delegate"
     assert d.department == "Marketing"
-    assert d.role is None
+    # Delegated rather than questioned - and to the one owner, now that wanting a
+    # picture no longer means the work has to be split across a department.
+    assert d.role == "social_media_manager"
 
 
 def test_ask_media_is_dropped_when_the_copy_already_exists(monkeypatch):
@@ -249,14 +255,15 @@ def test_keyword_reel_banao_goes_to_the_director_not_chat():
     out = IntentRouter.__new__(IntentRouter)._route_keyword(
         "instagram pe reel banao zavorik kya karta hai", [], ["Marketing"])
     assert out.action == "delegate"
-    assert out.role is None
+    # Still delegated, never left as chat. Who it goes to changed; that it goes did not.
+    assert out.role == "social_media_manager"
 
 
 def test_ig_story_is_already_a_format(monkeypatch):
     d = _decide(_router(), "IG story bana do product launch ke liye",
                 [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
     assert d.action == "delegate"
-    assert d.role is None
+    assert d.role == "social_media_manager"
 
 
 def test_no_graphic_is_not_a_visual_request():
@@ -319,11 +326,21 @@ def test_cross_post_is_pulled_off_the_director(monkeypatch):
     assert d.role == "social_media_manager"
 
 
-def test_new_ig_image_is_not_stolen_by_quinn_ops(monkeypatch):
+def test_new_ig_image_reaches_someone_who_will_make_it(monkeypatch):
+    """An Instagram post needing a NEW picture must not be answered with copy alone.
+
+    This used to require the director, because he was the only route to a designer.
+    Quinn reaches one herself now, so the post and its picture stay one job - what
+    matters is unchanged: whoever gets it can actually produce the image.
+    """
+    from app.agents.marketing.social_media_manager import SocialMediaManager
+
     d = _decide(_router(), "Instagram ke liye ek post banao. Image bhi chahiye.",
                 [], [QUINN, JORDAN, BLAKE], monkeypatch,
                 _delegate(None, "Create the Instagram post with an image"))
-    assert d.role is None
+    assert d.role == "social_media_manager"
+    q = SocialMediaManager.__new__(SocialMediaManager)
+    assert "request_image" in q._capability_families()["PRODUCE"][1]
 
 
 def test_text_only_linkedin_is_pulled_onto_blake(monkeypatch):
@@ -348,7 +365,11 @@ def test_a_social_pack_does_not_ask_the_founder_to_be_the_art_director(monkeypat
                 [], [QUINN, JORDAN, BLAKE], monkeypatch, _ask_media())
     assert d.action == "delegate"
     assert d.department == "Marketing"
-    assert d.role is None
+    # One owner, not a decomposition. A pack across platforms is exactly what
+    # adapt_posts_for_platforms does in one call, and the pictures come from the
+    # designer Quinn asks directly - the director split the same work into three
+    # specialists and lost the brief at the joins.
+    assert d.role == "social_media_manager"
 
 
 def test_positioning_is_not_left_as_chat(monkeypatch):

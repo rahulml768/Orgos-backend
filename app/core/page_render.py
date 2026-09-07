@@ -40,13 +40,37 @@ def renderer_available() -> bool:
     return _available
 
 
-def render_page_html(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
-                     timeout_ms: int = 60000) -> str | None:
-    """The page's HTML after its scripts have run, or None if it could not be rendered.
+#: What the page paints, asked of the live DOM. Counting computed styles across every
+#: element answers "what colour is this site" the way a visitor would answer it, which a
+#: stylesheet cannot: a hex can appear a hundred times in CSS and never reach a pixel.
+_SURFACE_JS = """() => {
+  const tally = {};
+  const bump = (k, v) => { if (!v) return;
+    tally[k] = tally[k] || {}; tally[k][v] = (tally[k][v] || 0) + 1; };
+  for (const el of document.querySelectorAll('*')) {
+    const cs = getComputedStyle(el);
+    bump('bg', cs.backgroundColor);
+    bump('fg', cs.color);
+    bump('font', cs.fontFamily.split(',')[0].replace(/["']/g, '').trim());
+  }
+  const rank = (o) => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(e => e[0]);
+  return {
+    root: getComputedStyle(document.documentElement).backgroundColor,
+    body: getComputedStyle(document.body).backgroundColor,
+    bg: rank(tally.bg).slice(0, 6),
+    fg: rank(tally.fg).slice(0, 6),
+    font: rank(tally.font).slice(0, 3),
+  };
+}"""
 
-    None is a real answer and callers must handle it: no browser installed, a site that
-    refuses, a page that never finishes. Returning the shell instead would be worse than
-    returning nothing, because the shell parses cleanly into an empty site.
+
+def render_page(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
+                timeout_ms: int = 60000, surface: bool = False) -> dict | None:
+    """The page after its scripts have run: its HTML, and optionally its real colours.
+
+    One launch answers both questions, which is why they are one function. None still
+    means the page could not be read at all - no browser, a refusal, a page that never
+    finishes - and callers must handle it.
     """
     if not url:
         return None
@@ -63,9 +87,26 @@ def render_page_html(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
             # has in fact finished drawing.
             page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             page.wait_for_timeout(wait_ms)
-            html = page.content()
+            out = {"html": page.content() or None, "surface": None}
+            if surface:
+                try:
+                    out["surface"] = page.evaluate(_SURFACE_JS)
+                except Exception as e:
+                    log.debug(f"surface read failed for {url}: {e}")
             browser.close()
-        return html or None
+        return out
     except Exception as e:
         log.debug(f"render failed for {url}: {e}")
         return None
+
+
+def render_page_html(url: str, *, wait_ms: int = DEFAULT_WAIT_MS,
+                     timeout_ms: int = 60000) -> str | None:
+    """The page's HTML after its scripts have run, or None if it could not be rendered.
+
+    None is a real answer and callers must handle it: no browser installed, a site that
+    refuses, a page that never finishes. Returning the shell instead would be worse than
+    returning nothing, because the shell parses cleanly into an empty site.
+    """
+    got = render_page(url, wait_ms=wait_ms, timeout_ms=timeout_ms)
+    return (got or {}).get("html")

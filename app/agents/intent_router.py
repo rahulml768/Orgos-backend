@@ -28,7 +28,8 @@ import json
 import re
 from dataclasses import dataclass, replace
 
-from app.agents.ceo.agent import _llm_call, _default_use_gemini, GROQ_MODEL
+from app.agents.ceo.agent import _llm_call, _use_primary_provider, GROQ_MODEL
+from app.agents.marketing.director import is_social_production
 from app.agents.brief_checks import (
     can_make_images, vague_visual_request, visual_requested,
 )
@@ -412,7 +413,7 @@ WINDOWED_ROLES: frozenset[str] = frozenset({
 
 ROLE_CATALOG: dict[str, str] = {
     # ── Marketing ──
-    "content_writer": "text copy we PUBLISH - blogs, posts, captions, ebooks, scripts. NOT landing pages (those are demand_gen_specialist). NOT a reply to a comment or DM: answering a real person under our own post is community work, judged on their words and our history with them, and it belongs to social_media_manager however much it looks like writing",
+    "content_writer": "LONG-FORM and off-platform copy - blogs, articles, ebooks, scripts, newsletters, website and page copy, and anything that has to be grounded in fresh research. NOT a post for a named platform: a LinkedIn post, a tweet or an Instagram caption is ONE job that social_media_manager does end to end, first draft included, and splitting it in two costs a hand-off and gains nothing. Blake still writes the base copy when several platforms must say the same thing, or when the piece stands on research somebody has to do first. NOT landing pages (those are demand_gen_specialist). NOT a reply to a comment or DM: answering a real person under our own post is community work, judged on their words and our history with them, and it belongs to social_media_manager however much it looks like writing",
     "seo_specialist": "SEO - ORGANIC search, which costs nothing per visit: the keywords a "
                        "page can RANK for, meta tags, on-page optimisation, rankings, site audits. "
                        "A keyword that SPENDS money is not this",
@@ -430,7 +431,7 @@ ROLE_CATALOG: dict[str, str] = {
     "campaign_manager": "campaign execution end-to-end - planning, launching and coordinating a multi-channel campaign",
     "account_manager": "relationships with existing key accounts - health scorecards, QBR plans, renewal and expansion",
     "email_marketing_manager": "email - sequences, newsletters, drip campaigns, list segmentation, automation flows, send cadence",
-    "social_media_manager": "organic social END TO END - platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
+    "social_media_manager": "organic social END TO END - WRITING the post itself (first draft included, from the brand profile and what is on file), GETTING ITS IMAGE (she asks the designer directly, so a post that wants a picture is still one job and never a reason to hand the request to the department), platform adaptation, posting calendars, scheduling and publishing posts; LISTENING (who mentioned us, comments waiting on our posts, complaints, community sweeps); evergreen recycle of copy already on file; and the social operating decisions - hashtags, posting cadence, trends worth riding, influencers to approach, how our organic social is performing. Social work keeps this role even when it is asked for as 'strategy': a hashtag strategy or an influencer shortlist is theirs, not the brand strategist's and not the department's",
     "google_ads_manager": "paid ads on Google Ads - campaign setup, budgets, bids, the keywords "
                           "the company BUYS, ad copy, spend and results. Money leaving on search is "
                           "always this: cost, wasted spend, CPA, ROAS, what a click cost, why "
@@ -1077,6 +1078,39 @@ class IntentRouter:
         # someone who could not fulfil it, and routing to ONE specialist skips the
         # director, and with it the plan that would have added the designer.
         #
+        # A POST WITH NOBODY NAMED IS QUINN'S, AND THAT IS FILLED HERE. Measured across
+        # 25 live requests: nine came back delegate/Marketing with an empty role and
+        # reasons that said "single specialist needed" and "request for social media
+        # post" - the model had chosen and simply not written the field, and an empty
+        # role means the whole department. Two rounds of prompt edits moved that from
+        # 3/15 to 6/15 and stopped, because a field among a dozen in one JSON is the
+        # least reliable part of the answer, not a position to be argued with.
+        #
+        # Both halves are checkable without a model: the request produces a social post,
+        # and no specialist was named. The director keeps everything else - a campaign,
+        # a plan, work that genuinely spans crafts.
+        if (decision.action == "delegate" and not decision.role
+                and (decision.department or "").strip().lower() == "marketing"
+                and is_social_production(message)):
+            has_social = any(
+                (n.get("role") or "").strip().lower() == "social_media_manager"
+                for n in (agents or [])
+                if ((n.get("departments") or {}).get("name") or "").strip().lower()
+                == "marketing")
+            # AND ONLY WHEN THE POST IS THE WHOLE JOB. `is_social_production` is true of
+            # "do competitor research, then write posts and schedule them" - the posts
+            # are real, and so is the research nobody else would do. The model said so
+            # itself on that one ("multiple specialists needed"), and filling the role
+            # over its own answer took the research away. Its answer is read here rather
+            # than the founder's wording: the same call, another field of it.
+            said_many = "multiple" in (decision.reason or "").lower()
+            if has_social and not said_many:
+                log.info("IntentRouter: social post with no specialist named - Quinn owns "
+                         "it end to end, so the director is not needed")
+                decision = replace(
+                    decision, role="social_media_manager",
+                    reason=f"{decision.reason}; one post, one owner"[:160])
+
         # Deterministic because both halves are facts, not judgement: whether a picture was
         # asked for, and whether that role can produce one (the agent's own capability
         # check, shared so the two can never disagree). The role is dropped rather than
@@ -1105,8 +1139,15 @@ class IntentRouter:
                 picked = next(
                     (n for n in in_dept
                      if (n.get("role") or "").strip().lower() == chosen), None)
-                if not can_make_images(picked) and any(
-                        can_make_images(n) for n in in_dept):
+                # QUINN NOW ASKS FOR THE PICTURE HERSELF - see request_image. She still
+                # cannot draw one, and that used to be a reason to hand the whole request
+                # to the director: five hops, at which the picture brief, the platform
+                # list and the copy were each lost on a different joint. She reaches the
+                # designer directly now, with the exact words and nothing summarised
+                # between, so a picture is no longer a reason to widen the routing.
+                asks_designer = chosen in ("social_media_manager", "content_writer")
+                if (not asks_designer and not can_make_images(picked)
+                        and any(can_make_images(n) for n in in_dept)):
                     log.info(
                         f"IntentRouter: '{decision.role}' cannot make images and one was "
                         f"asked for - handing the whole request to {decision.department} "
@@ -1317,10 +1358,25 @@ class IntentRouter:
             "LATEST message (and recent context) and decide ONE action. Understand intent even "
             "with typos, abbreviations, slang, Hinglish or other languages.\n\n"
             "Choose exactly one action:\n"
-            "  • \"chat\" - ADVICE / STRATEGY / QUESTIONS - user is NOT asking you to execute yet:\n"
-            "    'how can I grow', 'what should I do for marketing', 'give me ideas', 'how to improve',\n"
-            "    'what do you suggest', general learning. Alex answers with helpful suggestions in text.\n"
+            "  • \"chat\" - ADVICE / STRATEGY / QUESTIONS - user wants your VIEW and expects "
+            "nothing to change:\n"
+            "    'should we be on LinkedIn or X', 'is this a good idea', 'what does this term "
+            "mean',\n"
+            "    'how does the approval flow work', general learning. Alex answers in text.\n"
             "    Do NOT propose_workflow or delegate for pure advice questions.\n"
+            "    A GOAL FOR THEIR OWN COMPANY IS NOT AN ADVICE QUESTION, however it is phrased. "
+            "'we need to grow our social presence, where do we start', 'nobody knows what we "
+            "build', 'our competitors are everywhere and we are nowhere', 'get developers to "
+            "try the platform' - each names a state of THEIR company they want changed, and "
+            "hands it to the people they employ to change it. That is delegate or "
+            "propose_workflow, not chat. Measured: the first of those returned a five-point "
+            "playbook in twenty-three seconds with no specialist run, no post written and the "
+            "content writer mentioned by name rather than used. A founder who wanted a "
+            "playbook could have asked anyone; what they have here is a team.\n"
+            "    The line is WHOSE SITUATION is being discussed. Asking what you think about "
+            "something in the world is chat. Naming something about their own company that is "
+            "wrong, missing or too small is work - the question mark and the word 'how' change "
+            "nothing.\n"
             "    A POLITE REQUEST IS NOT A QUESTION: 'can you write the post' wants the post, not "
             "an opinion about posts. Chat is for wanting to KNOW, not wanting something DONE.\n"
             "    AND A NAMED ARTEFACT IS WORK, however strategic it sounds. The trap is the "
@@ -1405,13 +1461,21 @@ class IntentRouter:
             "genuinely different specialists must each contribute a distinct part. Within a single "
             "team there is a middle case: when the request bundles deliverables that belong to "
             "DIFFERENT specialists - for instance an analytics/reporting job one specialist owns "
-            "together with a live-site SEO audit another owns, or copy plus a design - it is still "
+            "together with a live-site SEO audit another owns - it is still "
             "\"delegate\", but set \"role\" to NULL so the department DIRECTOR splits it across the "
             "right specialists and combines the result. The test is ownership: would TWO DIFFERENT "
             "specialists each own a distinct part of what was asked? Then role=null. If ONE "
             "specialist owns the whole thing - even several reports of the SAME kind (e.g. a Google "
             "Analytics AND a Search Console report are both the analyst's) - keep role set to that "
-            "one specialist. For slide/presentation/"
+            "one specialist.\n"
+            "    A POST AND ITS PICTURE IS ONE JOB, NOT TWO CRAFTS. 'A LinkedIn post with a "
+            "branded image', 'a tweet and a graphic', 'three posts with visuals' - all "
+            "social_media_manager, role SET, however many platforms or pictures are named. She "
+            "writes the copy and asks the designer for the image directly; sending it to a "
+            "director splits one deliverable into three specialists and loses the founder's own "
+            "words at each hand-off. The director is for a CAMPAIGN or a PLAN - a month of work, "
+            "a rollout, several departments - not for one post that happens to want a picture. "
+            "For slide/presentation/"
             "deck requests (including 'just slides', 'only create slides'), set role to "
             "presentation_specialist. A DECK is a shareable slides file (Google Slides / PPT / pitch "
             "deck). Showing DATA as a chart INSIDE the chat is NOT a deck - that is \"chat\" with "
@@ -1695,10 +1759,28 @@ class IntentRouter:
             try:
                 resp = _llm_call(False, model=GROQ_MODEL, **kwargs)
             except Exception as fast_err:
-                log.warning(f"IntentRouter Groq fast path failed, trying primary: {fast_err}")
-                # grok_fast: routing is JSON classification - use non-reasoning grok
-                # so the fallback stays ~1s, not the 3-4s of the reasoning model.
-                resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **kwargs)
+                # THE FALLBACK USED TO BE GROQ AGAIN. _use_primary_provider() resolves to
+                # the configured primary, and the configured primary is Groq - so when
+                # Groq stood aside for an hour after a rate limit, both attempts hit the
+                # same closed door and routing silently dropped to keyword matching,
+                # which answers "chat" to nearly everything. Walk the real chain instead;
+                # it is the same one every other call path uses.
+                from app.agents.ceo.agent import _fallback_chain
+                log.warning(f"IntentRouter Groq fast path failed: {fast_err}")
+                resp = None
+                for name in _fallback_chain():
+                    try:
+                        # grok_fast: routing is JSON classification - use the
+                        # non-reasoning model where the provider has one, so the
+                        # fallback stays about a second rather than three or four.
+                        resp = _llm_call(True, provider_override=name, grok_fast=True,
+                                         **kwargs)
+                        log.info(f"IntentRouter routed on {name}")
+                        break
+                    except Exception as e2:
+                        log.warning(f"IntentRouter {name} failed too: {str(e2)[:100]}")
+                if resp is None:
+                    raise fast_err
             raw = (resp.choices[0].message.content or "").strip()
             data = _extract_json(raw)
             if not isinstance(data, dict):
@@ -2156,7 +2238,7 @@ class IntentRouter:
         try:
             resp = _llm_call(False, model=GROQ_MODEL, **kwargs)
         except Exception:
-            resp = _llm_call(_default_use_gemini(), model=GROQ_MODEL, grok_fast=True, **kwargs)
+            resp = _llm_call(_use_primary_provider(), model=GROQ_MODEL, grok_fast=True, **kwargs)
         data = _extract_json((resp.choices[0].message.content or "").strip())
         return data if isinstance(data, dict) else {}
 
@@ -2488,23 +2570,35 @@ class IntentRouter:
             "no media", "caption only",
         ))
         if social_pack_request(message) and not text_only:
+            # A PACK IS STILL ONE JOB. Several posts across several platforms is exactly
+            # what adapt_posts_for_platforms does in one call, and the images come from
+            # the designer she asks directly. Sent to the director, the same work became
+            # a decomposition into three specialists and five hops - which is where the
+            # picture brief, the platform list and the copy were each lost on a different
+            # joint.
             return RouteDecision(
-                action="delegate", department=marketing, role=None,
+                action="delegate", department=marketing, role="social_media_manager",
                 task=message.strip(), source="keyword",
-                reason="social pack → Marketing director invents the brief",
+                reason="social pack → Quinn writes, adapts and gets the images",
             )
         if is_social and text_only and (has_action or "likh" in msg or "caption" in msg):
+            # A POST WITH NO PICTURE IS STILL A POST. This went to Blake because Quinn
+            # once refused a first draft; she writes one now, from the same shared base
+            # that carries the brief, the length targets and the claims check.
             return RouteDecision(
-                action="delegate", department=marketing, role="content_writer",
+                action="delegate", department=marketing, role="social_media_manager",
                 task=message.strip(), source="keyword",
-                reason="text-only social copy → Blake",
+                reason="text-only social copy → Quinn writes it",
             )
         if is_social and (has_media_choice or platform_post_implies_visual(message)) \
                 and (has_action or "bana" in msg or "daal" in msg):
+            # WANTING A PICTURE IS NOT A REASON TO WIDEN. The director was here because
+            # Quinn could not reach a designer; request_image is that reach, with the
+            # exact headline and nothing summarised in between.
             return RouteDecision(
-                action="delegate", department=marketing, role=None,
+                action="delegate", department=marketing, role="social_media_manager",
                 task=message.strip(), source="keyword",
-                reason="named-format social create → Marketing director",
+                reason="named-format social create → Quinn, image included",
             )
         if is_social and has_action and not has_media_choice and not follow_up:
             return RouteDecision(action="ask_media", source="keyword",

@@ -48,21 +48,55 @@ def describe_image(image: str, question: str | None = None) -> str:
     if not url:
         return "[Could not read the image - unsupported or empty data.]"
     prompt = (question or "").strip() or DEFAULT_PROMPT
-    try:
-        resp = get_gemini().chat.completions.create(
-            model=GEMINI_MODEL,
-            messages=[{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": url}},
-                ],
-            }],
-            temperature=0,
-            max_tokens=1200,
-        )
-        text = (resp.choices[0].message.content or "").strip()
-        return text or "[The image could not be interpreted.]"
-    except Exception as e:
-        log.warning(f"describe_image failed: {e}")
-        return "[Image analysis is temporarily unavailable.]"
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": url}},
+        ],
+    }]
+
+    # ONE PROVIDER MEANT ONE POINT OF FAILURE, AND IT FAILED QUIETLY. This returned a
+    # placeholder sentence on any error, and the designer's QA pass - which generates a
+    # creative, describes it, and judges what it sees - went on to judge that sentence.
+    # A check that cannot see is worse than no check, because it reports a verdict.
+    attempts = [("gemini", _describe_gemini), ("0G", _describe_zerog)]
+    last = ""
+    for name, fn in attempts:
+        try:
+            text = (fn(messages) or "").strip()
+            if text:
+                if name != attempts[0][0]:
+                    log.info(f"describe_image answered by {name}")
+                return text
+            last = f"{name} returned nothing"
+        except Exception as e:
+            last = f"{name}: {e}"
+            log.warning(f"describe_image via {name} failed: {str(e)[:150]}")
+    log.error(f"describe_image: no vision provider answered ({last[:150]})")
+    return "[Image analysis is temporarily unavailable.]"
+
+
+def _describe_gemini(messages: list) -> str:
+    resp = get_gemini().chat.completions.create(
+        model=GEMINI_MODEL, messages=messages, temperature=0, max_tokens=1200)
+    return resp.choices[0].message.content or ""
+
+
+def _describe_zerog(messages: list) -> str:
+    """The 0G router's vision model - the second pair of eyes."""
+    from app.core.config import (ZEROG_BASE_URL, ZEROG_LLM_API_KEY,
+                                 ZEROG_VISION_MODEL)
+    if not ZEROG_LLM_API_KEY:
+        raise RuntimeError("no 0G chat key configured")
+    import httpx
+    r = httpx.post(
+        f"{ZEROG_BASE_URL}/chat/completions", timeout=180,
+        headers={"Authorization": f"Bearer {ZEROG_LLM_API_KEY}",
+                 "Content-Type": "application/json"},
+        json={"model": ZEROG_VISION_MODEL, "messages": messages,
+              "temperature": 0, "max_tokens": 1200},
+    )
+    if r.status_code >= 400:
+        raise RuntimeError(f"{r.status_code} {r.text[:160]}")
+    return r.json()["choices"][0]["message"].get("content") or ""

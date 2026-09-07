@@ -30,9 +30,14 @@ _URL_RE = re.compile(r"https?://[^\s,)\]}\"']+")
 #: Names a platform AND a post-shaped artefact. Deliberately not a bare platform name:
 #: 'run instagram ads' or 'our linkedin strategy' are not posts, and sweeping those in
 #: would move real work off the specialists who own it.
+#: The short forms count. "IG story bana do product launch ke liye" is a named-platform
+#: request and read as none, because this knew a TYPO of Instagram (instgram) but not the
+#: abbreviation people actually type. `x` was already here, so a two-letter network token
+#: is not a new kind of risk - and both only match on a word boundary.
+_NETWORKS = r"instagram|instgram|ig|linkedin|facebook|fb|twitter|x|tiktok"
 _SOCIAL_POST_RE = re.compile(
-    r"\b(instagram|instgram|linkedin|facebook|twitter|x|tiktok)\b.{0,40}\b(post|reel|story|caption)\b"
-    r"|\b(post|reel|story|caption)\b.{0,40}\b(instagram|instgram|linkedin|facebook|twitter|x|tiktok)\b",
+    rf"\b({_NETWORKS})\b.{{0,40}}\b(post|reel|story|caption)\b"
+    rf"|\b(post|reel|story|caption)\b.{{0,40}}\b({_NETWORKS})\b",
     re.IGNORECASE | re.DOTALL,
 )
 

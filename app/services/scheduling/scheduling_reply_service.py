@@ -459,7 +459,7 @@ class SchedulingReplyService:
                  f"again before the founder answered")
 
     def _judge(self, req: dict, message: dict, options: list) -> dict | None:
-        from app.agents.ceo.agent import _default_use_gemini, _llm_call
+        from app.agents.ceo.agent import _use_primary_provider, _llm_call
         from app.services.content.content_critic import _loads
 
         raw_body = (message.get("raw") or {}).get("TextBody") or message.get("preview") or ""
@@ -478,7 +478,7 @@ class SchedulingReplyService:
         )
         try:
             resp = _llm_call(
-                _default_use_gemini(), grok_fast=True,
+                _use_primary_provider(), grok_fast=True,
                 messages=[{"role": "system", "content": _SYSTEM},
                           {"role": "user", "content": prompt}],
                 temperature=0, max_tokens=300, reasoning_effort="low",

@@ -169,6 +169,33 @@ class ContentWriter(ContentBaseAgent):
     def _extra_tools(self) -> list:
         return [
             tool(
+                "request_image",
+                "Get the branded image for a post you have written. Goes straight to the "
+                "creative designer with your exact words and returns the asset id. A post "
+                "that reaches the founder without a picture is half a deliverable, and "
+                "they rarely think to ask - they said what they wanted said, and a "
+                "picture is part of saying it. Not for a blog, an email or a page: those "
+                "carry their own art.",
+                {
+                    "headline": {"type": "string",
+                                 "description": "The exact words for the image - two "
+                                                "short lines, separated by a newline. "
+                                                "This is NOT the post copy, it is the "
+                                                "line on the picture."},
+                    "subline": {"type": "string",
+                                "description": "One supporting line, concrete, in the "
+                                               "company's own language."},
+                    "platform": {"type": "string",
+                                 "description": "linkedin, twitter, instagram - decides "
+                                                "the dimensions."},
+                    "request": {"type": "string",
+                                "description": "The FOUNDER's own words about the "
+                                               "PICTURE, if they said any. Leave out "
+                                               "when they said nothing about it."},
+                },
+                ["headline"],
+            ),
+            tool(
                 "write_blog_post",
                 "Write a full long-form article: SEO-aware, on-brand, with headers, intro, body, CTA. "
                 "Exports the structure as CSV/xlsx AND a humanised .md (passes a human-touch gate: "
@@ -302,6 +329,8 @@ class ContentWriter(ContentBaseAgent):
         if name == "write_landing_page":
             # Kept as a hard refuse if an old plan still calls it — Sage owns pages.
             return self._write_landing_page(args)
+        if name == "request_image":
+            return self._request_image(args)
         if name == "write_social_posts":
             return self._write_social_posts(args)
         if name == "write_case_study":
@@ -755,6 +784,7 @@ class ContentWriter(ContentBaseAgent):
         # written, and for a while it was the unguarded one: a tweet went out of here at
         # 301 characters with markdown bold in it, after both problems were fixed next
         # door. Whoever writes the post, the platform's limit is the same.
+        trimmed: list = []
         over = self.enforce_post_limits(posts, self.account_post_limits())
         if over:
             detail = "; ".join(
@@ -774,6 +804,11 @@ class ContentWriter(ContentBaseAgent):
                 posts = self.merge_rewrite(posts, retry["posts"],
                                            [o["platform"] for o in over])
             over = self.enforce_post_limits(posts, self.account_post_limits())
+            if over:
+                # Same floor as Quinn's path - see ContentBase.fit_to_limit. A post one
+                # character over the cap is not a draft, it is a rejection.
+                trimmed = self.fit_to_limit(posts, self.account_post_limits())
+                over = self.enforce_post_limits(posts, self.account_post_limits())
 
         # WHAT THE COPY CLAIMS ABOUT US, CHECKED AGAINST WHAT WE HAVE SAID. Three times a
         # prompt was told not to invent product facts and three times something got
@@ -794,6 +829,7 @@ class ContentWriter(ContentBaseAgent):
             {"success": True, "topic": topic, "posts_count": len(posts),
              "posts": self._sample(posts),
              "over_limit": over or None,
+             "trimmed_to_fit": trimmed or None,
              "unsourced_claims": unsourced or None,
              "status": "DRAFT - needs user approval before publishing",
              "instruction": (
