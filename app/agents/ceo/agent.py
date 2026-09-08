@@ -5164,6 +5164,24 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if a.get("verified") is False:
                 label = f"{label} ⚠ UNCONFIRMED (could not verify in DB)"
                 any_unconfirmed = True
+            # WHAT NOW EXISTS, not just which tool ran. Artefacts ride inside the
+            # delegation action rather than arriving as their own types, so a summary
+            # keyed on type reported "department delegated" and nothing about an image or
+            # a post - and the reply then listed "create the hero image" as a next step in
+            # the same breath as attaching it. A next-step list gets exactly these two
+            # wrong, so exactly these two are stated.
+            made = []
+            n_assets = len([x for x in (a.get("assets") or []) if isinstance(x, dict)])
+            if n_assets:
+                made.append(f"{n_assets} image(s) generated and attached - "
+                            f"do NOT list making them as still to do")
+            n_posts = len([p for p in (a.get("social_posts") or [])
+                           if isinstance(p, dict) and str(p.get("copy") or "").strip()])
+            if n_posts:
+                made.append(f"{n_posts} post(s) written and shown - "
+                            f"do NOT list writing them as still to do")
+            if made:
+                label = f"{label} ({'; '.join(made)})"
             labelled.setdefault(atype, []).append(str(label))
 
         if not labelled and not failures:
@@ -5542,6 +5560,19 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 caveat = (
                     "\n\n_(Note: figures above aren't from a verified source - "
                     "say \"verify this\" and I'll check live data before you act on them.)_"
+                )
+                reply += caveat
+                events.append({"type": "token", "content": caveat})
+            if "placeholder_leak" in flags:
+                # SAID, NOT JUST RECORDED. This flag was raised on a reply carrying
+                # "Learn more [link]" and nothing came of it - the founder read finished-
+                # looking copy with a hole in it. The neighbouring flag has appended a
+                # visible line for exactly this reason; this one had the flag and not the
+                # line. Named rather than filled: what goes in the slot is theirs.
+                caveat = (
+                    "\n\n_(Heads up: some copy above still has a placeholder in it - "
+                    "square brackets like `[link]`. Tell me what goes there and I'll put "
+                    "it in; don't publish it as it stands.)_"
                 )
                 reply += caveat
                 events.append({"type": "token", "content": caveat})

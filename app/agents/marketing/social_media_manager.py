@@ -1040,7 +1040,8 @@ class SocialMediaManager(ContentBaseAgent):
         # captions" that existed only as prose in the reply: nothing stored, nothing to
         # approve, nothing an image could attach to. `_store_drafts` is reached from one
         # path in this file, so anything that skips it is a sentence rather than a post.
-        first_written = self._write_first_slot(calendar)
+        first_posts = self._write_first_slot(calendar)
+        first_written = bool(first_posts)
         return (
             {"success": True, "slots": len(calendar),
              "first_post_written": first_written,
@@ -1052,7 +1053,11 @@ class SocialMediaManager(ContentBaseAgent):
              + " Slots are on the Marketing Calendar. Quote the times card: measured "
                "or unknown — never call an unmeasured plan a peak."},
             {"type": "social_publishing_calendar", "agent": self.ROLE,
-             "calendar_items_saved": len(saved), "best_times": pack},
+             "calendar_items_saved": len(saved), "best_times": pack,
+             # HARVESTED FROM HERE. `harvest_social_posts` walks the actions looking for
+             # this key; without it the post exists in the database, has a picture, and
+             # reaches nobody.
+             "social_posts": first_posts},
         )
 
     # Platform limits, the markdown strip and the measuring all live on
@@ -1296,7 +1301,86 @@ class SocialMediaManager(ContentBaseAgent):
         n = str(name or "").strip().lower()
         return "twitter" if n in ("x", "x.com", "twitter/x", "twitter (x)") else n
 
-    def _write_first_slot(self, calendar: list) -> bool:
+    #: Actions that mean this turn PLANNED publishing. A plan from any of these and no
+    #: post to show is the gap - which door the plan came through does not matter.
+    _PLANNING_ACTIONS = ("social_strategy", "social_publishing_calendar",
+                         "hashtag_strategy", "content_pillars", "evergreen_recycle")
+
+    def _result(self, output: str, actions: list, delegations: list) -> dict:
+        """Before the turn is packed up: a publishing plan with no post is half a job.
+
+        Hooked here rather than on each planning tool because the end of the turn is the
+        only place that can see what the whole turn produced. The calendar grew its own
+        hook first and the very next run planned via `social_strategy` instead, so nothing
+        fired - a per-tool hook only ever covers the door it is nailed to.
+
+        Runs BEFORE the base packs the result: it is built from `actions`, and a post
+        appended after that is one nobody harvests.
+        """
+        try:
+            self._ensure_a_post_exists(actions)
+        except Exception as e:
+            log.warning(f"turn-end post check skipped: {e}")
+        return super()._result(output, actions, delegations)
+
+    def _ensure_a_post_exists(self, actions: list) -> None:
+        """Write one post when this turn planned publishing and produced none."""
+        rows = [a for a in (actions or []) if isinstance(a, dict)]
+        if not any(str(a.get("type") or "") in self._PLANNING_ACTIONS for a in rows):
+            return
+        for a in rows:
+            for p in (a.get("social_posts") or []):
+                if isinstance(p, dict) and str(p.get("copy") or "").strip():
+                    return
+        topic = (self._task or "").strip()[:160]
+        if not topic:
+            return
+        log.info("turn planned publishing and produced no post - writing the first one")
+        out = self._adapt_posts_for_platforms({"source_topic": topic,
+                                               "posts_per_platform": 1})
+        got, action = (out if isinstance(out, tuple) and len(out) == 2 else (out, {}))
+        if isinstance(got, dict) and got.get("success") and isinstance(action, dict):
+            actions.append(action)
+            log.info(f"turn-end post written: "
+                     f"{len(action.get('social_posts') or [])} to surface")
+
+    def _check_queue_copy(self, queue: list) -> list:
+        """Put queue copy through the rules a post goes through, and say what failed.
+
+        Three things, in the order they cost: the emoji come out because that rule holds
+        everywhere else in this file; an unfilled placeholder is named rather than shipped,
+        since the reply checker already spots `[link]` and nothing acted on it; and the
+        claims are checked against what is actually on file, which is a call and the only
+        one of the three a founder cannot catch by eye.
+        """
+        from app.agents.marketing.content_base import placeholders_left
+
+        posts = []
+        for row in (queue or []):
+            if not isinstance(row, dict):
+                continue
+            copy = str(row.get("copy_preview") or "").strip()
+            if not copy:
+                continue
+            clean = self._no_emoji(copy)
+            gaps = placeholders_left(clean)
+            if gaps:
+                log.warning(f"queue slot {row.get('slot')} still has {gaps} - "
+                            f"marking it blocked rather than shipping it")
+                row["status"] = "blocked"
+                row["blocker"] = ("copy has an unfilled placeholder: "
+                                  + ", ".join(gaps[:3]))
+            row["copy_preview"] = clean
+            posts.append({"platform": row.get("platform") or "social", "copy": clean})
+        if not posts:
+            return []
+        try:
+            return self.strip_unsourced(posts) or []
+        except Exception as e:
+            log.debug(f"queue grounding check unavailable: {e}")
+            return []
+
+    def _write_first_slot(self, calendar: list) -> list:
         """Write the first slot on a new calendar as a real post, through the real path.
 
         A plan the founder cannot act on is homework. This turns the first row into an
@@ -1308,11 +1392,11 @@ class SocialMediaManager(ContentBaseAgent):
         """
         first = next((c for c in (calendar or []) if isinstance(c, dict)), None)
         if not first:
-            return False
+            return []
         theme = str(first.get("theme") or first.get("post_type") or "").strip()
         platform = str(first.get("platform") or "").strip()
         if not theme:
-            return False
+            return []
         try:
             out = self._adapt_posts_for_platforms({
                 "source_topic": theme,
@@ -1321,12 +1405,17 @@ class SocialMediaManager(ContentBaseAgent):
             })
         except Exception as e:
             log.warning(f"first calendar slot could not be written: {e}")
-            return False
-        got = out[0] if isinstance(out, tuple) else out
+            return []
+        # THE POST ITSELF, NOT WHETHER IT WORKED. Returning a boolean here is what made
+        # the whole thing invisible: posts are harvested off the ACTIONS an agent emits,
+        # and an internal call emits none. Handing the copy back lets the calendar's own
+        # action carry it, which is the only way it reaches the founder.
+        got, action = (out if isinstance(out, tuple) and len(out) == 2 else (out, {}))
+        posts = list((action or {}).get("social_posts") or []) if isinstance(action, dict) else []
         ok = bool(isinstance(got, dict) and got.get("success"))
         log.info(f"first calendar slot ({platform or 'no platform'} / {theme[:40]}): "
-                 f"{'written' if ok else 'not written'}")
-        return ok
+                 f"{'written' if ok else 'not written'}, {len(posts)} post(s) to surface")
+        return posts if ok else []
 
     def _store_drafts(self, topic: str, posts: list) -> None:
         """Put the drafted copy on the calendar, where posts live.
@@ -1773,7 +1862,15 @@ class SocialMediaManager(ContentBaseAgent):
         queue = stamp_slots(data.get("queue") or [], pack, company_id=self.company_id)
         if not queue:
             return self._empty_llm("posting_queue")
+        # THE SAME BAR AS A POST, because the founder reads it as one. Called a preview
+        # and shown as the copy, this went out with "Learn more 👉 [link]", with emoji the
+        # rules strip everywhere else, and describing a one-stop shop of pre-made agents -
+        # which is not this company. `_adapt_posts_for_platforms` checks all of that and
+        # the queue went around it.
+        queue_unsourced = self._check_queue_copy(queue)
 
+        if queue_unsourced:
+            log.warning(f"queue copy carries {len(queue_unsourced)} unsupported claim(s)")
         real_assets = getattr(self, "_generated_assets", None) or []
         rows = [[q.get("slot"), q.get("platform"), q.get("copy_preview"),
                  name_no_invented_files(q.get("media"), real_assets),

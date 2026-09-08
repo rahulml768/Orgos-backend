@@ -142,11 +142,25 @@ def _stand_in(kwargs: dict):
     call that just failed.
     """
     try:
-        from app.agents.ceo.agent import _llm_call, LLM_PROVIDER, _REASONING_PROVIDERS
-        if LLM_PROVIDER == "groq":
-            return None                          # standing in for itself is not a fallback
+        from app.agents.ceo.agent import (_llm_call, LLM_PROVIDER,
+                                          _REASONING_PROVIDERS, _fallback_chain)
+        provider = LLM_PROVIDER
+        if provider == "groq":
+            # STANDING IN FOR ITSELF IS NOT A FALLBACK - BUT RETURNING NOTHING IS WORSE.
+            # This returned None here, and the caller's own comment says what happened
+            # next: "else fall through and let Groq queue" - a call the breaker had just
+            # proved cannot succeed. Measured across ten messages: 458 failed round-trips
+            # to Groq and ten answers from it, with every one of those failures paid for
+            # in front of a founder.
+            #
+            # `LLM_FALLBACKS` has been in the config the whole time and every caller walks
+            # it manually AFTER paying for the failure. Walked here instead, the failure
+            # is not paid for at all.
+            provider = next((p for p in _fallback_chain() if p != "groq"), "")
+            if not provider:
+                return None                      # nothing configured to stand in
         kwargs.pop("model", None)
-        if LLM_PROVIDER not in _REASONING_PROVIDERS:
+        if provider not in _REASONING_PROVIDERS:
             # _prepare adds reasoning_effort for gpt-oss, and its own comment says a
             # non-reasoning model rejects it outright - which is exactly what happened
             # the first time this stood in with Gemini: a 400 on every agent turn, so
@@ -154,11 +168,13 @@ def _stand_in(kwargs: dict):
             kwargs.pop("reasoning_effort", None)
             # Worth saying out loud - the answer may be shaped differently from what a
             # reasoning model would have returned, and this line is what explains it.
-            log.info(f"groq unavailable - standing in with {LLM_PROVIDER} "
+            log.info(f"groq unavailable - standing in with {provider} "
                      f"(not a reasoning model)")
         else:
-            log.info(f"groq out of tokens this minute - using {LLM_PROVIDER}")
-        return _llm_call(True, None, **kwargs)
+            log.info(f"groq out of tokens this minute - using {provider}")
+        # NAMED, NOT INFERRED. Left as the default this re-read LLM_PROVIDER and called
+        # groq again, which is the whole failure this function exists to avoid.
+        return _llm_call(True, None, provider_override=provider, **kwargs)
     except Exception as e:
         log.debug(f"stand-in provider unavailable: {e}")
         return None
