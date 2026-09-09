@@ -230,3 +230,19 @@ def test_one_oversized_comment_is_still_sent_rather_than_skipped():
     )
 
     assert len(_batched([{"id": "x", "text": "y" * 9000}], CAP)) == 1
+
+
+def test_contact_sheet_skips_unreachable_names():
+    from app.services.social.social_lead_intent import contact_sheet_rows
+
+    rows = contact_sheet_rows([
+        {"name": "handle_1", "email": "rahul@x.com", "phone": "",
+         "source_detail": "instagram dm", "message": "price? rahul@x.com"},
+        {"name": "urn:li:person:9", "email": "", "phone": "",
+         "source_detail": "linkedin comment", "message": "how much?"},
+        {"name": "", "email": "", "phone": "+91 9876543210",
+         "source_detail": "facebook dm", "message": "call me"},
+    ])
+    assert len(rows) == 2
+    assert rows[0][1] == "rahul@x.com"
+    assert rows[1][2] == "+91 9876543210"

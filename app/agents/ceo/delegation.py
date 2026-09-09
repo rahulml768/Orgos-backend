@@ -536,6 +536,10 @@ class DelegationMixin:
                 spec_action["best_times"] = best_times
             if evergreen is not None:
                 spec_action["evergreen"] = evergreen
+            for inner in result.get("actions") or []:
+                if isinstance(inner, dict) and inner.get("type") == "set_brand_strategy":
+                    spec_action["brand_competitors"] = list(inner.get("competitors") or [])
+                    break
             # Bubble SEO two-level report metadata so chat can render Executive / Deep Dive.
             for f in artifacts:
                 if f.get("seo_preview") or f.get("report_variant"):
@@ -1658,6 +1662,17 @@ class DelegationMixin:
                         "conversation above. This is shown to the founder so they can see what you "
                         "are proceeding with. Never invent a line here: if it is not in what you "
                         "were given, it is not known, it is a field.\n"
+                        "FINAL GO/ASK BAR: ask only when a founder-owned input blocks ANY honest, "
+                        "useful work right now. A plan, strategy, research brief, draft, organic "
+                        "content piece, or creative concept can proceed from the company context "
+                        "and the team's judgement; unknown budget or targets stay explicitly TBD/"
+                        "unconfirmed and must never be invented. A broad desired outcome or a "
+                        "negative company condition is already a valid brief - deciding the first "
+                        "useful deliverable is the team's job. If the founder delegates judgement "
+                        "('you decide', 'whatever you think'), proceed and choose a no-spend, "
+                        "reversible first action when money or external publishing was not approved. "
+                        "Ask only before an irreversible send/publish/spend, or when no meaningful "
+                        "draft or analysis can be produced without the missing fact.\n"
                         "Return ONLY JSON: {\"ask\": true|false, \"question\": \"...\", "
                         "\"options\": [\"...\"], \"fields\": [{\"key\": \"...\", \"label\": \"...\", "
                         "\"type\": \"text|choice|number\", "

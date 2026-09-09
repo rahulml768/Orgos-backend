@@ -18,7 +18,10 @@ from zoneinfo import ZoneInfo
 from app.services.scheduling.scheduling_reply_service import _SYSTEM, SchedulingReplyService
 
 IST = ZoneInfo('Asia/Kolkata')
-BASE = datetime(2026, 9, 1, 10, 0, tzinfo=timezone.utc)
+# Always exercise future scheduling. A fixed date silently turns these into past-time
+# tests once the wall clock reaches it.
+BASE = (datetime.now(timezone.utc) + timedelta(days=7)).replace(
+    hour=10, minute=0, second=0, microsecond=0)
 OPTIONS = [BASE, BASE + timedelta(days=1), BASE + timedelta(days=2)]
 
 
@@ -164,12 +167,14 @@ def test_a_calendar_that_refused_is_said_plainly(monkeypatch):
 
 # ── They said no ─────────────────────────────────────────────────────────────
 
-def test_declining_closes_it_and_sends_nothing(monkeypatch):
+def test_declining_asks_once_for_a_workable_time(monkeypatch):
     svc, reqs, told = _svc(monkeypatch, {"verdict": "declined", "note": "too busy"})
     assert svc.handle(_req(), MSG) == "declined"
 
-    assert reqs.did("close")[0][2] == "declined"
-    assert "passed on" in told[0] and "too busy" in told[0]
+    assert reqs.did("close") == []
+    assert reqs.did("patch")[0][2]["round"] == 2
+    assert len(svc.emails) == 1
+    assert "asked what would suit" in told[0] and "too busy" in told[0]
 
 
 # ── They proposed their own time ─────────────────────────────────────────────

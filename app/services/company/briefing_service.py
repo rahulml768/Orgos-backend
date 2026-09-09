@@ -121,7 +121,7 @@ class BriefingService:
 
                 if not is_past_local_hour(cid, briefing_hour, company=c):
                     continue
-            if self._briefings.exists_today(cid):
+            if self._briefings.exists_today(cid, company=c):
                 continue
             try:
                 if self.generate(cid, owner):

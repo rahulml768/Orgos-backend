@@ -31,6 +31,7 @@ def _row(item: dict, bucket: str, sources: str, *, posted: bool = False) -> dict
     reason = str(item.get("reason") or why or "").strip()
     return {
         "platform": str(item.get("platform") or "").strip() or "social",
+        "kind": str(item.get("kind") or "comment").strip() or "comment",
         "comment": comment[:400],
         "reply": gated[:800],
         "reason": reason[:240],
@@ -45,7 +46,39 @@ def _row(item: dict, bucket: str, sources: str, *, posted: bool = False) -> dict
 
 def _key(item: dict) -> str:
     plat = str(item.get("platform") or "").strip().lower()
-    return f"{plat}|{_comment(item)[:80].lower()}"
+    kind = str(item.get("kind") or "comment").strip().lower()
+    return f"{plat}|{kind}|{_comment(item)[:80].lower()}"
+
+
+def combine_comment_and_dm_sweeps(comments: dict | None, dms: dict | None) -> dict:
+    """One inbox from the public-comment pass and the Instagram/Facebook DM pass.
+
+    Chat used to run comments only. DMs — where a buyer actually types an email —
+    sat in the daily heartbeat and never reached the founder from a sweep ask.
+    LinkedIn is not in the DM pass: it has no messaging API.
+    """
+    def tag(items, kind: str) -> list[dict]:
+        out: list[dict] = []
+        for i in items or []:
+            if isinstance(i, dict):
+                out.append({**i, "kind": i.get("kind") or kind})
+        return out
+
+    comments = comments if isinstance(comments, dict) else {}
+    dms = dms if isinstance(dms, dict) else {}
+    skipped: list[str] = []
+    for p in list(comments.get("not_connected") or []) + list(dms.get("not_connected") or []):
+        s = str(p).strip()
+        if s and s not in skipped:
+            skipped.append(s)
+    return {
+        "replied": tag(comments.get("replied"), "comment") + tag(dms.get("replied"), "dm"),
+        "waiting": tag(comments.get("waiting"), "comment") + tag(dms.get("waiting"), "dm"),
+        "spam": tag(comments.get("spam"), "comment") + tag(dms.get("spam"), "dm"),
+        "ignored": tag(comments.get("ignored"), "comment") + tag(dms.get("ignored"), "dm"),
+        "dms_sent": list(comments.get("dms_sent") or []) + list(dms.get("dms_sent") or []),
+        "not_connected": skipped,
+    }
 
 
 def inbox_from_sweep(out: dict | None, *, sources: str = "",
@@ -131,7 +164,7 @@ def format_community_inbox_card(inbox: dict | None) -> str:
             lines += ["", "Inbox is empty. Unconnected is not the same as a quiet week "
                       "— connect a platform, or this is genuinely nothing on file."]
         else:
-            lines += ["", "Inbox is empty — no new comments this pass."]
+            lines += ["", "Inbox is empty — no new comments or DMs this pass."]
     return "\n".join(lines)
 
 

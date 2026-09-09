@@ -26,6 +26,7 @@ def test_router_forces_seo_specialist_no_window_no_chat(monkeypatch):
         ask_report_window=True,
     )
     monkeypatch.setattr(router, "_route_llm", lambda *a, **k: stalled)
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "leave")
     monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
     monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
 
@@ -48,6 +49,7 @@ def test_router_seo_report_without_marketing_still_targets_catalog(monkeypatch):
     router = IntentRouter()
     chat = RouteDecision(action="chat", source="llm", reason="no team")
     monkeypatch.setattr(router, "_route_llm", lambda *a, **k: chat)
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "leave")
     monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
     monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
 

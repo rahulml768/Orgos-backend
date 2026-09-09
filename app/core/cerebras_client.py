@@ -95,7 +95,7 @@ class _CompletionsSync:
         with httpx.Client(timeout=90) as c:
             res = c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
-            log.error(f"Cerebras error {res.status_code}: {res.text[:300]}")
+            log.error(f"Cerebras error {res.status_code} model={model}: {res.text[:300]}")
             res.raise_for_status()
         data = res.json()
         choices = data.get("choices", [])
@@ -142,7 +142,7 @@ class _CompletionsAsync:
         async with httpx.AsyncClient(timeout=90) as c:
             res = await c.post(_CEREBRAS_URL, headers=_headers(), json=payload)
         if res.status_code >= 400:
-            log.error(f"Cerebras error {res.status_code}: {res.text[:300]}")
+            log.error(f"Cerebras error {res.status_code} model={model}: {res.text[:300]}")
             res.raise_for_status()
         log.info(f"Cerebras async call OK (model={model})")
         return _Completion(res.json())
@@ -158,7 +158,7 @@ class _CompletionsAsync:
                 async with client.stream("POST", _CEREBRAS_URL, headers=_headers(), json=payload) as resp:
                     if resp.status_code >= 400:
                         body = await resp.aread()
-                        log.error(f"Cerebras stream error {resp.status_code}: {body[:300]}")
+                        log.error(f"Cerebras stream error {resp.status_code} model={model}: {body[:300]}")
                         resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         if not line.startswith("data: "):

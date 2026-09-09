@@ -147,6 +147,45 @@ def founder_register(text: str) -> str:
     return "en"
 
 
+def publish_register(text: str) -> str:
+    """Language of captions and words on the image — not of the chat.
+
+    A founder typing "linkedin pe daal de yaar" is talking to Alex, not asking LinkedIn
+    to read Hinglish. Customer-facing copy stays English unless they asked for Hindi or
+    Hinglish posts, or wrote the request itself in Devanagari.
+
+    Strips our own LANGUAGE preamble first. That block names "Hinglish" as a word, and
+    live: Quinn's task was the preamble plus the founder chat, so publish_register
+    read the example "hinglish post" as the founder asking for Hinglish captions.
+    """
+    t = strip_language_block(text or "")
+    if wants_devanagari_hindi(t):
+        return "hi"
+    if _HINGLISH_ASK_RE.search(t):
+        return "hinglish"
+    return "en"
+
+
+def publish_language_instruction(user_message: str, task: str = "") -> str:
+    """One line the post writers put in the prompt so chat register cannot leak in."""
+    blob = f"{user_message or ''}\n{task or ''}"
+    reg = publish_register(blob)
+    if reg == "hi":
+        return (
+            "PUBLISH LANGUAGE: captions and any words on the image are spoken "
+            "Devanagari Hindi."
+        )
+    if reg == "hinglish":
+        return (
+            "PUBLISH LANGUAGE: captions and any words on the image are Hinglish "
+            "(Hindi in Latin letters). Do not switch into देवनागरी."
+        )
+    return (
+        "PUBLISH LANGUAGE: captions and any words on the image are English. "
+        "The founder may chat in Hinglish; that is not the post language."
+    )
+
+
 def deliverable_language_block(user_message: str, task: str = "") -> str:
     """Prepended to every Marketing (etc.) delegate so specialists see the language rule.
 
@@ -187,16 +226,21 @@ def deliverable_language_block(user_message: str, task: str = "") -> str:
         )
     elif need_hinglish:
         lines.append(
-            "- The founder writes Hinglish in Latin letters. EVERYTHING they will read is "
-            "in that same register - the summary, every heading, the cells of any table, "
-            "the title of any file, and the sentence you hand back. Do NOT move them into "
-            "देवनागरी: they chose Latin script themselves. Do NOT answer in English "
-            "corporate register either."
+            "- The founder writes Hinglish in Latin letters. Speak TO THEM in that "
+            "register - the summary, every heading, the cells of any table, the title of "
+            "any file, and the sentence you hand back. Do NOT move them into देवनागरी: "
+            "they chose Latin script themselves."
         )
+        if publish_register(blob) == "en":
+            lines.append(
+                "- PUBLISHED SOCIAL POSTS ARE ENGLISH. Captions, hashtags body, and any "
+                "words drawn on the image are English. A chat in Hinglish is not an "
+                "instruction to publish in Hinglish. Only write Hindi or Hinglish copy "
+                "if they explicitly asked (\"hindi mein\", \"hinglish post\")."
+            )
     lines.append(
-        "- This is about their register, not about which artefact you happen to be "
-        "producing. A report, a plan, a caption and a one-line answer are all things "
-        "they read, so all of them follow it."
+        "- Chat, reports and handbacks follow their register. Captions and on-image "
+        "copy are English unless they explicitly asked for Hindi or Hinglish posts."
     )
     lines.append(
         "- COMPANY LOCK: only OUR company from the company profile on file. Depict and "

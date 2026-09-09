@@ -12,6 +12,62 @@ Both halves come from one request - "Create a competitor dossier on Ahrefs":
 import app.agents.intent_router as ir
 from app.agents.intent_router import IntentRouter, RouteDecision
 
+
+def test_founders_diary_is_not_a_social_media_calendar():
+    router = IntentRouter()
+    assert router._is_quinn_ops(
+        "Check my calendar connection and tell me what's on my calendar today"
+    ) is False
+    assert router._is_quinn_ops("Build next week's social media posting calendar") is True
+
+
+def test_a_wrong_specialist_route_cannot_steal_the_founders_diary(monkeypatch):
+    wrong = RouteDecision(action="delegate", department="Marketing",
+                          role="social_media_manager", source="llm")
+    out = _route(monkeypatch, "Check what is on my calendar today", wrong)
+    assert out.action == "chat" and out.needs_tools is True
+
+
+def test_a_wrong_team_route_cannot_steal_the_unanswered_queue(monkeypatch):
+    wrong = RouteDecision(action="delegate", department="Marketing", source="llm")
+    out = _route(
+        monkeypatch,
+        "Who is waiting on a reply from us? Check the real inbox and do not send anything.",
+        wrong,
+    )
+    assert out.action == "chat" and out.needs_tools is True
+
+
+def test_drafting_for_the_unanswered_queue_remains_delegable(monkeypatch):
+    wrong = RouteDecision(action="delegate", department="Marketing", source="llm")
+    out = _route(monkeypatch, "Draft replies for everyone waiting on a response", wrong)
+    assert out.action == "delegate"
+
+
+def test_one_recipient_meeting_email_stays_with_alex(monkeypatch):
+    wrong = RouteDecision(
+        action="delegate", department="Marketing", role="social_media_manager",
+        source="llm",
+    )
+    out = _route(
+        monkeypatch,
+        "Send the coffee meeting options to rahul.mittal@nucleoanalytics.com now",
+        wrong,
+    )
+    assert out.action == "chat" and out.needs_tools is True
+
+
+def test_an_email_campaign_still_belongs_to_a_specialist(monkeypatch):
+    delegated = RouteDecision(
+        action="delegate", department="Marketing", role="email_ops", source="llm",
+    )
+    out = _route(
+        monkeypatch,
+        "Send the newsletter campaign to subscribers from team@nucleoanalytics.com",
+        delegated,
+    )
+    assert out.action == "delegate" and out.role == "email_ops"
+
 DEPTS = [{"name": "Marketing"}]
 
 
@@ -19,6 +75,7 @@ def _route(monkeypatch, message, llm_decision):
     """Route `message` with the router LLM stubbed to return `llm_decision`."""
     router = IntentRouter()
     monkeypatch.setattr(router, "_route_llm", lambda *a, **k: llm_decision)
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "leave")
     # The cross-request cache is module-level and would leak decisions between tests.
     monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
     monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
@@ -82,6 +139,7 @@ TWO_DEPTS = [{"name": "Marketing"}, {"name": "HR & People"}]
 def _route_with_roster(monkeypatch, message, llm_decision, roster=ROSTER):
     router = IntentRouter()
     monkeypatch.setattr(router, "_route_llm", lambda *a, **k: llm_decision)
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "leave")
     monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
     monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
     return router.route(message, [], departments=TWO_DEPTS, agents=roster)
@@ -185,3 +243,49 @@ def test_detection_does_not_depend_on_the_wording():
     """The phrasing varies with whichever model wrote it; the options do not."""
     period_options = ["Last 30 days", "Last quarter", "Last year"]
     assert ir.asks_for_a_time_window("Some wording nobody predicted", period_options)
+
+
+def test_implied_need_sends_outbound_this_week_to_quinn(monkeypatch):
+    """Live miss: director opened a paid campaign and asked for a landing URL."""
+    router = IntentRouter()
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: RouteDecision(
+        action="delegate", department="Marketing", role=None, source="llm"))
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "outbound_now")
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    out = router.route(
+        "we should have something going out this week, you decide what",
+        [], departments=DEPTS,
+    )
+    assert out.action == "delegate"
+    assert out.role == "social_media_manager"
+
+
+def test_implied_need_sends_invisible_company_to_quinn(monkeypatch):
+    router = IntentRouter()
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: RouteDecision(
+        action="delegate", department="Marketing", role=None, source="llm"))
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "outbound_now")
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    out = router.route(
+        "our competitors are everywhere and we're nowhere",
+        [], departments=DEPTS,
+    )
+    assert out.role == "social_media_manager"
+
+
+def test_implied_need_does_not_steal_a_named_plan(monkeypatch):
+    """A marketing plan is Parker's job; the outbound settle must not grab it."""
+    router = IntentRouter()
+    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: RouteDecision(
+        action="delegate", department="Marketing", role="campaign_manager",
+        source="llm"))
+    monkeypatch.setattr(router, "_read_implied_need", lambda *a, **k: "outbound_now")
+    monkeypatch.setattr(ir, "_route_cache_get", lambda *a, **k: None)
+    monkeypatch.setattr(ir, "_route_cache_put", lambda *a, **k: None)
+    out = router.route(
+        "we're launching next month, I need a marketing plan for it",
+        [], departments=DEPTS,
+    )
+    assert out.role == "campaign_manager"

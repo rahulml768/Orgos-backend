@@ -211,6 +211,23 @@ class LeadRepository(BaseRepository):
             return self.find_by_social_ref(company_id, social_ref)
         return None
 
+    def list_social_contacts(self, company_id: str, *, limit: int = 100) -> list[dict]:
+        """Social leads sales can actually reach — email or phone on the row.
+
+        Interest without a contact is a signal, not a lead, so this list is the
+        spreadsheet a founder asked for: name, email, phone from comments/DMs.
+        """
+        rows: list[dict] = []
+        for r in self.list_for_company(company_id, limit=max(200, limit * 4)):
+            if str(r.get("source") or "").strip().lower() != "social":
+                continue
+            if not ((r.get("email") or "").strip() or (r.get("phone") or "").strip()):
+                continue
+            rows.append(r)
+            if len(rows) >= limit:
+                break
+        return rows
+
     def list_for_company(self, company_id: str, *, status: str | None = None,
                          limit: int = 200) -> list:
         try:

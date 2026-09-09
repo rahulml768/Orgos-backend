@@ -970,6 +970,9 @@ class IntentRouter:
         decision = self._settle_text_only_writer(message, decision, dept_names)
         decision = self._settle_bare_social_ask(message, decision)
         decision = self._settle_positioning(message, decision, dept_names)
+        decision = self._settle_implied_need(message, decision, dept_names)
+        decision = self._settle_alex_workspace_reads(message, decision)
+        decision = self._settle_alex_correspondence(message, decision)
 
         msg_low = message.lower()
         if self._is_slides_create(msg_low) and not self._is_deck_update(msg_low, history or []):
@@ -1242,7 +1245,7 @@ class IntentRouter:
             return decision
         second = self._route_llm(message, history, dept_names, roles_table,
                                  has_pending_approval=has_pending_approval,
-                                 role_homes=role_homes)
+                                 role_homes=role_homes, chat_challenge=True)
         if second is None or second.action == "chat":
             # AGREED CHAT. Whether the tool loop stays on depends on what was asked.
             #
@@ -1269,6 +1272,7 @@ class IntentRouter:
         roles_table: dict[str, str] | None = None,
         has_pending_approval: bool = False,
         role_homes: dict[str, set[str]] | None = None,
+        chat_challenge: bool = False,
     ) -> RouteDecision | None:
         """One small LLM call that maps intent → a structured decision. Robust to typos,
         slang, Hinglish and paraphrase. Returns None on any failure so route() falls back."""
@@ -1434,9 +1438,14 @@ class IntentRouter:
                if getattr(self, "_connected", None) else "")
             + "  • \"propose_workflow\" - ONE team (Marketing) does multi-step work NOW:\n"
             "    'run a campaign on meta', 'create linkedin post with image', 'launch ads for Zavorik AI',\n"
-            "    'do whatever you think to grow marketing', 'you decide', 'go ahead', 'make it happen',\n"
+            "    'do whatever you think to grow marketing', 'go ahead', 'make it happen',\n"
             "    or user confirmed after Alex gave advice. The AI planner will pick the right playbook.\n"
             "    Do NOT ask for budget/forms if user said 'you decide' / 'whatever you want'.\n"
+            "    AUTONOMY IS NOT COMPLEXITY: 'you decide' means use company context and professional "
+            "judgement; it does NOT by itself make the request a workflow. When the founder asks for "
+            "one useful thing to go out, choose the smallest coherent deliverable and delegate it to "
+            "the specialist who can actually produce it. Use a workflow only when the requested "
+            "outcome itself is a campaign, recurring program, or genuinely multi-craft execution.\n"
             "    IMPORTANT: use this ONLY for a single team. If the task involves 2+ teams, use "
             "\"coordinate\" instead.\n"
             "  • \"coordinate\" - the task genuinely needs TWO OR MORE installed teams working "
@@ -1738,6 +1747,31 @@ class IntentRouter:
             "directly it is phrased. Output the JSON object and nothing else: no prose, no "
             "explanation, no markdown fences, not one word before or after it."
         )
+        if chat_challenge:
+            # The ordinary second pass used the exact same prompt at temperature zero, so
+            # it merely repeated the first verdict. Challenge only the expensive failure:
+            # treating a company problem stated as an observation as casual conversation.
+            # The model still judges intent and ownership; code does not match phrases.
+            system += (
+                "\n\nRECONSIDERATION: An earlier classifier labelled this message as chat. "
+                "Audit that boundary specifically. A founder may state a broken, missing, "
+                "unclear, weak, or underperforming condition in THEIR company without using "
+                "an imperative verb. Treat a terse negative company-state observation as an "
+                "IMPLICIT REQUEST TO FIX IT; never require words such as fix, create, or please. "
+                "For example, 'customers cannot explain our product' is brand-positioning work "
+                "for the brand strategist, while 'why does clear positioning matter?' is an "
+                "informational chat question. If resolving the stated condition is work an "
+                "installed team or specialist can perform, choose delegate/propose_workflow/"
+                "coordinate and select the real owner. Choose chat only when the founder wants "
+                "an explanation, opinion, or discussion and is not reporting an undesirable "
+                "condition in their own company. Message length is irrelevant. "
+                "When they want something to GO OUT soon and said 'you decide', that is one "
+                "organic social deliverable for social_media_manager (she picks the topic from "
+                "company context and asks the designer for the image) - not a paid campaign, "
+                "not a director split, and not a follow-up question. When they say rivals are "
+                "visible and we are not, that is the same kind of work: show up, do not file a "
+                "research report and ask which competitor to study."
+            )
         convo = self._recent_context(history)
         user = (
             (f"Recent context:\n{convo}\n\n" if convo else "")
@@ -1935,6 +1969,16 @@ class IntentRouter:
         from app.agents.brief_checks import refers_to_existing_copy
         if refers_to_existing_copy(message):
             return True
+        # "Calendar" has two unrelated meanings. Quinn owns a posting/content calendar;
+        # the founder's diary is an Alex-native tool. The bare noun used to steal "what
+        # is on my calendar today?", after which Quinn (who cannot read the diary) claimed
+        # the integration was missing. Require the sentence to establish social meaning.
+        if "calendar" in msg and not any(k in msg for k in (
+            "content calendar", "posting calendar", "social calendar",
+            "editorial calendar", "linkedin", "instagram", "facebook", "twitter",
+            "tiktok", "social media", "posts", "posting", "content plan",
+        )):
+            return False
         return any(k in msg for k in (
             "calendar", "hashtag", "mention", "comment", "reply", "community",
             "cadence", "influencer", "crisis", "monitor", "adapt ", "reshape",
@@ -1972,6 +2016,90 @@ class IntentRouter:
             action="delegate", department=marketing, role="social_media_manager",
             task=(decision.task or message).strip(), source=decision.source,
             reason="quinn ops — existing copy / calendar / community, not a new draft",
+        )
+
+    @staticmethod
+    def _settle_alex_workspace_reads(
+        message: str, decision: "RouteDecision",
+    ) -> "RouteDecision":
+        """Keep personal operating-state lookups on Alex's native tools.
+
+        A craft team produces work. Reading the founder's own diary or the cross-company
+        unanswered queue is Chief-of-Staff work, and delegating it strips access to the
+        tools needed to answer. This decides ownership only; Alex still calls live data.
+        """
+        msg = re.sub(r"\s+", " ", (message or "").lower()).strip()
+        social_calendar = any(k in msg for k in (
+            "content calendar", "posting calendar", "social calendar",
+            "editorial calendar", "linkedin", "instagram", "facebook", "twitter",
+            "tiktok", "social media", "posts", "posting", "content plan",
+        ))
+        diary_read = "calendar" in msg and not social_calendar and bool(re.search(
+            r"\b(check|show|tell|what|status|connected|connection|free|busy|"
+            r"available|agenda|schedule|today|tomorrow|week)\b", msg,
+        ))
+        # A safety instruction is not write intent.  "Check who is waiting; do not
+        # send anything" is the strongest possible request for a read, but the old
+        # negative test saw the word `send` and handed the inbox to a department.
+        positive_action_text = re.sub(
+            r"\b(?:do\s+not|don't|dont|never)\s+"
+            r"(?:write|draft|send|reply(?:\s+to)?|answer)(?:\s+anything|\s+them)?\b",
+            "", msg,
+        )
+        unanswered_read = bool(re.search(
+            r"\b(waiting|waits|needs?|pending|unanswered|ignored|ignoring)\b"
+            r".{0,45}\b(repl(?:y|ies)|response|answer)\b|"
+            r"\b(repl(?:y|ies)|response|answer)\b.{0,45}"
+            r"\b(waiting|pending|unanswered|needed?)\b",
+            msg,
+        )) and not bool(re.search(
+            r"\b(write|draft|send|reply\s+to|answer\s+them)\b",
+            positive_action_text,
+        ))
+        if not (diary_read or unanswered_read):
+            return decision
+        return RouteDecision(
+            action="chat", source=decision.source,
+            reason=("Alex reads the founder's diary" if diary_read
+                    else "Alex reads the cross-company unanswered queue"),
+            needs_tools=True,
+        )
+
+    @staticmethod
+    def _settle_alex_correspondence(
+        message: str, decision: "RouteDecision",
+    ) -> "RouteDecision":
+        """Keep an authorised one-person message with Alex.
+
+        Departments produce campaigns, sequences and newsletters.  A founder naming one
+        real recipient is correspondence, including meeting-time options.  Letting the
+        craft router see only words such as `send` and `options` handed the live coffee
+        thread to Marketing, which then claimed an email it could not send had gone out.
+        This only assigns ownership; the CEO tool still validates and performs the send.
+        """
+        msg = re.sub(r"\s+", " ", (message or "").lower()).strip()
+        addresses = set(re.findall(
+            r"\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\b",
+            msg,
+        ))
+        asks_to_act = bool(re.search(
+            r"\b(send|email|mail|write|draft|reply|forward|invite|authori[sz]e)\b",
+            msg,
+        ))
+        bulk = bool(re.search(
+            r"\b(campaign|newsletter|sequence|drip|mailing\s+list|subscribers?|"
+            r"audience\s+segment|bulk|mass\s+email|all\s+(?:customers?|leads?|"
+            r"prospects?|users?))\b",
+            msg,
+        ))
+        if len(addresses) != 1 or not asks_to_act or bulk:
+            return decision
+        return RouteDecision(
+            action="chat", source=decision.source,
+            reason="Alex owns authorised correspondence to one real recipient",
+            needs_tools=True,
         )
 
     def _settle_text_only_writer(
@@ -2077,6 +2205,94 @@ class IntentRouter:
             task=(decision.task or message).strip(), source=decision.source,
             reason="brand positioning → Bo",
         )
+
+    def _settle_implied_need(
+        self, message: str, decision: "RouteDecision", dept_names: list[str] | None,
+    ) -> "RouteDecision":
+        """Pick the smallest owner for a terse company-need. The big prompt already says
+        this; it is too long to hold, so the owner is asked as its own question.
+
+        Live: 'we should have something going out this week, you decide what' went to the
+        marketing director, who opened a paid campaign and asked for a landing-page URL.
+        'our competitors are everywhere and we're nowhere' went to research, which then
+        asked which competitor to study. Both were requests to CHANGE a company state
+        using context already on file - not to interview the founder.
+        """
+        if self._is_hire_or_job_listing(message) or self._is_quinn_ops(message):
+            return decision
+        if decision.action not in ("chat", "delegate", "propose_workflow", "ask_owner"):
+            return decision
+        if decision.action == "chat" and _chat_verdict_is_safe_to_cache(message):
+            return decision
+        if decision.ask_report_window:
+            return decision
+        role = (decision.role or "").strip().lower().replace("-", "_").replace(" ", "_")
+        # A named specialist already owns a specific artefact — leave it. Re-ask only
+        # when the big classifier dumped this on chat or on the director (role empty),
+        # which is how "you decide" became a paid-campaign intake form.
+        if role:
+            return decision
+        marketing = (
+            self._match_department("marketing", dept_names)
+            or decision.department
+        )
+        if not marketing:
+            return decision
+        kind = self._read_implied_need(message)
+        mapping = {
+            "outbound_now": "social_media_manager",
+            "brand_clarity": "brand_strategist",
+            "research": "research_analyst",
+            "campaign_plan": "campaign_manager",
+        }
+        new_role = mapping.get(kind)
+        if not new_role or new_role == role:
+            return decision
+        return RouteDecision(
+            action="delegate",
+            department=marketing,
+            role=new_role,
+            task=(decision.task or message).strip(),
+            source=decision.source,
+            reason=f"implied need → {new_role}",
+        )
+
+    def _read_implied_need(self, message: str) -> str:
+        """Small isolated classification: what artefact actually changes this state."""
+        try:
+            data = self._llm_json(
+                "A founder messaged their AI chief of staff. They should not have to write a "
+                "spec. Classify the SMALLEST artefact that would change the company state "
+                "they named, using context the company already has (brand, product, site). "
+                "Do not require them to name the channel, competitor, topic, or format.\n\n"
+                f"MESSAGE:\n{message[:800]}\n\n"
+                "kind must be exactly one of:\n"
+                "- outbound_now: they want something to GO OUT soon, or they named being "
+                "invisible / absent / nowhere while rivals are present. The fix is ONE "
+                "organic social post with an image, from what the company already is. Not a "
+                "paid campaign. Not a research report. Not asking them what to post or which "
+                "competitor to study.\n"
+                "- campaign_plan: they asked for a plan, campaign, launch program, budget, "
+                "or calendar spanning more than one channel over weeks.\n"
+                "- research: they asked to KNOW / compare / scan / dossier competitors as "
+                "knowledge, not to start showing up.\n"
+                "- brand_clarity: they asked what we ARE, how we should be positioned, or "
+                "that nobody understands what we build.\n"
+                "- leave: none of the above, or they already named a specific artefact "
+                "(blog, landing page, SEO audit, ads report, slides).\n\n"
+                'Return JSON: {"kind": "outbound_now"|"campaign_plan"|"research"|'
+                '"brand_clarity"|"leave", "reason": "short"}',
+                max_tokens=120,
+            )
+        except Exception as e:
+            log.warning(f"implied-need read failed: {e}")
+            return "leave"
+        kind = str((data or {}).get("kind") or "leave").strip().lower()
+        if kind not in {
+            "outbound_now", "campaign_plan", "research", "brand_clarity", "leave",
+        }:
+            return "leave"
+        return kind
 
     @staticmethod
     def _creative_subject_not_hire(message: str) -> bool:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import binascii
 
-from app.core.gemini_client import get_gemini, GEMINI_MODEL
+from app.core.gemini_client import get_gemini, GEMINI_MODEL, gemini_is_resting
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
@@ -60,7 +60,10 @@ def describe_image(image: str, question: str | None = None) -> str:
     # placeholder sentence on any error, and the designer's QA pass - which generates a
     # creative, describes it, and judges what it sees - went on to judge that sentence.
     # A check that cannot see is worse than no check, because it reports a verdict.
-    attempts = [("gemini", _describe_gemini), ("0G", _describe_zerog)]
+    attempts = []
+    if not gemini_is_resting():
+        attempts.append(("gemini", _describe_gemini))
+    attempts.append(("0G", _describe_zerog))
     last = ""
     for name, fn in attempts:
         try:
@@ -91,7 +94,7 @@ def _describe_zerog(messages: list) -> str:
         raise RuntimeError("no 0G chat key configured")
     import httpx
     r = httpx.post(
-        f"{ZEROG_BASE_URL}/chat/completions", timeout=180,
+        f"{ZEROG_BASE_URL}/chat/completions", timeout=25,
         headers={"Authorization": f"Bearer {ZEROG_LLM_API_KEY}",
                  "Content-Type": "application/json"},
         json={"model": ZEROG_VISION_MODEL, "messages": messages,

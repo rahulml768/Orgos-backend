@@ -68,6 +68,9 @@ def test_image_capability(node, expected):
     ("Create an Instagram post with a graphic", True),
     ("we need a carousel for the launch", True),
     ("Write a LinkedIn post about our launch", False),
+    ("ig pe post nikal do, jo bhi theek lage, pic bhi laga dena", True),
+    ("linkedin pe daal de yaar, image ke saath, abhi krde", True),
+    ("typical launch topic", False),
     ("", False),
 ])
 def test_visual_requested(task, expected):
@@ -131,6 +134,8 @@ def _decide(router, message, history, roster, monkeypatch, llm_decision):
     from app.agents.intent_router import IntentRouter
     monkeypatch.setattr(IntentRouter, "_route_llm",
                         lambda *a, **k: llm_decision, raising=True)
+    monkeypatch.setattr(IntentRouter, "_read_implied_need",
+                        lambda *a, **k: "leave", raising=True)
     router._memo.clear()
     return router.route(message, history,
                         departments=[{"name": "Marketing"}], agents=roster)

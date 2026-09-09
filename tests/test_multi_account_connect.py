@@ -45,6 +45,15 @@ class _Repo:
         self.rows[key] = {**self.rows.get(key, {}), **data}
         return self.rows[key]
 
+    def delete_account(self, company_id, provider, account_ref):
+        return self.rows.pop((provider, account_ref or ""), None)
+
+    def set_primary(self, company_id, provider, account_ref):
+        for (row_provider, _), row in self.rows.items():
+            if row_provider == provider:
+                row["is_primary"] = row.get("account_ref") == account_ref
+        return True
+
 
 def _service(rows=(), *, identity="", raises=False):
     service = IntegrationService.__new__(IntegrationService)
@@ -180,6 +189,25 @@ def test_an_unidentifiable_first_gmail_is_still_allowed(monkeypatch):
     s = IntegrationService.__new__(IntegrationService)
     s._repo = _Repo()
     assert s._account_ref_for("co-1", "gmail", "ca_A", "composio") == ""
+
+
+def test_reconcile_identifies_a_legacy_empty_gmail_account(monkeypatch):
+    """A green connection with an empty key cannot be selected for read or autosend."""
+    row = {"provider": "gmail", "account_ref": "", "connection_id": "ca_A",
+           "is_primary": True, "status": "connected", "config": {}}
+    s = _service([row], identity="rahul@nucleoanalytics.com")
+    monkeypatch.setattr("app.integrations.registry.backend_for", lambda _row: "composio")
+    monkeypatch.setattr(
+        "app.services.inbox.reply_identity_service.ReplyIdentityService.refresh_addresses",
+        lambda *a, **k: None,
+    )
+
+    out = s.reconcile_accounts("co-1", "gmail")
+
+    assert out["identified"] == 1
+    assert s._repo.get_account(
+        "co-1", "gmail", "rahul@nucleoanalytics.com")["is_primary"] is True
+    assert s._repo.get_account("co-1", "gmail", "") is None
 
 
 # ── The surface a screen showing two accounts needs ─────────────────────────────

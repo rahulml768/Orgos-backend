@@ -50,6 +50,23 @@ def test_a_name_matches_its_own_domain_either_way_round():
         _matrix("https://www.Overvue.ai/"), ["overvue.ai"], {})) == ["https://www.Overvue.ai/"]
 
 
+def test_our_own_site_is_never_kept_as_a_competitor():
+    """Live: zavorik.com was crawled as a rival and the founder got Zavorik vs Zavorik.com."""
+    agent = _agent()
+    agent._brand_site_url = lambda: "https://zavorik.com"
+    agent._company_name = lambda: "Zavorik AI"
+    kept = agent._verified_competitors(
+        _matrix("Zavorik.com", "Mindra"), ["zavorik.com", "Mindra"], {})
+    assert _names(kept) == ["Mindra"]
+
+
+def test_own_domain_is_stripped_before_it_is_crawled():
+    agent = _agent()
+    agent._brand_site_url = lambda: "https://www.zavorik.com"
+    agent._company_name = lambda: "Zavorik AI"
+    assert agent._strip_own_company(["zavorik.com", "Mindra", "Zavorik AI"]) == ["Mindra"]
+
+
 def test_empty_and_malformed_matrices_are_safe():
     agent = _agent()
     assert agent._verified_competitors(None, ["Mindra"], {}) == []
@@ -76,3 +93,5 @@ def test_prompt_forbids_naming_competitors_when_none_were_crawled():
     src = inspect.getsource(BrandStrategist._set_brand_strategy)
     assert "competitor_instruction" in src
     assert 'Return \\"competitor_matrix\\": []' in src
+    assert "Never list our own company name" in src
+    assert "cast the AI assistant" in src

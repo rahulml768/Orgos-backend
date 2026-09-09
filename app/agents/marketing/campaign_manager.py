@@ -92,7 +92,12 @@ class CampaignManager(EmployeeAgent):
             "RULES: never invent performance numbers - if a tool returns no data, say so and ask for "
             "the platform to be connected instead of estimating. Ground plans and budgets in what "
             "this company's past campaigns actually did, and name that campaign when you do; call "
-            "unmeasured figures assumptions. Reuse past learnings (recall); save durable decisions "
+            "unmeasured figures assumptions. A campaign-plan request is NOT permission to choose "
+            "the founder's budget or persist made-up KPI targets: do not call allocate_budget unless "
+            "the amount came from the request, company memory, or real campaign data, and do not call "
+            "set_campaign_kpis until the targets have the same grounding or the founder confirms them. "
+            "Leave unknown amounts/targets TBD and recommend what must be decided; never turn a sample "
+            "scenario into company data. Reuse past learnings (recall); save durable decisions "
             "(save_learning)."
         )
 

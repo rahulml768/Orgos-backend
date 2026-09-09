@@ -33,9 +33,27 @@ def test_explicit_hinglish_ask():
     assert not wants_devanagari_hindi("hinglish mein post likho")
 
 
-def test_english_post_no_language_force():
-    assert not wants_hinglish_captions("write an Instagram post in English")
-    assert not wants_devanagari_hindi("write an Instagram post in English")
+def test_hinglish_chat_publishes_english():
+    """'linkedin pe daal de yaar' is chat, not an instruction to publish in Hinglish."""
+    from app.agents.language_pref import publish_register, publish_language_instruction
+
+    msg = "linkedin pe daal de yaar, image ke saath, abhi krde"
+    assert is_hinglish_latin(msg)
+    assert publish_register(msg) == "en"
+    block = deliverable_language_block(msg, "create LinkedIn post")
+    assert "PUBLISHED SOCIAL POSTS ARE ENGLISH" in block
+    assert "English" in publish_language_instruction(msg)
+
+
+def test_language_block_does_not_count_as_asking_for_hinglish_posts():
+    """The preamble names Hinglish; that must not flip publish language."""
+    from app.agents.language_pref import publish_language_instruction, publish_register
+
+    msg = "linkedin pe daal de yaar, image ke saath, abhi krde"
+    wrapped = deliverable_language_block(msg, "create LinkedIn post") + "create LinkedIn post"
+    assert publish_register(msg) == "en"
+    assert publish_register(wrapped) == "en"
+    assert "English" in publish_language_instruction(wrapped)
 
 
 def test_is_hinglish_latin():
@@ -53,6 +71,8 @@ def test_deliverable_block_hinglish_not_devanagari():
     assert "Devanagari)." not in block.replace("देवनागरी", "")
     # Must not instruct Devanagari body for Hinglish founders
     assert "native Hindi (Devanagari)" not in block
+    # Captions are English even though the chat is Hinglish
+    assert "PUBLISHED SOCIAL POSTS ARE ENGLISH" in block
 
 
 def test_strip_language_block_exposes_the_real_job():

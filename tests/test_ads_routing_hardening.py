@@ -103,7 +103,13 @@ def test_confirm_overturns_chat_when_second_pass_sees_work(monkeypatch):
         action="delegate", department="Marketing", role="google_ads_manager",
         source="llm", reason="ads copy check",
     )
-    monkeypatch.setattr(router, "_route_llm", lambda *a, **k: second)
+    calls = []
+
+    def reconsider(*args, **kwargs):
+        calls.append(kwargs)
+        return second
+
+    monkeypatch.setattr(router, "_route_llm", reconsider)
     out = router._confirm_chat_verdict(
         first, "check this ad copy for Google Ads please",
         [], [], "", has_pending_approval=False, role_homes={},
@@ -111,11 +117,16 @@ def test_confirm_overturns_chat_when_second_pass_sees_work(monkeypatch):
     assert out.action == "delegate"
     assert out.role == "google_ads_manager"
     assert "overturned" in (out.reason or "")
+    assert calls == [{"has_pending_approval": False, "role_homes": {},
+                      "chat_challenge": True}]
 
 
 def test_confirm_agreed_chat_keeps_tool_loop_on(monkeypatch):
     router = IntentRouter()
     first = RouteDecision(action="chat", source="llm", needs_tools=False)
+    monkeypatch.setattr(
+        "app.agents.ceo.turn_steering.needs_a_lookup", lambda message: True,
+    )
     monkeypatch.setattr(
         router, "_route_llm",
         lambda *a, **k: RouteDecision(action="chat", source="llm"),

@@ -64,3 +64,31 @@ def test_fully_formed_report_still_parses():
     assert f.sources[0].origin.value == "official"
     assert f.conflicting_sources[0].label == "G2"
     assert f.why_we_believe.startswith("stated")
+
+
+def test_timeline_extra_why_field_does_not_fail_the_dossier():
+    """Live: synthesis put why_we_believe on a timeline row; the whole research tool died."""
+    r = parse_report("competitor_dossier", {
+        "competitor": "Ahrefs",
+        "timeline": [{
+            "period": "2024",
+            "event": "Launched AI features",
+            "why_we_believe": "stated on their blog",
+            "sources": [{"label": "blog", "url": "https://ahrefs.com/blog",
+                         "origin": "official"}],
+        }],
+    })
+    assert r.timeline[0].event.startswith("Launched")
+    assert not hasattr(r.timeline[0], "why_we_believe") or "why_we_believe" not in type(
+        r.timeline[0]).model_fields
+
+
+def test_prior_work_demote_does_not_crash_on_timeline_events():
+    parse_report("competitor_dossier", {
+        "competitor": "Ahrefs",
+        "timeline": [{
+            "period": "2024",
+            "event": "Raised a round",
+            "sources": [{"label": "prior", "origin": "prior_work"}],
+        }],
+    })

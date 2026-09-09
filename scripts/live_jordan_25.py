@@ -426,9 +426,6 @@ def _has_http_auth() -> bool:
 
 def _direct_turn(company_id: str, company: dict, msg: str, wall: int) -> dict:
     import asyncio
-    import logging
-
-    logging.disable(logging.WARNING)
     from app.core.container import container
 
     async def collect() -> list[dict]:

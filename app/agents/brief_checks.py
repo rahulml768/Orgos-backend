@@ -70,7 +70,10 @@ def visual_requested(task: str) -> bool:
     t = (task or "").lower()
     if any(m in t for m in _TEXT_ONLY_MARKERS):
         return False
-    return any(w in t for w in _VISUAL_WORDS)
+    if any(w in t for w in _VISUAL_WORDS):
+        return True
+    # Founders say "pic", not "picture". Substring "pic" would match topic/typical/pick.
+    return bool(re.search(r"\bpics?\b", t))
 
 _IG_VISUAL_RE = re.compile(
     r"\b(instagram|instgram|insta|\big\b|reel|reels|story|stories)\b",

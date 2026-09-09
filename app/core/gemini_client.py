@@ -4,11 +4,62 @@ No new packages needed - uses httpx (already installed).
 Interface matches Groq client so ceo_agent can swap transparently.
 """
 import json
+import time
 import httpx
 from app.core.config import GEMINI_API_KEY
 from app.core.logger import get_logger
 
 log = get_logger(__name__)
+
+#: When Gemini has said it has no credit, stop asking for a while.
+#: Live: every chat turn re-hit 429 "prepayment credits are depleted" (~5–15s each)
+#: until the founder-facing stream timed out, while Cerebras and 0G were already
+#: answering. Embeddings already stand aside; chat completions did not.
+_QUIET_UNTIL = 0.0
+_REST_BILLING = 900
+_REST_RATELIMIT = 60
+
+
+def gemini_stand_aside(seconds: int = 900) -> None:
+    """Leave Gemini alone without waiting for the next 429. For test harnesses."""
+    global _QUIET_UNTIL
+    _QUIET_UNTIL = time.monotonic() + max(1, int(seconds))
+
+
+def gemini_is_resting() -> bool:
+    """True while Gemini is being left alone after a billing / 429 refusal."""
+    return time.monotonic() < _QUIET_UNTIL
+
+
+def _stand_aside(status: int, body: str) -> None:
+    global _QUIET_UNTIL
+    text = (body or "").lower()
+    depleted = (
+        "deplete" in text or "prepayment" in text or "resource_exhausted" in text
+        or status in (402, 403)
+    )
+    rest = _REST_BILLING if depleted else _REST_RATELIMIT
+    if not gemini_is_resting():
+        log.error(
+            f"Gemini unavailable ({status}) - standing aside for {rest}s. "
+            f"{'Credits depleted; ' if depleted else ''}"
+            f"other providers will answer until then."
+        )
+    _QUIET_UNTIL = time.monotonic() + rest
+
+
+def _refuse_if_quiet() -> None:
+    if gemini_is_resting():
+        raise RuntimeError(
+            "Gemini standing aside (prepayment credits depleted / 429 RESOURCE_EXHAUSTED)"
+        )
+
+
+def _raise_http(status: int, body: str) -> None:
+    _stand_aside(status, body)
+    snippet = (body or "")[:300]
+    log.error(f"Gemini error {status}: {snippet}")
+    raise RuntimeError(f"Gemini error {status}: {snippet}")
 
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 GEMINI_MODEL = "gemini-3.5-flash"
@@ -156,13 +207,13 @@ class _GeminiCompletionsSync:
         tool_choice=None,
         **_,
     ) -> _Completion:
+        _refuse_if_quiet()
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
         url, headers = _request_target()
         with httpx.Client(timeout=60) as c:
             res = c.post(url, headers=headers, json=payload)
         if res.status_code >= 400:
-            log.error(f"Gemini error {res.status_code}: {res.text[:300]}")
-            res.raise_for_status()
+            _raise_http(res.status_code, res.text)
         data = res.json()
         choices = data.get("choices", [])
         if choices:
@@ -203,28 +254,28 @@ class _GeminiCompletionsAsync:
     ):
         if stream:
             return self._stream(model, messages or [], temperature, max_tokens, tools, tool_choice)
+        _refuse_if_quiet()
         payload = _build(model, messages or [], temperature, max_tokens, tools, tool_choice)
         url, headers = _request_target()
         async with httpx.AsyncClient(timeout=60) as c:
             res = await c.post(url, headers=headers, json=payload)
         if res.status_code >= 400:
-            log.error(f"Gemini error {res.status_code}: {res.text[:300]}")
-            res.raise_for_status()
+            _raise_http(res.status_code, res.text)
         log.info(f"Gemini async call OK (model={model})")
         return _Completion(res.json())
 
     def _stream(self, model, messages, temperature, max_tokens, tools, tool_choice):
         """Returns an async generator that yields _StreamChunk objects, matching Groq's stream interface."""
         async def _gen():
+            _refuse_if_quiet()
             payload = _build(model, messages, temperature, max_tokens, tools, tool_choice)
             payload["stream"] = True
             url, headers = _request_target()
             async with httpx.AsyncClient(timeout=60) as client:
                 async with client.stream("POST", url, headers=headers, json=payload) as resp:
                     if resp.status_code >= 400:
-                        body = await resp.aread()
-                        log.error(f"Gemini stream error {resp.status_code}: {body[:300]}")
-                        resp.raise_for_status()
+                        body = (await resp.aread()).decode("utf-8", "replace")
+                        _raise_http(resp.status_code, body)
                     async for line in resp.aiter_lines():
                         if not line.startswith("data: "):
                             continue

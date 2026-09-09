@@ -64,6 +64,9 @@ def _svc(monkeypatch, rows, *, cancel_ok=True, avail=None, requests=None, marked
             deleted.append(item_id)
 
     class Sync:
+        async def sync(self, company_id, *, direction="both"):
+            return {"pulled": 0, "updated": 0, "errors": []}
+
         async def cancel_event(self, company_id, external_id, *, notify=True):
             cancelled.append((external_id, notify))
             return ({"cancelled": True} if cancel_ok
@@ -196,6 +199,28 @@ def test_a_meeting_already_handled_is_not_handled_again(monkeypatch):
     out = svc.sweep("co1")
 
     assert out["reoffered"] == 0 and cancelled == []
+
+
+def test_the_automatic_pass_refreshes_google_before_looking_for_declines(monkeypatch):
+    """A decline lives in Google first; a stale mirror cannot drive automation."""
+    import app.services.scheduling.google_calendar_sync_service as sync_mod
+
+    calls = []
+    row = _row({"guest@acme.com": "declined"})
+    svc, *_ = _svc(monkeypatch, [row])
+
+    class Sync:
+        async def sync(self, company_id, *, direction="both"):
+            calls.append((company_id, direction))
+            return {"pulled": 0, "updated": 1, "errors": []}
+
+        async def cancel_event(self, company_id, external_id, *, notify=True):
+            return {"cancelled": True}
+
+    monkeypatch.setattr(sync_mod, "GoogleCalendarSyncService", Sync)
+    svc.sweep("co1")
+
+    assert calls == [("co1", "in")]
 
 
 # ── The sync change this rests on ────────────────────────────────────────────

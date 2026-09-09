@@ -218,3 +218,24 @@ def read_interaction(interaction: dict, *, invited: bool = False) -> SocialLeadR
         reason=reason,
         lead_fields=lead_fields_from(interaction, contact) if becomes else {},
     )
+
+
+def contact_sheet_rows(leads: list[dict] | None) -> list[list]:
+    """Rows for the founder-facing contacts spreadsheet. Skip unreachable names."""
+    rows: list[list] = []
+    for lead in leads or []:
+        if not isinstance(lead, dict):
+            continue
+        email = str(lead.get("email") or "").strip()
+        phone = str(lead.get("phone") or "").strip()
+        if not (email or phone):
+            continue
+        rows.append([
+            str(lead.get("name") or "").strip(),
+            email,
+            phone,
+            str(lead.get("source_detail") or lead.get("social_ref")
+                or lead.get("source") or "").strip(),
+            str(lead.get("message") or "").strip()[:240],
+        ])
+    return rows

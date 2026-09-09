@@ -375,8 +375,10 @@ def _is_billing_error(exc: Exception) -> bool:
         "402" in text
         or "insufficient balance" in text
         or "payment required" in text
-        or "billing" in text
-        and "error" in text
+        or "prepayment" in text
+        or "credits are depleted" in text
+        or "resource_exhausted" in text
+        or ("billing" in text and "error" in text)
     )
 
 
@@ -5183,6 +5185,18 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             if made:
                 label = f"{label} ({'; '.join(made)})"
             labelled.setdefault(atype, []).append(str(label))
+            if "brand_competitors" in a:
+                names = [str(n) for n in (a.get("brand_competitors") or []) if str(n).strip()]
+                if names:
+                    labelled.setdefault("brand_competitors", []).append(
+                        "ONLY these rivals may be named: " + ", ".join(names)
+                    )
+                else:
+                    labelled.setdefault("brand_competitors", []).append(
+                        "none researched - do NOT invent rivals, placeholder agencies, "
+                        "or treat our own website/domain as a competitor. Ask the founder "
+                        "for 2-3 names. The strategy is finished without them."
+                    )
 
         if not labelled and not failures:
             return None
@@ -5202,6 +5216,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             "key_result_updated": "Key results updated",
             "search_profile_set": "Market/search profile updated",
             "department_delegated": "Work delegated to a department team",
+            "brand_competitors": "Brand strategy competitors",
             "workflow_started": "Workflows started",
             "workflow_intake": "Workflow intake forms shown",
             "workflow_plan": "Workflow plan proposed for approval",
@@ -5882,7 +5897,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 log.info("input-gate: dropped a reporting-window question - the router judged "
                          "this request has no reporting period")
                 gate_q, gate_opts, gate_form = "", [], {}
-            # A NAMED SPECIALIST LOOKS FIRST, AND ASKS AFTERWARDS.
+            # A DELEGATED TEAM LOOKS FIRST, AND ASKS AFTERWARDS.
             #
             # This gate exists to stop a team fabricating the founder's own facts, which is
             # right - but it cannot tell a fact only they know (what the offer is, who the
@@ -5902,14 +5917,17 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             # direction. Measured: the same check said True called directly and False twice
             # inside the running turn.
             #
-            # When the router named a specialist, that specialist has tools and its own
-            # guard against asking before its planned tools have run. Asking here as well
-            # is a second question in front of the first, from the layer with the least
-            # information. A department-wide or multi-team decision has no such owner, so
-            # the gate still applies there.
-            if gate_q and route_decision.action == "delegate" and route_decision.role:
-                log.info(f"input-gate: dropped - {route_decision.role} can look this up, "
-                         "and asks afterwards if something is genuinely missing")
+            # Once the router has assigned an installed department, its director is an owner
+            # too: the director can read the company profile, choose specialists, and let them
+            # inspect their systems. Blocking before that point made the least-informed layer
+            # ask founders to restate audience/message/budget, and even let an unrelated launch
+            # memory turn a competitor-visibility problem into a budget form. The team starts
+            # with reversible work and asks afterwards only if a genuinely founder-owned fact
+            # blocks the next step.
+            if gate_q and route_decision.action == "delegate":
+                owner = route_decision.role or f"{route_decision.department} director"
+                log.info(f"input-gate: dropped - {owner} can inspect context first "
+                         "and ask afterwards if something is genuinely missing")
                 gate_q, gate_opts, gate_form = "", [], {}
             # Director / workflow with the FORMAT already named. The gate still fires
             # when role is empty (department-wide), and it asked the founder for copy,
@@ -7174,23 +7192,29 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             try:
                 stream = await _open_stream(provider, stream=True)
             except Exception as primary_exc:
-                secondary = _fallback_primary_provider() if provider == LLM_PROVIDER else None
-                if _should_failover(primary_exc) and secondary:
-                    log.warning(f"{provider} failed in Phase 2 - switching to {secondary}: {primary_exc}")
-                    provider = secondary
-                    stream = await _open_stream(secondary, stream=True)
-                elif _should_failover(primary_exc) and GROQ_API_KEY and provider != "groq":
-                    log.warning(f"{provider} failed in Phase 2 - switching to Groq: {primary_exc}")
-                    use_primary = False
-                    provider = "groq"
-                    stream = await _open_stream("groq", stream=True)
-                elif _should_failover(primary_exc) and GEMINI_API_KEY and provider == "groq":
-                    log.warning(f"Groq failed in Phase 2 - switching to Gemini: {primary_exc}")
-                    use_primary = True
-                    provider = "gemini"
-                    stream = await _open_stream("gemini", stream=True)
-                else:
+                if not _should_failover(primary_exc):
                     raise
+                # Walk the configured chain. Hardcoding Gemini here is why a Groq
+                # blip with depleted Gemini credits timed out the founder stream:
+                # LLM_FALLBACKS already named Cerebras, and it was answering.
+                nxt = None
+                if provider == LLM_PROVIDER:
+                    nxt = _fallback_primary_provider()
+                if not nxt:
+                    for name in _fallback_chain():
+                        if name != provider:
+                            nxt = name
+                            break
+                if not nxt and GROQ_API_KEY and provider != "groq":
+                    nxt = "groq"
+                if not nxt:
+                    raise
+                log.warning(
+                    f"{provider} failed in Phase 2 - switching to {nxt}: {primary_exc}"
+                )
+                provider = nxt
+                use_primary = nxt != "groq"
+                stream = await _open_stream(nxt, stream=True)
 
             # Track the Phase-2 deliverable separately from the lead-in, so an
             # empty deliverable is still detected (full_reply is pre-seeded with

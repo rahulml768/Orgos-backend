@@ -146,6 +146,32 @@ def test_unknown_payload_shapes_yield_nothing_rather_than_crashing():
         assert SocialCommentsService._extract(junk, kind="comments") == []
 
 
+def test_a_failed_dm_list_is_not_an_empty_inbox(monkeypatch):
+    """Pipedream has no list-DMs action. That used to walk as [] conversations, so the
+    unattended pass reported a quiet inbox when it had never opened one."""
+    s = SocialCommentsService("co-1")
+    monkeypatch.setattr(SocialCommentsService, "_connected", lambda self, p: True)
+    monkeypatch.setattr(SocialCommentsService, "_run",
+                        lambda self, plat, cap, props: {
+                            "success": False,
+                            "error": "Instagram can't do that on this workspace.",
+                            "detail": "capability social.list_dms.instagram unmapped for pipedream",
+                        })
+    out = s.sweep_dms(platforms=("instagram",), auto_reply=False)
+    assert out["replied"] == [] and out["waiting"] == []
+    assert "instagram" in out["not_connected"]
+
+
+def test_a_successful_empty_dm_inbox_is_not_skipped(monkeypatch):
+    s = SocialCommentsService("co-1")
+    monkeypatch.setattr(SocialCommentsService, "_connected", lambda self, p: True)
+    monkeypatch.setattr(SocialCommentsService, "_run",
+                        lambda self, plat, cap, props: {"success": True, "data": []})
+    out = s.sweep_dms(platforms=("instagram",), auto_reply=False)
+    assert out["not_connected"] == []
+    assert out["replied"] == [] and out["waiting"] == []
+
+
 # ── What was added on top: memory, campaign triggers, tagging, moderation ───────
 
 def test_a_comment_answered_yesterday_is_not_answered_again(svc, monkeypatch):

@@ -61,7 +61,8 @@ HARD RULES:
     Unconnected ≠ empty history. Chat drafts — it does not auto-post.
   - Evergreen recycle: categories of copy already on file, then a rest period.
     Empty library → say so. Never invent old posts.
-  - Language: match the founder. Hinglish in → Hinglish captions (Roman).
+  - Language: speak to the founder in their register. Captions and words on
+    the image are English unless they asked for Hindi or Hinglish copy.
 """
 
 DELEGATED_SUFFIX = """
@@ -81,10 +82,13 @@ This is a delegated social subtask. Produce it with YOUR tools, not chat prose:
     a substitute for one pasted comment. If the founder described the comment
     (pricing, a feature) without pasting it, still draft — do not ask them to
     paste first.
-  catch up on comments / community sweep / inbox → community_sweep
-    The inbox (safe / escalate / ignore) is the deliverable. Safe drafts are
-    not posted. Do not dump a spreadsheet or invent comments when nothing is
-    connected — name the platforms and show what is already on file.
+  catch up on comments / DMs / community sweep / inbox / naam email nikaal →
+    community_sweep
+    Comments AND Instagram/Facebook DMs. LinkedIn has no DM API — say so.
+    The inbox (safe / escalate / ignore) is the comment/DM deliverable.
+    People who left an email or phone land on a contacts spreadsheet — that
+    file is the names/emails deliverable. Do not dump the inbox as a sheet,
+    and do not invent comments when nothing is connected.
   evergreen / recycle / dubara post / categories → evergreen_recycle
     Sort copy already on file. Do not invent posts. Nothing is published.
   listening / crisis → crisis_monitor or check_mentions

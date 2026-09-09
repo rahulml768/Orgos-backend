@@ -200,10 +200,11 @@ class SocialMediaManager(ContentBaseAgent):
                  "evergreen_recycle"),
             ),
             "ENGAGE": (
-                "listening to and replying in the community - sweep every recent post for "
-                "new comments into a safe / escalate / ignore inbox, check where we were "
-                "tagged, draft a reply in brand voice, scan one post's comments for risk, "
-                "post an approved reply, guided by the engagement playbook",
+                "listening to and replying in the community - sweep comments AND "
+                "Instagram/Facebook DMs into a safe / escalate / ignore inbox, pull "
+                "name/email/phone from those messages onto a contacts sheet, check "
+                "where we were tagged, draft a reply in brand voice, scan one post's "
+                "comments for risk, post an approved reply",
                 ("community_sweep", "check_mentions", "community_reply", "crisis_monitor",
                  "reply_on_linkedin", "engagement_playbook"),
             ),
@@ -277,7 +278,8 @@ class SocialMediaManager(ContentBaseAgent):
                                  "description": "The exact words for the image. Two short "
                                                 "lines, separated by a newline, reads best. "
                                                 "This is NOT the post copy - it is the line "
-                                                "on the picture."},
+                                                "on the picture. English, unless the founder "
+                                                "asked for Hindi or Hinglish copy."},
                     "subline": {"type": "string",
                                 "description": "One supporting line. Say something concrete "
                                                "in the company's own language."},
@@ -481,12 +483,14 @@ class SocialMediaManager(ContentBaseAgent):
             ),
             tool(
                 "community_sweep",
-                "Go through recent posts on every connected platform and return a "
-                "Sprout-shaped inbox: safe drafts, escalate (needs a person), ignore "
-                "(spam / no reply). Chat does not auto-post — safe items stay drafts. "
-                "Never invent comments when a platform is not connected; name it and "
-                "include waiting drafts already on file. Never answers a complaint, a "
-                "price question or anything needing a fact we do not hold.",
+                "Go through recent posts AND Instagram/Facebook DMs on every connected "
+                "platform. Returns a Sprout-shaped inbox: safe drafts, escalate (needs a "
+                "person), ignore (spam / no reply). Pulls name/email/phone out of those "
+                "messages onto a contacts spreadsheet when anyone left a way to reach "
+                "them. Chat does not auto-post — safe items stay drafts. LinkedIn DMs "
+                "cannot be read (no messaging API). Never invent comments when a "
+                "platform is not connected; name it and include waiting drafts already "
+                "on file.",
                 {"platforms": {"type": "array", "items": {"type": "string"},
                                "description": "Optional - defaults to all connected."},
                  "auto_reply": {"type": "boolean",
@@ -663,9 +667,14 @@ class SocialMediaManager(ContentBaseAgent):
         vanished. Sprout's job is the queue: every item in a bucket, drafts for
         the safe ones, nothing posted unless auto_reply is explicitly True
         (the unattended daily pass calls the service directly).
+
+        DMs ride the same inbox. The heartbeat already read them; chat did not,
+        so a founder asking "DMs check kar, naam email nikaal, excel bana" got
+        comments only and no sheet.
         """
         from app.agents.marketing.community_inbox import (
-            format_community_inbox_card, inbox_from_sweep,
+            combine_comment_and_dm_sweeps, format_community_inbox_card,
+            inbox_from_sweep,
         )
         from app.services.social.social_comments_service import PLATFORMS, SocialCommentsService
 
@@ -675,13 +684,18 @@ class SocialMediaManager(ContentBaseAgent):
         # for that and the tool arg is actually True.
         task_l = (self._task or "").lower()
         founder_named = tuple(p for p in PLATFORMS if p in task_l)
-        # Ignore Quinn's platforms arg when the founder did not name one. Live:
-        # she passed LinkedIn-only and the inbox looked like a quiet week instead
-        # of naming Instagram and Facebook as not connected.
-        out = svc.sweep(
-            platforms=founder_named or PLATFORMS,
-            auto_reply=args.get("auto_reply") is True,
-        )
+        auto = args.get("auto_reply") is True
+        comment_plats = founder_named or PLATFORMS
+        comments = svc.sweep(platforms=comment_plats, auto_reply=auto)
+        # LinkedIn has no messaging API. Sweeping it would list it as not
+        # connected and look like an account problem rather than a platform limit.
+        dm_plats = tuple(p for p in comment_plats if p in ("instagram", "facebook"))
+        if not founder_named:
+            dm_plats = ("instagram", "facebook")
+        dms = {"replied": [], "waiting": [], "not_connected": []}
+        if dm_plats:
+            dms = svc.sweep_dms(platforms=dm_plats, auto_reply=auto)
+        out = combine_comment_and_dm_sweeps(comments, dms)
         pending = []
         try:
             pending = svc.pending(limit=20)
@@ -691,6 +705,36 @@ class SocialMediaManager(ContentBaseAgent):
             out, sources=self._product_fact_sources(), pending=pending)
         card = format_community_inbox_card(inbox)
         replied, waiting = out.get("replied") or [], out.get("waiting") or []
+
+        leads_out = {"created": [], "updated": [], "signals": [], "asked": []}
+        try:
+            from app.services.social.social_lead_service import SocialLeadService
+            leads_out = SocialLeadService(self.company_id).sweep(
+                ask_for_contact=auto,
+                company_name=self._company_name() or "",
+            )
+        except Exception as e:
+            log.warning(f"social lead linking skipped in chat sweep: {e}")
+
+        sheet = self._export_social_contacts_sheet()
+        instruction = (
+            "The inbox card is the deliverable for comments and DMs. Quote the three "
+            "bucket counts. Do not rewrite drafts or invent comments. Safe drafts "
+            "are NOT posted. LinkedIn DMs cannot be read — name that limit, do not "
+            "treat it as an empty inbox. Name any other platform that is not connected."
+        )
+        if sheet:
+            instruction += (
+                " A contacts spreadsheet is attached for people who left an email or "
+                "phone in a comment or DM. Point the founder at that file for names "
+                "and emails — do not retype the sheet into the reply."
+            )
+        else:
+            instruction += (
+                " Nobody left an email or phone this pass, so there is no contacts "
+                "sheet. Do not invent one."
+            )
+
         return (
             {"success": True,
              "answered": len(replied), "waiting": len(waiting),
@@ -699,16 +743,36 @@ class SocialMediaManager(ContentBaseAgent):
              "ignored": len(out.get("ignored") or []),
              "not_connected": out.get("not_connected") or [],
              "community_inbox": inbox,
+             "leads": {
+                 "created": len(leads_out.get("created") or []),
+                 "updated": len(leads_out.get("updated") or []),
+                 "signals": len(leads_out.get("signals") or []),
+             },
+             "contacts_file": bool(sheet),
              "deliverable": card,
              "needs_you": self._sample(waiting),
-             "instruction": (
-                 "The inbox card is the deliverable. Quote the three bucket counts. "
-                 "Do not rewrite drafts, invent comments, or turn this into a spreadsheet. "
-                 "Safe drafts are NOT posted. Name any platform that is not connected — "
-                 "a silent zero reads as a quiet week."
-             )},
+             "instruction": instruction},
             {"type": "community_sweep", "answered": len(replied), "agent": self.ROLE,
              "community_inbox": inbox},
+        )
+
+    def _export_social_contacts_sheet(self):
+        """Excel of social leads that have an email or phone. Empty → nothing."""
+        from app.repositories.lead_repository import LeadRepository
+        from app.services.social.social_lead_intent import contact_sheet_rows
+
+        try:
+            leads = LeadRepository().list_social_contacts(self.company_id)
+        except Exception as e:
+            log.debug(f"social contacts list unavailable: {e}")
+            return None
+        rows = contact_sheet_rows(leads)
+        if not rows:
+            return None
+        return self._publish_table(
+            "Social contacts from comments and DMs",
+            ["name", "email", "phone", "where", "message"],
+            rows,
         )
 
     def _check_mentions(self, args: dict):
@@ -1602,6 +1666,8 @@ class SocialMediaManager(ContentBaseAgent):
                 f"words are one post twice; if there is genuinely only one thing to say, "
                 f"say it once and return one.\n")
 
+        from app.agents.language_pref import publish_language_instruction
+
         data = self._llm_json_ctx(
             f"Adapt social content for topic '{topic}' on: {', '.join(platforms)}.\n"
             + many
@@ -1609,6 +1675,7 @@ class SocialMediaManager(ContentBaseAgent):
             # One brief for both writers - see ContentBase.social_shape_brief.
             + self.social_shape_brief(recent=recent, announcement=announce,
                                       target_len=asked_len or None) + "\n\n"
+            + publish_language_instruction(self._task or "", topic) + "\n"
             # THE CEILINGS THIS ACCOUNT HAS. This sentence used to name 3000/280/2200
             # while the brief above it named whatever the account actually has - two
             # different numbers for one platform in a single prompt, and on a Premium X
@@ -1677,6 +1744,7 @@ class SocialMediaManager(ContentBaseAgent):
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}\n{source}",
         )
+        posts = self.ensure_publish_language(posts, topic)
 
         # ONE RE-ASK, WITH THE REAL NUMBERS. The instruction to respect the limit is in
         # the prompt above and was ignored; a measured overage is harder to argue with

@@ -98,6 +98,24 @@ def test_harvest_keeps_empty_buckets_so_the_card_can_be_honest():
     assert "instagram" in card.lower() or "linkedin" in card.lower()
 
 
+def test_dms_land_in_the_same_inbox_as_comments():
+    from app.agents.marketing.community_inbox import combine_comment_and_dm_sweeps
+
+    out = combine_comment_and_dm_sweeps(
+        {"waiting": [{"platform": "linkedin", "comment": "great post",
+                      "reply": "Thanks!", "safe": True}],
+         "not_connected": ["facebook"]},
+        {"waiting": [{"platform": "instagram", "text": "price? rahul@x.com",
+                      "reply": "I'll check.", "safe": False}],
+         "not_connected": ["instagram"]},
+    )
+    inbox = inbox_from_sweep(out, sources=SOURCES)
+    assert any(r.get("kind") == "comment" for r in inbox["safe"])
+    assert any(r.get("kind") == "dm" for r in inbox["escalate"])
+    assert "facebook" in inbox["not_connected"]
+    assert "instagram" in inbox["not_connected"]
+
+
 def test_already_posted_safe_is_marked_posted():
     inbox = inbox_from_sweep({
         "replied": [{

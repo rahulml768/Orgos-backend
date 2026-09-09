@@ -1351,6 +1351,52 @@ class ContentBaseAgent(EmployeeAgent):
                 flagged.append({"platform": p.get("platform"), "claims": claims})
         return flagged
 
+    def posts_wrong_publish_language(self, posts: list) -> list[dict]:
+        """Captions that are not in the language we actually publish in."""
+        from app.agents.language_pref import (
+            is_hinglish_latin, publish_register, wants_devanagari_hindi,
+        )
+        want = publish_register(getattr(self, "_task", "") or "")
+        bad: list[dict] = []
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            copy = str(p.get("copy") or p.get("caption") or "")
+            if want == "en" and (is_hinglish_latin(copy) or wants_devanagari_hindi(copy)):
+                bad.append(p)
+        return bad
+
+    def ensure_publish_language(self, posts: list, topic: str = "") -> list:
+        """Rewrite captions that leaked Hinglish into an English publish.
+
+        Prompting was not enough: last turn's Hinglish draft sat in context and came
+        back as the new caption even with PUBLISH LANGUAGE: English in the brief.
+        """
+        import json as _json
+        from app.agents.language_pref import publish_language_instruction
+
+        bad = self.posts_wrong_publish_language(posts)
+        if not bad:
+            return posts
+        plats = [str(p.get("platform") or "") for p in bad]
+        log.info("rewriting %s post(s) into English publish language", len(bad))
+        retry = self._llm_json_ctx(
+            publish_language_instruction(getattr(self, "_task", "") or "", topic)
+            + "\nThese captions leaked Hinglish/Hindi. Rewrite ONLY those into natural "
+              "English. Same facts, same point, same length band. No Roman Hindi, no "
+              "Devanagari. Keep hashtags.\n"
+            f"The posts: {_json.dumps(bad)[:2500]}\n"
+            'Return JSON: {"posts": [{"platform": str, "copy": str, "hashtags": str}]}',
+            recall_query=f"social posts {topic}",
+            max_tokens=2800,
+        )
+        if retry.get("posts"):
+            posts = self.merge_rewrite(posts, retry["posts"], plats)
+        still = self.posts_wrong_publish_language(posts)
+        if still:
+            log.warning("publish-language rewrite left %s post(s) in Hinglish", len(still))
+        return posts
+
     def social_shape_brief(self, *, recent: list[str] | None = None,
                            announcement: bool = False,
                            target_len: int | None = None) -> str:

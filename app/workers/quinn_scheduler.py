@@ -44,7 +44,8 @@ def setup_default_schedule(
 
     Args:
         company_id: OrgOs company UUID
-        platforms:  List of platforms to schedule. Default: ['twitter', 'linkedin']
+        platforms:  List of platforms to schedule. Default: LinkedIn, Instagram,
+                    Facebook, Twitter.
         draft_mode: If True, all posts need founder approval before going live.
                     Set False only for companies that want full auto-posting.
 
@@ -52,7 +53,7 @@ def setup_default_schedule(
         List of created schedule rows.
     """
     if platforms is None:
-        platforms = ["twitter", "linkedin"]
+        platforms = ["linkedin", "instagram", "facebook", "twitter"]
 
     sb = _db()
     created = []
@@ -95,7 +96,7 @@ def add_monitor_target(
         company_id:   OrgOs company UUID
         handle:       Twitter @handle to watch (without @)
         keyword:      Keyword/phrase to watch (alternative to handle)
-        platform:     'twitter' | 'linkedin'
+        platform:     'linkedin' | 'instagram' | 'facebook' | 'twitter'
         monitor_type: 'competitor' | 'keyword' | 'mention'
 
     Returns:

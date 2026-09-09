@@ -108,6 +108,24 @@ class DeclinedInviteService:
             # meeting twice and offering the same person times twice.
             return counts
 
+        # A decline happens in Google, while `_declined` reads our local mirror. Without
+        # refreshing first, this automatic pass only notices a decline after somebody
+        # manually presses Sync. Pull only: observing Google must not push unrelated rows.
+        try:
+            from app.core.async_bridge import run_async
+            from app.services.scheduling.google_calendar_sync_service import (
+                GoogleCalendarSyncService,
+            )
+
+            synced = run_async(
+                GoogleCalendarSyncService().sync(company_id, direction="in")) or {}
+            if synced.get("errors"):
+                log.warning(f"declines: calendar refresh was partial: {synced['errors']}")
+        except Exception as e:
+            # Continue from the last known diary: a temporary Google outage should not
+            # hide a decline that the mirror already contains.
+            log.warning(f"declines: could not refresh the diary first: {e}")
+
         for row in self._declined(company_id):
             if counts["reoffered"] >= MAX_PER_SWEEP:
                 break

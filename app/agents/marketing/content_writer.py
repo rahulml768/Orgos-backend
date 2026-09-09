@@ -55,9 +55,9 @@ class ContentWriter(ContentBaseAgent):
             "of banned words - given a list you write around it and keep the same voice.\n"
             "- Include specific details, opinions, personality. Be direct and punchy.\n"
             "- Social posts should sound like a founder sharing something they believe, not a PR team.\n"
-            "- LANGUAGE: match the founder's register exactly. Hinglish in → Hinglish captions "
-            "(Roman script). Explicit Hindi / देवनागरी in → Devanagari captions. Never upgrade "
-            "Hinglish into देवनागरी, and never answer Hinglish with English brochure copy."
+            "- LANGUAGE: speak to the founder in their register. Captions and words on "
+            "the image are English unless they asked for Hindi or Hinglish copy. Never "
+            "upgrade Hinglish chat into देवनागरी captions."
         )
 
     def _role_status_extra(self) -> str:
@@ -181,7 +181,9 @@ class ContentWriter(ContentBaseAgent):
                                  "description": "The exact words for the image - two "
                                                 "short lines, separated by a newline. "
                                                 "This is NOT the post copy, it is the "
-                                                "line on the picture."},
+                                                "line on the picture. English, unless "
+                                                "the founder asked for Hindi or Hinglish "
+                                                "copy."},
                     "subline": {"type": "string",
                                 "description": "One supporting line, concrete, in the "
                                                "company's own language."},
@@ -698,18 +700,14 @@ class ContentWriter(ContentBaseAgent):
                 "angles. Do NOT invent metrics or case studies that are not there.\n"
             )
 
-        # Detect language from explicit arg OR the brief. Hinglish ≠ Devanagari Hindi.
+        # Detect language from explicit arg OR the brief. Hinglish chat ≠ Hinglish posts.
         from app.agents.language_pref import (
-            wants_devanagari_hindi, wants_hinglish_captions,
+            publish_register, publish_language_instruction,
         )
         lang_blob = f"{language} {topic} {audience}"
-        wants_dev = wants_devanagari_hindi(lang_blob)
-        wants_hinglish = (not wants_dev) and (
-            wants_hinglish_captions(lang_blob)
-            or bool(re.search(r"(?i)\bhinglish\b", lang_blob))
-        )
+        pub = publish_register(lang_blob)
         lang_rules = ""
-        if wants_dev:
+        if pub == "hi":
             lang_rules = (
                 "\nLANGUAGE (non-negotiable):\n"
                 "- Write EVERY caption in natural native Hindi (Devanagari script).\n"
@@ -720,11 +718,11 @@ class ContentWriter(ContentBaseAgent):
                 "Personality. No fluff.\n"
                 "- Hashtags can mix; the body must be Devanagari Hindi.\n"
             )
-        elif wants_hinglish:
+        elif pub == "hinglish":
             lang_rules = (
                 "\nLANGUAGE (non-negotiable):\n"
                 "- Write EVERY caption in Hinglish (Hindi in Roman / Latin letters) - "
-                "same register as the founder.\n"
+                "they asked for that.\n"
                 "- FORBIDDEN: switching into देवनागरी; English corporate brochure tone.\n"
                 "- Short, spoken, punchy. One clear hook. Product truth from the "
                 "company profile only.\n"
@@ -734,6 +732,8 @@ class ContentWriter(ContentBaseAgent):
                 f"\nLANGUAGE: write the post copy in {language}. Match native "
                 f"register for that language - not a stiff translation from English.\n"
             )
+        else:
+            lang_rules = "\n" + publish_language_instruction(topic) + "\n"
 
         profile = (self._company_profile_line() or "").strip()
         product_line = f"\nCompany grounding: {profile}\n" if profile else ""
@@ -779,6 +779,7 @@ class ContentWriter(ContentBaseAgent):
         posts = self.ground_social_urls(
             posts, f"{getattr(self, '_task', '')}\n{topic}",
         )
+        posts = self.ensure_publish_language(posts, topic)
 
         # THE SAME RULES QUINN'S PATH ENFORCES. This is the other way social copy gets
         # written, and for a while it was the unguarded one: a tweet went out of here at

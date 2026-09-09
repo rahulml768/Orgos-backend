@@ -134,9 +134,10 @@ def _generate_session_title(user_message: str, reply: str) -> str:
     if not msg:
         return "New chat"
     try:
-        from app.core.groq_client import get_groq
-        resp = get_groq().chat.completions.create(
-            model="llama-3.3-70b-versatile",
+        from app.agents.ceo.agent import GROQ_MODEL, _llm_call, _use_primary_provider
+        resp = _llm_call(
+            _use_primary_provider(),
+            model=GROQ_MODEL,
             messages=[
                 {
                     "role": "system",

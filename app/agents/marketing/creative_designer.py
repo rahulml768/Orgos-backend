@@ -1374,6 +1374,17 @@ class CreativeDesigner(ContentBaseAgent):
         def generate_ai(*, prompt: str, width: int, height: int):
             if not prompt:
                 return None
+            from app.core.config import IMAGE_PROVIDER
+            from app.services.content.asset_generation_service import (
+                AssetGenerationService,
+            )
+            # 0G engraves letters even when the prompt forbids them. Live: two extra
+            # generates plus vision QA timed out the founder stream. CSS ground is
+            # next in the resolver and is the card that actually looks like the brand.
+            drawn = AssetGenerationService._resolve_image_provider()
+            if IMAGE_PROVIDER == "zerog" or drawn == "zerog":
+                log.info("skipping 0G photo backdrop - it letters the frame; CSS ground next")
+                return None
             hexes = [c for c in (self._brand_palette() or []) if str(c).startswith("#")][:3]
 
             # A BODY DESCRIBED AS A MATERIAL. The brief that produced a human figure on a
@@ -1463,6 +1474,10 @@ class CreativeDesigner(ContentBaseAgent):
             # a figure is off-brand while a nonsense word is simply broken.
             lettered = has_lettering(gen.get("file_path") or "")
             if lettered:
+                if (gen.get("provider") or "").lower() == "zerog":
+                    log.error("0G backdrop came back lettered - skipping retry, "
+                              "falling back to a designed ground")
+                    return None
                 log.warning("backdrop came back with lettering in it - asking once more "
                             "without it")
                 again = _ask("THE LAST ATTEMPT PUT WRITING IN THE FRAME - letters, a "
@@ -1575,6 +1590,13 @@ class CreativeDesigner(ContentBaseAgent):
         Written once and called twice on purpose: a retry that rebuilds the prompt from
         memory is a second prompt, and the two drift.
         """
+        from app.core.config import IMAGE_PROVIDER
+        from app.services.content.asset_generation_service import AssetGenerationService
+        drawn = AssetGenerationService._resolve_image_provider()
+        if IMAGE_PROVIDER == "zerog" or drawn == "zerog":
+            log.info("skipping 0G _backdrop - it letters, and the 180s HTTP hang "
+                     "blocks the founder stream")
+            return None
         return self._assets.generate_image(
             self.company_id,
             prompt=(
@@ -1753,15 +1775,20 @@ class CreativeDesigner(ContentBaseAgent):
                 style_ref=style_ref,
                 allow_people=bool((brief.get("asset_need") or {}).get("people")),
             ) or {}
-            if not gen.get("success"):
-                return self._err(
-                    "design_creative",
-                    "the backdrop could not be generated: "
-                    + str(gen.get("error"))[:180]
-                    + " - capture a real page instead, or drop backdrop and this renders "
-                      "on the brand gradient.")
-            shot_path = gen.get("file_path")
-            resolved_source = "ai"
+            if gen.get("success"):
+                shot_path = gen.get("file_path")
+                resolved_source = "ai"
+            else:
+                # A MISSING BACKDROP IS NOT A MISSING CARD. Live: 0G hung 180s here
+                # (sync httpx on the async stream, so the chat timeout could not even
+                # fire), then the whole design_creative errored. Brand ground still
+                # renders the headline.
+                log.warning(
+                    "ai backdrop failed (%s) - rendering on brand ground",
+                    str(gen.get("error") or "empty")[:120],
+                )
+                shot_path = None
+                resolved_source = "brand ground (ai backdrop failed)"
         # The BRIEF is clamped for this too, but the direction actually rendered can
         # differ from the one briefed - a founder naming art_direction overrides it
         # after the fact. So the final direction, not the brief, decides.
@@ -2694,6 +2721,14 @@ class CreativeDesigner(ContentBaseAgent):
         vision_txt = ""
         vision_fail = False
         vision_flags: dict = {}
+        if vision:
+            try:
+                from app.core.gemini_client import gemini_is_resting
+                if gemini_is_resting():
+                    vision = False
+                    vision_txt = "(vision skipped - Gemini aside; pixel checks still ran)"
+            except Exception:
+                pass
         if vision:
             try:
                 import base64

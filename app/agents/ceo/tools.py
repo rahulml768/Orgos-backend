@@ -67,6 +67,10 @@ _HANDLER_TOOLS = [
     _tool("review_approval",      "Approve or reject an approval.", {"approval_id": {"type": "string"}, "status": {"type": "string", "enum": ["approved", "rejected"]}, "feedback": {"type": "string"}}, ["approval_id", "status"]),
     _tool("get_tasks",            "Fetch tasks, optionally filtered by status. 'overdue' = past due_date & not done; 'completed' = finished.", {"status": {"type": "string", "enum": ["pending", "in_progress", "completed", "overdue", "cancelled"]}}),
     _tool("get_approvals",        "Fetch approvals.", {"status": {"type": "string", "enum": ["pending", "approved", "rejected"]}}),
+    _tool("awaiting_replies",
+          "List real people whose inbound thread has no recorded reply from us, oldest "
+          "wait first. This is read-only; it never sends a reply and must say 'no reply "
+          "recorded' rather than claiming the founder ignored someone.", {}),
     _tool("get_brand_strategy",
           "Load (or, if missing, generate once from the company website) the company's "
           "brand strategy: category, positioning, worldview, messaging, proof rules. "
@@ -110,6 +114,12 @@ _HANDLER_TOOLS = [
            "due_before": {"type": "string", "description": "ISO date."}}),
     _tool("resolve_commitment",   "Mark a commitment done or cancelled once it's handled. Get the id from get_commitments or the OPEN FOLLOW-UPS list in your context.", {"commitment_id": {"type": "string"}, "status": {"type": "string", "enum": ["done", "cancelled"]}}, ["commitment_id"]),
     _tool("resolve_open_question", "Close a question YOU asked them once they've answered it. Get the id from the STILL WAITING ON THEM list in your context. Put what they actually told you in `answer` - in their words, not your summary of what it means. Call this the moment they answer, even partly and even in passing, so you never ask again for something they've already told you.", {"question_id": {"type": "string"}, "answer": {"type": "string"}}, ["question_id", "answer"]),
+    _tool("resolve_meeting_hold",
+          "Resolve the founder's answer to a meeting time held because it falls outside "
+          "normal hours. Accepted books that exact held time; rejected declines it and "
+          "continues scheduling. Never use this for a different meeting or invented time.",
+          {"outcome": {"type": "string", "enum": ["accepted", "rejected"]},
+           "request_id": {"type": "string"}}, ["outcome"]),
     _tool("task_overview",        "Get an intelligent breakdown of internal tasks: counts by status, by department, and stale items (pending too long, need attention). Use when the user asks what's pending/blocked/stuck, this-week priorities, team workload, or where things stand. Prefer this over get_tasks for any analytical question.", {}),
     _tool("team_standup",         "Run a team standup - each specialist reports status from real workflow/task/audit data, then you synthesize priorities for the founder. Use when user asks for team status, department standup, 'what is everyone working on', or check-ins with Marketing/Sales team.", {"department": {"type": "string", "description": "Optional department name e.g. Marketing - omit for all departments"}}, []),
     _tool("remember_preference",  "Save a durable fact about the user so you adapt over time. kind: 'profile' (who they are - role, company focus), 'preference' (how they like things - tone, format, working style), 'learning' (a correction/lesson from feedback or a rejected action, so you don't repeat it). Call this whenever the user tells you about themselves, states a preference, corrects you, or rejects something - AND when you notice implicit friction: they had to rephrase the same ask, sounded frustrated, an answer clearly missed, or they abandoned a thread. Record the specific cause, not just 'user was unhappy'.", {"content": {"type": "string"}, "kind": {"type": "string", "enum": ["profile", "preference", "learning"]}}, ["content"]),
@@ -466,9 +476,11 @@ def _family(name: str, desc: str, key: str, variants: dict) -> dict:
 
 _FAMILY_MEMBERS = {
     "get_tasks", "get_approvals", "get_okrs", "get_commitments", "task_overview",
+    "awaiting_replies",
     "record_decision", "record_observation", "remember_preference", "track_commitment",
     "record_suggestion", "search_memory", "recall_decisions", "recall_timeline",
     "recall_conversations", "resolve_commitment", "resolve_open_question",
+    "resolve_meeting_hold",
     "resolve_suggestion", "social_pending_replies", "social_send_reply",
     "social_dismiss_reply", "accept_dynamic_team", "discard_dynamic_team",
     "analyze_website", "analyze_competitor", "refresh_company_knowledge",
@@ -490,8 +502,9 @@ _FAMILY_TOOLS = [
             "  connection - is Google Calendar connected, whose account, last sync; "
             "action='sync' reconciles now. Connecting needs the founder themselves.\n"
             "  schedule   - put a meeting that is ALREADY AGREED on the calendar. Needs a "
-            "real date and time - never a guessed slot. `attendees` sends those addresses "
-            "a real invite, so leave it empty unless they asked you to invite people.\n"
+            "real date and time - never invent one and never use a guessed slot. "
+            "`attendees` sends those addresses a real invite, so leave it empty unless "
+            "the founder asked you to invite people.\n"
             "  propose    - the meeting is NOT agreed yet: find free times and EMAIL a "
             "real person the options. Say who you are writing to and what you are "
             "offering. THIS IS WHAT \"ARRANGE A MEETING WITH somebody\" MEANS, and it "

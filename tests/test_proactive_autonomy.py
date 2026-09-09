@@ -86,7 +86,8 @@ def test_alex_marks_a_delegated_agent_restricted_only_when_he_is():
     # not what it inherits, which is why this silently found zero.
     src = inspect.getsource(DelegationMixin)
     assert src.count(
-        '_restricted = getattr(self, "_tools_override", None) is not None') == 2
+        '_restricted = (getattr(self, "_tools_override", None) is not None') == 2
+    assert src.count('or getattr(self, "_chat_readonly", False)') == 2
 
 
 def test_offering_is_not_enough_running_is_blocked_too():

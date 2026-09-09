@@ -148,6 +148,40 @@ class BrandStrategist(ContentBaseAgent):
             return set()
         return {raw, raw.split(".")[0].strip()} - {""}
 
+    def _own_competitor_keys(self) -> set[str]:
+        """Our name and site, so the matrix cannot position the company against itself.
+
+        Live: Sterling crawled zavorik.com (the company website) as a 'competitor' and the
+        founder got a table of Zavorik vs Zavorik.com. That reads as research. It is not.
+        """
+        keys = set()
+        try:
+            keys |= self._competitor_keys(self._brand_site_url())
+        except Exception:
+            pass
+        try:
+            name = self._company_name()
+        except Exception:
+            name = ""
+        keys |= self._competitor_keys(name)
+        stem = re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).split()
+        if stem and len(stem[0]) >= 4:
+            keys.add(stem[0])
+        return keys - {""}
+
+    def _strip_own_company(self, names: list) -> list:
+        own = self._own_competitor_keys()
+        if not own:
+            return [n for n in (names or []) if str(n).strip()]
+        kept = []
+        for n in names or []:
+            if self._competitor_keys(str(n)) & own:
+                log.info(f"brand strategy: dropped own-company 'competitor' {n!r}")
+                continue
+            if str(n).strip():
+                kept.append(n)
+        return kept
+
     def _verified_competitors(
         self, matrix, requested: list, existing: dict,
     ) -> list:
@@ -171,19 +205,27 @@ class BrandStrategist(ContentBaseAgent):
                      f"none were researched: {[r.get('competitor') for r in rows]}")
             return []
 
+        own = self._own_competitor_keys()
         kept, dropped = [], []
         for r in rows:
-            if self._competitor_keys(str(r.get("competitor"))) & allowed:
+            name = str(r.get("competitor") or "")
+            keys = self._competitor_keys(name)
+            if own and keys & own:
+                dropped.append(name)
+                continue
+            if keys & allowed:
                 kept.append(r)
             else:
-                dropped.append(r.get("competitor"))
+                dropped.append(name)
         if dropped:
             log.info(f"brand strategy: dropped unresearched competitor(s) {dropped} - "
                      f"kept {[r.get('competitor') for r in kept]}")
         return kept
 
     def _set_brand_strategy(self, args: dict):
-        competitors = [c for c in (args.get("competitors") or []) if str(c).strip()][:4]
+        competitors = self._strip_own_company(
+            [c for c in (args.get("competitors") or []) if str(c).strip()][:4]
+        )
         notes = (args.get("notes") or "").strip()
 
         # Ground it: read our OWN site before positioning it.
@@ -218,7 +260,8 @@ class BrandStrategist(ContentBaseAgent):
                 "rival. Return \"competitor_matrix\": []. Do NOT name, guess or infer "
                 "competitors from what you know about this market - an unverified name here "
                 "is treated as fact by every writer and landing page downstream. An empty "
-                "matrix is the correct, honest answer.\n"
+                "matrix is the correct, honest answer. Never list our own company name or "
+                "website as a competitor.\n"
             )
 
         evidence = "OUR SITE (crawled just now):\n" + json.dumps(own, indent=1)[:2500]
@@ -270,6 +313,9 @@ class BrandStrategist(ContentBaseAgent):
             + competitor_instruction +
             "Ground everything in what the business genuinely is - invent no traction, "
             "customers, platforms, or numbers.\n"
+            "ORIGIN STORY is the HUMAN founder's / company's story from the evidence. Never "
+            "cast the AI assistant (Alex) as the founder, and never invent a biography that "
+            "is not on the site or in the founder steer.\n"
             "Return JSON with EXACTLY these keys: {"
             "\"company_category\": str, "
             "\"category_confidence\": number (0-1), \"category_reasoning\": str, "
@@ -358,7 +404,11 @@ class BrandStrategist(ContentBaseAgent):
                             "writer follows - on-strategy, and grounded in what the business "
                             "actually is (no invented platform or traction)."},
             {"type": "set_brand_strategy", "category": profile.get("company_category"),
-             "pillars": len(profile.get("messaging_pillars") or []), "agent": self.ROLE},
+             "pillars": len(profile.get("messaging_pillars") or []), "agent": self.ROLE,
+             "competitors": [
+                 r.get("competitor") for r in (profile.get("competitor_matrix") or [])
+                 if r.get("competitor")
+             ]},
         )
 
     # ── Helpers ────────────────────────────────────────────────────────────────

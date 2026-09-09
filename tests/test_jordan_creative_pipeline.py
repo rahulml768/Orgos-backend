@@ -623,6 +623,28 @@ def test_resolver_pinned_to_ai_does_not_go_shopping_first():
     assert RESOLVE_ORDER[0] == "existing_assets"
 
 
+def test_only_ai_falls_to_css_when_the_generator_returns_nothing():
+    """Live hang: only=ai + 0G refused left the walk empty, no card, chat timed out."""
+    from app.services.content.asset_resolver import resolve_asset
+
+    calls = []
+
+    def generate_ai(*, prompt, width, height):
+        calls.append("ai")
+        return None
+
+    def make_css(*, style, width, height, palette):
+        calls.append("css")
+        return {"asset_id": "css1", "file_path": __file__}
+
+    got = resolve_asset(
+        {"kind": "ai", "ai_prompt": "haze", "query": "haze"},
+        generate_ai=generate_ai, make_css=make_css, only="ai",
+    )
+    assert got["source"] == "css_visual"
+    assert calls == ["ai", "css"]
+
+
 def test_the_agents_own_argument_does_not_beat_the_founder(monkeypatch):
     """The live failure after the first fix: the brief correctly said photo/ai, and the
     piece still rendered editorial, because Jordan passed art_direction="editorial" and

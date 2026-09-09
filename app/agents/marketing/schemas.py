@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 
 class Confidence(str, Enum):
@@ -128,6 +128,7 @@ class ResearchBriefReport(BaseModel):
 class TimelineEvent(BaseModel):
     """One dated move, for the competitor's trajectory. `period` is whatever the evidence
     actually says - "2024", "Q3 2025", "Apr 2023" - never a date narrowed beyond it."""
+    model_config = ConfigDict(extra="ignore")
     period: str
     event: str
     detail: str = ""
@@ -266,8 +267,11 @@ def _demote_prior_work_only(report: BaseModel) -> BaseModel:
             if not isinstance(srcs, list) or not srcs:
                 continue
             if all(getattr(s, "origin", None) == SourceOrigin.PRIOR_WORK for s in srcs):
-                if getattr(item, "confidence", None) == Confidence.HIGH:
+                fields = getattr(type(item), "model_fields", {})
+                if "confidence" in fields and getattr(item, "confidence", None) == Confidence.HIGH:
                     item.confidence = Confidence.MEDIUM
+                if "why_we_believe" not in fields:
+                    continue
                 why = (getattr(item, "why_we_believe", "") or "").strip()
                 note = "carried over from earlier research; not re-verified in this run"
                 if note not in why.lower():

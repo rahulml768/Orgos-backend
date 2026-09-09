@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from app.db.base_repository import BaseRepository
 from app.core.logger import get_logger
 
@@ -87,8 +87,8 @@ class BriefingRepository(BaseRepository):
         except Exception:
             return True   # can't tell → keep showing it rather than hide a real alert
 
-    def exists_today(self, company_id: str) -> bool:
-        """Has the MORNING briefing already gone out today (UTC)? Prevents duplicates.
+    def exists_today(self, company_id: str, *, company: dict | None = None) -> bool:
+        """Has the MORNING briefing already gone out on the company's local day?
 
         Only the daily kind counts. This table now also holds the things Alex writes off
         his own bat during the day - a campaign alert, a meeting brief - and any of those
@@ -100,7 +100,15 @@ class BriefingRepository(BaseRepository):
         that has not run yet - on which DBs nothing writes a kind either, so every row is
         the daily one and the old answer was already right.
         """
-        start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        # The send gate uses local time, so dedupe must use the identical day boundary.
+        # At UTC+10 and beyond, the 09:00 row is on the prior UTC date; after UTC midnight
+        # the old query forgot it and sent a second briefing on the same local day.
+        from app.services.company.company_clock import local_now
+
+        now = local_now(company_id, company=company)
+        local_start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
+        start = local_start.astimezone(timezone.utc)
+        end = (local_start + timedelta(days=1)).astimezone(timezone.utc)
 
         def _today():
             # Rebuilt per attempt, never shared. The query builder mutates in place and
@@ -109,7 +117,8 @@ class BriefingRepository(BaseRepository):
             # fallback would quietly re-run the exact query that just failed.
             return (self._db.table(self._table).select("*")
                     .eq("company_id", company_id)
-                    .gte("sent_at", start.isoformat()))
+                    .gte("sent_at", start.isoformat())
+                    .lt("sent_at", end.isoformat()))
 
         try:
             return bool(_today().eq("kind", "daily").limit(1).execute().data)

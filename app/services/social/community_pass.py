@@ -30,7 +30,8 @@ class CommunityPass:
 
     def run_for_company(self, company_id: str, *, company: dict | None = None) -> dict:
         """One full pass. Never raises: it runs from the heartbeat, beside other jobs."""
-        out: dict = {"replied": [], "waiting": [], "not_connected": []}
+        out: dict = {"replied": [], "waiting": [], "not_connected": [],
+                     "dm_replied": [], "dm_waiting": [], "dm_not_connected": []}
         try:
             from app.services.social.social_comments_service import SocialCommentsService
 
@@ -39,6 +40,12 @@ class CommunityPass:
             dms = svc.sweep_dms()
             out["dm_replied"] = dms.get("replied") or []
             out["dm_waiting"] = dms.get("waiting") or []
+            out["dm_not_connected"] = dms.get("not_connected") or []
+            if out["dm_not_connected"]:
+                log.warning(
+                    f"community[{company_id[:8]}]: DMs not readable on "
+                    f"{', '.join(out['dm_not_connected'])} "
+                    f"(Instagram/Facebook DMs need Composio; LinkedIn has no messaging API)")
         except Exception as e:
             log.warning(f"community pass skipped for {company_id}: {e}")
             return out
@@ -66,7 +73,7 @@ class CommunityPass:
 
     def run_for_all_companies(self) -> dict:
         """Every company with a social account connected. One bad workspace skips itself."""
-        totals = {"companies": 0, "replied": 0, "leads": 0, "asked": 0}
+        totals = {"companies": 0, "replied": 0, "leads": 0, "asked": 0, "dm_skipped": 0}
         try:
             from app.repositories.company_repository import CompanyRepository
 
@@ -89,4 +96,5 @@ class CommunityPass:
             totals["replied"] += len(out.get("replied") or [])
             totals["leads"] += len(leads.get("created") or [])
             totals["asked"] += len(leads.get("asked") or [])
+            totals["dm_skipped"] += len(out.get("dm_not_connected") or [])
         return totals

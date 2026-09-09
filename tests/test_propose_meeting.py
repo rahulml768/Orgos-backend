@@ -398,3 +398,36 @@ def test_the_gate_on_sends_without_asking(monkeypatch):
     assert reqs.sent == [out["request_id"]]
     assert "without asking" in fired[0]
     assert "SENT" in out["instruction"]
+
+
+def test_an_explicit_send_instruction_is_the_confirmation(monkeypatch):
+    agent, reqs = _agent(monkeypatch, avail=_Avail(slots=[BASE.isoformat()]))
+    agent._turn_message = "Send the coffee meeting options to s@acme.com now"
+    agent._scheduling_sender = lambda: {
+        "account_ref": "me@gmail.com", "address": "me@gmail.com", "autosend": False,
+    }
+    fired = []
+    agent._auto_send_result = lambda *a, **kw: (
+        fired.append(kw.get("why")) or ({"sent": True}, {"type": "tool_action_sent"}))
+    agent._prepare_tool_action = lambda a: (_ for _ in ()).throw(
+        AssertionError("explicit send was incorrectly sent back for another confirmation"))
+
+    out, _ = agent._propose_meeting({"contact_email": "s@acme.com", "purpose": "coffee"})
+
+    assert reqs.sent == [out["request_id"]]
+    assert "explicitly authorised" in fired[0]
+
+
+def test_do_not_send_is_not_confirmation(monkeypatch):
+    agent, reqs = _agent(monkeypatch, send="draft", avail=_Avail(slots=[BASE.isoformat()]))
+    agent._turn_message = "Draft the options but do not send them"
+    agent._scheduling_sender = lambda: {
+        "account_ref": "me@gmail.com", "address": "me@gmail.com", "autosend": False,
+    }
+    agent._auto_send_result = lambda *a, **kw: (_ for _ in ()).throw(
+        AssertionError("a negative instruction must never send"))
+
+    _, action = agent._propose_meeting({"contact_email": "s@acme.com", "purpose": "coffee"})
+
+    assert action["type"] == "tool_action_draft"
+    assert reqs.sent == []

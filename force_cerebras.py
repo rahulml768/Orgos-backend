@@ -51,7 +51,10 @@ def install() -> None:
 
     class _Completions:
         def create(self, **kw):
-            kw["model"] = str(kw.get("model") or "").split("/")[-1] or "gpt-oss-120b"
+            # ALWAYS the Cerebras model. Callers still pass Groq llama names
+            # (chat titles used llama-3.3-70b-versatile) and Cerebras 404s them.
+            from app.core.cerebras_client import CEREBRAS_MODEL
+            kw["model"] = CEREBRAS_MODEL
             kw.pop("response_format", None)      # cerebras rejects it on this model
             # Room to think AND answer. gpt-oss-120b spends max_tokens reasoning before it
             # writes, so a budget sized for a non-reasoning model comes back empty with

@@ -39,14 +39,42 @@ def _harvest_assets(agent_result: dict) -> list[dict]:
             "url": a.get("url") or f"/api/v1/assets/{aid}/file",
         })
 
+    def from_posts(posts) -> None:
+        # The picture belongs to the post. Live: Quinn attached 104b8c87 on the
+        # caption, `_generated_assets` never landed on result.assets, and the
+        # founder saw copy with no image on the card.
+        for p in posts or []:
+            if not isinstance(p, dict):
+                continue
+            aid = str(p.get("asset_id") or "").strip()
+            if aid:
+                add_asset({
+                    "asset_id": aid,
+                    "platform": p.get("platform") or "image",
+                    "url": f"/api/v1/assets/{aid}/file",
+                })
+
+    def walk_actions(actions: list | None) -> None:
+        for a in actions or []:
+            if not isinstance(a, dict):
+                continue
+            for asset in a.get("assets") or []:
+                if isinstance(asset, dict):
+                    add_asset(asset)
+            from_posts(a.get("social_posts"))
+            walk_actions(a.get("actions") if isinstance(a.get("actions"), list) else None)
+
     def walk_delegations(delegations: list | None) -> None:
         for d in delegations or []:
             for a in d.get("assets") or []:
                 add_asset(a)
+            from_posts(d.get("social_posts"))
             walk_delegations(d.get("delegations"))
 
     for a in agent_result.get("assets") or []:
         add_asset(a)
+    from_posts(agent_result.get("social_posts"))
+    walk_actions(agent_result.get("actions"))
     walk_delegations(agent_result.get("delegations"))
     return out
 

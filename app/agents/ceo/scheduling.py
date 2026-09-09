@@ -399,12 +399,29 @@ class SchedulingMixin:
         # because it must not widen: this permits a scheduling email and nothing else, and
         # routing it through the generic path would make it indistinguishable from a
         # blanket standing yes on gmail-send-email.
-        if sender["autosend"]:
+        # A direct instruction on this turn is approval for this one message.  The
+        # account-level autosend switch exists for unattended scheduling replies; it
+        # must not make Alex ask twice after the founder has literally said "send it".
+        # A connected mailbox is still mandatory, and negative instructions remain a
+        # draft.  This is deliberately local to scheduling rather than widening every
+        # Gmail action in the product.
+        said = re.sub(r"\s+", " ", (getattr(self, "_turn_message", "") or "").lower())
+        positive = re.sub(
+            r"\b(?:do\s+not|don't|dont|never)\s+(?:send|email|mail|forward|invite)\b",
+            "", said,
+        )
+        explicitly_authorised = bool(re.search(
+            r"\b(?:send|email|mail|forward|authori[sz]e|go\s+ahead)\b",
+            positive,
+        ))
+        if sender["autosend"] or (sender.get("account_ref") and explicitly_authorised):
+            why = (f"Scheduling emails from {sender['address']} are set to send without "
+                   f"asking in Integrations" if sender["autosend"] else
+                   "The founder explicitly authorised this scheduling email in this turn")
             result, action = self._auto_send_result(
                 "gmail", "gmail-send-email", label, props,
                 account_ref=sender["account_ref"],
-                why=f"Scheduling emails from {sender['address']} are set to send without "
-                    f"asking in Integrations")
+                why=why)
         else:
             result, action = self._prepare_tool_action({
                 "provider": "gmail", "action_name": "gmail-send-email",

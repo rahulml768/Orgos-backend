@@ -73,15 +73,43 @@ class WatchPass:
     # ── one target ──────────────────────────────────────────────────────────
 
     def _one_target(self, target: dict) -> int:
+        fresh = self._fresh(target)
+        if not fresh:
+            return 0
         company_id = target.get("company_id")
-        platform = str(target.get("platform") or "twitter").strip().lower()
+        platform = self._platform_of(target)
+        newest = str(fresh[0].get("id") or fresh[0].get("post_id") or "")
+        for item in fresh:
+            self._record(company_id, platform, target, item)
+        # THE MARK MOVES EVEN WHEN THE BATCH WAS TRIMMED. Moving it only as far as what
+        # was recorded means the items beyond MAX_PER_TARGET are seen again next pass and
+        # trimmed again - the same backlog, forever, and the newest never reached.
+        # Newest is fresh[0] of the untrimmed set we already sliced; _fresh returns the
+        # slice and has already chosen newest before slicing.
+        self._mark(target.get("id"), newest)
+        return len(fresh)
+
+    @staticmethod
+    def _platform_of(target: dict) -> str:
+        from app.utils.provider_utils import normalize_provider
+        return normalize_provider(str(target.get("platform") or "twitter").strip()) or "twitter"
+
+    def _fresh(self, target: dict) -> list[dict]:
+        """Posts newer than the mark. Does not write a log row and does not move the mark.
+
+        Heartbeat records the source post then marks. The Quinn worker drafts a reply
+        from the same batch then marks. Sharing the read keeps LinkedIn/IG/FB on the
+        same path as Twitter.
+        """
+        company_id = target.get("company_id")
+        platform = self._platform_of(target)
         who = target.get("handle") or target.get("keyword") or ""
         if not company_id or not who:
-            return 0
+            return []
 
         items = self._fetch(company_id, platform, target)
         if not items:
-            return 0
+            return []
 
         # NEWER THAN THE MARK, AND ONLY THAT. Ids are returned newest first by every
         # provider here; the first one equal to the mark ends the batch, and everything
@@ -94,17 +122,8 @@ class WatchPass:
                 break
             fresh.append(item)
         if not fresh:
-            return 0
-
-        newest = str(fresh[0].get("id") or fresh[0].get("post_id") or "")
-        for item in fresh[:MAX_PER_TARGET]:
-            self._record(company_id, platform, target, item)
-
-        # THE MARK MOVES EVEN WHEN THE BATCH WAS TRIMMED. Moving it only as far as what
-        # was recorded means the items beyond MAX_PER_TARGET are seen again next pass and
-        # trimmed again - the same backlog, forever, and the newest never reached.
-        self._mark(target.get("id"), newest)
-        return len(fresh[:MAX_PER_TARGET])
+            return []
+        return fresh[:MAX_PER_TARGET]
 
     def _fetch(self, company_id: str, platform: str, target: dict) -> list[dict]:
         """Whatever the platform will tell us about this handle or keyword.

@@ -89,6 +89,6 @@ def test_report_handback_still_lists_real_research_reports():
 def test_write_social_posts_detects_hindi_and_hinglish_separately():
     import inspect
     body = inspect.getsource(ContentWriter._write_social_posts)
-    assert "wants_devanagari_hindi" in body
-    assert "wants_hinglish_captions" in body
+    assert "publish_register" in body
     assert "Hinglish" in body
+    assert "Devanagari" in body

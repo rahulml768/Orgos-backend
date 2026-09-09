@@ -94,6 +94,11 @@ def resolve_asset(
     # make the picture, walking to a site capture first is disobedience, not thrift.
     # `only` is that instruction and nothing else - the order is untouched without it.
     walk = (only,) if only in RESOLVE_ORDER else RESOLVE_ORDER
+    # `only="ai"` still needs a card if the generator returns nothing. The comment
+    # below already said css is that fallback; the walk was just `("ai",)`, so a
+    # refused 0G backdrop left the founder with no image and a timed-out chat.
+    if only == "ai":
+        walk = ("ai", "css_visual")
 
     # A SCREENSHOT IS NOT SOMETHING YOU ARRIVE AT BY ACCIDENT. Every other source here
     # produces decoration - a texture, a gradient, a made picture - and landing on the

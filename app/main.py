@@ -235,7 +235,7 @@ async def _heartbeat_loop():
             if due.get("published") or due.get("failed"):
                 log.info(f"[tick] due posts: {due.get('published')} published, "
                          f"{due.get('failed')} failed")
-            if comm.get("leads") or comm.get("asked"):
+            if comm.get("leads") or comm.get("asked") or comm.get("dm_skipped"):
                 log.info(f"Community tick: {comm}")
 
             # ── Campaign Guardian: circuit breaker - every tick, auto-pause bleeders ──

@@ -374,6 +374,9 @@ class _FakeQuery:
     def gte(self, *_a):
         return self
 
+    def lt(self, *_a):
+        return self
+
     def eq(self, col, val):
         if col == "kind":
             # Real postgrest accepts the unknown column here and raises at execute().
@@ -419,3 +422,31 @@ def test_morning_briefing_dedupe_survives_a_db_without_the_kind_column():
 
     repo = _briefings([{"id": "b1", "kind": "meeting_prep"}], kind_column=False)
     assert repo.exists_today("c1") is False
+
+
+def test_morning_briefing_dedupe_uses_the_company_local_day(monkeypatch):
+    """A +14 company reaches morning while UTC is still on the previous date."""
+    seen = []
+
+    class WindowQuery(_FakeQuery):
+        def table(self, _name):
+            return self
+
+        def gte(self, col, value):
+            seen.append(("gte", col, value))
+            return self
+
+        def lt(self, col, value):
+            seen.append(("lt", col, value))
+            return self
+
+    from app.repositories.briefing_repository import BriefingRepository
+
+    repo = BriefingRepository()
+    repo._db = WindowQuery([], True)
+    local = datetime(2026, 9, 9, 9, 0, tzinfo=timezone(timedelta(hours=14)))
+    monkeypatch.setattr("app.services.company.company_clock.local_now", lambda *a, **k: local)
+
+    assert repo.exists_today("c1", company={"timezone": "Pacific/Kiritimati"}) is False
+    assert ("gte", "sent_at", "2026-09-08T10:00:00+00:00") in seen
+    assert ("lt", "sent_at", "2026-09-09T10:00:00+00:00") in seen

@@ -57,21 +57,23 @@ def test_a_native_connection_is_refused_by_the_tools_layer():
 # ── The tool itself ──────────────────────────────────────────────────────────
 
 def test_alex_can_actually_put_something_on_the_calendar():
-    assert _tool("schedule_event")
+    assert _tool("calendar")
     assert hasattr(CeoAgent, "_schedule_event")
 
 
 def test_it_needs_a_real_time_and_says_so():
-    spec = _tool("schedule_event")
-    assert set(spec["parameters"]["required"]) == {"title", "starts_at"}
+    spec = _tool("calendar")
+    assert "kind" in spec["parameters"]["required"]
+    assert "title" in spec["parameters"]["properties"]
+    assert "starts_at" in spec["parameters"]["properties"]
     assert "never invent one" in spec["description"]
 
 
 def test_inviting_attendees_is_flagged_as_messaging_real_people():
     """An event with attendees sends invites. That is a second outward message, not a
     detail of the first one, and it must not ride along silently."""
-    desc = _tool("schedule_event")["description"]
-    assert "SENDS AN INVITE" in desc
+    desc = _tool("calendar")["description"]
+    assert "sends those addresses" in desc
     assert "unless the founder asked" in desc
 
 

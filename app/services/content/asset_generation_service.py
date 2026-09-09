@@ -668,7 +668,10 @@ class AssetGenerationService:
         if not ZEROG_API_KEY:
             return None
         try:
-            with httpx.Client(timeout=180) as client:
+            # 180s here sat on the async chat loop. The founder timeout could not
+            # fire until this returned, so a hung generate looked like a 90s
+            # "timeout" that actually ran 150s+ with an empty bubble.
+            with httpx.Client(timeout=20) as client:
                 r = client.post(
                     f"{ZEROG_BASE_URL}/images/generations",
                     headers={"Authorization": f"Bearer {ZEROG_API_KEY}",
@@ -1320,9 +1323,25 @@ class AssetGenerationService:
         from app.services.content.html_render import render_html, renderer_available
 
         if not renderer_available():
-            return {"success": False,
-                    "error": ("No HTML renderer available (playwright/chromium). "
-                              "compose_branded_image still works and needs nothing.")}
+            # request_image calls design_creative directly, so _before_dispatch never
+            # reroutes to the PIL composer. Live: chromium missing, this returned
+            # error, Quinn logged "picture not made", and the founder got a blank
+            # CSS wash. The comment below this used to claim compose_branded_image
+            # still works; it did not, because nothing called it.
+            return self.compose_branded_image(
+                company_id,
+                background_path=screenshot_path or None,
+                size=(width, height),
+                palette=palette,
+                logo_path=logo_path,
+                kicker=kicker,
+                headline=headline,
+                subline=subline,
+                ground_hex=ground_hex,
+                ink_hex=ink_hex,
+                agent_role=agent_role,
+                department_id=department_id,
+            )
 
         direction = direction if direction in DIRECTIONS else "editorial"
 

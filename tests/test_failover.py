@@ -28,3 +28,13 @@ def test_should_failover_covers_both():
     assert _should_failover(Exception("tool_use_failed")) is True
     assert _should_failover(Exception("429 quota")) is True
     assert _should_failover(Exception("some random bug")) is False
+
+
+def test_depleted_gemini_credits_are_billing():
+    from app.agents.ceo.agent import _is_billing_error
+    assert _is_billing_error(Exception(
+        "Gemini error 429: prepayment credits are depleted RESOURCE_EXHAUSTED"
+    )) is True
+    assert _should_failover(Exception(
+        "Gemini standing aside (prepayment credits depleted / 429 RESOURCE_EXHAUSTED)"
+    )) is True

@@ -345,15 +345,13 @@ class IntegrationService:
         fixed = 0
         for row in self._repo.get_accounts(company_id, canonical):
             account_ref = row.get("account_ref") or ""
-            # Only rows filed under a CONNECTION ID are candidates - those are the ones a
-            # half-finished OAuth left behind.
-            #
-            # An empty ref is deliberately left alone. It is the single account connected
-            # before any of this existed, and it is almost always the founder's working
-            # one; treating it as unidentified put a live Gmail through the "could not
-            # identify" path and marked it expired. An address is already identified and
-            # needs nothing.
-            if not account_ref.startswith("ca_"):
+            # Rows filed under a CONNECTION ID and legacy rows filed under "" are both
+            # unfinished identities.  Empty used to be skipped because a failed lookup
+            # marked a working connection expired; this method no longer marks anything
+            # on lookup failure, so skipping it now only leaves a connected Gmail that
+            # cannot be selected for inbox reads or scheduling autosend.  A real address
+            # is already identified and needs nothing.
+            if account_ref and not account_ref.startswith("ca_"):
                 continue
             connection_id = row.get("connection_id")
             if not connection_id:
@@ -377,15 +375,23 @@ class IntegrationService:
             # is_primary carried over deliberately: it defaults to true, so leaving it out
             # would make every re-filed row a second default and the unique index would
             # reject it - the same way it rejected the second account on save.
+            moving = account_ref != identified
+            was_primary = bool(row.get("is_primary"))
             self._repo.upsert({**{k: v for k, v in row.items()
                                   if k in ("company_id", "provider", "department_id",
                                            "status", "connection_id", "config")},
-                               "is_primary": bool(row.get("is_primary")),
+                               # The old primary still exists at this instant. Insert its
+                               # identified replacement as non-primary first or the
+                               # partial unique index rejects the repair before the old
+                               # row can be removed.
+                               "is_primary": False if moving and was_primary else was_primary,
                                "account_ref": identified})
             # The old row is only removed once the identified one exists, so a failure
             # halfway leaves a working connection rather than none.
-            if account_ref != identified:
+            if moving:
                 self._repo.delete_account(company_id, canonical, account_ref)
+                if was_primary:
+                    self._repo.set_primary(company_id, canonical, identified)
             fixed += 1
             log.info(f"{canonical}: identified a connection as {identified}")
 

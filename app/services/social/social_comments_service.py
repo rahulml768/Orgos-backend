@@ -243,14 +243,27 @@ class SocialCommentsService:
                 skipped.append(platform)
                 continue
             try:
-                convos = self._extract(
-                    self._run(platform, f"social.list_dms.{platform}", {"limit": MAX_POSTS}),
-                    kind="conversations")[:MAX_POSTS]
+                listed = self._run(platform, f"social.list_dms.{platform}",
+                                   {"limit": MAX_POSTS})
+                if self._unread_failed(listed):
+                    # Pipedream has no list-DMs action; Composio does. Walking a
+                    # failed payload as conversations yields [], which used to
+                    # mean "inbox empty" rather than "we could not look".
+                    log.warning(
+                        f"{platform} DMs not readable: "
+                        f"{str(listed.get('error') or listed.get('detail') or 'read failed')[:160]}")
+                    skipped.append(platform)
+                    continue
+                convos = self._extract(listed, kind="conversations")[:MAX_POSTS]
                 for convo in convos:
-                    msgs = self._extract(
-                        self._run(platform, f"social.read_dm.{platform}",
-                                  {"conversation_id": convo.get("id")}),
-                        kind="messages")[:MAX_COMMENTS]
+                    thread = self._run(platform, f"social.read_dm.{platform}",
+                                       {"conversation_id": convo.get("id")})
+                    if self._unread_failed(thread):
+                        log.warning(
+                            f"{platform} DM thread {str(convo.get('id') or '')[:24]} "
+                            f"not readable: {str(thread.get('error') or 'read failed')[:120]}")
+                        continue
+                    msgs = self._extract(thread, kind="messages")[:MAX_COMMENTS]
                     if not msgs:
                         continue
                     handled = self._already_handled(
@@ -608,12 +621,22 @@ class SocialCommentsService:
         except Exception:
             return False
 
-    def _run(self, platform: str, capability: str, props: dict) -> dict:
-        import asyncio
+    @staticmethod
+    def _unread_failed(res: dict) -> bool:
+        """A failed platform read must not look like an empty inbox."""
+        if not isinstance(res, dict) or not res:
+            return True
+        if res.get("success") is False:
+            return True
+        if res.get("error") and res.get("success") is not True:
+            return True
+        return False
 
+    def _run(self, platform: str, capability: str, props: dict) -> dict:
+        from app.core.async_bridge import run_async
         from app.services.integrations.integration_action_service import IntegrationActionService
         try:
-            return asyncio.run(IntegrationActionService().execute(
+            return run_async(IntegrationActionService().execute(
                 self.company_id, platform, capability, props)) or {}
         except Exception as e:
             log.warning(f"{platform} {capability} failed: {e}")
