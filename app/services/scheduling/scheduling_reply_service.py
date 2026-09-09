@@ -199,6 +199,14 @@ class SchedulingReplyService:
                     # The model was unavailable, not an answer we understood. Put it back
                     # rather than leaving it claimed by a run that decided nothing.
                     self._requests.release(str(req["id"]))
+                else:
+                    # This answer belongs to the scheduling question WE asked. Retire it
+                    # from the generic inbox lane before that lane drafts a second,
+                    # unrelated response or the proactive digest reports an already-
+                    # handled message as needing the founder. The heartbeat runs this
+                    # sweep before generic triage; the mark is the durable boundary for
+                    # direct/manual runs and later sweeps.
+                    self._consume_message(req, message, outcome)
             except Exception as e:
                 log.warning(f"scheduling reply handling failed for {req.get('id')}: {e}")
                 continue
@@ -208,6 +216,35 @@ class SchedulingReplyService:
         if any(v for k, v in counts.items() if k != "unread"):
             log.info(f"scheduling replies: {counts}")
         return counts
+
+    @staticmethod
+    def _consume_message(req: dict, message: dict, outcome: str) -> None:
+        """Remove an answered scheduling turn from the generic reply/proactive lane.
+
+        `hold` here does not mean the reply was unimportant. It means the workflow that
+        opened the thread has already consumed it, so there is no remaining inbox action.
+        This is a recorded workflow fact, unlike a sender or subject vocabulary.
+        """
+        email_id = str(message.get("id") or "").strip()
+        if not email_id:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        fields = {
+            "attention": "hold",
+            "attention_reason": (
+                f"handled by scheduling request {req.get('id')} ({outcome})"
+            ),
+            "attention_by": "scheduling",
+            "attention_at": now,
+            # Defence in depth if a caller bypasses the shared admissibility query.
+            "draft_status": "skipped",
+        }
+        try:
+            supabase.table("inbound_emails").update(fields).eq("id", email_id).execute()
+        except Exception as e:
+            # The meeting outcome already happened. A bookkeeping failure must not turn a
+            # booked/declined meeting back into unread and replay it next tick.
+            log.warning(f"scheduling: could not retire inbox message {email_id}: {e}")
 
     def _send_offer(self, req: dict) -> bool:
         """Put a written-but-unsent offer in front of the contact.
@@ -428,7 +465,9 @@ class SchedulingReplyService:
         if kind == "picked":
             return self._book(req, message, options, verdict)
         if kind == "declined":
-            return self._declined(req, verdict)
+            return self._declined(
+                req, verdict, hard=self._is_hard_decline(message),
+            )
         if kind == "countered":
             return self._counter(req, verdict)
 
@@ -462,7 +501,7 @@ class SchedulingReplyService:
         from app.agents.ceo.agent import _use_primary_provider, _llm_call
         from app.services.content.content_critic import _loads
 
-        raw_body = (message.get("raw") or {}).get("TextBody") or message.get("preview") or ""
+        raw_body = self._latest_reply_text(message)
         listed = "\n".join(f"  [{i}] {self._local(o, req.get('timezone'))}"
                            for i, o in enumerate(options))
         # Today is given so "Tuesday works" can be matched against the offered list - which
@@ -904,7 +943,48 @@ class SchedulingReplyService:
             return None
         return when
 
-    def _declined(self, req: dict, verdict: dict) -> str:
+    @staticmethod
+    def _latest_reply_text(message: dict) -> str:
+        """Return only the new words above Gmail/Outlook's quoted conversation.
+
+        Feeding the whole thread to the judge lets yesterday's "I'm busy" outvote
+        today's "Friday works". It can also find an opt-out only because it was quoted.
+        A sentence such as "On Friday I can do 3" remains because it has no ``wrote:``.
+        """
+        body = str(
+            (message.get("raw") or {}).get("TextBody")
+            or message.get("preview")
+            or ""
+        )
+        markers = (
+            r"(?ims)^\s*on\s.{1,300}?\bwrote:\s*$",
+            r"(?im)^\s*-{2,}\s*original message\s*-{2,}\s*$",
+            r"(?m)^\s*>+\s?",
+        )
+        cuts = [m.start() for pattern in markers if (m := re.search(pattern, body))]
+        return body[:min(cuts)].strip() if cuts else body.strip()
+
+    @classmethod
+    def _is_hard_decline(cls, message: dict) -> bool:
+        """True when they rejected the meeting itself, not merely these times.
+
+        This cannot be left to the general ``declined`` verdict: "I'm busy" and "do
+        not contact me" share that verdict but demand opposite behaviour.  Matching only
+        explicit opt-out language makes the safe direction deterministic—stop writing.
+        """
+        body = cls._latest_reply_text(message).lower()
+        body = re.sub(r"\s+", " ", body)
+        return bool(re.search(
+            r"\b(?:not interested|no interest)\b|"
+            r"\b(?:do\s*not|don't|dont|never)\s+(?:want|wish|plan)\s+to\s+"
+            r"(?:meet|connect|talk|speak|have\s+(?:a\s+)?(?:meeting|call|coffee))\b|"
+            r"\b(?:please\s+)?(?:do\s*not|don't|dont)\s+"
+            r"(?:contact|email|mail|write|follow\s*up|reach\s*out)\b|"
+            r"\b(?:no|not)\s+(?:meeting|call|coffee)\b",
+            body,
+        ))
+
+    def _declined(self, req: dict, verdict: dict, *, hard: bool = False) -> str:
         """They said no to these times. Ask when WOULD suit, once.
 
         Closing the thread here was the old behaviour and it loses the meeting for a
@@ -923,6 +1003,17 @@ class SchedulingReplyService:
         """
         who = req.get("contact_name") or req["contact_email"]
         note = verdict.get("note") or ""
+
+        # An opt-out closes immediately. Asking "what time would suit?" after "I don't
+        # want to connect" is not persistence; it is ignoring a boundary, and it sends
+        # another external email under the founder's name.
+        if hard:
+            self._requests.close(str(req["id"]), "declined")
+            self._tell_founder(req, (
+                f"{who} declined {req.get('purpose')}: "
+                f"{note or 'they do not want to meet'}. I closed the thread and did not "
+                f"send anything else."))
+            return "declined"
 
         # THEY MAY HAVE ALREADY ANSWERED THE QUESTION BELOW. "Not this week - can we do
         # next week?" is a decline that carries its own answer, and replying to it with
@@ -951,7 +1042,7 @@ class SchedulingReplyService:
                 f"Happy to fit around your schedule; just name a day and time and I will "
                 f"put it in.\n")
         action = self._send_email(req, subject, body)
-        if not action:
+        if not action or action.get("type") in ("error", "tool_action_pending_approval"):
             self._requests.close(str(req["id"]), "declined")
             self._tell_founder(req, (
                 f"{who} passed on {req.get('purpose')}: {note or 'no reason given'}. "

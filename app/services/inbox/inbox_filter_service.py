@@ -5,11 +5,11 @@ rules here are the ones they are and not the ones that sounded right.
 
 WHAT THE MEASUREMENT SAID.
 
-Gmail's own tabs removed 90% of that inbox for nothing, and are the wrong thing to build on:
-tabs are frequently off on the Workspace accounts this feature is actually for, and then the
-CATEGORY_* labels simply do not exist. The bulk headers a sender puts on its own mail -
-List-Unsubscribe, List-Id, Precedence, Feedback-ID - reached the same 90% and travel with
-the message, so they read identically on Gmail, Outlook or anything else.
+Gmail's own disposable tabs removed most of that inbox for nothing, and are the wrong thing
+to build on alone: tabs are frequently off on the Workspace accounts this feature is actually
+for, and then the CATEGORY_* labels simply do not exist. The bulk headers a sender puts on
+its own mail - List-Unsubscribe, List-Id, Precedence, Feedback-ID - travel with the message,
+so they read identically on Gmail, Outlook or anything else.
 
 And then the part that changed the design. Taken alone, those headers would have dropped a
 Render alert saying this product's own backend had exceeded its limits, a data-breach notice
@@ -18,10 +18,12 @@ because it left through the same infrastructure marketing does, and every one wo
 a founder. "No human wrote it" is true of all of them and settles nothing: MACHINE-SENT and
 UNWANTED are different questions, and a deploy failure lives in the gap.
 
-So nothing here drops on one signal. Two independent ones have to agree - Gmail's
-categoriser, which puts transactional mail in Primary, and the sender's own headers. On the
-296 they agreed 257 times and were right every time; their 17 disagreements are exactly the
-interesting cases, and those go to the model rather than the bin.
+So nothing here drops on one signal. Two independent ones have to agree: one of Gmail's
+disposable categories (Promotions, Social, Forums or Spam), and the sender's own headers.
+`CATEGORY_UPDATES` is deliberately excluded. A live mailbox disproved the earlier belief
+that actionable transactional mail reliably stays in Primary: Render resource failures,
+Supabase security notices and Gmail capacity warnings all arrived as Updates with bulk
+headers. Those ambiguous messages go to the model rather than the bin.
 
 WHAT THIS TIER MAY NEVER DO. Drop on the absence of a fact. "The sender is not in their
 contacts" is the most tempting rule available and the most dangerous: a customer writing for
@@ -39,10 +41,12 @@ from app.db.client import supabase
 
 log = get_logger(__name__)
 
-#: Gmail's own tabs. Present only when the account has tabs enabled, which is why they are
-#: one half of an agreement and never the whole test.
-CATEGORY_LABELS = {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL",
-                   "CATEGORY_UPDATES", "CATEGORY_FORUMS", "SPAM"}
+#: Gmail's disposable tabs. Present only when the account has tabs enabled, which is why
+#: they are one half of an agreement and never the whole test. Updates is NOT here: it is
+#: also where real security, capacity, billing and service-health alerts land.
+BULK_DROP_CATEGORY_LABELS = {
+    "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "SPAM",
+}
 
 #: How many rows one pass settles. Generous - this costs nothing but a read.
 SWEEP_LIMIT = 200
@@ -106,7 +110,8 @@ class InboxFilter:
             # statistical one.
             return self._verdict("drop", "this account sent it")
 
-        by_category = bool(CATEGORY_LABELS & set(raw.get("labelIds") or []))
+        by_category = bool(BULK_DROP_CATEGORY_LABELS
+                           & set(raw.get("labelIds") or []))
         bulk = list((raw.get("signals") or {}).get("bulk") or [])
 
         if by_category and bulk:
@@ -125,8 +130,9 @@ class InboxFilter:
         if bulk:
             # The Render/Tally/OTP case: machine-sent, and possibly the most important
             # thing in the inbox.
-            return self._verdict("review", f"machine-sent ({', '.join(bulk[:3])}), "
-                                           "but Gmail left it in Primary")
+            return self._verdict(
+                "review", f"machine-sent ({', '.join(bulk[:3])}), but no disposable "
+                          "mail category agreed")
         if by_category:
             return self._verdict("review", "Gmail sorted it away, but it carries no bulk "
                                            "headers of its own")

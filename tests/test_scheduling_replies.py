@@ -16,6 +16,7 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from app.services.scheduling.scheduling_reply_service import _SYSTEM, SchedulingReplyService
+from app.repositories.scheduling_request_repository import SchedulingRequestRepository
 
 IST = ZoneInfo('Asia/Kolkata')
 # Always exercise future scheduling. A fixed date silently turns these into past-time
@@ -119,6 +120,37 @@ def _svc(monkeypatch, verdict, *, avail=None, calendar=None):
 MSG = {"raw": {"TextBody": "whatever"}}
 
 
+def test_a_new_contact_reply_can_claim_a_founder_held_request():
+    seen = {}
+
+    class Query:
+        def update(self, value):
+            seen["update"] = value
+            return self
+
+        def eq(self, field, value):
+            seen[field] = value
+            return self
+
+        def in_(self, field, values):
+            seen[field] = tuple(values)
+            return self
+
+        def execute(self):
+            return type("Result", (), {"data": [{"id": "sr1"}]})()
+
+    class DB:
+        def table(self, name):
+            seen["table"] = name
+            return Query()
+
+    repo = SchedulingRequestRepository.__new__(SchedulingRequestRepository)
+    repo._db, repo._table = DB(), "scheduling_requests"
+
+    assert repo.claim("sr1") is True
+    assert seen["status"] == ("offered", "needs_founder")
+
+
 # ── They picked one ──────────────────────────────────────────────────────────
 
 def test_picking_an_offered_time_books_it(monkeypatch):
@@ -175,6 +207,81 @@ def test_declining_asks_once_for_a_workable_time(monkeypatch):
     assert reqs.did("patch")[0][2]["round"] == 2
     assert len(svc.emails) == 1
     assert "asked what would suit" in told[0] and "too busy" in told[0]
+
+
+def test_a_hard_decline_closes_without_sending_again(monkeypatch):
+    svc, reqs, told = _svc(
+        monkeypatch,
+        {"verdict": "declined", "note": "does not want to connect"},
+    )
+    message = {"raw": {"TextBody": "Thanks, but I don't want to connect."}}
+
+    assert svc.handle(_req(), message) == "declined"
+    assert reqs.did("close")[0][2] == "declined"
+    assert reqs.did("patch") == []
+    assert svc.emails == []
+    assert "did not send anything else" in told[0]
+
+
+def test_busy_is_not_mistaken_for_a_hard_decline():
+    assert SchedulingReplyService._is_hard_decline(
+        {"raw": {"TextBody": "I am busy this week, can we find another time?"}}
+    ) is False
+
+
+def test_only_the_new_reply_is_judged_not_the_quoted_thread():
+    message = {"raw": {"TextBody": (
+        "Friday at 3 PM works for me.\r\n\r\n"
+        "On Wed, 9 Sep 2026 at 21:17, Alex <alex@example.com>\r\n"
+        "wrote:\r\n> Earlier someone wrote: I don't want to connect."
+    )}}
+
+    assert SchedulingReplyService._latest_reply_text(message) == (
+        "Friday at 3 PM works for me."
+    )
+    assert SchedulingReplyService._is_hard_decline(message) is False
+
+
+def test_a_handled_scheduling_reply_leaves_the_generic_inbox_lane(monkeypatch):
+    """One inbound turn must never get both a scheduling reply and a generic draft."""
+    seen = {}
+
+    class Query:
+        def update(self, value):
+            seen["update"] = value
+            return self
+
+        def eq(self, field, value):
+            seen[field] = value
+            return self
+
+        def execute(self):
+            return type("Result", (), {"data": [{"id": "email-1"}]})()
+
+    class DB:
+        def table(self, name):
+            seen["table"] = name
+            return Query()
+
+    monkeypatch.setattr(
+        "app.services.scheduling.scheduling_reply_service.supabase", DB())
+    SchedulingReplyService._consume_message(
+        _req(), {"id": "email-1"}, "declined")
+
+    assert seen["table"] == "inbound_emails"
+    assert seen["id"] == "email-1"
+    assert seen["update"]["attention"] == "hold"
+    assert seen["update"]["attention_by"] == "scheduling"
+    assert seen["update"]["draft_status"] == "skipped"
+
+
+def test_scheduling_owns_its_reply_before_the_generic_drafter_runs():
+    src = open("app/main.py", encoding="utf-8").read()
+    scheduling = src.index(
+        'sched = await _step("scheduling replies", scheduling_replies, "sweep")')
+    generic = src.index(
+        'drafted = await _step("inbound reply", inbound_reply, "sweep"')
+    assert scheduling < generic
 
 
 # ── They proposed their own time ─────────────────────────────────────────────

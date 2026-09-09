@@ -16,6 +16,139 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
+#: The four things a lead is judged on. Named once, because the scoring prompt, the
+#: arithmetic and the write-back all have to agree on them or a dimension silently
+#: stops counting.
+_DIMENSIONS = ("fit", "urgency", "authority", "budget_signal")
+
+#: The worst a dimension nobody could evidence is allowed to be worth. Used to ask what
+#: a lead scores with no benefit of the doubt at all - see _verdict.
+_NO_CREDIT = 1
+
+#: Unchanged: the bar this tool already used. Kept exactly where it was so that adding
+#: confidence changes WHICH leads get judged, never how hard it is to pass.
+_QUALIFY_AT = 12
+
+
+def _verdict(scores: dict, unknown: set) -> tuple[str, int]:
+    """Qualified, disqualified, or not yet knowable - and the score with nothing assumed.
+
+    The defect this replaces: every unscored dimension was quietly worth 3, four of those
+    summed to exactly the pass mark, and a lead nobody had researched arrived at outreach
+    looking like one that had been. Counting how many dimensions were evidenced was the
+    obvious repair and the wrong one - a researched lead typically evidences fit and a
+    timing signal and knows nothing about authority or budget, so any count high enough to
+    stop the empty lead also stopped every real one. Swapping "everything passes" for
+    "nothing passes" is not a fix, it just fails in the quieter direction.
+
+    So the question is not how much we know but whether the guessing is what carried it:
+
+      qualified      clears the bar even when every unknown is worth nothing
+      disqualified   misses the bar even with every unknown scored generously
+      needs_research the answer depends entirely on what we did not find out
+
+    The middle case is the honest one and it had nowhere to go before: a lead that is
+    neither passed to outreach on the strength of placeholders nor dropped for good
+    because of them. It stays in the queue and gets asked again once something is known.
+    """
+    optimistic = sum(scores.values())
+    floor = sum(_NO_CREDIT if d in unknown else v for d, v in scores.items())
+    if floor >= _QUALIFY_AT:
+        return "qualified", floor
+    if optimistic < _QUALIFY_AT:
+        return "disqualified", floor
+    return "needs_research", floor
+
+
+#: How a route in ranks against no route. Used only for ORDER, never added to a score -
+#: see the qualification prompt for why knowing somebody must not qualify them.
+_REACH_RANK = {"strong": 3, "warm": 2, "weak": 1}
+
+#: Which verdict a founder should read first. Qualified above unknown above rejected,
+#: because a list sorted any other way asks them to skip past work they cannot do.
+_VERDICT_RANK = {"qualified": 2, "needs_research": 1, "disqualified": 0}
+
+
+def _only_from_evidence(leads: list[dict], evidence: str) -> tuple[list[dict], list[str]]:
+    """Keep the companies the research actually names. Return the rest, so they can be said.
+
+    THE PROMPT ALREADY SAID THIS AND THE PROMPT WAS NOT ENOUGH.
+
+    `_llm_json_ctx` puts company context and recalled memory in front of the evidence, and
+    to the model those blocks look the same. Measured on a live run: asked for recently
+    funded B2B SaaS startups, it returned four companies - two were in the research, and
+    two were names it had read in our OWN memory, one of them a lead from an earlier test
+    whose why_fit it wrote as "Qualified lead in internal learning notes". Both were then
+    given resolved domains and written to the pipeline as researched companies.
+
+    That is the fabrication class this tool exists to avoid, arriving through the door
+    memory opened - and it gets worse as memory fills, because every list this tool writes
+    becomes a source of company names for the next one.
+
+    So the rule is checked rather than asked for, the same lesson as every other guard
+    here: memory says what a good lead LOOKS like, research says which companies EXIST.
+    Compared on letters and digits alone, because "Hey Noah", "HeyNoah" and "HeyNoah Inc"
+    are one company and three strings.
+    """
+    import re
+
+    def key(text: str) -> str:
+        return "".join(c for c in str(text or "").lower() if c.isalnum())
+
+    squashed = key(evidence)
+
+    def present(name: str) -> bool:
+        """Whether the research names this company - two ways, and both are needed.
+
+        A whole-word match is the honest test and it is the one that fails on spacing:
+        "HeyNoah" and "Hey Noah" are one company written two ways, and research will use
+        whichever the source did.
+
+        Squashing the separators away fixes that and creates its own problem - with the
+        spaces gone, a short name matches inside longer words, and "Rise" would be found
+        in "enterprise" on every page about business software. So the squashed comparison
+        is allowed only for names long enough that an accidental match is not a real risk.
+        """
+        if re.search(r"\b" + re.escape(name) + r"\b", evidence, re.IGNORECASE):
+            return True
+        k = key(name)
+        return len(k) >= 6 and k in squashed
+
+    kept, dropped = [], []
+    for l in leads:
+        name = str(l.get("company") or "").strip()
+        if name and present(name):
+            kept.append(l)
+        elif name:
+            dropped.append(name)
+    if dropped:
+        log.warning(f"lead list: {len(dropped)} company(ies) not found in the research, "
+                    f"dropped: {', '.join(dropped[:5])}")
+    return kept, dropped
+
+
+def _route_note(route: dict | None) -> str:
+    """The marker a lead carries into the scoring prompt when we know somebody there."""
+    if not route:
+        return ""
+    return f" [WE KNOW SOMEONE HERE: {route.get('summary')}]"
+
+
+def _band(total: int) -> str:
+    """S to C, for a founder who has to pick what to work today.
+
+    A number out of twenty does not rank anything by itself - 13 and 14 read as the same
+    lead - and the band is where the boundary already sat: C is exactly the range this
+    tool has always disqualified, so a band never disagrees with the stage beside it.
+    """
+    if total >= 17:
+        return "S"
+    if total >= 14:
+        return "A"
+    if total >= _QUALIFY_AT:
+        return "B"
+    return "C"
+
 
 class SalesDevelopmentRep(ContentBaseAgent):
 
@@ -203,10 +336,24 @@ class SalesDevelopmentRep(ContentBaseAgent):
         if not leads:
             return self._empty_llm("build_lead_list")
 
-        rows = [[l.get("company"), l.get("why_fit"), l.get("buyer_role"),
-                 l.get("entry_angle"), l.get("priority")] for l in leads]
+        leads, invented = _only_from_evidence(leads, evidence)
+        if not leads:
+            return ({"success": False, "segment": segment,
+                     "error": "Every company returned was absent from the research - none "
+                              "were kept. Narrow or change the segment and retry.",
+                     "not_in_evidence": invented},
+                    {"type": "lead_list_empty", "segment": segment, "agent": self.ROLE})
+
+        # Identity is established before anything is stored - see _resolve_domains.
+        resolved, attempted = self._resolve_domains(leads, segment=segment)
+        warm = self._attach_warm_paths(leads)
+
+        rows = [[l.get("company"), l.get("domain"), l.get("warm_path") or "-",
+                 l.get("why_fit"), l.get("buyer_role"), l.get("entry_angle"),
+                 l.get("priority")] for l in leads]
         self._publish_table(f"Lead list - {segment}",
-                            ["company", "why_fit", "buyer_role", "entry_angle", "priority"], rows)
+                            ["company", "domain", "warm_path", "why_fit", "buyer_role",
+                             "entry_angle", "priority"], rows)
         # The list becomes leads, not just a spreadsheet.
         #
         # Fifty companies were researched, published as a table and forgotten - so nothing
@@ -241,17 +388,225 @@ class SalesDevelopmentRep(ContentBaseAgent):
                   "new_leads": stored, "already_known": already_known,
                   "note": "Roles given, not personal emails - enrich via connected tools "
                           "before sending."}
+        notes: list[str] = []
+        if invented:
+            result["not_in_evidence"] = invented
+            notes.append(
+                f"Say that {len(invented)} name(s) the model produced were not in the "
+                "research at all and were dropped rather than listed - they came from our "
+                "own notes, not from anything found about this segment."
+            )
+        # A LEAD WE ALREADY HAVE A ROUTE INTO IS NOT THE SAME LEAD, and the founder has to
+        # hear that first - it changes what they do today, where the rest of the row only
+        # changes how they feel about it.
+        if warm:
+            result["warm_paths"] = warm
+            notes.append(
+                f"Lead with the {len(warm)} company(ies) we already know someone at, and "
+                "name the person and the evidence for each - that is a warm introduction "
+                "rather than a cold email, and it is the most useful thing in this list."
+            )
         # A write that failed silently looks exactly like one that worked, and the founder
         # would go on believing these leads are being tracked.
         if unstorable:
             result["not_stored"] = unstorable
-            result["instruction"] = (
+            notes.append(
                 f"Say plainly that {unstorable} of these {len(leads)} leads could NOT be "
                 "saved to the pipeline, so they exist only in this spreadsheet and nothing "
                 "will track what happens to them."
             )
+        # A lead with no domain is not a failure, but it is a lead nothing can recognise
+        # again - so it is reported rather than left to look identical to the rest.
+        no_domain = sum(1 for l in leads if not str(l.get("domain") or "").strip())
+        if attempted:
+            result["domains_resolved"] = resolved
+        if no_domain:
+            result["without_domain"] = no_domain
+            notes.append(
+                f"Mention that {no_domain} of these {len(leads)} companies could not be "
+                "pinned to their own website, so if the same company turns up in a later "
+                "search it will be stored a second time rather than recognised."
+            )
+        if notes:
+            result["instruction"] = " ".join(notes)
         return (result, {"type": "lead_list_built", "segment": segment,
-                         "new_leads": stored, "agent": self.ROLE})
+                         "new_leads": stored, "domains_resolved": resolved,
+                         "agent": self.ROLE})
+
+    def _resolve_domains(self, leads: list[dict], *, segment: str = "",
+                         cap: int = 15) -> tuple[int, int]:
+        """Establish each company's own domain - the identity a researched lead is keyed on.
+
+        The list prompt asks for the domain "where the evidence shows it", and a segment
+        search almost never shows it. Measured on a live run of this tool, three queries
+        returned four sources - axios.com twice, bwdisrupt.com, techtimes.com - and not one
+        company's own site: the evidence for "who was funded recently" is articles ABOUT
+        companies, so the only URLs in it belong to the trade press. Asked for a fact that
+        was not in front of it, the model did the right thing and returned nothing, and
+        every lead landed with target_domain NULL - the column `upsert_researched` dedupes
+        on, and the key any later CRM or relationship lookup has to join on.
+
+        A fact the research was never shaped to find cannot be prompted into existence, so
+        identity gets its own step rather than riding along as a side effect of a segment
+        search: one targeted lookup per company, in `factual` mode because a company's own
+        site scores nothing on our alignment re-rank and is exactly the page wanted.
+
+        THREE RULES, AND THE LAST TWO ARE THE ONES THAT MATTER. The model may answer "I
+        don't know" - a lead with no domain merely cannot be deduped. A domain it returns
+        is kept only if it appears among the URLs that lookup actually found, so a guessed
+        domain cannot pass as a found one. And WHAT THE COMPANY DOES travels with the name,
+        because grounding alone does not settle identity: asked for "NeoGeo", an Indian
+        geospatial startup, the first pass returned neo-geo.com - the retro games console -
+        and that domain was genuinely in the search results, so every check passed and the
+        lead was still wrong. A name is not unique across the world's businesses, so the
+        judgement needs the same context a human would use.
+
+        Not knowing is recoverable. A confident wrong identity is not: it merges two
+        businesses into one lead and every number downstream inherits the error.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.repositories.lead_repository import _domain_of
+
+        need = [l for l in leads if not str(l.get("domain") or "").strip()][:cap]
+        need = [l for l in need if str(l.get("company") or "").strip()]
+        names = [str(l["company"]).strip() for l in need]
+        if not names:
+            return 0, 0
+        # What each company is known to do - the only thing that separates one "NeoGeo"
+        # from another. Falls back to the segment when research said nothing specific.
+        about = {str(l["company"]).strip():
+                 str(l.get("why_fit") or l.get("entry_angle") or segment or "").strip()
+                 for l in need}
+
+        def look(company: str) -> tuple[str, list[str]]:
+            """Two queries, because no single phrasing covers both cases.
+
+            Measured against this workspace: "<name> official website" is the only phrasing
+            of three that surfaced stripe.com and lissun.app at all - describing the company
+            instead returns the trade press writing about it. But that same query answers a
+            shared name with its FAMOUS holder: for "NeoGeo" it returns the games console,
+            never the Indian geospatial startup we were actually researching. Pairing it
+            with what research said the company does is what surfaced neogeoinfo.com.
+
+            So both run and the candidates are pooled. Neither query decides anything - the
+            judgement below does, holding the description beside the URLs.
+            """
+            urls: list[str] = []
+            queries = [f"{company} official website"]
+            described = (about.get(company) or "").strip()
+            if described:
+                queries.append(f"{company} {described}")
+            for q in queries:
+                try:
+                    out = self._search.search(self.company_id, q, max_results=5, factual=True)
+                    urls += [i.get("url") for i in (out.get("items") or []) if i.get("url")]
+                except Exception as e:                   # one bad lookup is not a failed list
+                    log.warning(f"domain lookup '{q}' failed: {e}")
+            seen: set[str] = set()
+            keep: list[str] = []
+            for u in urls:                               # one entry per host, order kept
+                host = _domain_of(u)
+                if host and host not in seen:
+                    seen.add(host)
+                    keep.append(u)
+            return company, keep
+
+        with ThreadPoolExecutor(max_workers=min(len(names), 4)) as ex:
+            found = dict(ex.map(look, names))
+
+        evidence = "\n".join(
+            f"{n} - known to be: {about.get(n) or 'unknown'}\n"
+            f"    urls: {', '.join(found.get(n) or []) or '(nothing found)'}"
+            for n in names)
+        data = self._llm_json_ctx(
+            "For each company below, give the domain of THEIR OWN website.\n"
+            "A page ABOUT a company is not their website: a news article, a funding "
+            "announcement, a directory or listing, a marketplace, an app store or a social "
+            "profile all belong to whoever publishes them, not to the company being written "
+            "about. Where a company's own site is not among its URLs, return null - that is "
+            "a normal and useful answer. Never derive a domain from the company's name; a "
+            "guessed domain is indistinguishable from a found one and quietly turns two "
+            "businesses into one lead.\n"
+            "Each company is described by what it is KNOWN TO DO. A site can carry the "
+            "right name and belong to an entirely unrelated business - the same name is "
+            "reused across industries and countries - so accept a domain only when the "
+            "site is plainly that same company, and return null when the name matches but "
+            "the business does not.\n"
+            "Return JSON: {\"domains\": [{\"company\": str, \"domain\": str or null}]}",
+            evidence,
+            max_tokens=900,
+            include_company_context=False,
+            critique_copy=False,
+        )
+
+        by_key = {" ".join(n.split()).lower(): n for n in names}
+        picked: dict[str, str] = {}
+        for row in (data.get("domains") or []):
+            name = by_key.get(" ".join(str(row.get("company") or "").split()).lower())
+            dom = _domain_of(row.get("domain"))
+            if not (name and dom):
+                continue
+            # Grounded in what the lookup actually returned, or dropped. This is the whole
+            # difference between a domain that was found and one that was invented.
+            if dom not in {_domain_of(u) for u in (found.get(name) or [])}:
+                log.info(f"domain '{dom}' for '{name}' not in its search results - dropped")
+                continue
+            picked[name] = dom
+
+        resolved = 0
+        for l in need:
+            dom = picked.get(str(l.get("company") or "").strip())
+            if dom:
+                l["domain"] = dom
+                resolved += 1
+        log.info(f"domain resolution: {resolved}/{len(names)} companies pinned")
+        return resolved, len(names)
+
+    def _attach_warm_paths(self, leads: list[dict]) -> list[dict]:
+        """For each lead we could pin to a domain, whether we already know somebody there.
+
+        THE POINT OF THE WHOLE PIPELINE ARRIVES HERE. Research finds companies; a domain
+        makes them identifiable; this asks the one question that changes what the founder
+        does next - is there a person on the other side who already knows us. An entry
+        angle a model invented ("highlight AI-driven operational efficiencies") and "Priya
+        replied to you in March" are not two versions of the same field.
+
+        Reads only what three passes already recorded - mail received, mail sent, meetings
+        attended - so it costs a query and no research. A lead with no domain is skipped
+        rather than matched on name: "Acme" resolving to the wrong Acme would introduce
+        the founder to a stranger as though they were a contact.
+        """
+        found: list[dict] = []
+        try:
+            from app.services.relationships.warm_path import WarmPath
+
+            finder = WarmPath()
+        except Exception as e:
+            log.warning(f"warm paths unavailable: {e}")
+            return found
+
+        for l in leads:
+            domain = str(l.get("domain") or "").strip()
+            if not domain:
+                continue
+            try:
+                path = finder.for_lead(self.company_id, domain)
+            except Exception as e:                   # never costs the list
+                log.warning(f"warm path failed for {domain}: {e}")
+                continue
+            if not path.get("has_path"):
+                continue
+            l["warm_path"] = path["summary"]
+            l["warm_strength"] = path["strength"]
+            # The angle IS the relationship now. The model's guess stays visible beside it
+            # rather than being deleted, because a warm path tells you who to ask and not
+            # what to say.
+            found.append({"company": l.get("company"), "domain": domain,
+                          "strength": path["strength"], "who": path["summary"]})
+        if found:
+            log.info(f"warm paths: {len(found)} of {len(leads)} leads have a route in")
+        return found
 
     def _research_prospect(self, args: dict):
         company = (args.get("company_name") or "").strip()
@@ -301,6 +656,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         leads = (args.get("leads") or "").strip()
         hint = args.get("criteria_hint") or ""
         stored: list[dict] = []
+        by_route: dict = {}          # lead name/domain -> the route in, where there is one
         if not leads:
             stored = self._pipeline_leads_awaiting_qualification()
             if not stored:
@@ -309,17 +665,45 @@ class SalesDevelopmentRep(ContentBaseAgent):
                     "No researched leads are waiting in the pipeline, and no list was "
                     "given. Run build_lead_list first, or paste the leads to score.",
                 )
+            routes = self._routes_in(stored)
+            # Keyed the way the model will echo the lead back: on the exact string it was
+            # handed. Same lookup `_write_back_scores` does, and for the same reason - it
+            # is a lookup of our own text, not a guess about a name.
+            for r in stored:
+                path = routes.get(r["id"])
+                if not path:
+                    continue
+                for key in (r.get("company_name"), r.get("target_domain")):
+                    if key:
+                        by_route[" ".join(str(key).split()).lower()] = path
             leads = "\n".join(
                 f"{r.get('company_name') or r.get('target_domain')}"
-                f"{' - ' + r['notes'] if r.get('notes') else ''}" for r in stored
+                f"{' - ' + r['notes'] if r.get('notes') else ''}"
+                f"{_route_note(routes.get(r['id']))}"
+                for r in stored
             )
 
         data = self._llm_json_ctx(
             f"Qualify and rank these leads{self._opt('extra criteria', hint)}:\n{leads[:2500]}\n"
             "Score each on fit, urgency, authority and budget signal (1-5 each) from what is "
-            "known - do NOT invent facts; unknown scores get 3 with a note.\n"
+            "known - do NOT invent facts.\n"
+            "Where what you were given does not establish a dimension, still give your best "
+            "neutral estimate AND name that dimension in \"unknown\". A dimension counts as "
+            "known only when something in front of you actually shows it - an estimate is "
+            "not knowledge, and a lead nobody has researched must not end up reading like "
+            "one that was researched and scored well.\n"
+            "Some leads are marked WE KNOW SOMEONE HERE. That is a real contact of ours "
+            "with the evidence beside it, and it does not make the company a better fit - "
+            "it makes them REACHABLE. So it must not move fit, urgency, authority or "
+            "budget: a company we happen to know somebody at is not thereby a better "
+            "customer, and letting it lift the score would quietly qualify leads on "
+            "who we know rather than who needs this.\n"
+            "Let it decide next_action instead. Where there is a route in, the next "
+            "step is to ask that person by name - never a cold email to a company we "
+            "could be introduced into.\n"
             "Return JSON: {\"qualified\": [{\"lead\": str, \"fit\": int, \"urgency\": int, "
-            "\"authority\": int, \"budget_signal\": int, \"total\": int, "
+            "\"authority\": int, \"budget_signal\": int, "
+            "\"unknown\": [str] (names of the dimensions with no evidence), "
             "\"next_action\": str, \"notes\": str}]}",
             recall_query="lead qualification criteria icp",
             max_tokens=2400,
@@ -328,36 +712,149 @@ class SalesDevelopmentRep(ContentBaseAgent):
         if not rowsd:
             return self._empty_llm("qualify_leads")
 
-        rowsd.sort(key=lambda r: -(r.get("total") or 0))
-        rows = [[r.get("lead"), r.get("fit"), r.get("urgency"), r.get("authority"),
-                 r.get("budget_signal"), r.get("total"), r.get("next_action"), r.get("notes")]
+        # The total is summed here, not taken from the model. A returned total that
+        # disagrees with its own four dimensions is not a rounding difference - it is the
+        # number every stage decision below is made on.
+        for r in rowsd:
+            unknown = {str(u).strip().lower() for u in (r.get("unknown") or [])}
+            unknown &= set(_DIMENSIONS)
+            for d in _DIMENSIONS:
+                v = r.get(d)
+                r[d] = min(5, max(1, v)) if isinstance(v, int) else 3
+            r["total"] = sum(r[d] for d in _DIMENSIONS)
+            r["unknown"] = sorted(unknown)
+            r["evidenced"] = len(_DIMENSIONS) - len(unknown)
+            r["verdict"], r["floor"] = _verdict({d: r[d] for d in _DIMENSIONS}, unknown)
+            # A band is a claim about a lead, so it is withheld where the verdict turned
+            # on what we do not know: "S" and "S, but nobody looked" read identically once
+            # a founder sorts by it, and the sorting is the entire point of a band.
+            r["band"] = "?" if r["verdict"] == "needs_research" else _band(r["total"])
+            # Reachability, carried beside the score and never inside it.
+            route = by_route.get(" ".join(str(r.get("lead") or "").split()).lower())
+            r["reach"] = route["strength"] if route else "-"
+            r["warm_path"] = route["summary"] if route else ""
+
+        # WHAT A FOUNDER SHOULD READ FIRST, in order: the verdict, then whether there is a
+        # way in, then the score. Reachability sorts but never scores - two leads that fit
+        # equally well are not equally workable this morning, and the one with a person
+        # behind it is the one an hour buys something on.
+        rowsd.sort(key=lambda r: (_VERDICT_RANK.get(r["verdict"], 0),
+                                  _REACH_RANK.get(r.get("reach"), 0),
+                                  r["total"]), reverse=True)
+        rows = [[r.get("lead"), r.get("band"), r.get("reach"),
+                 f"{r.get('evidenced')}/{len(_DIMENSIONS)}",
+                 r.get("fit"), r.get("urgency"), r.get("authority"),
+                 r.get("budget_signal"), r.get("total"), r.get("warm_path") or "-",
+                 r.get("next_action"), r.get("notes")]
                 for r in rowsd]
         self._publish_table("Qualified leads",
-                            ["lead", "fit", "urgency", "authority", "budget_signal",
-                             "total", "next_action", "notes"], rows)
+                            ["lead", "band", "reach", "evidenced", "fit", "urgency",
+                             "authority", "budget_signal", "total", "warm_path",
+                             "next_action", "notes"], rows)
         # The score belongs ON the lead, not only in a spreadsheet.
         #
         # A lead scored 4/20 and one scored 19/20 looked identical to everything downstream,
         # so outreach had no way to work the good ones first - the ranking existed for
         # exactly as long as somebody had the file open.
-        scored = advanced = 0
+        scored = advanced = held = 0
         if stored:
-            scored, advanced = self._write_back_scores(stored, rowsd)
+            scored, advanced, held = self._write_back_scores(stored, rowsd)
 
         self._auto_save(f"Qualified {len(rowsd)} leads; top: {rowsd[0].get('lead')}")
         result = {"success": True, "qualified_count": len(rowsd), "top": self._sample(rowsd),
                   "source": "pipeline" if stored else "pasted list"}
+        result["bands"] = {b: sum(1 for r in rowsd if r.get("band") == b)
+                           for b in ("S", "A", "B", "C", "?")
+                           if any(r.get("band") == b for r in rowsd)}
+        notes: list[str] = []
+        # THE MOST ACTIONABLE THING IN THE LIST, said first.
+        #
+        # A band tells a founder which leads are worth an hour. A route in tells them which
+        # hour to spend first, and it is the one fact here that nobody could have looked up
+        # - it came out of their own mail and meetings. Buried in a column it gets skimmed
+        # past; a lead scored A that we can be introduced into is a different instruction
+        # from a lead scored A that we cannot.
+        # NOT ONLY THE QUALIFIED ONES, and the first live run is why.
+        #
+        # Filtered to `qualified`, this reported nothing: the three leads we had a real
+        # contact at all came back `needs_research`, because a researched lead knows fit
+        # and timing and nothing about authority or budget. That is exactly backwards. A
+        # company we know somebody at and know little about is the easiest gap in the list
+        # to close - asking them IS the research, and it takes one message instead of an
+        # afternoon. Only a lead already judged not worth pursuing has nothing to gain
+        # from an introduction.
+        reachable = [r for r in rowsd
+                     if r.get("warm_path") and r.get("verdict") != "disqualified"]
+        if reachable:
+            result["with_a_route_in"] = [
+                {"lead": r.get("lead"), "reach": r.get("reach"),
+                 "verdict": r.get("verdict"), "who": r.get("warm_path")}
+                for r in reachable]
+            unknown = sum(1 for r in reachable if r["verdict"] == "needs_research")
+            notes.append(
+                f"Open with the {len(reachable)} lead(s) we already have a route into, "
+                "naming the person and the evidence for each - those are introductions to "
+                "ask for rather than cold emails to write."
+                + (f" {unknown} of them are the ones we could not score for lack of "
+                   "information, so say that the person we know there is the fastest way "
+                   "to settle it." if unknown else "")
+            )
         if stored:
             result["scores_saved"] = scored
             result["moved_to_qualified"] = advanced
+            if held:
+                result["needs_research"] = held
+                notes.append(
+                    f"Say that {held} lead(s) were NOT judged either way - too little is "
+                    "known about them to score honestly, so they stay in the queue rather "
+                    "than being passed to outreach or dropped. Name what would settle it."
+                )
             if scored < len(rowsd):
-                result["instruction"] = (
+                notes.append(
                     f"Say plainly that {len(rowsd) - scored} score(s) could not be matched "
                     "back to a lead in the pipeline, so those leads still count as "
                     "unqualified however good the score looked here."
                 )
+        if notes:
+            result["instruction"] = " ".join(notes)
         return (result, {"type": "leads_qualified", "count": len(rowsd),
                          "scores_saved": scored, "agent": self.ROLE})
+
+    def _routes_in(self, stored: list[dict]) -> dict:
+        """lead id -> the person we already know at that company, where there is one.
+
+        Looked up BEFORE the scoring rather than bolted on after it, because the useful
+        half of a warm path is not a column in a spreadsheet - it is what the next step
+        should be. A model told "we know Louis there" writes "ask Louis for an intro";
+        the same model told nothing writes "send a personalised cold email", and the
+        founder has to notice the difference themselves.
+
+        Keyed on the stored `target_domain`, never on the company name: an unresolved
+        domain simply has no route, where a name match would eventually introduce the
+        founder to somebody at a different business with the same name.
+        """
+        routes: dict = {}
+        try:
+            from app.services.relationships.warm_path import WarmPath
+
+            finder = WarmPath()
+        except Exception as e:
+            log.warning(f"warm paths unavailable for qualification: {e}")
+            return routes
+        for r in stored:
+            domain = str(r.get("target_domain") or "").strip()
+            if not domain:
+                continue
+            try:
+                path = finder.for_lead(self.company_id, domain)
+            except Exception as e:                       # never costs the scoring
+                log.warning(f"warm path failed for {domain}: {e}")
+                continue
+            if path.get("has_path"):
+                routes[r["id"]] = path
+        if routes:
+            log.info(f"qualification: {len(routes)} of {len(stored)} leads have a route in")
+        return routes
 
     def _pipeline_leads_awaiting_qualification(self, limit: int = 60) -> list[dict]:
         """Researched leads nobody has judged yet."""
@@ -388,7 +885,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 if key:
                     by_key[" ".join(str(key).split()).lower()] = r
 
-        saved = moved = 0
+        saved = moved = held = 0
         for row in scored_rows:
             lead = by_key.get(" ".join(str(row.get("lead") or "").split()).lower())
             if not lead:
@@ -397,17 +894,30 @@ class SalesDevelopmentRep(ContentBaseAgent):
             patch = {"score": total if isinstance(total, int) else None,
                      "qualification": {k: row.get(k) for k in
                                        ("fit", "urgency", "authority", "budget_signal",
-                                        "total", "next_action", "notes")}}
+                                        "total", "floor", "band", "evidenced", "unknown",
+                                        "verdict", "reach", "warm_path", "next_action",
+                                        "notes")}}
             if repo.update(lead["id"], self.company_id, patch):
                 saved += 1
+            # A score built mostly on estimates decides nothing, and the lead stays where
+            # it is.
+            #
+            # "We don't know yet" is neither qualified nor disqualified, and calling it
+            # either loses the lead in a different direction: qualified points outreach at
+            # a company nobody actually checked, disqualified drops them for good on the
+            # strength of three placeholder numbers. Left at researched it stays in the
+            # queue and gets judged again once something is known about it.
+            stage = row.get("verdict")
+            if stage == "needs_research":
+                held += 1
+                continue
             # Scored and not worth pursuing is a real answer, and the lead should stop
             # appearing in "waiting to be qualified" either way.
-            stage = "qualified" if (total or 0) >= 12 else "disqualified"
             if repo.advance_stage(lead["id"], self.company_id, stage,
                                   by=self.ROLE,
                                   note=str(row.get("next_action") or "")[:120]).get("ok"):
                 moved += 1
-        return saved, moved
+        return saved, moved, held
 
     def _find_contacts(self, args: dict):
         """Company -> a person you can email, onto the lead that already exists.

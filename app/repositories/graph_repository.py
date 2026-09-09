@@ -215,6 +215,80 @@ class GraphRepository(BaseRepository):
             log.warning(f"add_person_email failed: {e}")
             return False
 
+    #: The ways we can have been in touch, weakest evidence first. Order matters: it is
+    #: the order `contact_strength` reads them in, and the order a founder would rank them.
+    CONTACT_CHANNELS = ("outbound", "inbound", "meeting")
+
+    def note_contact(self, entity: dict, channel: str, when: str | None) -> bool:
+        """Record one contact with this person - which way, how often, when first and last.
+
+        WHAT A WARM PATH IS ACTUALLY MADE OF. That a card exists answers "do we know anyone
+        at acme.com". It does not answer the only question that follows, which is whether
+        it is worth asking them - and those are not close. Someone we sat in a meeting with
+        last month and someone who was cc'd on one email two years ago produce the same
+        card, and a graph that hands the founder both with equal confidence will be wrong
+        often enough to stop being used.
+
+        THREE CHANNELS, BECAUSE THEY ARE NOT THE SAME EVIDENCE:
+
+          outbound  we wrote to them. Proof we had a reason to, and nothing more - a cold
+                    email we sent is also outbound.
+          inbound   they wrote to us. Reciprocity, which is the first real evidence that
+                    the relationship exists outside our own address book.
+          meeting   we were in a room, or a call, together. The strongest of the three and
+                    the hardest to fake: somebody had to accept an invitation.
+
+        Counted rather than overwritten, and `first_at` kept, because the shape over time
+        is the signal - five emails last week and five spread over three years are
+        different relationships. The caller's copy is updated with the row, for the same
+        reason `add_person_email` does it: several messages to one person in a single pass
+        each re-read `entity`, and a stale copy rebuilds the count from the original value
+        every time, so the last write lands a count of one.
+        """
+        if not entity or channel not in self.CONTACT_CHANNELS:
+            return False
+        attrs = dict(entity.get("attributes") or {})
+        rec = dict(attrs.get(channel) or {})
+        stamp = (when or "").strip() or _now()
+        rec["count"] = int(rec.get("count") or 0) + 1
+        rec["first_at"] = min(str(rec.get("first_at") or stamp), stamp)
+        rec["last_at"] = max(str(rec.get("last_at") or stamp), stamp)
+        attrs[channel] = rec
+        try:
+            self._db.table(self._table).update(
+                {"attributes": attrs, "updated_at": _now()}).eq("id", entity["id"]).execute()
+            entity["attributes"] = attrs
+            return True
+        except Exception as e:
+            log.warning(f"note_contact({channel}) failed: {e}")
+            return False
+
+    def set_contact(self, entity: dict, channel: str, count: int,
+                    first_at: str | None, last_at: str | None) -> bool:
+        """Replace a channel's totals outright - for backfills, never for live traffic.
+
+        `note_contact` increments, which is right when one message has just arrived and
+        wrong when a history is being read: run a backfill twice with an increment and
+        every relationship doubles, and nothing about the resulting graph looks broken.
+        Reading the true totals out of the messages on file and writing them down is
+        idempotent by construction, so a backfill can be re-run after a failure - which is
+        the only way anyone would ever want to run one.
+        """
+        if not entity or channel not in self.CONTACT_CHANNELS or count <= 0:
+            return False
+        attrs = dict(entity.get("attributes") or {})
+        attrs[channel] = {"count": int(count),
+                          "first_at": first_at or last_at,
+                          "last_at": last_at or first_at}
+        try:
+            self._db.table(self._table).update(
+                {"attributes": attrs, "updated_at": _now()}).eq("id", entity["id"]).execute()
+            entity["attributes"] = attrs
+            return True
+        except Exception as e:
+            log.warning(f"set_contact({channel}) failed: {e}")
+            return False
+
     # ── Entities ────────────────────────────────────────────────────────────────
 
     def resolve_or_create_entity(self, company_id: str, type_: str, name: str,

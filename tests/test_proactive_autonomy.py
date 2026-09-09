@@ -16,7 +16,12 @@ import pytest
 
 from app.agents.base import EmployeeAgent
 from app.agents.ceo.agent import CeoAgent
-from app.services.company.proactive_service import MAX_DELEGATIONS_PER_RUN, SAFE_TOOLS
+from app.services.company.proactive_service import (
+    AUTONOMOUS_ACTION_TOOLS,
+    MAX_AUTONOMOUS_ACTIONS_PER_RUN,
+    MAX_DELEGATIONS_PER_RUN,
+    SAFE_TOOLS,
+)
 
 
 def _agent(restricted: bool) -> EmployeeAgent:
@@ -115,6 +120,34 @@ def test_a_cap_exists_and_is_small():
     """Nobody is watching. A pass that fanned out five specialists would spend real money
     and leave a founder with a pile of deliverables they never asked for."""
     assert 0 < MAX_DELEGATIONS_PER_RUN <= 3
+    assert MAX_AUTONOMOUS_ACTIONS_PER_RUN == 1
+
+
+def test_one_shared_cap_covers_writes_and_delegation():
+    """One write followed by one delegation is two actions, not one of each kind."""
+    agent = CeoAgent.__new__(CeoAgent)
+    agent._tools_override = SAFE_TOOLS
+    agent._max_delegations = 1
+    agent._max_autonomous_actions = MAX_AUTONOMOUS_ACTIONS_PER_RUN
+    agent._autonomous_action_tools = AUTONOMOUS_ACTION_TOOLS
+    agent.company_id = "c1"
+
+    writes, delegations = [], []
+    agent._write_deliverable = lambda args: (  # type: ignore
+        writes.append(args) or ({"success": True}, {"type": "deliverable_created"})
+    )
+    agent._delegate_to_specialist = lambda args: (  # type: ignore
+        delegations.append(args) or ({}, {"type": "department_delegated"})
+    )
+
+    agent._dispatch_tool("write_deliverable", {"title": "Plan", "markdown": "Grounded"})
+    result, action = agent._dispatch_tool(
+        "delegate_to_specialist", {"department": "M", "role": "r", "task": "draft"})
+
+    assert len(writes) == 1
+    assert not delegations
+    assert result.get("autonomous_action_cap_reached") is True
+    assert action.get("message") == "autonomous action cap reached"
 
 
 def test_the_cap_is_enforced_in_code_not_asked_for_in_the_prompt():
@@ -203,3 +236,15 @@ def test_the_prompt_says_delegate_the_draft_never_the_delivery():
     # tuned, and pinning its capitalisation makes a passing test fail on a rewrite that
     # kept the rule exactly intact.
     assert "inherits your limits" in _REVIEW_PROMPT.lower()
+
+
+def test_restricted_execution_cannot_emit_extra_slack_updates():
+    """The daily digest is the outbound update; internal handlers cannot leak another."""
+    import inspect
+
+    from app.agents.ceo.delegation import DelegationMixin
+
+    update_kr = inspect.getsource(CeoAgent._update_key_result)
+    delegation = inspect.getsource(DelegationMixin)
+    assert 'getattr(self, "_tools_override", None) is None' in update_kr
+    assert delegation.count('getattr(self, "_tools_override", None) is None') >= 2

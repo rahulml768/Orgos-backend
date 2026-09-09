@@ -2093,11 +2093,46 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                     {"type": "error", "message": "delegation cap reached"},
                 )
             self._delegations_used = used + 1
+
+        # One material change across ALL safe work tools in an unattended pass. A
+        # delegation-only cap left an easy gap: the model could write a document, create a
+        # task, update a goal and then delegate one more job, while every individual action
+        # still looked allowed. Increment before execution so a failing or half-completed
+        # handler cannot be retried into duplicate work.
+        action_cap = getattr(self, "_max_autonomous_actions", None)
+        action_tools = getattr(self, "_autonomous_action_tools", frozenset())
+        if action_cap is not None and name in action_tools:
+            used = getattr(self, "_autonomous_actions_used", 0)
+            if used >= action_cap:
+                log.warning(
+                    f"proactive: autonomous action cap ({action_cap}) reached - "
+                    f"refusing '{name}'"
+                )
+                return (
+                    {"error": f"You've already executed {used} material action(s) in "
+                              "this unattended review. That is the safety limit. Do not "
+                              "substitute busywork; put a genuinely founder-only decision "
+                              "under 'What needs you' and leave all other work for tomorrow.",
+                     "autonomous_action_cap_reached": True},
+                    {"type": "error", "tool": name,
+                     "message": "autonomous action cap reached"},
+                )
+            self._autonomous_actions_used = used + 1
         try:
             if name == "check_integration":
                 return self._check_integration(args["provider"])
 
             if name == "prepare_tool_action":
+                # A meeting-time email is not ordinary correspondence.  It must open a
+                # scheduling request before anything leaves, otherwise replies have no
+                # state to resolve against and "busy" cannot produce a second round.
+                # The model occasionally selects the generic email tool even though the
+                # meeting tool is offered; correct that capability boundary here.
+                meeting_args = self._meeting_proposal_from_email_action(args)
+                if meeting_args:
+                    log.info("email action contains meeting-time options - using the "
+                             "stateful proposer instead")
+                    return self._propose_meeting(meeting_args)
                 return self._prepare_tool_action(args)
 
             if name == "suggest_connect_tool":
@@ -3032,22 +3067,27 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             )
         # Celebrate crossing a milestone (25/50/75/100%) in Slack - a goal moving is the
         # kind of win a team wants to see, but only at a threshold it just passed.
-        try:
-            new_p = row.get("progress")
-            old_p = prev_progress if isinstance(prev_progress, (int, float)) else 0
-            if isinstance(new_p, (int, float)):
-                crossed = next((m for m in (100, 75, 50, 25) if old_p < m <= new_p), None)
-                if crossed:
-                    from app.services.social.slack_service import notify
-                    from app.core.config import SLACK_WORK_CHANNEL
-                    desc = row.get("description") or "a key result"
-                    tada = ":tada: " if crossed == 100 else ":dart: "
-                    notify(self.company_id,
-                           f"{tada}*Goal progress:* {desc} is at {int(new_p)}%"
-                           + (" - hit! :rocket:" if crossed == 100 else "."),
-                           channel=SLACK_WORK_CHANNEL)
-        except Exception:
-            pass
+        # A restricted proactive run may update the internal source of truth, but its one
+        # deliberate outbound message is the final daily digest. Do not leak an additional
+        # milestone notification through a handler that was classified as internal.
+        if getattr(self, "_tools_override", None) is None:
+            try:
+                new_p = row.get("progress")
+                old_p = prev_progress if isinstance(prev_progress, (int, float)) else 0
+                if isinstance(new_p, (int, float)):
+                    crossed = next((m for m in (100, 75, 50, 25)
+                                    if old_p < m <= new_p), None)
+                    if crossed:
+                        from app.services.social.slack_service import notify
+                        from app.core.config import SLACK_WORK_CHANNEL
+                        desc = row.get("description") or "a key result"
+                        tada = ":tada: " if crossed == 100 else ":dart: "
+                        notify(self.company_id,
+                               f"{tada}*Goal progress:* {desc} is at {int(new_p)}%"
+                               + (" - hit! :rocket:" if crossed == 100 else "."),
+                               channel=SLACK_WORK_CHANNEL)
+            except Exception:
+                pass
         return (
             {"success": True, "kr_id": kr_id, "current_value": current},
             {"type": "key_result_updated", "kr_id": kr_id, "current_value": current},
@@ -4429,6 +4469,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
                 "focus":           focus,
                 "completion_rate": velocity["completion_rate"],
                 "kpi_trends":      len(kpi_trends),
+                "has_real_data":   has_real_data,
             },
         )
 
@@ -5847,6 +5888,42 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         force_tool_next = False
         did_force_tool_retry = False
         lead_in = ""  # conversational acknowledgment streamed before a delegation
+
+        # ONE PERSON'S MEETING OPTIONS ARE A STATEFUL SCHEDULING OPERATION.  Do this
+        # before any delegation fast path: a general-purpose router occasionally reads
+        # "send options" as marketing work, and a specialist can draft an email but
+        # cannot open the scheduling request that makes the recipient's later reply
+        # actionable.  The recogniser is deliberately strict (one real address plus an
+        # explicit arrange/schedule/options instruction), and restricted unattended runs
+        # never take this path.
+        meeting_args = (
+            self._meeting_proposal_from_message(user_message)
+            if getattr(self, "_tools_override", None) is None else None
+        )
+        if meeting_args:
+            _drop_speculation()
+            yield {"type": "status", "message": "Finding available meeting times"}
+            await asyncio.sleep(0)
+            result, action = await asyncio.to_thread(
+                self._execute_verified, "propose_meeting", meeting_args,
+            )
+            actions.append(action)
+            yield {"type": "action", "action": action}
+            messages.append({
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "auto-meeting-0", "type": "function",
+                    "function": {
+                        "name": "propose_meeting",
+                        "arguments": json.dumps(meeting_args),
+                    },
+                }],
+            })
+            messages.append({
+                "role": "tool", "tool_call_id": "auto-meeting-0",
+                "content": for_model(result, 0),
+            })
+            skip_phase1 = True
 
         # Hire-track fork: show Human / Native / Paid as chat buttons alongside Alex's ask.
         if route_decision.action == "ask_hire_track":

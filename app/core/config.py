@@ -45,6 +45,15 @@ ZEROG_LLM_API_KEY = os.getenv("ZEROG_LLM_API_KEY") or ZEROG_API_KEY
 #: the whole budget thinking, the documented Cerebras failure) and JSON mode at all
 #: (gpt-5.5 rejects it outright).
 ZEROG_LLM_MODEL = os.getenv("ZEROG_LLM_MODEL", "qwen3.7-max")
+ZEROG_EMBED_MODEL = os.getenv("ZEROG_EMBED_MODEL", "qwen3.7-text-embedding")
+
+# WHICH VECTOR SPACE THE STORED EMBEDDINGS LIVE IN.
+#
+# Not a preference - a fact about what is already in the database. Cosine similarity
+# between vectors from two different models is noise, so flipping this without
+# re-embedding every row does not degrade recall, it silently randomises it. Change it
+# only together with: py scripts/backfill_embeddings.py --all
+EMBED_PROVIDER = os.getenv("EMBED_PROVIDER", "zerog").strip().lower()
 #: A second pair of eyes for describe_image. Vision was Gemini-only, so with its
 #: credits gone the designer's QA pass judged a placeholder sentence instead of
 #: the image it had just made.
@@ -63,7 +72,7 @@ REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET")
 # specialist. HTTP Basic auth. Without it, SEO work uses labelled estimates.
 DATAFORSEO_LOGIN = os.getenv("DATAFORSEO_LOGIN")
 DATAFORSEO_PASSWORD = os.getenv("DATAFORSEO_PASSWORD")
-# Slack channels Zavorik AI posts to. SLACK_NOTIFY_CHANNEL is the default; the rest fall back
+# Slack channels the OrgOS bot posts to. SLACK_NOTIFY_CHANNEL is the default; the rest fall back
 # to it when unset, so out of the box everything lands in one channel and teams can split
 # them later (e.g. approvals → #approvals, briefings → #daily) without code changes.
 SLACK_NOTIFY_CHANNEL = os.getenv("SLACK_NOTIFY_CHANNEL", "general")
@@ -79,6 +88,14 @@ SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 # DMs and @mentions - carry no reply address, so posting back requires the token.
 # Scopes: app_mentions:read, im:history, chat:write, reactions:write, users:read.
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
+# The code-level bot may deliberately carry outbound updates for more than the one company
+# used to resolve inbound Slack messages. Keep that permission explicit: owner equality is
+# not enough, because one founder can own companies whose teams must never see each other's
+# data. Comma-separated company UUIDs; the exactly linked company remains allowed anyway.
+SLACK_BOT_OUTBOUND_COMPANY_IDS = frozenset(
+    value.strip() for value in os.getenv("SLACK_BOT_OUTBOUND_COMPANY_IDS", "").split(",")
+    if value.strip()
+)
 # ── WhatsApp (Meta Cloud API) ────────────────────────────────────────────────
 # App Secret, from developers.facebook.com → your app → Settings → Basic. Verifies that an
 # inbound webhook really came from Meta; the endpoint is public, so this is the security

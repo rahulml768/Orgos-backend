@@ -347,12 +347,17 @@ _bot_team_id: str | None = None
 def bot_team_id() -> str:
     """The workspace this bot token belongs to. A bot token is scoped to exactly one
     workspace, so this is how a per-company notifier decides whether the bot can speak for
-    that company. Cached - it never changes for a given token."""
+    that company. A successful answer is cached - it never changes for a given token. A
+    failure is NOT cached: a brief Slack/network outage at process start must not disable
+    every proactive post until the next deploy."""
     global _bot_team_id
-    if _bot_team_id is None:
-        data = SlackAdapter._call("auth.test", {}, timeout=5) if SLACK_BOT_TOKEN else {}
-        _bot_team_id = data.get("team_id") or ""
-    return _bot_team_id
+    if _bot_team_id:
+        return _bot_team_id
+    data = SlackAdapter._call("auth.test", {}, timeout=5) if SLACK_BOT_TOKEN else {}
+    found = data.get("team_id") or ""
+    if found:
+        _bot_team_id = found
+    return found
 
 
 def post_message(channel: str, text: str, *, thread_ts: str = "") -> bool:

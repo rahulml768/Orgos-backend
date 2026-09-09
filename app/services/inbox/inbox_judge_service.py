@@ -41,9 +41,12 @@ from app.db.client import supabase
 
 log = get_logger(__name__)
 
-#: Messages per model call. Batched because they are cheap to read together and each one
-#: alone is a round trip; small enough that one bad message cannot cost a whole mailbox.
-BATCH = 8
+#: Messages per model call. One on purpose. Live verification found a provider preserving
+#: every UUID while shifting explanations between adjacent messages (a loan offer inherited
+#: the holdings-warning reason; the holdings warning inherited a renewal reason). That is
+#: worse than an extra round trip because the stored verdict remains confidently wrong.
+#: Only a handful of messages a week reach this tier, so isolation is the quality boundary.
+BATCH = 1
 
 #: How many rows one pass judges. Six a week reach here on a real mailbox, so this is
 #: generous - it exists to bound a backlog, not to ration a queue.
@@ -230,7 +233,12 @@ class InboxJudge:
         parts = []
         for row in batch:
             raw = row.get("raw") or {}
-            body = str(raw.get("TextBody") or raw.get("preview") or "").strip()
+            # Words, not markup. Gmail frequently puts the HTML document in TextBody when
+            # there is no plain part; taking its first 1,200 characters handed the judge a
+            # doctype and a stylesheet instead of the warning below it. The shared parser
+            # prefers genuine text and safely converts HTML-only messages.
+            from app.core.email_text import body_of
+            body = body_of(raw)
             reader = (row.get("forwarded_by") or row.get("original_to") or "").strip()
             parts.append(
                 f"---\nid: {row.get('id')}\n"

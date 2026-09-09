@@ -103,6 +103,27 @@ def test_a_name_is_not_an_address(monkeypatch):
     assert reqs.rows == []
 
 
+def test_explicit_options_for_one_meeting_take_the_stateful_route():
+    out = CeoAgent._meeting_proposal_from_message(
+        "Send rahul.mittal@nucleoanalytics.com four options for a 30-minute coffee "
+        "meeting now"
+    )
+
+    assert out == {
+        "contact_email": "rahul.mittal@nucleoanalytics.com",
+        "purpose": "coffee",
+        "duration_minutes": 30,
+    }
+
+
+def test_an_ordinary_meeting_email_is_not_upgraded_to_scheduling():
+    out = CeoAgent._meeting_proposal_from_message(
+        "Email s@acme.com the product options we discussed during the meeting"
+    )
+
+    assert out is None
+
+
 def test_an_address_with_no_real_domain_is_refused(monkeypatch):
     agent, reqs = _agent(monkeypatch)
     out, _ = agent._propose_meeting({"contact_email": "sarah@acme", "purpose": "coffee"})
@@ -431,3 +452,56 @@ def test_do_not_send_is_not_confirmation(monkeypatch):
 
     assert action["type"] == "tool_action_draft"
     assert reqs.sent == []
+
+
+def test_generic_time_options_email_is_upgraded_to_stateful_scheduling():
+    agent = CeoAgent.__new__(CeoAgent)
+    agent.company_id = "co1"
+    agent.documents_enabled = True
+    agent._turn_message = (
+        "Send the coffee meeting time options to s@acme.com now"
+    )
+    seen = []
+    agent._propose_meeting = lambda args: (
+        seen.append(args) or ({"sent": True}, {"type": "meeting_proposed"}))
+    agent._prepare_tool_action = lambda args: (_ for _ in ()).throw(
+        AssertionError("meeting options must not become an untracked generic email"))
+
+    _, action = agent._dispatch_tool("prepare_tool_action", {
+        "provider": "gmail",
+        "action_name": "gmail-send-email",
+        "action_label": "Coffee options",
+        "props": {"to": "s@acme.com", "subject": "Coffee?", "body": "Some times"},
+    })
+
+    assert action["type"] == "meeting_proposed"
+    assert seen == [{"contact_email": "s@acme.com", "purpose": "coffee",
+                     "duration_minutes": 30}]
+
+
+def test_an_ordinary_email_about_a_meeting_stays_correspondence():
+    agent = CeoAgent.__new__(CeoAgent)
+    agent.company_id = "co1"
+    agent.documents_enabled = True
+    agent._turn_message = "Email s@acme.com the agenda from yesterday's meeting"
+    expected = ({"draft": True}, {"type": "tool_action_draft"})
+    agent._prepare_tool_action = lambda args: expected
+    agent._propose_meeting = lambda args: (_ for _ in ()).throw(
+        AssertionError("an agenda email is not a scheduling request"))
+
+    assert agent._dispatch_tool("prepare_tool_action", {
+        "provider": "gmail", "action_name": "gmail-send-email",
+        "props": {"to": "s@acme.com", "body": "Agenda"},
+    }) == expected
+
+
+def test_a_model_cannot_change_the_founders_explicit_meeting_recipient():
+    agent = CeoAgent.__new__(CeoAgent)
+    agent._turn_message = "Schedule coffee with right@acme.com"
+
+    out = agent._meeting_proposal_from_email_action({
+        "action_name": "gmail-send-email",
+        "props": {"to": "wrong@acme.com"},
+    })
+
+    assert out["contact_email"] == "right@acme.com"

@@ -167,14 +167,15 @@ class SchedulingRequestRepository(BaseRepository):
 
         The claim is the update itself. `status` is filtered in the WHERE clause, so the
         database decides the winner: the first caller changes a row and gets it back, the
-        second matches nothing and is told to leave it alone. No lock to leak and nothing
-        to clean up if a run dies - a claimed row is simply one that is being handled, and
-        the outcome it lands on is a closing status either way.
+        second matches nothing and is told to leave it alone. ``needs_founder`` is
+        claimable too: a new contact reply supersedes the held time, and ``handle``
+        withdraws that stale founder question before reading the new answer.
         """
         try:
             got = (self._db.table(self._table)
                    .update({"status": "handling"})
-                   .eq("id", request_id).eq("status", "offered")
+                   .eq("id", request_id)
+                   .in_("status", ("offered", "needs_founder"))
                    .execute().data) or []
             return bool(got)
         except Exception as e:

@@ -101,12 +101,25 @@ def test_the_block_names_the_sender_and_what_they_want(fake_db):
     assert "client asks for confirmation" in out
 
 
-def test_the_block_says_nothing_has_been_replied_to(fake_db):
-    """The model's instinct with a list of emails is to report on them as though it had
-    handled them. A founder who believes a reply went out is worse off than one who was
-    never told, so the instruction not to claim that travels with the list."""
+def test_the_block_says_nothing_has_been_handled_here(fake_db):
+    """The model must not report a reply or action the system never performed."""
     fake_db["rows"] = surfaced()
-    assert "Nothing has been replied to" in SERVICE._inbox(CID)
+    assert "No action or reply has been recorded" in SERVICE._inbox(CID)
+
+
+def test_the_block_does_not_call_every_sender_a_customer(fake_db):
+    """Surfaced mail also includes machine alerts, deadlines and decisions.
+
+    Calling the whole list customer mail made a live digest describe exchange and bank
+    notices as pending customer replies.
+    """
+    fake_db["rows"] = surfaced(
+        original_from="noreply@service.example", subject="Capacity limit reached",
+        attention_reason="service capacity needs attention")
+    out = SERVICE._inbox(CID)
+    assert "CUSTOMER MAIL" not in out
+    assert "not necessarily customer correspondence" in out
+    assert "never say a reply is pending when the item is an alert" in out
 
 
 def test_an_empty_mailbox_adds_no_section(fake_db):

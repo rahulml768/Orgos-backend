@@ -61,12 +61,9 @@ def test_nothing_learned_can_ever_drop():
 
 
 def test_the_founders_own_rule_beats_the_structural_drop():
-    """The Render case, made permanent. A deploy alert about your own backend carries the
-    same bulk headers marketing does, so the structural tier drops it - and a founder who
-    said "always show me this" must not be overruled by a header the sender happens to
-    set."""
+    """An explicit preference still beats disposable-category evidence."""
     out = FILTER.classify(
-        row(labels=["CATEGORY_UPDATES"], bulk=["list-unsubscribe"]),
+        row(labels=["CATEGORY_PROMOTIONS"], bulk=["list-unsubscribe"]),
         rules=rule("surface", by="founder"))
     assert out["attention"] == "surface"
     assert out["attention_by"] == "founder"
@@ -77,7 +74,7 @@ def test_a_model_rule_does_not_beat_the_structural_drop():
     the model proposed has to live below it, because it is the one that might be wrong in
     a way nobody has checked yet."""
     out = FILTER.classify(
-        row(labels=["CATEGORY_UPDATES"], bulk=["list-unsubscribe"]),
+        row(labels=["CATEGORY_PROMOTIONS"], bulk=["list-unsubscribe"]),
         rules=rule("surface", by="model"))
     assert out["attention"] == "drop"
 
@@ -96,9 +93,24 @@ def test_an_applied_rule_is_reported_so_it_can_be_stamped():
 # ── What may be dropped ─────────────────────────────────────────────────────────
 
 def test_both_signals_agreeing_is_a_drop():
-    """257 of 296, and right every time - including against every correspondent the founder
-    has ever written to, none of which this touched."""
+    """A disposable category plus sender-declared bulk evidence is enough."""
     assert verdict(labels=["CATEGORY_PROMOTIONS"], bulk=["list-unsubscribe"]) == "drop"
+
+
+def test_updates_plus_bulk_is_reviewed_not_dropped():
+    """Live counterexample to the old two-signal rule.
+
+    Render memory-limit alerts, Supabase security warnings and Gmail storage warnings all
+    arrived in CATEGORY_UPDATES carrying bulk headers. Updates describes transactional
+    mail, not disposable mail, so the content judge has to read it.
+    """
+    assert verdict(labels=["CATEGORY_UPDATES"], bulk=["feedback-id"]) == "review"
+
+
+def test_the_update_review_reason_does_not_claim_it_was_in_primary():
+    out = FILTER.classify(row(labels=["CATEGORY_UPDATES"], bulk=["feedback-id"]))
+    assert "Primary" not in out["attention_reason"]
+    assert "no disposable mail category agreed" in out["attention_reason"]
 
 
 def test_our_own_mail_is_dropped_on_one_signal():

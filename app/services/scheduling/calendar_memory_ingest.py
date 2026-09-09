@@ -108,6 +108,14 @@ class CalendarMemoryIngest:
                 if not card:
                     continue
                 people += 1
+                # AND ON THE RELATIONSHIP ITSELF, not only in the timeline below.
+                #
+                # The observation says what happened once; this says how well we know them,
+                # which is the question a warm path turns on. A meeting is the strongest of
+                # the three channels because somebody had to accept an invitation - an
+                # email we sent proves only that we had an address.
+                self._graph.note_contact(
+                    card, "meeting", when.isoformat() if when else None)
                 # ON THEIR CARD, in their own timeline. Written as a dated event rather than
                 # a standing fact, because "met on the 12th" stays true and "in a meeting"
                 # stops being true within the hour.

@@ -56,13 +56,42 @@ def test_the_two_doors_share_storage_and_nothing_else():
 
 
 def test_every_row_says_which_door_it_came_through():
+    """Three doors now - forward, inbox, sent - and a row has to name the one it used.
+
+    `source` is not a label: `_ADMISSIBLE` is an allowlist keyed on it, so a sent message
+    written as 'inbox' becomes something triage will read as a customer request and the
+    reply service will draft an answer to. The value therefore has to reach `store_message`
+    from the caller that actually knows which folder was read, not from a constant.
+    """
     import inspect
 
     from app.services.inbox import gmail_inbox_sync
     from app.services.inbox.inbound_email_service import InboundEmailService
 
     assert '"source": "forward"' in inspect.getsource(InboundEmailService._store)
-    assert '"source": "inbox"' in inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
+
+    store_src = inspect.getsource(gmail_inbox_sync.GmailInboxSync._store_one)
+    assert '"source": source' in store_src
+    # The default keeps the inbox door behaving exactly as it did.
+    assert 'source: str = "inbox"' in store_src
+
+    # And the sent door exists, tagged as itself rather than borrowed from the inbox.
+    fetch_src = inspect.getsource(gmail_inbox_sync.GmailInboxSync._fetch)
+    assert 'in:sent' in fetch_src
+    assert '"sent"' in fetch_src
+
+
+def test_sent_mail_is_outside_everything_the_pipeline_may_act_on():
+    """The one guarantee that stops the system answering its own outbound mail.
+
+    `_ADMISSIBLE` is an allowlist, so 'sent' is excluded by construction rather than by a
+    check each sweep had to remember. If it ever becomes a denylist, this fails.
+    """
+    from app.services.inbox.inbound_triage_service import _ADMISSIBLE
+
+    assert "sent" not in _ADMISSIBLE
+    assert "source.eq.forward" in _ADMISSIBLE
+    assert "source.eq.inbox" in _ADMISSIBLE
 
 
 # ── What the pipeline may act on ────────────────────────────────────────────────

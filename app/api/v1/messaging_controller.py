@@ -36,7 +36,9 @@ async def slack_health():
     also live-checks the token against Slack, since a present-but-wrong token fails
     exactly like a missing one.
     """
-    from app.core.config import SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET
+    from app.core.config import (
+        SLACK_BOT_OUTBOUND_COMPANY_IDS, SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET,
+    )
 
     token_ok = False
     token_team = None
@@ -60,6 +62,9 @@ async def slack_health():
         "bot_token_valid": token_ok,
         "bot_token_team": token_team,
         "bot_token_error": token_err,
+        # Count only - the health route is public and company ids are not diagnostics a
+        # stranger needs. This says whether shared-bot outbound routing was configured.
+        "outbound_company_allowlist_count": len(SLACK_BOT_OUTBOUND_COMPANY_IDS),
     })
 
 

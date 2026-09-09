@@ -45,10 +45,10 @@ _MAX_ATTEMPTS_PER_DAY = 3
 # there's still time to act on it, narrow enough that it stays a short list.
 HORIZON_DAYS = 14
 
-# Read / research / internal-record tools only. Anything that leaves the company or costs
-# money or publishes (delegate, propose_workflow, prepare_tool_action, review_approval,
-# start_workflow, present_visually, …) is deliberately absent - the unsupervised pass must
-# not be able to reach for them.
+# Read / research / restricted internal-work tools only. Anything that sends, publishes,
+# spends, approves, or changes a live external system (propose_workflow,
+# prepare_tool_action, review_approval, start_workflow, present_visually, …) is absent.
+# Delegation is allowed only because the same restriction is propagated to the specialist.
 #
 # Every name here must exist in CeoAgent's TOOLS; _review asserts that, because a name that
 # doesn't resolve is worse than a missing tool - the prompt asks for something the model
@@ -152,9 +152,31 @@ def _shelf_type_actionable(report_type: str | None) -> bool:
 
 
 #: How much work one unattended review may start. Nobody is watching, and a pass that
-#: fanned out five specialists would spend real money and produce a pile of deliverables
-#: for a founder who asked for none of it. One thing, done, beats five things begun.
-MAX_DELEGATIONS_PER_RUN = 2
+#: fanned out specialists would produce a pile of surprise work. One thing, done, beats
+#: five things begun.
+MAX_DELEGATIONS_PER_RUN = 1
+
+#: One MATERIAL autonomous action across every safe write/work tool, not merely one
+#: delegation. Read calls are unlimited within the iteration budget; changes are not.
+#: Enforced in CeoAgent's dispatch choke point so a prompt mistake cannot bypass it.
+MAX_AUTONOMOUS_ACTIONS_PER_RUN = 1
+AUTONOMOUS_ACTION_TOOLS = frozenset({
+    "create_task", "update_task_status", "track_commitment", "resolve_commitment",
+    "update_key_result", "remember_preference", "log_metric", "update_initiative",
+    "write_deliverable", "delegate_to_specialist", "delegate_to_department",
+    "deep_research", "analyze_competitor", "growth_insight", "forecast",
+})
+
+#: Structured action receipts that prove useful work happened. Read-only tool calls and
+#: suggestion bookkeeping are deliberately absent: they may support a decision, but they
+#: must not let a daily update claim that Alex executed something.
+_EXECUTION_ACTION_TYPES = frozenset({
+    "task_created", "task_updated", "commitment_tracked", "commitment_resolved",
+    "initiative_step_updated", "preference_saved", "key_result_updated",
+    "metric_logged", "deliverable_created", "department_delegated", "specialist_delegated",
+    "cross_department_coordinated", "research_done", "competitor_analyzed",
+    "growth_insight_done", "forecast_generated",
+})
 
 #: A step untouched this long is treated as stalled. A week clears an ordinary quiet
 #: stretch - a weekend plus a busy Monday - so what is left is something that stopped.
@@ -229,11 +251,11 @@ _REVIEW_PROMPT = (
     "you invent, and do NOT restate its technical claims as fresh facts you verified this "
     "run. What you MUST do is CLOSE THE LOOP with safe internal work:\n"
     "  1) find_deliverable on the report (use the id in WHAT WE'VE PRODUCED LATELY).\n"
-    "  2) write_deliverable a short fix / prioritization plan that cites the report id and "
-    "labels assumptions ('from report dated X - not re-crawled today').\n"
-    "  3) delegate_to_specialist the VERIFY-AND-DRAFT remediations (Reese for SEO, Logan "
-    "for Google Ads, etc.) - research, rewrite, draft fixes only. They inherit your limits: "
-    "no publish, send, or spend.\n"
+    "  2) choose exactly ONE useful execution: either write_deliverable a short fix / "
+    "prioritization plan that cites the report id and labels assumptions ('from report "
+    "dated X - not re-crawled today'), OR delegate_to_specialist the VERIFY-AND-DRAFT "
+    "remediations (Reese for SEO, Logan for Google Ads, etc.). The specialist inherits "
+    "your limits: no publish, send, or spend.\n"
     "Asking 'want me to queue the SEO fixes?' when you could have written the plan and "
     "started Reese is the failure this pass exists to stop. THE COMPANY still pays for "
     "anything live (push to site, change bids, send mail) - those stay under *What needs "
@@ -310,10 +332,11 @@ _REVIEW_PROMPT = (
     "research, write and record, and they cannot publish, send or spend. So delegate the "
     "DRAFT, never the delivery. Point them at what you actually saw this run rather than at "
     "a topic, since they cannot see your signals.\n"
-    "  You may start at most a couple of things in one unattended pass; anything beyond that "
-    "goes under 'What needs you', because a founder who wakes up to five surprise deliverables did "
-    "not get a chief of staff, they got a mess. That is a ceiling on how much you START, not "
-    "a budget to underspend - two obvious pieces of work begun beat two questions asked.\n"
+    "  You may execute exactly ONE material thing at most in one unattended pass; anything "
+    "beyond that waits for tomorrow or goes under 'What needs you'. This is a hard safety "
+    "ceiling, not a target and not a budget to underspend: one useful action begun beats "
+    "two questions asked. Do it when grounded; if no grounded safe action is useful, "
+    "execute nothing.\n"
     "- If it would go OUTSIDE the company, cost money, publish, send, or approve something - "
     "you must NOT do it here (you don't have those tools right now, on purpose), and neither "
     "can anyone you hand it to. Note it as something that needs the founder, so they can "
@@ -474,6 +497,32 @@ _REVIEW_PROMPT = (
     "still a priority because nobody has closed it'. Those are choices they might reverse, "
     "which is exactly why they are worth a line.\n"
     "If there is genuinely nothing worth any of them, reply with exactly: NOTHING_TO_REPORT"
+)
+
+
+_EXECUTION_PROMPT = (
+    "[DAILY EXECUTION PASS - the review inspected the company but did not complete a "
+    "material action. Use the same real SIGNALS below and make one final execution-first "
+    "decision.]\n\n"
+    "Execute exactly ONE safe, useful, reversible internal action, and only when a real "
+    "signal makes it valuable today. Prefer, in order: moving an active initiative's stale "
+    "step; preparing a genuinely needed document for today's calendar; continuing an "
+    "obvious unfinished thread from a recent deliverable; updating a measured goal from a "
+    "verified value; or researching a fresh outside signal that could materially affect the "
+    "company. Read with the available tools first when needed.\n\n"
+    "An approval count by itself is NOT work to execute. Do not create another approval "
+    "list, suggestion, reminder, generic task, status summary, or document merely to satisfy "
+    "this pass. Do not invent an owner, date, metric, finding, initiative, or reason to act. "
+    "Anything that sends, publishes, spends, commits the company, contacts a person, or "
+    "changes a live external system remains forbidden. Delegated work inherits those same "
+    "limits.\n\n"
+    "The hard maximum is one material action across this pass. If no grounded safe action is "
+    "genuinely useful, execute nothing and reply exactly: NOTHING_TO_EXECUTE. That is better "
+    "than manufactured busywork.\n\n"
+    "{LANG}"
+    "If you execute something, return a short complete daily digest with the same labelled "
+    "sections as the normal proactive review. Under *What I did*, state exactly what changed "
+    "from the tool output and where it was saved; never claim more than the tool result proves."
 )
 
 
@@ -638,10 +687,9 @@ class ProactiveService:
         except Exception as e:
             log.debug(f"suggestion ageing skipped: {e}")
 
-        # Answer the community before writing the digest, so what it says about comments
-        # is what actually happened rather than a plan to do it later. Best-effort: this
-        # touches the outside world, and a platform being down must not cost the founder
-        # their whole morning briefing.
+        # Read today's community outcomes before writing the digest, so what it says about
+        # comments is what actually happened rather than a plan to do it later. The sweep
+        # itself runs elsewhere on the heartbeat; this method only reads its audit rows.
         comments = self._sweep_comments(company_id)
 
         # Taken before the review composes anything, and used afterwards to mark exactly
@@ -655,12 +703,14 @@ class ProactiveService:
         # every round gathering and had none left to write the digest.
         digest, actions = self._review(company, max_iterations=9)
         digest, actions = self._ensure_shelf_follow_through(company, digest, actions)
+        digest, actions = self._ensure_one_safe_execution(company, digest, actions)
 
         clean = (digest or "").strip()
         # "Nothing to report" is a real answer - but total silence used to be
         # indistinguishable from "the pass never ran". Ship a one-line intentional quiet
         # note so the morning still feels staffed.
-        if not clean or "NOTHING_TO_REPORT" in clean.upper():
+        if ((not clean or "NOTHING_TO_REPORT" in clean.upper())
+                and not self._execution_actions(actions)):
             quiet = self._quiet_day_note(company_id, company)
             if quiet:
                 from app.services.social.digest_delivery import titled
@@ -712,7 +762,11 @@ class ProactiveService:
         # truncated, empty or silent leaves those emails waiting for the next one.
         self._mark_inbox_shown(company_id, inbox_cutoff)
         log.info(f"proactive[{company_id[:8]}]: posted digest ({len(actions)} tool calls)")
-        return {"posted": True, "digest": clean}
+        return {
+            "posted": True,
+            "digest": clean,
+            "execution": self._execution_receipts(actions),
+        }
 
     @staticmethod
     def _community_section(sweep: dict) -> str:
@@ -804,6 +858,8 @@ class ProactiveService:
         # for in the prompt, because "don't start too much" is exactly the kind of
         # instruction a model follows on most runs and not on the expensive one.
         agent._max_delegations = MAX_DELEGATIONS_PER_RUN
+        agent._max_autonomous_actions = MAX_AUTONOMOUS_ACTIONS_PER_RUN
+        agent._autonomous_action_tools = AUTONOMOUS_ACTION_TOOLS
         try:
             reply, actions = agent.run(company, history=[],
                                        user_message=prompt + self._signals(company["id"]))
@@ -811,6 +867,59 @@ class ProactiveService:
         except Exception as e:
             log.warning(f"proactive review failed: {e}")
             return "", []
+
+    def _ensure_one_safe_execution(
+        self, company: dict, digest: str, actions: list,
+    ) -> tuple[str, list]:
+        """Give a read-only review one bounded chance to finish useful internal work.
+
+        The second pass is not a quota filler. It gets the same deterministic signals and
+        can still answer ``NOTHING_TO_EXECUTE``. A real action from the first pass wins, so
+        this can never intentionally start a second material action in the same daily run.
+        """
+        if self._autonomous_action_attempted(actions):
+            if self._execution_actions(actions) and self._digest_is_noop_or_broken(digest):
+                return self._receipt_only_digest(actions), actions
+            return digest, actions
+
+        extra_digest, extra_actions = self._review(
+            company, prompt=_EXECUTION_PROMPT, max_iterations=7)
+        combined = list(actions or []) + list(extra_actions or [])
+        if not self._execution_actions(extra_actions):
+            log.info(
+                f"proactive[{(company.get('id') or '')[:8]}]: no grounded safe work "
+                "found in execution pass"
+            )
+            return digest, combined
+
+        if self._digest_is_noop_or_broken(extra_digest):
+            log.warning(
+                f"proactive[{(company.get('id') or '')[:8]}]: execution succeeded but "
+                "its digest was empty/truncated; using a verified receipt"
+            )
+            if not self._digest_is_noop_or_broken(digest):
+                return digest, combined
+            return self._receipt_only_digest(combined), combined
+        return extra_digest, combined
+
+    @classmethod
+    def _digest_is_noop_or_broken(cls, digest: str) -> bool:
+        clean = (digest or "").strip()
+        upper = clean.upper()
+        return (not clean or cls._is_truncated(clean)
+                or "NOTHING_TO_REPORT" in upper or "NOTHING_TO_EXECUTE" in upper)
+
+    @classmethod
+    def _receipt_only_digest(cls, actions: list) -> str:
+        receipts = cls._execution_receipts(actions)
+        if not receipts:
+            return ""
+        return (
+            "*Since yesterday*\n"
+            "- One safe internal action was completed from today's company signals.\n\n"
+            "*What I did*\n"
+            + "\n".join(f"- {receipt}" for receipt in receipts)
+        )
 
     @staticmethod
     def _is_truncated(digest: str) -> bool:
@@ -925,10 +1034,16 @@ class ProactiveService:
         """
         if not digest:
             return digest
-        side = self._side_effect_labels(actions)
+        receipts = self._execution_receipts(actions)
         failures = [
             f"{a.get('tool') or 'a tool'} failed: {a.get('message') or 'error'}"
-            for a in (actions or []) if a.get("type") == "error"
+            for a in (actions or [])
+            if isinstance(a, dict)
+            and a.get("type") == "error"
+            and a.get("message") not in {
+                "autonomous action cap reached", "delegation cap reached",
+            }
+            and not str(a.get("message") or "").endswith("not permitted")
         ]
         try:
             from app.services.social import digest_format
@@ -937,11 +1052,21 @@ class ProactiveService:
             return digest
 
         out_lines: list[str] = []
+        wrote_receipts = False
         for s in sections:
             title = (s.get("title") or "").strip()
             tone = s.get("tone") or "note"
             is_did = tone == "done" or "did" in title.lower()
-            if is_did and not side and not failures:
+            if is_did and receipts:
+                # Tool metadata is the receipt. Replacing the WHOLE model-authored section
+                # matters: preserving even one line lets "created three tasks" ride beside
+                # a real document write and look verified by association.
+                if not wrote_receipts:
+                    out_lines.append(f"*{title or 'What I did'}*")
+                    out_lines.extend(f"- {receipt}" for receipt in receipts)
+                    wrote_receipts = True
+                continue
+            if is_did:
                 kept = []
                 for line in s.get("lines") or []:
                     low = line.lower()
@@ -969,6 +1094,10 @@ class ProactiveService:
                 out_lines.append(lead)
             out_lines.extend(s.get("lines") or [])
 
+        if receipts and not wrote_receipts:
+            out_lines.append("*What I did*")
+            out_lines.extend(f"- {receipt}" for receipt in receipts)
+
         if failures:
             out_lines.append("*What I assumed*")
             out_lines.append(
@@ -978,6 +1107,117 @@ class ProactiveService:
             )
         body = "\n".join(out_lines).strip()
         return body or digest
+
+    @staticmethod
+    def _execution_actions(actions: list) -> list[dict]:
+        """Only structured, successful actions that count as today's one execution."""
+        out = []
+        for action in actions or []:
+            if not isinstance(action, dict):
+                continue
+            if (action.get("type") or "") not in _EXECUTION_ACTION_TYPES:
+                continue
+            if action.get("duplicate_ignored"):
+                continue
+            if (action.get("type") == "growth_insight_done"
+                    and action.get("has_real_data") is False):
+                continue
+            outcome = str(action.get("outcome") or "").strip().lower()
+            if outcome in {"failed", "error", "blocked", "refused"}:
+                continue
+            out.append(action)
+        return out
+
+    @classmethod
+    def _autonomous_action_attempted(cls, actions: list) -> bool:
+        """Whether another model pass could risk duplicating a partial material change."""
+        if cls._execution_actions(actions):
+            return True
+        return any(
+            action.get("type") == "error"
+            and action.get("tool") in AUTONOMOUS_ACTION_TOOLS
+            and action.get("message") != "autonomous action cap reached"
+            for action in (actions or []) if isinstance(action, dict)
+        )
+
+    @classmethod
+    def _execution_receipts(cls, actions: list) -> list[str]:
+        """Founder-readable facts derived only from successful tool action metadata."""
+        receipts: list[str] = []
+        for action in cls._execution_actions(actions):
+            kind = action.get("type") or ""
+            title = str(action.get("title") or "").strip()
+            if kind == "deliverable_created":
+                receipts.append(
+                    f"Created “{title or 'an internal deliverable'}” and saved it in Documents."
+                )
+            elif kind in {"department_delegated", "specialist_delegated"}:
+                who = (action.get("agent") or action.get("role")
+                       or action.get("department") or "a specialist")
+                task = str(action.get("task") or "restricted internal work").strip()
+                receipts.append(f"Ran one restricted internal work item with {who}: {task}.")
+            elif kind == "cross_department_coordinated":
+                departments = ", ".join(action.get("departments") or []) or "specialists"
+                receipts.append(
+                    f"Ran one restricted internal work item across {departments}."
+                )
+            elif kind == "research_done":
+                topic = str(action.get("topic") or "the selected signal").strip()
+                try:
+                    sources = int(action.get("sources") or 0)
+                except (TypeError, ValueError):
+                    sources = 0
+                if sources:
+                    receipts.append(
+                        f"Researched “{topic}” against {sources} source"
+                        f"{'s' if sources != 1 else ''}."
+                    )
+                else:
+                    receipts.append(
+                        f"Researched “{topic}”; no usable sources were found."
+                    )
+            elif kind == "competitor_analyzed":
+                name = action.get("competitor") or "the selected competitor"
+                receipts.append(f"Analysed {name} and saved the findings to company memory.")
+            elif kind == "growth_insight_done":
+                focus = action.get("focus") or "overall company performance"
+                receipts.append(f"Analysed {focus} using the company's recorded operating data.")
+            elif kind == "forecast_generated":
+                metric = action.get("metric") or "the selected metric"
+                horizon = action.get("horizon") or "the requested horizon"
+                receipts.append(f"Generated a {horizon} forecast for {metric} from recorded data.")
+            elif kind == "task_created":
+                receipts.append(f"Created the internal task “{title or action.get('task_id')}”.")
+            elif kind == "task_updated":
+                receipts.append(
+                    f"Updated task {action.get('task_id')} to {action.get('status')}."
+                )
+            elif kind == "commitment_tracked":
+                what = action.get("description") or action.get("commitment_id")
+                receipts.append(f"Recorded the commitment “{what}”.")
+            elif kind == "commitment_resolved":
+                receipts.append(
+                    f"Marked commitment {action.get('commitment_id')} as "
+                    f"{action.get('status')}."
+                )
+            elif kind == "initiative_step_updated":
+                step = title or action.get("step_id")
+                receipts.append(f"Updated initiative step “{step}” to {action.get('status')}.")
+            elif kind == "preference_saved":
+                receipts.append(
+                    f"Recorded the operating preference “{action.get('content')}”."
+                )
+            elif kind == "key_result_updated":
+                receipts.append(
+                    f"Updated key result {action.get('kr_id')} to "
+                    f"{action.get('current_value')}."
+                )
+            elif kind == "metric_logged":
+                period = f" for {action.get('period')}" if action.get("period") else ""
+                receipts.append(
+                    f"Logged {action.get('metric')} = {action.get('value')}{period}."
+                )
+        return receipts[:MAX_AUTONOMOUS_ACTIONS_PER_RUN]
 
     @staticmethod
     def _side_effect_labels(actions: list) -> list[str]:
@@ -991,6 +1231,8 @@ class ProactiveService:
         }
         labels = []
         for a in actions or []:
+            if not isinstance(a, dict):
+                continue
             atype = a.get("type") or ""
             if atype in skip or not atype:
                 continue
@@ -1446,11 +1688,14 @@ class ProactiveService:
 
     @staticmethod
     def _closed_shelf_loop(actions: list) -> bool:
-        types = {(a.get("type") or "") for a in (actions or [])}
+        types = {(a.get("type") or "") for a in (actions or [])
+                 if isinstance(a, dict)}
         if types & _CLOSE_LOOP_ACTIONS:
             return True
         # Some delegation paths only set agent/outcome without a stable type name.
         for a in actions or []:
+            if not isinstance(a, dict):
+                continue
             if a.get("agent") and a.get("outcome") in (
                     "completed", "ok", "delegated", "awaiting_connection"):
                 return True
@@ -1459,12 +1704,10 @@ class ProactiveService:
     _CLOSE_LOOP_PROMPT = (
         "[CLOSE THE LOOP - mandatory micro-pass. The main review just finished WITHOUT "
         "starting a cure on an open diagnosis on the shelf.]\n\n"
-        "You MUST, in this order, with tools:\n"
-        "1) find_deliverable on the report id below\n"
-        "2) write_deliverable a short fix/prioritization plan citing that report id "
-        "(label: from report, not re-verified today)\n"
-        "3) if a specialist exists, delegate_to_specialist VERIFY-AND-DRAFT remediations "
-        "(no publish/send/spend)\n\n"
+        "You MUST use find_deliverable on the report id below, then execute exactly ONE "
+        "useful cure: either write_deliverable a short fix/prioritization plan citing that "
+        "report id (label: from report, not re-verified today), OR delegate_to_specialist "
+        "to VERIFY-AND-DRAFT remediations (no publish/send/spend).\n\n"
         "Do not ask whether to start. Do not invent new technical findings. End with a "
         "short labelled digest of what you started.\n\n"
         "OPEN DIAGNOSIS:\n"
@@ -1476,7 +1719,8 @@ class ProactiveService:
         """If a diagnosis sits on the shelf and nothing closed it, run one more pass."""
         cid = company.get("id") or ""
         open_shelf = self._actionable_shelf(cid)
-        if not open_shelf or self._closed_shelf_loop(actions):
+        if (not open_shelf or self._closed_shelf_loop(actions)
+                or self._autonomous_action_attempted(actions)):
             return digest, actions
         top = open_shelf[0]
         log.info(
@@ -1580,11 +1824,11 @@ class ProactiveService:
 
     #: How many surfaced emails one digest will carry. A cap, not a filter: the count of
     #: what is left over is printed with them, because a truncated list that does not say
-    #: it was truncated is how the twelfth customer email of a busy day disappears.
+    #: it was truncated is how the twelfth actionable message of a busy day disappears.
     INBOX_IN_DIGEST = 12
 
     def _inbox(self, company_id: str) -> str:
-        """Customer mail the filter surfaced and the founder has not been told about.
+        """Mailbox items the filter surfaced and the founder has not been told about.
 
         THE LAST STEP OF THE MAILBOX PIPELINE, and the first one they can see. Everything
         before this - the two-signal drop, the model judging what is left, the learned
@@ -1594,9 +1838,9 @@ class ProactiveService:
 
         DELIBERATELY NOT A TOOL the model may choose to call. Same reasoning as the horizon
         block above: a pass whose job is to NOTICE something unprompted cannot depend on the
-        model remembering to go and look. A customer waiting three days for an answer is the
-        exact case where "it didn't think to check" is indistinguishable from the feature
-        not existing.
+        model remembering to go and look. A person waiting three days for an answer - or a
+        service warning before it becomes an outage - is the exact case where "it didn't
+        think to check" is indistinguishable from the feature not existing.
 
         WHAT IS HANDED OVER IS THE FILTER'S OWN WORDS, NOT THE EMAIL. `attention_reason` was
         written when the message was judged; re-reading the bodies here would be a second
@@ -1635,16 +1879,20 @@ class ProactiveService:
             lines.append(f"- …and {extra} more waiting")
 
         return (
-            "CUSTOMER MAIL WAITING ON THEM (read from their mailbox, not forwarded):\n"
+            "MAIL NEEDING THEIR ATTENTION (read from their mailbox, not forwarded; "
+            "not necessarily customer correspondence):\n"
             + "\n".join(lines) + "\n"
-            # The model's instinct with a list of emails is to report on them as though it
-            # had handled them - "I've followed up with Priya" - and nothing here has sent
-            # anything. Saying so is cheaper than correcting it afterwards, and a founder
-            # who believes a reply went out is worse off than one who was never told.
-            "\nNothing has been replied to. These are messages the mailbox filter judged "
-            "worth their attention and nobody has answered yet, so they belong under what "
-            "needs THEM. Name the sender and what they want; do not invent what was said "
-            "back, do not claim to have handled any of it, and do not repeat the reason "
+            # The list is deliberately broader than correspondence. A renewal or security
+            # alert may need action but cannot be "waiting for a reply"; calling every
+            # sender a customer was the reason a live digest turned bank and exchange
+            # notices into "pending customer emails".
+            "\nNo action or reply has been recorded through this system. These are messages "
+            "the mailbox filter judged worth their attention. Some may be people waiting; "
+            "others may be alerts, deadlines or decisions that do not expect a reply. Put "
+            "them under what needs THEM. Name the sender and what needs attention. Never "
+            "call the sender a customer, client, colleague or supplier unless the message "
+            "establishes that relationship; never say a reply is pending when the item is "
+            "an alert; do not claim to have handled anything, and do not repeat the reason "
             "verbatim if you can say it better in their own terms."
         )
 

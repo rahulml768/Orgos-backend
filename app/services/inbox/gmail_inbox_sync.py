@@ -140,9 +140,9 @@ class GmailInboxSync:
         company_id = state.get("company_id")
         messages = self._fetch(company_id, state)
         stored = 0
-        for msg in messages:
+        for msg, source in messages:
             try:
-                if self._store_one(company_id, state, msg):
+                if self._store_one(company_id, state, msg, source):
                     stored += 1
             except Exception as e:
                 # One unreadable message must not cost the rest of the pass.
@@ -176,16 +176,29 @@ class GmailInboxSync:
             # One page, because a day of mail fits in one and a tick should stay a tick.
             days, max_pages = 1, 1
         label = (state.get("scope_label") or "").strip()
-        query = f"newer_than:{days}d"
-        query += f' label:"{label}"' if label else " in:inbox"
+        window = f"newer_than:{days}d"
+        queries = [(window + (f' label:"{label}"' if label else " in:inbox"), "inbox")]
 
-        out: list[dict] = []
-        page_token = ""
-        for _ in range(max_pages):
-            batch, page_token = self._one_page(company_id, state, query, page_token)
-            out.extend(batch)
-            if not page_token:
-                break
+        # WHAT WE SENT, and only where the workspace turned it on (migration 115).
+        #
+        # This is the half of a mailbox that says who we KNOW, as opposed to who wrote to
+        # us, and it is the only source of a warm path that does not depend on the other
+        # person having replied. It is fetched as its own query rather than by widening
+        # the first: `in:inbox` and `in:sent` are disjoint, the label scope belongs to the
+        # inbox half, and a row has to know which folder it came from to be handled
+        # correctly downstream. `sent_enabled` missing entirely - a database that has not
+        # run 115 - reads as off, which is the same answer as declining.
+        if state.get("sent_enabled"):
+            queries.append((window + " in:sent", "sent"))
+
+        out: list[tuple[dict, str]] = []
+        for query, source in queries:
+            page_token = ""
+            for _ in range(max_pages):
+                batch, page_token = self._one_page(company_id, state, query, page_token)
+                out.extend((m, source) for m in batch)
+                if not page_token:
+                    break
         return out
 
     def _one_page(self, company_id: str, state: dict, query: str,
@@ -216,12 +229,20 @@ class GmailInboxSync:
 
     # ── Storing ────────────────────────────────────────────────────────────────
 
-    def _store_one(self, company_id: str, state: dict, msg: dict) -> bool:
+    def _store_one(self, company_id: str, state: dict, msg: dict,
+                   source: str = "inbox") -> bool:
         """One Gmail message as a row. True if it was new.
 
         The headers arrive structured here, which is the quiet win of reading the mailbox:
         the forward path has to reconstruct `original_from` and `original_to` out of prose a
         mail client wrote, and gets it wrong sometimes. Here they are just fields.
+
+        `source` IS THE WHOLE SAFETY MODEL FOR SENT MAIL. `_ADMISSIBLE` is an allowlist -
+        forward, or inbox that was judged worth surfacing - so a row written as 'sent' is
+        invisible to triage, extraction, identity and the reply drafter by construction,
+        not by a check any of them had to remember. Write a sent message as 'inbox' and the
+        system will read our own outbound mail as a customer request and draft an answer to
+        it. Nothing else in this method matters as much as this argument being right.
         """
         gmail_id = str(msg.get("messageId") or msg.get("id") or "").strip()
         if not gmail_id:
@@ -232,7 +253,7 @@ class GmailInboxSync:
         payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else {}
 
         stored = store_message(company_id, {
-            "source": "inbox",
+            "source": source,
             # When the customer sent it, not when we happened to read it. The column
             # defaults to now(), which is right for a forward - it arrives as it is sent -
             # and wrong for a backfill, where a week of mail all lands in one second.
@@ -274,6 +295,12 @@ class GmailInboxSync:
                     "labelIds": msg.get("labelIds") or [],
                     "preview": msg.get("preview"),
                     "messageTimestamp": msg.get("messageTimestamp"),
+                    # WHAT TO CALL THE PERSON WE WROTE TO. `from_name` is the sender's
+                    # label and on a sent row the sender is us, so the name that matters
+                    # has nowhere of its own to go. It lives here rather than being
+                    # squeezed into `from_name`, where every later reader would take it
+                    # for the sender and say the wrong name to the founder's face.
+                    "to_name": display_name(msg.get("to") or "") or None,
                     "signals": self._signals(msg, payload)},
         })
         return stored is not None

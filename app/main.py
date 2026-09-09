@@ -11,7 +11,7 @@ from app.core.logger import get_logger
 
 log = get_logger("orgos.heartbeat")
 
-# Hour of day (server local time) to emit daily briefings.
+# Hour of day in each company's local timezone to emit daily briefings.
 BRIEFING_HOUR = 9
 # How often the heartbeat wakes to check the clock.
 HEARTBEAT_INTERVAL_SECONDS = 1800  # 30 min
@@ -310,6 +310,16 @@ async def _heartbeat_loop():
             if any(judged.values()):
                 log.info(f"Inbox judge: {judged}")
 
+            # ── Scheduling: answers to the question WE asked ────────────────
+            # Before generic inbox triage/reply, because an offered-time response already
+            # has an owning workflow. Letting the generic drafter run first creates a
+            # second reply approval beside the scheduling response; on a hard decline it
+            # can later send after the thread was explicitly closed. The scheduler marks
+            # every consumed message out of the generic lane.
+            sched = await _step("scheduling replies", scheduling_replies, "sweep") or {}
+            if any(v for k, v in sched.items() if k != "unread"):
+                log.info(f"Scheduling reply sweep: {sched}")
+
             # ── What the mail leaves behind ───────────────────────────────────
             # Everything above handles one message and forgets it, so the fifteenth email
             # from a client arrived with no more context than the first. This keeps a card
@@ -354,15 +364,6 @@ async def _heartbeat_loop():
                                   timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if drafted.get("drafted") or drafted.get("failed"):
                 log.info(f"Inbound reply sweep: {drafted}")
-
-            # ── Scheduling: the answers to times WE offered ──────────────────
-            # Right after the reply sweep, on the same tick the message arrived. This is
-            # the one pass that reads a reply against a question this product asked, so it
-            # deliberately does not go through triage: a two-word answer naming a day is
-            # exactly what triage is right to hold and we are right to act on.
-            sched = await _step("scheduling replies", scheduling_replies, "sweep") or {}
-            if any(v for k, v in sched.items() if k != "unread"):
-                log.info(f"Scheduling reply sweep: {sched}")
 
             # ── Chase-ups: telling people they have not been forgotten ───────
             # The service walks companies itself, the way meeting prep does - the

@@ -44,6 +44,28 @@ def test_reconcile_strips_invented_delegation():
     assert "pay band" in out.lower()
 
 
+def test_reconcile_replaces_model_claims_with_exact_execution_receipt():
+    svc = ProactiveService.__new__(ProactiveService)
+    digest = (
+        "*What I did*\n"
+        "- Created three launch tasks\n"
+        "- Delegated the campaign to the whole marketing team\n"
+        "- Wrote and published a launch plan\n\n"
+        "*What needs you*\n"
+        "- Confirm the launch budget\n"
+    )
+    out = svc._reconcile_did(
+        digest,
+        actions=[{"type": "deliverable_created", "title": "Launch decision brief"}],
+    )
+
+    assert "Created “Launch decision brief” and saved it in Documents." in out
+    assert "three launch tasks" not in out.lower()
+    assert "delegated the campaign" not in out.lower()
+    assert "published a launch plan" not in out.lower()
+    assert "launch budget" in out.lower()
+
+
 def test_quiet_day_note_is_intentional():
     svc = ProactiveService.__new__(ProactiveService)
     svc._companies = type("C", (), {})()

@@ -402,7 +402,8 @@ class DelegationMixin:
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
         # Nudge Slack when real work landed (not a connect-prompt stub). Fire-and-forget.
-        if _has_real_deliverable(result, artifacts, generated_assets):
+        if (_has_real_deliverable(result, artifacts, generated_assets)
+                and getattr(self, "_tools_override", None) is None):
             try:
                 from app.services.social.slack_service import post_work_update
                 from app.core.config import SLACK_WORK_CHANNEL
@@ -857,7 +858,8 @@ class DelegationMixin:
             except Exception as e:
                 log.warning(f"deliverable registration failed: {e}")
         # Nudge Slack when a department's real work landed. Fire-and-forget.
-        if _has_real_deliverable(result, artifacts, generated_assets):
+        if (_has_real_deliverable(result, artifacts, generated_assets)
+                and getattr(self, "_tools_override", None) is None):
             try:
                 from app.services.social.slack_service import notify
                 from app.core.config import SLACK_WORK_CHANNEL

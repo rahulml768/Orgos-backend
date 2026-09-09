@@ -87,6 +87,15 @@ class InboxMemoryIngest:
         read = skipped = cards = 0
         threads_seen: set[str] = set()
         for row in rows:
+            # OUR OWN OUTBOUND MAIL TAKES THE CHEAP PATH - see _note_outbound.
+            if (row.get("source") or "") == "sent":
+                if self._note_outbound(company_id, row):
+                    read += 1
+                    cards += 1
+                else:
+                    skipped += 1
+                self._mark(row["id"])
+                continue
             # WHO TO FILE IT UNDER: Reply-To first. On the connected mailbox the client's
             # own mail arrives From a tool's notification address and carries the human in
             # Reply-To, so preferring From would file fifteen different people under one
@@ -118,6 +127,20 @@ class InboxMemoryIngest:
                 continue
             read += 1
             cards += int(counts.get("entities") or 0)
+            # THEY WROTE TO US - recorded beside what they said, not instead of it.
+            #
+            # `ingest_email` resolves this person internally and returns counts rather than
+            # the card, so the card is looked up again here. That is one indexed read on an
+            # address we already hold, against the alternative of changing a return type
+            # four callers depend on - and reciprocity is the signal worth the read: an
+            # address we have written to is an address book entry, one that has written
+            # back is a relationship.
+            try:
+                card = self._graph.person_by_email(company_id, sender)
+                if card:
+                    self._graph.note_contact(card, "inbound", row.get("received_at"))
+            except Exception as e:
+                log.debug(f"inbound contact not recorded for {sender}: {e}")
             if thread:
                 threads_seen.add(thread)
             self._mark(row["id"], correspondence=counts.get("correspondence"))
@@ -126,6 +149,58 @@ class InboxMemoryIngest:
         log.info(f"inbox memory: {read} message(s) read, {skipped} with nothing to read"
                  + (f", {folded} mention card(s) folded into their person" if folded else ""))
         return {"read": read, "skipped": skipped, "cards": cards, "folded": folded}
+
+    def _note_outbound(self, company_id: str, row: dict) -> bool:
+        """A person we wrote to, carded - WITHOUT reading a word of what we said.
+
+        NO MODEL CALL, AND THAT IS THE DESIGN RATHER THAN A SAVING. What an inbound message
+        is worth is in its content: what they asked, what they promised, how they sound.
+        What an outbound message is worth is the fact that it happened - we know this
+        person well enough to write to them - and that is already in the To header. Reading
+        the body would spend an LLM call per sent message, on a budget shared with work the
+        founder is waiting on, to extract our own words and file them under somebody else's
+        name, where a later reader would take them for something that person said.
+
+        So this creates or reinforces one card, keyed on the recipient's address, and stops.
+        A sent folder is the biggest single source of warm paths a company has and it costs
+        nothing to read this way.
+
+        Skipped when the recipient is one of us: a founder mailing themselves, a note to a
+        colleague, anything to an address the reply path already knows as ours. The check is
+        the one `MemoryIngestService` uses, deliberately - a second answer to "who are we"
+        would drift, and the drift shows up as the founder appearing in their own graph as
+        an outsider.
+        """
+        to = (row.get("original_to") or "").strip().lower()
+        if not to:
+            return False
+        from app.services.memory.memory_ingest_service import MemoryIngestService
+        if MemoryIngestService._is_us(company_id, to):
+            return False
+
+        raw = row.get("raw")
+        if not isinstance(raw, dict):
+            try:
+                raw = json.loads(raw or "{}")
+            except Exception:
+                raw = {}
+        name = str(raw.get("to_name") or "").strip()
+        thread = str(row.get("thread_id") or "").strip()
+        try:
+            person = self._graph.resolve_person(
+                company_id, to, name=name, thread_id=thread,
+                # NOT thread_identifies. That flag says a repeated NAME in a thread is
+                # evidence of the same person, which is a claim about how one route
+                # addresses people. Here the address came off the To header and is already
+                # certain, so there is nothing for it to settle and nothing to risk.
+                thread_identifies=False)
+            if not person:
+                return False
+            self._graph.note_contact(person, "outbound", row.get("received_at"))
+        except Exception as e:
+            log.warning(f"outbound card failed for {to}: {e}")
+            return False
+        return True
 
     def _reconcile_mentions(self, company_id: str, thread_ids: set[str]) -> int:
         """Fold a bare mention card into the participant it names.
@@ -256,14 +331,26 @@ class InboxMemoryIngest:
         a sender allowlist, a "noreply" match, a bulk-header check - would mean two places
         deciding what counts as real mail, and the two drifting apart is what puts a client
         in the dropped pile.
+
+        SENT MAIL IS ADMITTED WITHOUT AN `attention` VERDICT, because it will never have
+        one: the filter and the judge both select `source='inbox'`, so a sent row keeps
+        attention NULL for ever. And NULL is not merely absent here - `attention <> 'drop'`
+        evaluates to NULL for those rows rather than true, so a plain `neq` silently
+        excludes every one of them. Measured on the first seven sent rows written: 7 on
+        file, 7 never ingested, 7 with attention NULL, 0 returned by this query.
+
+        That is why the condition is a disjunction rather than a loosened `neq`. Widening
+        it to "or attention is null" would have worked and would also have admitted inbox
+        mail nobody has judged yet - which is the newsletters this method exists to keep
+        out, arriving through the door built for outbound.
         """
         try:
             return (self._db.table("inbound_emails")
-                    .select("id,subject,original_from,reply_to,from_name,raw,attention,"
-                            "thread_id,received_at")
+                    .select("id,subject,source,original_from,original_to,reply_to,"
+                            "from_name,raw,attention,thread_id,received_at")
                     .eq("company_id", company_id)
                     .is_("memory_ingested_at", "null")
-                    .neq("attention", "drop")
+                    .or_("source.eq.sent,attention.neq.drop")
                     .order("received_at", desc=True).limit(limit).execute().data or [])
         except Exception as e:
             log.warning(f"inbox ingest: could not list pending mail: {e}")

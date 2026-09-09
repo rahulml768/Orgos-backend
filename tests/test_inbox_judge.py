@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.inbox.inbox_judge_service import RULE_EVIDENCE, InboxJudge
+from app.services.inbox.inbox_judge_service import BATCH, RULE_EVIDENCE, InboxJudge
 
 JUDGE = InboxJudge()
 
@@ -85,6 +85,25 @@ def test_the_model_is_told_whose_mailbox_it_is_reading():
     assert "mailbox of: other@example.com" in out
 
 
+def test_html_only_mail_is_read_as_words_not_stylesheet():
+    """The connected mailbox stores many HTML-only messages in TextBody.
+
+    Reading the first 1,200 raw characters gave the judge CSS instead of the account alert
+    below it, so an actionable holdings warning was confidently held.
+    """
+    out = InboxJudge._as_prompt([{
+        "id": "e-html", "original_to": "owner@example.com",
+        "original_from": "alerts@example.com", "subject": "Account warning",
+        "raw": {"TextBody": (
+            "<!doctype html><html><head><style>.button{color:red}</style></head>"
+            "<body><p>Your account becomes inactive tomorrow.</p></body></html>"
+        )},
+    }])
+    assert "Your account becomes inactive tomorrow." in out
+    assert "<!doctype" not in out.lower()
+    assert ".button" not in out
+
+
 def test_it_is_told_not_to_name_a_relationship_it_cannot_see():
     """A reason may say what somebody asked; it may not say what they ARE to this business.
 
@@ -124,6 +143,15 @@ def test_machine_sent_is_not_the_question():
     from app.services.inbox import inbox_judge_service as mod
 
     assert "being machine-sent has nothing to do with whether it matters" in mod._SYSTEM
+
+
+def test_each_judgement_isolated_from_adjacent_mail():
+    """A live provider preserved UUIDs but shifted reasons across an eight-message batch.
+
+    The judge sees only a handful of unresolved messages each week; one call per message is
+    the reliable boundary and prevents a loan offer inheriting a holdings-alert reason.
+    """
+    assert BATCH == 1
 
 
 def test_a_person_writing_through_a_tool_is_still_a_person():

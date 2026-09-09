@@ -23,6 +23,81 @@ log = get_logger(__name__)
 class SchedulingMixin:
     """Calendar and meeting-arrangement tools. Mixed into CeoAgent."""
 
+    @staticmethod
+    def _meeting_proposal_from_message(message: str) -> dict | None:
+        """Recognise an explicit request to offer one person meeting times.
+
+        This is intentionally narrower than "an email that mentions a meeting".  It
+        needs one real address plus either an arranging verb or an instruction to send
+        options for the meeting.  That gives the live chat path a deterministic route to
+        the stateful scheduler: routing it through a creative/email specialist loses the
+        request row, so a later "busy" reply has nothing to continue.
+        """
+        msg = re.sub(r"\s+", " ", (message or "").lower()).strip()
+        found = re.findall(
+            r"\b[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+            r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\b",
+            msg,
+        )
+        addresses = sorted(set(found))
+        if len(addresses) != 1:
+            return None
+        meeting = r"(?:meeting|call|coffee)"
+        arranging = bool(re.search(
+            rf"\b(?:arrange|schedule|set\s*up|book)\b.{{0,65}}\b{meeting}\b|"
+            rf"\b{meeting}\b.{{0,65}}\b(?:arrange|schedule|set\s*up|book)\b",
+            msg,
+        ))
+        # "Send four options for a coffee" is the same scheduling request even when
+        # the founder did not repeat the word "time". Requiring an outward verb keeps
+        # product/pricing options mentioned in an ordinary meeting email out of here.
+        outward = bool(re.search(r"\b(?:send|email|mail|offer|share)\b", msg))
+        offering = outward and bool(re.search(
+            rf"\b(?:time|slot)\s+options?\b|"
+            rf"\boptions?\s+(?:for|to\s+schedule)\s+(?:a\s+)?"
+            rf"(?:\d{{1,3}}\s*(?:-|\s)?minute\s+)?{meeting}\b|"
+            rf"\b{meeting}\b.{{0,45}}\b(?:time|slot)\s+options?\b",
+            msg,
+        ))
+        if not (arranging or offering):
+            return None
+        duration_match = re.search(r"\b(\d{1,3})\s*(?:-|\s)?minute", msg)
+        duration = int(duration_match.group(1)) if duration_match else 30
+        purpose = "coffee" if "coffee" in msg else (
+            "a call" if "call" in msg else "a meeting")
+        return {
+            "contact_email": addresses[0],
+            "purpose": purpose,
+            "duration_minutes": max(15, min(duration, 480)),
+        }
+
+    def _meeting_proposal_from_email_action(self, args: dict) -> dict | None:
+        """Upgrade a generic time-options email into the stateful meeting workflow.
+
+        Deliberately narrow: mentioning a meeting in an ordinary note is still normal
+        correspondence.  The latest request must ask to arrange/schedule it or send time
+        options, and there must be exactly one real recipient.
+        """
+        action_name = str(args.get("action_name") or "").lower()
+        if "email" not in action_name and "mail" not in action_name:
+            return None
+        proposal = self._meeting_proposal_from_message(
+            getattr(self, "_turn_message", "") or "")
+        if not proposal:
+            return None
+        props = args.get("props") if isinstance(args.get("props"), dict) else {}
+        recipient = str(
+            props.get("to") or props.get("recipient_email") or ""
+        ).strip().lower()
+        # The address the founder typed outranks one generated inside a tool call. A
+        # model changing it is not a useful correction; it is an external message to the
+        # wrong person. The props address is accepted only when it agrees.
+        if recipient and recipient != proposal["contact_email"]:
+            log.warning("meeting email tool changed the explicit recipient - using the "
+                        "founder's address")
+        return proposal
+
     def _set_unavailable(self, args: dict) -> tuple[dict, dict]:
         """Days off: show what it would cost, then - only if asked twice - do it.
 

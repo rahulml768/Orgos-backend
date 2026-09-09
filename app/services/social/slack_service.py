@@ -1,5 +1,5 @@
 """
-Slack notifier - outbound messages from Zavorik AI to a Slack channel.
+Slack notifier - outbound messages from the OrgOS bot to a Slack channel.
 
 Reuses the existing Pipedream integration (the same layer that connects LinkedIn, Gmail,
 etc.), so there's no new API or cost. Every call is best-effort and fire-and-forget: if
@@ -40,9 +40,36 @@ def notify(company_id: str, text: str, *, channel: str | None = None) -> None:
     ).start()
 
 
-def _owns_workspace(company_id: str) -> bool:
-    """True when the bot token's single workspace is this company's - the guard that keeps
-    one company's Slack posts out of another's."""
+def bot_can_post_for_company(company_id: str) -> bool:
+    """Whether the code-level bot is explicitly allowed to post this company's data.
+
+    Inbound Slack still resolves to exactly one company. Outbound is allowed either for
+    that exact company or for a company named in SLACK_BOT_OUTBOUND_COMPANY_IDS. The latter
+    is how one deliberately shared OrgOS bot carries Agentra updates without pretending an
+    `integrations` row exists, while arbitrary companies remain isolated.
+    """
+    try:
+        from app.core.config import SLACK_BOT_OUTBOUND_COMPANY_IDS
+        from app.messaging.adapters.slack import bot_team_id
+        from app.messaging.links import resolve_company_id
+        team = bot_team_id()
+        if not team:
+            return False
+        return bool(
+            resolve_company_id("slack", team) == company_id
+            or company_id in SLACK_BOT_OUTBOUND_COMPANY_IDS
+        )
+    except Exception:
+        return False
+
+
+def bot_owns_company_workspace(company_id: str) -> bool:
+    """Exact bidirectional link required for interactive Slack controls.
+
+    An outbound allowlist is enough for a one-way digest. It is not enough for an approval
+    button: Slack sends the click back with only its team id, so that team must resolve to
+    the same company or the decision would enter the wrong workspace context.
+    """
     try:
         from app.messaging.adapters.slack import bot_team_id
         from app.messaging.links import resolve_company_id
@@ -52,13 +79,17 @@ def _owns_workspace(company_id: str) -> bool:
         return False
 
 
+# Kept as a private alias for older imports. "Owns" remains the strict, bidirectional rule.
+_owns_workspace = bot_owns_company_workspace
+
+
 def post_approval_card(company_id: str, *, approval_id: str, title: str,
                        risk: str = "", detail: str = "", requested_by: str = "",
                        channel: str | None = None) -> bool:
     """Post an approval as interactive Approve/Reject buttons in Slack. Returns True if the
     card went up - the caller falls back to a plain text nudge when it didn't (no bot token,
     or the token isn't for this company's workspace). Fire-and-forget-safe: never raises."""
-    if not (company_id and approval_id and _owns_workspace(company_id)):
+    if not (company_id and approval_id and bot_owns_company_workspace(company_id)):
         return False
     ch = (channel or SLACK_NOTIFY_CHANNEL or "general").lstrip("#")
     try:
@@ -79,7 +110,7 @@ def post_work_update(company_id: str, text: str, *, filename: str = "",
     file needs the bot's files:write scope and the bot to own this workspace; when either is
     missing it degrades to a plain notify (text only). Fire-and-forget: never raises."""
     ch = (channel or SLACK_NOTIFY_CHANNEL or "general").lstrip("#")
-    if not (content and filename and _owns_workspace(company_id)):
+    if not (content and filename and bot_can_post_for_company(company_id)):
         notify(company_id, text, channel=ch)   # nothing to attach, or not our workspace
         return
     threading.Thread(target=_post_work_blocking,
@@ -108,10 +139,8 @@ def _send_blocking(company_id: str, text: str, channel: str) -> None:
     # bot token speaks for exactly one workspace, so only use it when THIS company is that
     # workspace's - otherwise one company's updates could land in another's Slack.
     try:
-        from app.messaging.adapters.slack import bot_team_id, post_message
-        from app.messaging.links import resolve_company_id
-        team = bot_team_id()
-        if team and resolve_company_id("slack", team) == company_id:
+        from app.messaging.adapters.slack import post_message
+        if bot_can_post_for_company(company_id):
             if post_message(channel, text):
                 return
     except Exception as e:

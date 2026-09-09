@@ -225,8 +225,15 @@ def deliver(
         posted = False
         if want_thread:
             from app.messaging.adapters.slack import post_message_full
-            res = post_message_full(channel, header + body)
-            if not res.get("ok"):
+            from app.services.social.slack_service import bot_owns_company_workspace
+
+            # A thread is bidirectional. An outbound-only allowlist is intentionally not
+            # enough here: replies and approval clicks return with only Slack's team id,
+            # and that id must resolve to this same company. Otherwise the visible message
+            # would invite a reply that enters another workspace's Alex context.
+            thread_allowed = bot_owns_company_workspace(company_id)
+            res = post_message_full(channel, header + body) if thread_allowed else {}
+            if thread_allowed and not res.get("ok"):
                 # SAID OUT LOUD, because a week of silence looked like the job not running.
                 # It ran every day: the briefing was composed, saved, and handed to Slack,
                 # which refused it - and the refusal was logged at debug, under a line that
@@ -255,14 +262,13 @@ def deliver(
             # that was refusing everything produced identical output. The founder asked
             # twice why nothing arrived; there was no line anywhere that could answer it.
             from app.messaging.adapters.slack import post_message
-            from app.messaging.links import resolve_company_id
-            from app.messaging.adapters.slack import bot_team_id
+            from app.services.social.slack_service import bot_can_post_for_company
 
             try:
-                team = bot_team_id()
-                # A bot token speaks for one workspace: post with it only when that
-                # workspace is this company's, or one company's digest lands in another's.
-                if team and resolve_company_id("slack", team) == company_id:
+                # Exact inbound link, or an explicit outbound-only company allowlist. The
+                # latter supports a deliberately shared OrgOS bot without making owner
+                # equality into permission and leaking one business into another's Slack.
+                if bot_can_post_for_company(company_id):
                     posted = bool(post_message(channel, header + body))
                     if not posted:
                         log.warning(f"Slack took the digest for {company_id[:8]} nowhere "
