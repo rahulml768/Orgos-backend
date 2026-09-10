@@ -120,3 +120,20 @@ def update_lead(
     if not updated:
         return error("Lead not found", code="NOT_FOUND", status_code=404)
     return success(data=updated)
+
+
+@router.get("/automation/settings")
+def sales_automation_status(auth: dict = Depends(get_current_user_with_session)):
+    from app.services.outreach.sales_automation_service import SalesAutomationService
+    return success(data=SalesAutomationService().status(auth['session']['active_company_id']))
+
+
+@router.put("/automation/settings")
+def configure_sales_automation(body: dict = Body(...),
+                               auth: dict = Depends(get_current_user_with_session)):
+    from app.services.outreach.sales_automation_service import SalesAutomationService
+    try:
+        result = SalesAutomationService().configure(auth['session']['active_company_id'], body)
+    except ValueError as exc:
+        return error(str(exc), code='INVALID_AUTOMATION', status_code=400)
+    return success(data=result)

@@ -143,13 +143,20 @@ SALES_WORKFLOW_SEEDS: list[dict] = [
             _agent("leads", "sales_development_rep",
                    "Build a researched lead list for {{segment}}. ICP: {{icp.output}}",
                    depends=["icp"]),
+            _agent("qualify", "sales_development_rep",
+                   "Qualify the researched leads against the ICP using qualify_leads. "
+                   "Keep uncertain leads for more research. ICP: {{icp.output}}", depends=["leads"]),
+            _agent("contacts", "sales_development_rep",
+                   "Use find_contacts to attach verified buyer emails to qualified leads. "
+                   "Hand contactable leads to Casey for outreach; report missing integrations plainly.",
+                   depends=["qualify"]),
             _discussion(
                 "discuss_angle",
                 "What entry angle will get replies from {{segment}} for {{product}}? "
                 "Weigh pain-led vs proof-led vs trigger-event. Leads context: {{leads.output}}",
                 ["outreach_specialist", "sales_development_rep", "account_executive"],
                 "outreach_specialist",
-                depends=["leads"],
+                depends=["contacts"],
             ),
             _parallel("outreach_pack", [
                 {"id": "emails", "role": "outreach_specialist",

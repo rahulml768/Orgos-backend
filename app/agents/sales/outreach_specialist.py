@@ -68,6 +68,29 @@ class OutreachSpecialist(ContentBaseAgent):
 
     def _extra_tools(self) -> list:
         return [
+            tool('sales_automation_status',
+                 'Read saved email automation settings and delivery/enrollment status.', {}, []),
+            tool('configure_sales_automation',
+                 'Set up automatic initial emails and follow-ups for leads Jordan qualifies '
+                 'and new captured leads. Use only when the user asks for automatic sending. '
+                 'For Gmail, prepare complete personalized email steps from company context '
+                 '(day 0 introduction, 3 days later useful follow-up, 4 days later final note), '
+                 'with a clear ask and a reply-to-opt-out line. Never invent proof or offers. '
+                 'Use the sending email named by the user. Read status first; preserve existing '
+                 'settings unless changes are requested. Disabling pauses future sends. '
+                 'Other providers require an existing campaign with follow-ups and stop-on-reply enabled.',
+                 {'enabled': {'type': 'boolean'}, 'provider': {'type': 'string'},
+                  'sender_email': {'type': 'string'}, 'campaign_id': {'type': 'string'},
+                  'campaign_ready': {'type': 'boolean'},
+                  'sources': {'type': 'array', 'items': {'type': 'string'}},
+                  'include_qualified': {'type': 'boolean'},
+                  'steps': {'type': 'array', 'items': {'type': 'object', 'properties': {
+                      'subject': {'type': 'string'}, 'body': {'type': 'string'},
+                      'delay_days': {'type': 'integer'}},
+                      'required': ['subject', 'body', 'delay_days']},
+                      'description': 'Gmail only: 1-5 steps. First delay 0, later delays 1-30 days '
+                                     'after previous send. Placeholders: {first_name}, {name}, {company_name}.'}},
+                 ['enabled']),
             tool(
                 "write_cold_email_sequence",
                 "Write a multi-touch cold email sequence (subject, body, send-day, goal per "
@@ -187,6 +210,18 @@ class OutreachSpecialist(ContentBaseAgent):
         ]
 
     def _execute_extra(self, name: str, args: dict):
+        if name in ('sales_automation_status', 'configure_sales_automation'):
+            from app.services.outreach.sales_automation_service import SalesAutomationService
+            try:
+                svc = SalesAutomationService()
+                data = (svc.status(self.company_id) if name == 'sales_automation_status'
+                        else svc.configure(self.company_id, args))
+                return ({'success': True, 'data': data,
+                         'instruction': 'Report settings and actual status. Configured is not sent. '
+                                        'The scheduler checks every 30 minutes.'},
+                        {'type': name, 'agent': self.ROLE})
+            except Exception as exc:
+                return self._err(name, str(exc))
         if name == "write_cold_email_sequence":
             return self._write_cold_email_sequence(args)
         if name == "write_linkedin_outreach":

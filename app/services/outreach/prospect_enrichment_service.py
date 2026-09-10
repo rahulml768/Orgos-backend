@@ -12,6 +12,7 @@ unverified address is marked as such rather than quietly passed along as fact.
 """
 
 from __future__ import annotations
+import re
 
 from app.core.logger import get_logger
 from app.repositories.integration_repository import IntegrationRepository
@@ -21,6 +22,11 @@ from app.utils.provider_utils import is_provider_connected
 log = get_logger(__name__)
 
 _FINDERS = ("apollo", "hunter")
+
+
+def usable_email(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", value.strip()))
 
 
 class ProspectEnrichmentService:
@@ -86,9 +92,14 @@ class ProspectEnrichmentService:
             company_id, "hunter", "hunter-email-verifier", {"email": email})
         if not res.get("success"):
             return {"verified": False, "checked": False, "note": str(res.get("error"))[:120]}
-        data = res.get("data") or {}
-        status = str((data.get("data") or data).get("status") or "").lower()
-        return {"verified": status in ("valid", "deliverable"), "checked": True,
+        data = res.get("data")
+        payload = data.get('data', data) if isinstance(data, dict) else {}
+        payload = payload if isinstance(payload, dict) else {}
+        status = str(payload.get("status") or "").lower()
+        # Unknown / accept-all is inconclusive, not evidence the address is dead.
+        verified = (True if status in ('valid', 'deliverable')
+                    else False if status in ('invalid', 'undeliverable', 'disposable') else None)
+        return {"verified": verified, "checked": verified is not None,
                 "status": status or "unknown"}
 
     def save_as_leads(self, company_id: str, contacts: list[dict], *,
@@ -117,7 +128,8 @@ class ProspectEnrichmentService:
         return saved
 
     def attach_to_lead(self, company_id: str, *, domain: str, contact: dict,
-                       provider: str, verified: bool | None = None) -> dict:
+                       provider: str, verified: bool | None = None,
+                       lead_id: str | None = None) -> dict:
         """Put the person onto the company's EXISTING lead row.
 
         Not a new row. `build_lead_list` already created one for this company, keyed on its
@@ -129,12 +141,24 @@ class ProspectEnrichmentService:
         domain. Where a provider returns several, the rest are handed back to the caller to
         report rather than quietly dropped or forced into rows that cannot exist.
         """
-        lead = self._leads.find_by_domain(company_id, domain)
+        lead = (self._leads.find_one(id=lead_id, company_id=company_id) if lead_id
+                else self._leads.find_by_domain(company_id, domain) if domain else None)
         if not lead:
             return {"ok": False, "reason": f"no lead on file for {domain}"}
-        email = (contact.get("email") or "").strip().lower()
-        if not email or "@" not in email:
+        if lead.get('do_not_contact') or lead.get('status') in (
+                'contacted', 'replied', 'meeting', 'proposal', 'won', 'converted', 'lost', 'disqualified'):
+            return {'ok': False, 'reason': 'lead is suppressed, closed or already in outreach'}
+        raw_email = contact.get('email')
+        if not usable_email(raw_email) or verified is False:
             return {"ok": False, "reason": "the provider returned no usable address"}
+        email = raw_email.strip().lower()
+        if lead.get('email') and lead['email'].strip().lower() != email:
+            return {'ok': False, 'reason': 'lead already has a different contact; refusing to overwrite it'}
+        existing = self._leads.find_by_email(company_id, email)
+        if existing and existing['id'] != lead['id']:
+            return {'ok': False, 'reason': 'contact already belongs to another lead'}
+        if verified is None and lead.get('email') == email:
+            verified = lead.get('email_verified')
 
         patch = {"email": email,
                  "name": (contact.get("name") or "").strip() or None,
@@ -180,7 +204,7 @@ class ProspectEnrichmentService:
     @staticmethod
     def _people_from_hunter(data) -> list[dict]:
         people = []
-        payload = data.get("data") if isinstance(data, dict) else None
+        payload = data.get("data", data) if isinstance(data, dict) else None
         emails = (payload or {}).get("emails") if isinstance(payload, dict) else None
         for e in (emails or []):
             if not isinstance(e, dict):

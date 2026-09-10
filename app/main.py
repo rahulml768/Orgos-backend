@@ -100,6 +100,9 @@ async def _heartbeat_loop():
     community = _service("community pass", "app.services.social.community_pass",
                          "CommunityPass")
     due_posts = _service("due posts", "app.services.social.due_posts", "DuePosts")
+    sales_events = _service("sales events", "app.services.outreach.sales_event_worker", "SalesEventWorker")
+    sales_automation = _service("sales automation", "app.services.outreach.sales_automation_service",
+                                "SalesAutomationService")
     watch = _service("watch pass", "app.services.social.watch_pass", "WatchPass")
     monitoring = _service("org monitoring", "app.services.company.monitoring_service",
                           "MonitoringService")
@@ -217,6 +220,8 @@ async def _heartbeat_loop():
             # same as not answering. Idempotent by construction: the sweep skips every
             # comment it has already handled, so a quiet tick reads and stops.
             comm = await _step("community pass", community, "run_for_all_companies") or {}
+            await _step("sales events", sales_events, "run_once")
+            await _step("sales automation", sales_automation, "run_once")
 
             # Posts the founder approved FOR a time, now that the time has come. Its own
             # step so a slow platform cannot hold up the rest of the tick, and so a

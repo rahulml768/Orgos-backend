@@ -13,7 +13,7 @@ from app.repositories.conversation_repository import (
     INBOUND, ConversationRepository, MessageRepository)
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.sales_event_repository import (
-    BOUNCED, FAILED, IGNORED, OPENED, PROCESSED, REPLY_RECEIVED, SENT,
+    BOUNCED, FAILED, IGNORED, OPENED, PENDING, PROCESSED, REPLY_RECEIVED, SENT,
     UNSUBSCRIBED,
     SalesEventRepository)
 
@@ -42,15 +42,21 @@ class SalesEventWorker:
                                     error=f"gave up after {MAX_ATTEMPTS} attempts")
                 failed += 1
                 continue
-            self._events.claim(event["id"])
+            if not self._events.claim(event["id"]):
+                skipped += 1
+                continue
             try:
                 outcome = self._handle(event)
             except Exception as e:                    # one bad event must not stop the queue
                 log.error(f"event {event.get('id')} raised: {e}")
-                self._events.finish(event["id"], status=FAILED, error=str(e))
+                retry_status = PENDING if (event.get("attempts") or 0) + 1 < MAX_ATTEMPTS else FAILED
+                self._events.finish(event["id"], status=retry_status, error=str(e))
                 failed += 1
                 continue
-            self._events.finish(event["id"], status=outcome["status"],
+            status = outcome["status"]
+            if status == FAILED and (event.get("attempts") or 0) + 1 < MAX_ATTEMPTS:
+                status = PENDING
+            self._events.finish(event["id"], status=status,
                                 error=outcome.get("error"))
             if outcome["status"] == PROCESSED:
                 done += 1
@@ -107,12 +113,20 @@ class SalesEventWorker:
             if not lead:
                 return {"status": IGNORED, "error": "bounce for an unknown lead"}
             self._leads.update(lead["id"], company_id,
-                               {"notes": "email bounced - address is not deliverable"})
+                               {"email_verified": False,
+                                "notes": "email bounced - address is not deliverable"})
             return {"status": PROCESSED}
 
-        # Opens and sends are noise for a pipeline that measures replies. Stored because the
+        if kind == SENT:
+            if not lead:
+                return {"status": IGNORED, "error": "send for an unknown lead"}
+            self._leads.advance_stage(lead["id"], company_id, "contacted",
+                                      by="sales_event_worker", note="provider confirmed email sent")
+            return {"status": PROCESSED}
+
+        # Opens are noise for a pipeline that measures replies. Stored because the
         # payload was worth keeping; not acted on, and said so rather than left pending.
-        if kind in (OPENED, SENT):
+        if kind == OPENED:
             return {"status": IGNORED}
         return {"status": IGNORED, "error": f"no handler for '{kind}'"}
 

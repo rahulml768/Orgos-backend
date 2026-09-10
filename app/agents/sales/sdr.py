@@ -51,7 +51,7 @@ def _verdict(scores: dict, unknown: set) -> tuple[str, int]:
     neither passed to outreach on the strength of placeholders nor dropped for good
     because of them. It stays in the queue and gets asked again once something is known.
     """
-    optimistic = sum(scores.values())
+    optimistic = sum(5 if d in unknown else v for d, v in scores.items())
     floor = sum(_NO_CREDIT if d in unknown else v for d, v in scores.items())
     if floor >= _QUALIFY_AT:
         return "qualified", floor
@@ -161,6 +161,10 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "(account executive), or pipeline analytics (sales analyst).\n"
             "DO: ideal customer profiles, researched lead lists, deep account research, "
             "lead qualification and scoring, buying-signal spotting.\n"
+            "After qualification, run find_contacts for leads missing an address. "
+            "Hand qualified, contactable leads to the outreach specialist (Casey), who owns "
+            "initial emails and automated follow-ups via configure_sales_automation. "
+            "Do not claim an email was sent just because a lead was captured.\n"
             "EVIDENCE RULES (non-negotiable):\n"
             "- Every company/contact you list must come from live research or provided data - "
             "NEVER invent names, emails or numbers.\n"
@@ -302,7 +306,10 @@ class SalesDevelopmentRep(ContentBaseAgent):
         segment = (args.get("segment") or "").strip()
         if not segment:
             return self._err("build_lead_list", "segment required")
-        count = args.get("count") or "10"
+        try:
+            count = max(1, min(100, int(args.get("count") or 10)))
+        except (TypeError, ValueError):
+            return self._err('build_lead_list', 'count must be an integer')
         signals = args.get("signals") or []
 
         evidence = self.web_research([
@@ -321,6 +328,8 @@ class SalesDevelopmentRep(ContentBaseAgent):
             f"(target ~{count} leads){self._opt_list('prioritise signals', signals)}.\n"
             "STRICT: only companies actually present in the evidence. Skip any you can't "
             "ground. Do NOT fabricate contact names or emails - give the likely buyer ROLE.\n"
+            "Frame entry_angle as a discovery question. Do not promise integrations or "
+            "capabilities of our product that the supplied context does not establish.\n"
             "Include the company's own website domain where the evidence shows it - it is "
             "how the same company is recognised next time, since a name is not: 'Acme', "
             "'Acme Ltd' and 'ACME Trailers' are three strings and one business. Leave it "
@@ -332,11 +341,13 @@ class SalesDevelopmentRep(ContentBaseAgent):
             recall_query=f"lead list {segment}",
             max_tokens=2800,
         )
-        leads = data.get("leads") or []
+        raw_leads = data.get("leads")
+        leads = [r for r in raw_leads if isinstance(r, dict)] if isinstance(raw_leads, list) else []
         if not leads:
             return self._empty_llm("build_lead_list")
 
         leads, invented = _only_from_evidence(leads, evidence)
+        leads = leads[:count]
         if not leads:
             return ({"success": False, "segment": segment,
                      "error": "Every company returned was absent from the research - none "
@@ -673,12 +684,14 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 path = routes.get(r["id"])
                 if not path:
                     continue
+                by_route[str(r['id'])] = path
                 for key in (r.get("company_name"), r.get("target_domain")):
                     if key:
                         by_route[" ".join(str(key).split()).lower()] = path
             leads = "\n".join(
-                f"{r.get('company_name') or r.get('target_domain')}"
+                f"[lead_id={r['id']}] {r.get('company_name') or r.get('target_domain') or r.get('email') or r.get('name')}"
                 f"{' - ' + r['notes'] if r.get('notes') else ''}"
+                f"{' - inquiry: ' + r['message'] if r.get('message') else ''}"
                 f"{_route_note(routes.get(r['id']))}"
                 for r in stored
             )
@@ -701,14 +714,16 @@ class SalesDevelopmentRep(ContentBaseAgent):
             "Let it decide next_action instead. Where there is a route in, the next "
             "step is to ask that person by name - never a cold email to a company we "
             "could be introduced into.\n"
-            "Return JSON: {\"qualified\": [{\"lead\": str, \"fit\": int, \"urgency\": int, "
+            "Echo the exact lead_id when provided; never merge different people at one company.\n"
+            "Return JSON: {\"qualified\": [{\"lead\": str, \"lead_id\": str (when provided), \"fit\": int, \"urgency\": int, "
             "\"authority\": int, \"budget_signal\": int, "
             "\"unknown\": [str] (names of the dimensions with no evidence), "
             "\"next_action\": str, \"notes\": str}]}",
             recall_query="lead qualification criteria icp",
             max_tokens=2400,
         )
-        rowsd = data.get("qualified") or []
+        raw_rows = data.get("qualified")
+        rowsd = [r for r in raw_rows if isinstance(r, dict) and r.get('lead')] if isinstance(raw_rows, list) else []
         if not rowsd:
             return self._empty_llm("qualify_leads")
 
@@ -716,11 +731,17 @@ class SalesDevelopmentRep(ContentBaseAgent):
         # disagrees with its own four dimensions is not a rounding difference - it is the
         # number every stage decision below is made on.
         for r in rowsd:
-            unknown = {str(u).strip().lower() for u in (r.get("unknown") or [])}
+            reported = r.get("unknown")
+            unknown = ({str(u).strip().lower() for u in reported}
+                       if isinstance(reported, list) else set(_DIMENSIONS))
             unknown &= set(_DIMENSIONS)
             for d in _DIMENSIONS:
                 v = r.get(d)
-                r[d] = min(5, max(1, v)) if isinstance(v, int) else 3
+                if type(v) is not int or not 1 <= v <= 5:
+                    unknown.add(d)
+                    r[d] = 3
+                else:
+                    r[d] = v
             r["total"] = sum(r[d] for d in _DIMENSIONS)
             r["unknown"] = sorted(unknown)
             r["evidenced"] = len(_DIMENSIONS) - len(unknown)
@@ -730,9 +751,14 @@ class SalesDevelopmentRep(ContentBaseAgent):
             # a founder sorts by it, and the sorting is the entire point of a band.
             r["band"] = "?" if r["verdict"] == "needs_research" else _band(r["total"])
             # Reachability, carried beside the score and never inside it.
-            route = by_route.get(" ".join(str(r.get("lead") or "").split()).lower())
+            route = (by_route.get(str(r.get('lead_id') or ''))
+                     or by_route.get(" ".join(str(r.get("lead") or "").split()).lower()))
             r["reach"] = route["strength"] if route else "-"
             r["warm_path"] = route["summary"] if route else ""
+            if r['verdict'] == 'needs_research':
+                gaps = ', '.join(r['unknown'])
+                r['next_action'] = (f"Use the warm introduction ({route['summary']}) to clarify {gaps}."
+                                    if route else f"Research {gaps} before passing this lead to outreach.")
 
         # WHAT A FOUNDER SHOULD READ FIRST, in order: the verdict, then whether there is a
         # way in, then the score. Reachability sorts but never scores - two leads that fit
@@ -760,8 +786,13 @@ class SalesDevelopmentRep(ContentBaseAgent):
         if stored:
             scored, advanced, held = self._write_back_scores(stored, rowsd)
 
-        self._auto_save(f"Qualified {len(rowsd)} leads; top: {rowsd[0].get('lead')}")
-        result = {"success": True, "qualified_count": len(rowsd), "top": self._sample(rowsd),
+        self._auto_save(f"Scored {len(rowsd)} leads; "
+                        f"{sum(r['verdict'] == 'qualified' for r in rowsd)} qualified")
+        result = {"success": True, "scored_count": len(rowsd),
+                  "qualified_count": sum(r['verdict'] == 'qualified' for r in rowsd),
+                  "disqualified_count": sum(r['verdict'] == 'disqualified' for r in rowsd),
+                  "needs_research": sum(r['verdict'] == 'needs_research' for r in rowsd),
+                  "top": self._sample(rowsd),
                   "source": "pipeline" if stored else "pasted list"}
         result["bands"] = {b: sum(1 for r in rowsd if r.get("band") == b)
                            for b in ("S", "A", "B", "C", "?")
@@ -869,27 +900,35 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 if (r.get("status") in ("researched", "new")) and not r.get("do_not_contact")
                 ][:limit]
 
-    def _write_back_scores(self, stored: list[dict], scored_rows: list[dict]) -> tuple[int, int]:
+    def _write_back_scores(self, stored: list[dict], scored_rows: list[dict]) -> tuple[int, int, int]:
         """Attach each score to the lead it belongs to, and move the ones worth pursuing.
 
-        Matched on the name the model was given, normalised - it is echoing back a string we
-        handed it, so this is a lookup rather than a guess. A row that cannot be matched is
-        counted and reported, never attached to whichever lead happens to be nearest.
+        Prefer the exact lead ID. Legacy name/domain matching is accepted only when
+        unambiguous. A row that cannot be matched is reported, never attached to a
+        different person at the same company.
         """
         from app.repositories.lead_repository import LeadRepository
 
         repo = LeadRepository()
         by_key = {}
+        by_id = {str(r['id']): r for r in stored}
         for r in stored:
             for key in (r.get("company_name"), r.get("target_domain")):
                 if key:
-                    by_key[" ".join(str(key).split()).lower()] = r
+                    normalized = " ".join(str(key).split()).lower()
+                    if normalized not in by_key:
+                        by_key[normalized] = r
+                    elif by_key[normalized] is not r:
+                        by_key[normalized] = None
 
         saved = moved = held = 0
+        seen = set()
         for row in scored_rows:
-            lead = by_key.get(" ".join(str(row.get("lead") or "").split()).lower())
-            if not lead:
+            lead = (by_id.get(str(row['lead_id'])) if row.get('lead_id')
+                    else by_key.get(" ".join(str(row.get("lead") or "").split()).lower()))
+            if not lead or lead['id'] in seen:
                 continue
+            seen.add(lead['id'])
             total = row.get("total")
             patch = {"score": total if isinstance(total, int) else None,
                      "qualification": {k: row.get(k) for k in
@@ -897,8 +936,9 @@ class SalesDevelopmentRep(ContentBaseAgent):
                                         "total", "floor", "band", "evidenced", "unknown",
                                         "verdict", "reach", "warm_path", "next_action",
                                         "notes")}}
-            if repo.update(lead["id"], self.company_id, patch):
-                saved += 1
+            if not repo.update(lead["id"], self.company_id, patch):
+                continue
+            saved += 1
             # A score built mostly on estimates decides nothing, and the lead stays where
             # it is.
             #
@@ -916,7 +956,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
             if repo.advance_stage(lead["id"], self.company_id, stage,
                                   by=self.ROLE,
                                   note=str(row.get("next_action") or "")[:120]).get("ok"):
-                moved += 1
+                moved += int(stage == 'qualified')
         return saved, moved, held
 
     def _find_contacts(self, args: dict):
@@ -929,7 +969,7 @@ class SalesDevelopmentRep(ContentBaseAgent):
         import asyncio
 
         from app.repositories.lead_repository import LeadRepository
-        from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService
+        from app.services.outreach.prospect_enrichment_service import ProspectEnrichmentService, usable_email
 
         svc = ProspectEnrichmentService()
         provider = svc.available_provider(self.company_id)
@@ -943,18 +983,24 @@ class SalesDevelopmentRep(ContentBaseAgent):
 
         repo = LeadRepository()
         named = (args.get("company") or "").strip()
-        limit = int(args.get("limit") or 10)
+        try:
+            limit = max(1, min(50, int(args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            return self._err("find_contacts", "limit must be an integer")
         titles = args.get("titles") or []
 
         rows = repo.list_for_company(self.company_id, limit=500)
         if named:
             key = " ".join(named.split()).lower()
             targets = [r for r in rows
-                       if key in " ".join(str(r.get("company_name") or "").split()).lower()]
+                       if key in " ".join(str(r.get("company_name") or "").split()).lower()
+                       and not r.get("do_not_contact")
+                       and r.get("status") in ('new', 'researched', 'qualified')
+                       and not r.get('email')][:limit]
             if not targets:
                 return self._err("find_contacts",
-                                 f"'{named}' is not in the pipeline. Research it first so "
-                                 "the contact has a lead to attach to.")
+                                 f"No eligible lead without a contact matches '{named}'. "
+                                 "Research it first, or check whether it already has a contact or is closed.")
         else:
             # Qualified only, and only where nobody has been found yet. Enriching a company
             # already disqualified is money spent on a lead nobody will work.
@@ -990,17 +1036,28 @@ class SalesDevelopmentRep(ContentBaseAgent):
                 no_listing.append(name)
                 continue
 
-            best = contacts[0]
-            verified = None
-            if best.get("email"):
+            best, verified = None, None
+            for candidate in contacts:
+                if not isinstance(candidate, dict) or not usable_email(candidate.get('email')):
+                    continue
+                candidate_verified = None
                 try:
-                    check = asyncio.run(svc.verify_email(self.company_id, best["email"]))
-                    verified = check.get("verified") if check.get("checked") else None
+                    check = asyncio.run(svc.verify_email(self.company_id, candidate["email"]))
+                    candidate_verified = check.get("verified") if check.get("checked") else None
                 except Exception as e:
-                    log.warning(f"verification failed for {best.get('email')}: {e}")
+                    log.warning(f"verification failed for contact at {name}: {e}")
+                if candidate_verified is False:
+                    continue
+                if best is None or candidate_verified is True:
+                    best, verified = candidate, candidate_verified
+                if verified is True:
+                    break
+            if best is None:
+                failed.append(f'{name} (no usable contact email returned)')
+                continue
             out = svc.attach_to_lead(self.company_id, domain=domain, contact=best,
                                      provider=res.get("provider") or provider,
-                                     verified=verified)
+                                     verified=verified, lead_id=lead['id'])
             if not out.get("ok"):
                 failed.append(f"{name} ({out.get('reason')})")
                 continue

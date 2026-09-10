@@ -72,16 +72,19 @@ def test_director_has_orchestration_tools():
     assert {"prospect_market_research", "plan_sales_play", "decompose_task"} <= names
 
 
-def test_consult_department_tool_offered_at_top_level():
+def test_consult_department_is_available_only_at_bounded_depth():
     agent = _make(SalesDevelopmentRep, "sales_development_rep")
     agent.depth = 0
     names = {t["function"]["name"] for t in agent._tools()}
     assert "consult_department" in names
-    # Delegated sub-agents must NOT get it (loop prevention).
+    # Director-delegated specialists can coordinate; their consultees cannot recurse.
     agent2 = _make(SalesDevelopmentRep, "sales_development_rep")
     agent2.depth = 1
     names2 = {t["function"]["name"] for t in agent2._tools()}
-    assert "consult_department" not in names2
+    assert "consult_department" in names2
+    for depth in (2, 3):
+        agent2.depth = depth
+        assert 'consult_department' not in {t['function']['name'] for t in agent2._tools()}
 
 
 # ── Workflow seeds ────────────────────────────────────────────────────────────
