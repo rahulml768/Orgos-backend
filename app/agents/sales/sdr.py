@@ -154,6 +154,23 @@ class SalesDevelopmentRep(ContentBaseAgent):
 
     ROLE = "sales_development_rep"
 
+    def _tools(self):
+        # Research/qualification is internal work. Missing evidence is a tool result,
+        # not an approval for the founder to rubber-stamp before we read the pipeline.
+        return [t for t in super()._tools()
+                if t.get("function", {}).get("name") != "request_approval"]
+
+    def _execute(self, name, args, delegations):
+        if name == "request_approval":
+            return ({"error": "Research and qualification do not need approval.",
+                     "instruction": "Read the existing pipeline with qualify_leads or "
+                                    "find_contacts as appropriate. Report an empty pipeline "
+                                    "or missing connection from that tool's result. "
+                                    "Use clarify only for facts the tools cannot read."},
+                    {"type": "error", "tool": name,
+                     "message": "SDR internal work does not require approval"})
+        return super()._execute(name, args, delegations)
+
     def _specialty_brief(self) -> str:
         return (
             "You are the Sales Development Rep - FIND and QUALIFY prospects, don't pitch them.\n"

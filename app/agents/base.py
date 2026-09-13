@@ -403,7 +403,7 @@ class EmployeeAgent:
         up a plausible startup. Company IDENTITY doesn't belong in fuzzy recall - it's a
         fixed fact on the company profile, so it's read straight from there and always
         present, even on the very first deliverable before any memory exists."""
-        if self._profile_line_memo is not None:
+        if getattr(self, "_profile_line_memo", None) is not None:
             return self._profile_line_memo
         parts: list[str] = []
         try:
@@ -1396,6 +1396,11 @@ class EmployeeAgent:
         return (
             f"{persona}\n\n"
             f"You are {name}, the {role} in the {dept_name} department. Your field: {field}.\n"
+            f"{self._company_profile_line()}\n"
+            "Use the company profile above when choosing tool arguments, target segments "
+            "and offers. Past examples in memory are not this company's product or ICP. "
+            "If company facts are unavailable, read them or report the gap before inventing "
+            "a segment, offer, benefit or performance claim.\n"
             "You are an operator, not an advisor - actually DO the work and produce a concrete, "
             "usable deliverable. Use web_search / research for any live facts or numbers - never "
             "invent data. "

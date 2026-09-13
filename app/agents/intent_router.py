@@ -417,7 +417,7 @@ ROLE_CATALOG: dict[str, str] = {
     "seo_specialist": "SEO - ORGANIC search, which costs nothing per visit: the keywords a "
                        "page can RANK for, meta tags, on-page optimisation, rankings, site audits. "
                        "A keyword that SPENDS money is not this",
-    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying, prospect lists. Hands back sourced findings, NOT copy or strategy. An INFLUENCER shortlist is not a prospect list: it is judged on audience, engagement and fit with how we already post, which is read off the social accounts - social_media_manager owns it",
+    "research_analyst": "evidence research - competitor dossiers, market sizing, fact-checking a claim, comparing options, what users are saying. Hands back sourced findings, NOT copy or strategy. An INFLUENCER shortlist is not a prospect list: it is judged on audience, engagement and fit with how we already post, which is read off the social accounts - social_media_manager owns it. And a list of COMPANIES TO SELL TO is not research either, however much researching it takes: sales_development_rep owns it, because their list is written into the pipeline with a stage, a score and any warm path we already have, where a findings document is read once and cannot be worked",
     "marketing_analyst": "OUR OWN web analytics over a period - Google Analytics (GA4), Search "
                           "Console, organic traffic and channel reports from those tools. NOT "
                           "paid ad spend, CPA, ROAS, ad approvals, wasted search terms, or "
@@ -934,7 +934,10 @@ class IntentRouter:
                                    has_pending_approval=has_pending_approval,
                                    role_homes=role_homes)
         if decision is None:  # LLM unavailable → keyword heuristic
-            decision = self._route_keyword(message, history or [], dept_names)
+            decision = self._route_compact(message, history or [], dept_names,
+                                           roles_table, role_homes)
+            if decision is None:
+                decision = self._route_keyword(message, history or [], dept_names)
         else:
             decision = self._confirm_chat_verdict(
                 decision, message, history or [], dept_names, roles_table,
@@ -1448,12 +1451,22 @@ class IntentRouter:
             "outcome itself is a campaign, recurring program, or genuinely multi-craft execution.\n"
             "    IMPORTANT: use this ONLY for a single team. If the task involves 2+ teams, use "
             "\"coordinate\" instead.\n"
-            "  • \"coordinate\" - the task genuinely needs TWO OR MORE installed teams working "
-            "TOGETHER on one outcome (e.g. 'Marketing AND Sales joint launch plan', a Marketing→Sales "
-            "lead-handoff, 'Legal reviews the Marketing campaign'). Signals: the message names 2+ "
-            "teams, or one team's part must fit another's (handoff, alignment, shared plan). List "
-            "every needed installed team in \"departments\". Do NOT downgrade a clearly multi-team "
-            "task to propose_workflow or delegate - that drops the other team.\n"
+            "  • \"coordinate\" - TWO OR MORE installed teams have to AGREE ON A PLAN "
+            "(e.g. 'Marketing AND Sales joint launch plan', how the Marketing→Sales lead handoff "
+            "should work, 'Legal reviews the Marketing campaign'). List every needed installed team "
+            "in \"departments\".\n"
+            "    COORDINATE PRODUCES AN AGREEMENT, NOT THE WORK. The specialists in that session "
+            "only talk to each other - they cannot run a single one of their tools, so nothing is "
+            "researched, built, published or sent. Ask what the founder is left holding at the end: "
+            "a DECISION (how the teams will work together, who owns what, what order things happen "
+            "in) is what coordinate is for, and a THING that only exists once a tool has gone and "
+            "made it is not - coordinate cannot make it, and hands back a confident-looking plan "
+            "with invented placeholders where the real companies and numbers should be. Choose "
+            "\"delegate\" for the thing, even when several teams are named, taking them one at a "
+            "time: half the work really done beats a whole plan that is fiction.\n"
+            "    'Find me companies to sell to and write the campaign for them' is a thing - "
+            "delegate it. 'How should Marketing hand leads over to Sales' is a decision - "
+            "coordinate it. Wanting a thing does not stop being that because two crafts touch it.\n"
             "  • \"delegate\" - the whole job sits inside ONE specialist's craft, so one specialist "
             "can produce all of it. Before this, settle a question the craft itself cannot answer: "
             "is the user asking for WORK, or for a PERSON to do it? A field named in a request is "
@@ -2218,6 +2231,14 @@ class IntentRouter:
         asked which competitor to study. Both were requests to CHANGE a company state
         using context already on file - not to interview the founder.
         """
+        if decision.source == "compact":
+            return decision
+        # This classifier chooses between Marketing crafts. A department-level
+        # Sales job deliberately has no single role (e.g. research plus outreach).
+        # Do not reinterpret that missing role as permission to move it to Marketing.
+        if (decision.department and decision.action in ("delegate", "propose_workflow")
+                and decision.department.casefold() != "marketing"):
+            return decision
         if self._is_hire_or_job_listing(message) or self._is_quinn_ops(message):
             return decision
         if decision.action not in ("chat", "delegate", "propose_workflow", "ask_owner"):
@@ -2265,6 +2286,10 @@ class IntentRouter:
                 "spec. Classify the SMALLEST artefact that would change the company state "
                 "they named, using context the company already has (brand, product, site). "
                 "Do not require them to name the channel, competitor, topic, or format.\n\n"
+                "A broad company growth request does not establish that social posting is "
+                "the right move: return leave so Alex can inspect company goals and pipeline. "
+                "Sales prospecting, qualification and cold outreach belong to Sales; return "
+                "leave for those instead of treating them as Marketing research or posting.\n\n"
                 f"MESSAGE:\n{message[:800]}\n\n"
                 "kind must be exactly one of:\n"
                 "- outbound_now: they want something to GO OUT soon, or they named being "
@@ -2751,6 +2776,53 @@ class IntentRouter:
 
         return RouteDecision(action="delegate", department=dept, role=role,
                              task=task, source="llm", reason=reason)
+
+    def _route_compact(self, message, history, dept_names, roles_table, role_homes):
+        """Recover ownership with a small live-roster call after the large router fails.
+
+        A provider rejecting the main prompt must not erase the installed Sales team.
+        Validate both the role and its actual department before accepting the recovery.
+        """
+        try:
+            roster = "\n".join(
+                f"{role} | teams: {', '.join(sorted(role_homes.get(role, set())))} | {desc}"
+                for role, desc in roles_table.items())
+            data = self._llm_json(
+                "Route this request using the installed roster below. Return JSON only. "
+                "Respect the named person when their work matches the request. Names can "
+                "repeat across teams: choose by the requested work; ask a short question "
+                "if the name alone cannot identify an owner. Sales prospecting and lead "
+                "qualification belong to the SDR; cold outreach drafts belong to the "
+                "outreach specialist. Several sales crafts together go to the Sales "
+                "department with role=null. Broad company growth without a chosen tactic "
+                "stays with Alex as chat with needs_tools=true to inspect goals and pipeline "
+                "before choosing an action. Do not assume it means a social post. "
+                "Advice and questions can stay chat. Preserve the original request including "
+                "draft-only constraints. Do not choose an uninstalled role or team.\n"
+                f"TEAMS: {dept_names}\nROSTER:\n{roster}\n"
+                f"RECENT CONTEXT: {self._recent_context(history)}\nREQUEST: {message}\n"
+                'JSON: {"action":"chat"|"delegate", "department":str|null, '
+                '"role":str|null, "needs_tools":bool, "reason":str}',
+                max_tokens=220,
+            )
+            action = data.get("action")
+            if action == "chat":
+                return RouteDecision(action="chat", source="compact",
+                                     needs_tools=data.get("needs_tools") is True,
+                                     reason=str(data.get("reason") or "compact recovery"))
+            dept = self._match_department(data.get("department"), dept_names)
+            raw_role = data.get("role")
+            role = self._normalize_role(raw_role, roles_table)
+            if action != "delegate" or not dept or (raw_role and not role):
+                return None
+            if role and role_homes.get(role) and dept not in role_homes[role]:
+                return None
+            return RouteDecision(action="delegate", department=dept, role=role,
+                                 task=message, source="compact",
+                                 reason=str(data.get("reason") or "compact ownership recovery"))
+        except Exception as exc:
+            log.warning(f"compact routing unavailable: {exc}")
+            return None
 
     # ── Keyword path (fallback only) ────────────────────────────────────────────
 

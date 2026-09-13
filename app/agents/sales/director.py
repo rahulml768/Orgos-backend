@@ -33,7 +33,9 @@ class SalesDirector(EmployeeAgent):
                     continue
                 name = a.get("name") or role.replace("_", " ").title()
                 sp = (a.get("system_prompt") or "").strip()
-                cap = sp.split(".")[0].split("\n")[0].strip()[:90] if sp else role.replace("_", " ")
+                from app.agents.intent_router import ROLE_CATALOG
+                cap = ROLE_CATALOG.get(role) or (sp.split(".")[0].split("\n")[0].strip()[:90]
+                                                if sp else role.replace("_", " "))
                 lines.append(f"  - {name} [{role}]: {cap}")
             return "\n".join(lines) if lines else "  - (no specialists installed yet)"
         except Exception as e:
@@ -51,6 +53,15 @@ class SalesDirector(EmployeeAgent):
             "the specialist whose remit it clearly falls in - prospecting/lead lists vs "
             "outreach copy vs deals/proposals vs pipeline analytics. If a task spans several "
             "remits, decompose_task FIRST, then delegate each piece.\n\n"
+            "NAMED COMPANIES TO WORK ARE ALWAYS THE SDR's, NEVER YOURS AND NEVER THE "
+            "ANALYST'S. Your own prospect_market_research tells you about a MARKET - who buys, "
+            "what moves them, where the money is - and it creates no leads: nothing is stored, "
+            "nothing is scored, and nothing can be tracked or followed up afterwards. The SDR's "
+            "lead list is the opposite: real companies, each written into the pipeline with a "
+            "stage, a score and any route in we already have. So having done market research "
+            "does NOT mean the list is done - it means the SDR now knows where to look. And the "
+            "analyst reads the pipeline that already exists; they do not go and find companies. "
+            "A search the analyst ran is a spreadsheet nobody can work next week.\n\n"
             "STRATEGY PATH (new market, big deal, quarter plan):\n"
             "  1) prospect_market_research / buyer_insight first - ground decisions in live data\n"
             "  2) Decide the play (segment, motion, message)\n"
