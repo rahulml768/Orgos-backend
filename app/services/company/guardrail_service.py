@@ -164,10 +164,24 @@ class GuardrailService:
                 pass
         return total
 
-    def check_paid_spend(self, company_id: str, budget_value) -> dict:
-        """Return {allowed: bool, reason: str, amount_inr: float|None}."""
+    def check_paid_spend(self, company_id: str, budget_value, currency: str | None = None) -> dict:
+        """Return {allowed: bool, reason: str, amount_inr: float|None}.
+
+        The caps are rupees. A budget in another currency cannot be compared without an
+        exchange rate, so when a cap is set it is refused and said, never waved through.
+        """
         amount = _parse_inr(budget_value)
         g = self.get_guardrails(company_id)
+        code = (currency or "").strip().upper()
+        if code and code != "INR" and (g.get("max_paid_spend_inr") is not None
+                                       or g.get("max_daily_paid_spend_inr") is not None):
+            return {
+                "allowed": False,
+                "reason": (f"This budget is in {code} and the company's spend caps are in INR - "
+                           "they cannot be compared without an exchange rate. Adjust the caps "
+                           "or approve this outside the cap."),
+                "amount_inr": None,
+            }
         cap = g.get("max_paid_spend_inr")
         if cap is not None and amount is not None and amount > float(cap):
             return {

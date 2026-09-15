@@ -3,16 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import pytest
 
 from app.services.workflow.approval_service import ApprovalService
 from app.services.analytics.google_ads_api_service import GoogleAdsApiService
 
 
-def test_budget_micros_monthly_split():
-    assert GoogleAdsApiService._budget_micros(3000) == 100_000_000  # monthly → 100/day
-    assert GoogleAdsApiService._budget_micros(30) == 30_000_000  # daily (< $100)
-    assert GoogleAdsApiService._budget_micros("bad") == 1_000_000
-    assert GoogleAdsApiService._budget_micros("$300") == 10_000_000
+def test_budget_micros_uses_explicit_period():
+    assert GoogleAdsApiService._budget_micros(3000) == 3_000_000_000
+    assert GoogleAdsApiService._budget_micros(30) == 30_000_000
+    with pytest.raises(ValueError):
+        GoogleAdsApiService._budget_micros("bad")
+    assert GoogleAdsApiService._budget_micros("$300") == 300_000_000
+    assert GoogleAdsApiService._budget_micros(GoogleAdsApiService.daily_amount(3040, "monthly")) == 100_000_000
+
+
+@pytest.fixture
+def valid_preflight(monkeypatch):
+    async def check(self, company_id, **kwargs):
+        assert kwargs["budget_currency"] == "INR"
+        return {"ready": True, "errors": [], "warnings": []}
+    monkeypatch.setattr(GoogleAdsApiService, "preflight", check)
 
 
 def test_execute_google_ads_missing_landing_url(monkeypatch):
@@ -24,13 +35,14 @@ def test_execute_google_ads_missing_landing_url(monkeypatch):
         "company_id": "co-1",
         "objective": "Demo bookings",
         "budget": 15000,
+        "budget_period": "daily", "budget_currency": "INR",
     })
     assert out["status"] == "not_launched"
     assert out["error"] == "missing_landing_url"
     assert "landing" in out["message"].lower() or "website" in out["message"].lower()
 
 
-def test_execute_google_ads_uses_company_website(monkeypatch):
+def test_execute_google_ads_uses_company_website(monkeypatch, valid_preflight):
     monkeypatch.setattr(
         "app.repositories.company_repository.CompanyRepository.find_one",
         lambda self, **kw: {"website": "zavorik.com"},
@@ -62,6 +74,7 @@ def test_execute_google_ads_uses_company_website(monkeypatch):
         "company_id": "co-1",
         "objective": "Demo bookings",
         "budget": 9000,
+        "budget_period": "daily", "budget_currency": "INR",
         "keywords": ["ai employees"],
         "headlines": ["Hire AI staff", "Ship real work", "Try Zavorik"],
         "descriptions": ["AI teammates that finish work.", "Approve and publish."],
@@ -71,7 +84,7 @@ def test_execute_google_ads_uses_company_website(monkeypatch):
     assert out["ads_status"] == "PAUSED"
 
 
-def test_execute_google_ads_api_error(monkeypatch):
+def test_execute_google_ads_api_error(monkeypatch, valid_preflight):
     async def _fail(self, company_id, **kwargs):
         return {"success": False, "error": "CUSTOMER_NOT_ENABLED"}
 
@@ -80,6 +93,7 @@ def test_execute_google_ads_api_error(monkeypatch):
         "company_id": "co-1",
         "objective": "Leads",
         "budget": 5000,
+        "budget_period": "daily", "budget_currency": "INR",
         "landing_url": "https://example.com",
     })
     assert out["status"] == "not_launched"
@@ -180,7 +194,7 @@ def test_create_search_campaign_builds_mutate(monkeypatch):
     assert camp["containsEuPoliticalAdvertising"] == "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING"
 
 
-def test_execute_google_ads_honors_edited_landing(monkeypatch):
+def test_execute_google_ads_honors_edited_landing(monkeypatch, valid_preflight):
     async def _fake_create(self, company_id, **kwargs):
         assert kwargs["final_url"] == "https://edited.example/landing"
         assert kwargs["keywords"] == ["edited kw"]
@@ -208,6 +222,7 @@ def test_execute_google_ads_honors_edited_landing(monkeypatch):
         "company_id": "co-1",
         "objective": "Leads",
         "budget": 5000,
+        "budget_period": "daily", "budget_currency": "INR",
         "landing_url": "https://edited.example/landing",
         "keywords": ["edited kw"],
         "headlines": ["A", "B", "C"],

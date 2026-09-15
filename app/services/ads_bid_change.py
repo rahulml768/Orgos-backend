@@ -40,7 +40,7 @@ def request_bid_changes(
 ) -> tuple[dict, dict]:
     """Reconcile proposed bids against Google, then queue them for approval."""
     from app.services.analytics.google_ads_api_service import GoogleAdsApiService
-    from app.utils.money import parse_usd
+    from app.utils.money import parse_money
 
     campaign = (args.get("campaign_name") or "").strip()
     raw = args.get("changes")
@@ -52,6 +52,10 @@ def request_bid_changes(
                 {"type": "error", "tool": "request_bid_changes"})
 
     svc = GoogleAdsApiService()
+    currency = _run_async(svc.account_currency(company_id))
+    if not currency:
+        return ({"error": "Could not verify the account currency. Retry before proposing bids."},
+                {"type": "error", "tool": "request_bid_changes"})
     live = _run_async(svc.keyword_performance(company_id, campaign_name=campaign, days=30))
     if not live.get("success"):
         return ({"success": False, "error": live.get("error")},
@@ -77,7 +81,10 @@ def request_bid_changes(
             rejected.append({"keyword": c.get("keyword"),
                              "reason": "not a keyword in this campaign"})
             continue
-        new_bid = parse_usd(c.get("new_bid"))
+        new_bid, named_currency = parse_money(c.get("new_bid"))
+        if named_currency and named_currency != currency:
+            rejected.append({"keyword": row["keyword"], "reason": f"This account uses {currency}, not {named_currency}"})
+            continue
         if new_bid is None or new_bid <= 0:
             rejected.append({"keyword": row["keyword"],
                              "reason": f"no usable new bid ({c.get('new_bid')!r})"})
@@ -110,6 +117,7 @@ def request_bid_changes(
 
     up = sum(1 for p in planned if p["current_bid"] and p["new_bid"] > p["current_bid"])
     payload = {
+        "currency": currency,
         "platform": "google_ads",
         "campaign_name": campaign,
         "changes": planned,
@@ -137,6 +145,7 @@ def request_bid_changes(
     log.info(f"ads_bid_change approval {approval['id']} queued by {created_by or role} "
              f"({len(planned)} keywords on {campaign})")
     result = {
+        "currency": currency,
         "success": True, "status": "pending_approval", "approval_id": approval["id"],
         "changes": planned,
         "message": f"{len(planned)} bid change(s) queued - nothing changes until approved.",

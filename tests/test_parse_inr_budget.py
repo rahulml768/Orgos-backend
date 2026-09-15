@@ -24,7 +24,7 @@ def test_parse_inr_still_works_for_guardrails():
 
 
 def test_budget_micros_accepts_dollar_string():
-    # $300 monthly → $10/day → 10_000_000 micros
-    assert GoogleAdsApiService._budget_micros("$300") == 10_000_000
+    # The amount is daily; monthly conversion happens explicitly before this call.
+    assert GoogleAdsApiService._budget_micros("$300") == 300_000_000
     assert GoogleAdsApiService._budget_micros("$30") == 30_000_000  # daily (< $100)
     assert GoogleAdsApiService._budget_micros(50) == 50_000_000

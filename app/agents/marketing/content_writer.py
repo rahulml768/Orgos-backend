@@ -564,14 +564,6 @@ class ContentWriter(ContentBaseAgent):
             }
             if report.get("unsourced_claims"):
                 result["unsourced_claims"] = report["unsourced_claims"]
-            if report.get("placeholders"):
-                result["instruction"] += (
-                    f" NOTE: the draft contains {report['placeholders']} [PLACEHOLDER - needs a "
-                    "real figure] marker(s). The writer tried to state a number it could not "
-                    "source, so the gate pulled it. Tell the user exactly where they are and that "
-                    "a real figure must go in before publishing - never let a placeholder ship "
-                    "silently."
-                )
             # MEASURED, not estimated - the agent must never invent a word count.
             result["word_count"] = report["word_count"]
             result["word_count_target"] = report["word_count_target"]
@@ -582,6 +574,14 @@ class ContentWriter(ContentBaseAgent):
                 "programmatically. State THIS number if you mention length; never estimate "
                 "or invent a word count."
             )
+            if report.get("placeholders"):
+                result["instruction"] += (
+                    f" NOTE: the draft contains {report['placeholders']} [PLACEHOLDER - needs a "
+                    "real figure] marker(s). The writer tried to state a number it could not "
+                    "source, so the gate pulled it. Tell the user exactly where they are and that "
+                    "a real figure must go in before publishing - never let a placeholder ship "
+                    "silently."
+                )
             if not report["word_count_met"]:
                 result["instruction"] += (
                     f" It is SHORT of the {report['word_count_target']}-word target - say so "
@@ -643,12 +643,13 @@ class ContentWriter(ContentBaseAgent):
             e["body"] = b
 
         rows = [[e.get("email_number"), e.get("subject_line"), e.get("preview_text"),
-                 e.get("body"), e.get("cta_text"), e.get("send_day")] for e in emails]
+                 e.get("body"), e.get("cta_text"), e.get("cta_url") or e.get("cta_url_placeholder"),
+                 e.get("send_day")] for e in emails]
         self._publish_table(f"Email sequence - {purpose}",
-                            ["email_number", "subject_line", "preview_text", "body", "cta_text", "send_day"], rows)
+                            ["email_number", "subject_line", "preview_text", "body", "cta_text", "cta_url", "send_day"], rows)
         self._auto_save(f"Email {purpose} sequence: {len(emails)} emails, tone={tone}")
         return (
-            {"success": True, "purpose": purpose, "email_count": len(emails),
+            {"success": True, "purpose": purpose, "email_count": len(emails), "emails": emails,
              "subjects": [e.get("subject_line") for e in self._sample(emails)]},
             {"type": "write_email_sequence", "purpose": purpose, "agent": self.ROLE},
         )
@@ -994,7 +995,7 @@ class ContentWriter(ContentBaseAgent):
         source_fmt = args.get("source_format") or "content"
 
         data = self._llm_json_ctx(
-            f"Repurpose this {source_fmt} into {', '.join(targets)}:\n\n{source[:1500]}\n\n"
+            f"Repurpose this {source_fmt} into {', '.join(targets)}:\n\n{source}\n\n"
             "Return JSON: {\"repurposed\": [{\"format\": str, \"title\": str, "
             "\"content\": str (full text), \"platform_notes\": str}]}",
             recall_query=f"repurpose {source_fmt} brand voice",

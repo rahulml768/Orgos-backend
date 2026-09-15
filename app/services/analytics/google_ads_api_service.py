@@ -17,6 +17,7 @@ callers use this to decide whether real money is being spent.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 
@@ -103,8 +104,8 @@ def _bidding_config(strategy: str, target_cpa=None) -> tuple[str, dict, dict]:
         key, spec = "manual_cpc", BID_STRATEGIES["manual_cpc"]
     value = dict(spec["value"])
     if key == "target_cpa" and target_cpa is not None:
-        from app.utils.money import parse_usd
-        amount = parse_usd(target_cpa)
+        from app.utils.money import parse_money
+        amount, _ = parse_money(target_cpa)
         if amount and amount > 0:
             value["targetCpaMicros"] = _billable(amount * 1_000_000)
     return key, {spec["field"]: value}, spec
@@ -2347,12 +2348,16 @@ class GoogleAdsApiService:
         Reports the old bid beside the new one, for the same reason the budget change does:
         the direction and the size are the finding, not that something changed.
         """
-        from app.utils.money import parse_usd
+        from app.utils.money import parse_money
 
         cid = await self.customer_id(company_id)
         if not cid:
             return {"success": False, "error": "could not resolve Google Ads customer id"}
-        want = parse_usd(bid)
+        want, named_currency = parse_money(bid)
+        if named_currency:
+            currency = await self.account_currency(company_id)
+            if not currency or currency != named_currency:
+                return {"success": False, "error": "Restate the bid in the verified account currency"}
         if want is None or want <= 0:
             return {"success": False, "error": f"{bid!r} is not a bid I can set"}
         text = " ".join(str(keyword or "").split()).strip().lower()
@@ -2883,13 +2888,15 @@ class GoogleAdsApiService:
         for an account that bills in rupees - a question they would have answered, off by
         the exchange rate.
         """
-        cached = self._CURRENCY_CACHE.get(company_id)
-        if cached is not None:
-            return cached
         code = ""
+        cache_key = ""
         try:
             cid = await self.customer_id(company_id)
             if cid:
+                cache_key = f"{company_id}:{cid}"
+                cached = self._CURRENCY_CACHE.get(cache_key)
+                if cached:
+                    return cached
                 st, body = await self._call(
                     company_id, "POST", f"customers/{cid}/googleAds:search",
                     {"query": "SELECT customer.currency_code FROM customer"},
@@ -2899,7 +2906,8 @@ class GoogleAdsApiService:
                     code = str(row.get("currencyCode") or "").strip().upper()
         except Exception as e:
             log.debug(f"account_currency unavailable: {e}")
-        self._CURRENCY_CACHE[company_id] = code
+        if code:
+            self._CURRENCY_CACHE[cache_key] = code
         return code
 
     async def preflight(self, company_id: str, *, name: str = "", daily_budget=None,
@@ -2910,7 +2918,15 @@ class GoogleAdsApiService:
                         bidding_strategy: str = "",
                         campaign_type: str = "search",
                         long_headline: str = "",
-                        business_name: str = "") -> dict:
+                        business_name: str = "",
+                        ad_groups: list[dict] | None = None,
+                        sitelinks: list[dict] | None = None,
+                        callouts: list[str] | None = None,
+                        lead_form: dict | None = None,
+                        site_images: dict | None = None,
+                        budget_currency: str = "",
+                        language: str = "en",
+                        target_cpa=None) -> dict:
         """Everything that would stop this campaign, found BEFORE anyone approves it.
 
         The guards inside `create_search_campaign` already refuse a bad campaign, and that
@@ -2934,6 +2950,8 @@ class GoogleAdsApiService:
         # Search's requirements would report a missing keyword list as a blocker on a
         # campaign type that has never had one.
         kind = (campaign_type or "search").lower()
+        if kind not in ("search", "display", "performance_max", "pmax", "performance max"):
+            return {"ready": False, "errors": ["Unsupported campaign type"], "warnings": []}
         is_pmax = kind in ("pmax", "performance_max", "performance max")
         # Display shares PMax's needs - pictures, a long headline, a business name - and
         # shares Search's absence of keywords. It is its own case rather than either.
@@ -2958,10 +2976,26 @@ class GoogleAdsApiService:
                               "it cannot run campaigns in that state")
             if account.get("testAccount"):
                 warnings.append("This is a TEST account - campaigns here never actually serve")
+            billed = str(account.get("currencyCode") or "").upper()
+            if not billed:
+                errors.append("Could not verify the account currency")
+            if budget_currency and billed and budget_currency.upper() != billed:
+                errors.append(f"The budget is written in {budget_currency.upper()} but this "
+                              f"account bills in {billed} - restate it in {billed}; nothing "
+                              "here converts currencies")
         else:
-            warnings.append(f"Could not read the account settings ({self._error_of(body)[:80]})")
+            errors.append(f"Could not read the account settings ({self._error_of(body)[:80]})")
 
         # ── what counts as success ───────────────────────────────────────────
+        if bidding_strategy and bidding_strategy not in BID_STRATEGIES:
+            errors.append("Unsupported bidding strategy; choose a strategy before approval")
+        if bidding_strategy == "target_cpa":
+            from app.utils.money import parse_money
+            cpa, cpa_currency = parse_money(target_cpa)
+            if cpa is None or cpa <= 0:
+                errors.append("Target CPA bidding needs a positive target CPA")
+            if cpa_currency and account.get("currencyCode") and cpa_currency != account["currencyCode"]:
+                errors.append("Target CPA is written in a different currency from the account")
         conv = await self.list_conversion_actions(company_id)
         if conv.get("success"):
             if not conv.get("enabled"):
@@ -3000,49 +3034,131 @@ class GoogleAdsApiService:
         if daily_budget is None or str(daily_budget).strip() == "":
             errors.append("No budget - a campaign cannot be created without one")
         else:
-            micros = self._budget_micros(daily_budget)
-            per_day = micros / 1_000_000
-            if per_day <= 1.0:
+            from app.utils.money import parse_money
+            per_day, written_currency = parse_money(daily_budget)
+            if per_day is None or per_day <= 0:
+                errors.append("The daily budget must be a positive amount")
+            if written_currency and account.get("currencyCode") and written_currency != account["currencyCode"]:
+                errors.append("The daily budget is written in a different currency from the account")
+            if per_day is not None and 0 < per_day <= 1.0:
                 warnings.append(f"A budget of {per_day:.2f} a day is below what most auctions "
                                 "need to serve consistently")
 
         # ── the ad ───────────────────────────────────────────────────────────
         if not (name or "").strip():
             errors.append("The campaign has no name")
-        uniq_h = {" ".join(str(h).split()).lower() for h in (headlines or []) if str(h).strip()}
-        uniq_d = {" ".join(str(d).split()).lower() for d in (descriptions or []) if str(d).strip()}
-        want_h, want_d = (1, 1) if is_display else (3, 2)
-        if len(uniq_h) < want_h:
-            errors.append(f"Google needs {want_h} distinct headline(s) here - "
-                          f"there are {len(uniq_h)}")
-        if len(uniq_d) < want_d:
-            errors.append(f"Google needs {want_d} description(s) here - "
-                          f"there are {len(uniq_d)}")
-        long_h = [h for h in (headlines or []) if len(str(h)) > 30]
-        long_d = [d for d in (descriptions or []) if len(str(d)) > 90]
+        grouped = bool(ad_groups) and not needs_pictures
+        if grouped:
+            # Several ad groups: each is checked as Google will build it, own copy or shared.
+            _, problem = self._ad_group_specs(ad_groups, keywords, headlines, descriptions,
+                                              final_url or "https://placeholder.invalid",
+                                              name or "campaign")
+            if problem:
+                errors.append(problem[0].upper() + problem[1:])
+        else:
+            uniq_h = {" ".join(str(h).split()).lower() for h in (headlines or []) if str(h).strip()}
+            uniq_d = {" ".join(str(d).split()).lower() for d in (descriptions or []) if str(d).strip()}
+            want_h, want_d = (1, 1) if is_display else (3, 2)
+            if len(uniq_h) < want_h:
+                errors.append(f"Google needs {want_h} distinct headline(s) here - "
+                              f"there are {len(uniq_h)}")
+            if len(uniq_d) < want_d:
+                errors.append(f"Google needs {want_d} description(s) here - "
+                              f"there are {len(uniq_d)}")
+        every_h = list(headlines or []) + [h for g in (ad_groups or []) if isinstance(g, dict)
+                                           for h in (g.get("headlines") or [])]
+        every_d = list(descriptions or []) + [d for g in (ad_groups or []) if isinstance(g, dict)
+                                              for d in (g.get("descriptions") or [])]
+        long_h = [h for h in every_h if len(str(h)) > 30]
+        long_d = [d for d in every_d if len(str(d)) > 90]
         if long_h:
-            warnings.append(f"{len(long_h)} headline(s) run past 30 characters and will be cut")
+            errors.append(f"{len(long_h)} headline(s) exceed 30 characters; shorten them before approval")
         if long_d:
-            warnings.append(f"{len(long_d)} description(s) run past 90 characters and will be cut")
+            errors.append(f"{len(long_d)} description(s) exceed 90 characters; shorten them before approval")
         if needs_pictures:
             # What these ask for that Search does not, checked while the founder is still
             # deciding rather than at the moment they press approve.
             label = "Performance Max" if is_pmax else "A display ad"
-            if not (long_headline or "").strip():
+            if not (long_headline or "").strip() or len(long_headline) > 90:
                 errors.append(f"{label} needs a long headline - up to 90 characters")
             if not (business_name or "").strip():
                 errors.append(f"{label} needs the business name")
             have = await self._account_images(company_id, cid)
-            missing = [k for k in ("landscape", "square", "logo") if not have.get(k)]
-            if missing:
+            if site_images:
+                import asyncio
+                from app.services.analytics.site_reader import image_for_slot
+                for slot, pic in site_images.items():
+                    if slot not in ("landscape", "square", "logo"):
+                        errors.append(f"Unknown image shape: {slot}")
+                        continue
+                    image_url = pic.get("url") if isinstance(pic, dict) else str(pic)
+                    if not await asyncio.to_thread(image_for_slot, image_url, slot):
+                        errors.append(f"The selected {slot} website image cannot be downloaded or cropped to fit")
+            missing = [k for k in ("landscape", "square", "logo")
+                       if not (have.get(k) or (k == "logo" and have.get("logo_wide")))]
+            from_site = [k for k in missing if (site_images or {}).get(k)]
+            unfilled = [k for k in missing if k not in from_site]
+            if unfilled:
                 errors.append(
-                    f"{label} runs on pictures, and this account has no "
-                    + ", ".join(missing) + " image. Upload them in Google Ads first - "
-                    "a company's own look is not something to invent.")
-        elif not [k for k in (keywords or []) if str(k).strip()]:
+                    f"{label} runs on pictures, and neither the account library nor the "
+                    f"approved website pictures have a " + ", ".join(unfilled) + " image. "
+                    "Pick them with read_website or upload them in Google Ads - a company's "
+                    "own look is not something to invent.")
+            elif from_site:
+                warnings.append("The " + ", ".join(from_site) + " picture(s) come from the "
+                                "website and upload to the account library on approval - "
+                                "look at them on the card, they will represent the business")
+        elif not grouped and not [k for k in (keywords or []) if str(k).strip()]:
             errors.append("No keywords - nothing would trigger these ads")
 
+        # ── sitelinks, callouts and a lead form ──────────────────────────────
+        links, problem = self._sitelink_specs(sitelinks)
+        if problem:
+            errors.append(problem[0].upper() + problem[1:])
+        if is_display and (sitelinks or callouts or lead_form):
+            errors.append("Remove sitelinks, callouts and lead forms from this Display draft; they are not supported here")
+        if needs_pictures and ad_groups:
+            errors.append("Search ad groups cannot be attached to Display or Performance Max")
+        for link in links:
+            blocker, _ = self._landing_check(link["final_url"])
+            if blocker:
+                errors.append(f"Sitelink '{link['text']}' points at a page that {blocker}")
+        if len(links) == 1:
+            warnings.append("Google rarely shows a single sitelink - two or more are needed "
+                            "before they appear")
+        _, problem = self._callout_specs(callouts)
+        if problem:
+            errors.append(problem[0].upper() + problem[1:])
+        if lead_form:
+            if kind != "search":
+                errors.append("Lead forms are built for Search campaigns here")
+            else:
+                accepted = await self.lead_form_terms_accepted(company_id, cid)
+                if accepted is not True:
+                    errors.append("This Google Ads account has not accepted Google's lead form "
+                                  "terms. The account owner accepts them once in Google Ads "
+                                  "(the first time a lead form is added there), then this "
+                                  "can go through.")
+                body_lf, problem = self._lead_form_asset(
+                    company_id, lead_form, final_url or "https://placeholder.invalid",
+                    business_name, name or "campaign")
+                if problem:
+                    errors.append(problem[0].upper() + problem[1:])
+                else:
+                    blocker, _ = self._landing_check(body_lf["leadFormAsset"]["privacyPolicyUrl"])
+                    if blocker:
+                        errors.append(f"The lead form's privacy policy page {blocker}")
+                    if not body_lf["leadFormAsset"].get("deliveryMethods"):
+                        warnings.append("Leads from this form stay in Google Ads - OrgOS has no "
+                                        "public https address to receive them, so download them "
+                                        "there until one is set")
+
         # ── where it runs ────────────────────────────────────────────────────
+        for group in (ad_groups or []):
+            if isinstance(group, dict) and group.get("final_url"):
+                blocker, _ = self._landing_check(group["final_url"])
+                if blocker:
+                    errors.append(f"Ad group '{group.get('name')}' landing page {blocker}")
         places = [p for p in (locations or []) if str(p).strip()]
         if not places and (targeting or "").strip():
             places = [p.strip() for p in re.split(r"[,;/]| and ", targeting) if p.strip()]
@@ -3070,6 +3186,21 @@ class GoogleAdsApiService:
                           "that is the most expensive mistake available here")
         if note:
             warnings.append(f"The landing page {note}")
+
+        # ── Google's own verdict on the whole thing ──────────────────────────
+        # Everything above is our reading of the rules. For Search the complete campaign -
+        # every ad group, sitelink and callout - goes to Google with validate_only, so what
+        # the founder approves is what Google has already accepted. Nothing is written.
+        if not errors and kind == "search":
+            verdict = await self.create_search_campaign(
+                company_id, name=name, daily_budget=daily_budget, final_url=url,
+                locations=locations, targeting=targeting, language=language,
+                bidding_strategy=bidding_strategy, target_cpa=target_cpa,
+                headlines=headlines, descriptions=descriptions, keywords=keywords,
+                ad_groups=ad_groups, sitelinks=sitelinks, callouts=callouts,
+                lead_form=lead_form, business_name=business_name, site_images=site_images, validate_only=True)
+            if not verdict.get("success"):
+                errors.append(f"Google refused this campaign as drafted: {verdict.get('error')}")
 
         ready = not errors
         return {"ready": ready, "errors": errors, "warnings": warnings,
@@ -3132,6 +3263,7 @@ class GoogleAdsApiService:
         descriptions: list[str] | None = None, business_name: str = "",
         locations: list[str] | None = None, targeting: str = "", language: str = "en",
         bidding_strategy: str = "maximize_clicks", target_cpa=None,
+        site_images: dict | None = None,
         status: str = "PAUSED",
     ) -> dict:
         """Create a Display campaign with a responsive display ad.
@@ -3207,15 +3339,20 @@ class GoogleAdsApiService:
                              "try again."}
 
         # ── the pictures ─────────────────────────────────────────────────────
+        # The account's own library first; website pictures the founder approved on the card
+        # fill any slot it lacks. Never generated - a company's images are theirs.
         imgs = await self._account_images(company_id, cid)
-        logos = imgs["logo_wide"] or imgs["logo"]
-        if not imgs["landscape"] or not imgs["square"] or not logos:
+        lacking = [k for k in ("landscape", "square", "logo")
+                   if not (imgs.get(k) or (k == "logo" and imgs.get("logo_wide")))
+                   and not (site_images or {}).get(k)]
+        if lacking:
             have = ", ".join(sorted({f"{i['w']}x{i['h']}" for i in imgs["all"]})) or "none"
             return {"success": False, "needs_images": True,
                     "error": "A display ad needs a landscape image (1.91:1), a square image "
-                             f"and a logo in the Google Ads asset library. This account has: "
-                             f"{have}. Upload them in Google Ads first - a company's own "
-                             "images are not something to generate."}
+                             f"and a logo. Missing: {', '.join(lacking)}. The account library "
+                             f"has: {have}, and no approved website picture fills the gap. "
+                             "Upload them in Google Ads or pick them from the website - a "
+                             "company's own images are not something to generate."}
 
         # ── the places ───────────────────────────────────────────────────────
         want_places = [p for p in (locations or []) if str(p).strip()]
@@ -3237,6 +3374,16 @@ class GoogleAdsApiService:
         st_status = (status or "PAUSED").upper()
         if st_status not in ("PAUSED", "ENABLED"):
             st_status = "PAUSED"
+        if (site_images or {}).get("logo") or not (imgs.get("logo") or imgs.get("logo_wide")):
+            imgs, problem = await self._site_images(company_id, cid, site_images, imgs,
+                                                    ("logo",), camp_name)
+            if problem:
+                return {"success": False, "error": problem}
+        imgs, problem = await self._site_images(company_id, cid, site_images, imgs,
+                                                ("landscape", "square"), camp_name)
+        if problem:
+            return {"success": False, "error": problem}
+        logos = imgs["logo_wide"] or imgs["logo"]
         micros = self._budget_micros(daily_budget)
         b_rn = f"customers/{cid}/campaignBudgets/-1"
         c_rn = f"customers/{cid}/campaigns/-2"
@@ -3341,6 +3488,9 @@ class GoogleAdsApiService:
         descriptions: list[str] | None = None, business_name: str = "",
         locations: list[str] | None = None, targeting: str = "", language: str = "en",
         bidding_strategy: str = "maximize_conversions", target_cpa=None,
+        site_images: dict | None = None,
+        sitelinks: list[dict] | None = None,
+        callouts: list[str] | None = None,
         status: str = "PAUSED",
     ) -> dict:
         """Create a Performance Max campaign, assets and all.
@@ -3415,13 +3565,22 @@ class GoogleAdsApiService:
 
         # ── the pictures, linked from what they already have ─────────────────
         imgs = await self._account_images(company_id, cid)
-        if not imgs["landscape"] or not imgs["square"] or not imgs["logo"]:
+        lacking = [k for k in ("landscape", "square", "logo")
+                   if not imgs.get(k) and not (site_images or {}).get(k)]
+        if lacking:
             have = ", ".join(sorted({f"{i['w']}x{i['h']}" for i in imgs["all"]})) or "none"
             return {"success": False, "needs_images": True,
                     "error": "Performance Max needs a landscape image (1.91:1), a square "
-                             "image and a logo in the Google Ads asset library. This account "
-                             f"has: {have}. Upload them in Google Ads first - a company's own "
-                             "images are not something to generate."}
+                             f"image and a logo. Missing: {', '.join(lacking)}. The account "
+                             f"library has: {have}, and no approved website picture fills the "
+                             "gap. Upload them in Google Ads or pick them from the website - "
+                             "a company's own images are not something to generate."}
+        links, problem = self._sitelink_specs(sitelinks)
+        if problem:
+            return {"success": False, "error": f"{problem}. Nothing was created."}
+        notes, problem = self._callout_specs(callouts)
+        if problem:
+            return {"success": False, "error": f"{problem}. Nothing was created."}
 
         # ── the places ───────────────────────────────────────────────────────
         want_places = [p for p in (locations or []) if str(p).strip()]
@@ -3441,20 +3600,31 @@ class GoogleAdsApiService:
         lang_id = await self.resolve_language(company_id, language)
 
         # ── step 1: the assets have to exist first ───────────────────────────
+        imgs, problem = await self._site_images(company_id, cid, site_images, imgs,
+                                                ("landscape", "square", "logo"), camp_name)
+        if problem:
+            return {"success": False, "error": problem}
         texts = heads + [long_h] + descs + [biz]
+        extra_ops = [{"create": {"finalUrls": [x["final_url"]], "sitelinkAsset": {
+                         "linkText": x["text"],
+                         **({"description1": x["description1"], "description2": x["description2"]}
+                            if x["description1"] else {})}}} for x in links]
+        extra_ops += [{"create": {"calloutAsset": {"calloutText": c}}} for c in notes]
         st, body = await self._call(
             company_id, "POST", f"customers/{cid}/assets:mutate",
-            {"operations": [{"create": {"textAsset": {"text": t}}} for t in texts]},
+            {"operations": [{"create": {"textAsset": {"text": t}}} for t in texts] + extra_ops},
             login_customer_id=cid)
         if st != 200:
             return {"success": False, "error": self._error_of(body)}
         rns = [r.get("resourceName") for r in (body.get("results") or [])]
-        if len(rns) != len(texts):
+        if len(rns) != len(texts) + len(extra_ops):
             return {"success": False, "error": "the ad text could not be stored"}
         head_rn = rns[:len(heads)]
         long_rn = rns[len(heads)]
         desc_rn = rns[len(heads) + 1:len(heads) + 1 + len(descs)]
-        biz_rn = rns[-1]
+        biz_rn = rns[len(texts) - 1]
+        link_rn = rns[len(texts):len(texts) + len(links)]
+        note_rn = rns[len(texts) + len(links):]
 
         # ── step 2: the campaign, referencing them ───────────────────────────
         st_status = (status or "PAUSED").upper()
@@ -3502,6 +3672,12 @@ class GoogleAdsApiService:
         ops.append({"assetGroupAssetOperation": {"create": {
             "assetGroup": ag_rn, "asset": imgs["square"][0]["rn"],
             "fieldType": "SQUARE_MARKETING_IMAGE"}}})
+        for rn in link_rn:
+            ops.append({"campaignAssetOperation": {"create": {
+                "campaign": c_rn, "asset": rn, "fieldType": "SITELINK"}}})
+        for rn in note_rn:
+            ops.append({"campaignAssetOperation": {"create": {
+                "campaign": c_rn, "asset": rn, "fieldType": "CALLOUT"}}})
         for gid in geo_ids:
             ops.append({"campaignCriterionOperation": {"create": {
                 "campaign": c_rn,
@@ -3645,16 +3821,287 @@ class GoogleAdsApiService:
 
     @staticmethod
     def _budget_micros(daily_budget) -> int:
-        """Daily budget in account currency (USD) → micros. Floor at $1."""
-        from app.utils.money import parse_usd
-        amount = parse_usd(daily_budget)
-        if amount is None:
-            amount = 0.0
-        # Approval budgets are often monthly totals — if large, treat as monthly / 30.
-        if amount >= 100:
-            amount = amount / 30.0
-        amount = max(amount, 1.0)
+        """A positive DAILY amount in the account's currency → micros.
+
+        No guessing from the size of the number. This used to treat anything of 100 or more
+        as a monthly total and divide by 30, so ₹2,000 a day on a rupee account became ₹66.
+        The period is stated on the approval and converted by `daily_amount` before this.
+        """
+        from app.utils.money import parse_money
+        amount, _ = parse_money(daily_budget)
+        if amount is None or amount <= 0:
+            raise ValueError("daily_budget must be a positive finite amount")
         return _billable(amount * 1_000_000)
+
+    #: Google's own conversion: a monthly budget is spent over 30.4 days on average.
+    DAYS_PER_MONTH = 30.4
+
+    @classmethod
+    def daily_amount(cls, amount: float, period: str | None) -> float:
+        """What a stated budget costs per day - monthly figures spread the way Google does."""
+        return amount / cls.DAYS_PER_MONTH if (period or "daily") == "monthly" else amount
+
+    # ── the parts of a campaign beyond one ad ─────────────────────────────────
+
+    @classmethod
+    def _unique(cls, items, limit: int) -> list[str]:
+        out: list[str] = []
+        for x in (items or []):
+            t = cls._clip(str(x), limit)
+            if t and t.lower() not in {o.lower() for o in out}:
+                out.append(t)
+        return out
+
+    @classmethod
+    def _ad_group_specs(cls, ad_groups, keywords, headlines, descriptions,
+                        final_url: str, camp_name: str) -> tuple[list[dict], str | None]:
+        """Each ad group as {name, keywords, headlines, descriptions, final_url}, or an error.
+
+        A group without its own copy uses the campaign's, so one set of ads can serve several
+        keyword themes - but a group without keywords is refused: it would never show.
+        """
+        raw_groups = ad_groups or []
+        if not isinstance(raw_groups, list) or any(not isinstance(g, dict) for g in raw_groups):
+            return [], "ad_groups must be a list of groups"
+        if len(raw_groups) > 20:
+            return [], "a draft can contain at most 20 ad groups"
+        for source in [{"headlines": headlines, "descriptions": descriptions}] + raw_groups:
+            for field, max_count, max_length in (("headlines", 15, 30), ("descriptions", 4, 90)):
+                values = source.get(field) or []
+                if not isinstance(values, list) or len(values) > max_count:
+                    return [], f"{field} must be a list of at most {max_count} lines"
+                if any(not isinstance(s, str) or len(s) > max_length for s in values):
+                    return [], f"each {field} line must be at most {max_length} characters; nothing will be truncated"
+        shared_h = cls._unique(headlines, 30)
+        shared_d = cls._unique(descriptions, 90)
+        raw = [g for g in (ad_groups or []) if isinstance(g, dict)]
+        if not raw:
+            raw = [{"name": f"{camp_name} - core", "keywords": keywords}]
+        specs, names = [], set()
+        for i, g in enumerate(raw[:20]):
+            name = cls._clip(str(g.get("name") or f"{camp_name} - group {i + 1}"), 120)
+            if name.lower() in names:
+                return [], f"two ad groups are both called '{name}' - Google needs distinct names"
+            names.add(name.lower())
+            kws: list[dict] = []
+            if not isinstance(g.get("keywords") or [], list) or len(g.get("keywords") or []) > 20:
+                return [], f"ad group '{name}' needs a list of at most 20 keywords"
+            for k in (g.get("keywords") or []):
+                text = str((k.get("text") or "") if isinstance(k, dict) else k).strip()
+                match = str((k.get("match_type") if isinstance(k, dict) else "") or "phrase").upper()
+                if match not in ("BROAD", "PHRASE", "EXACT"):
+                    return [], f"ad group '{name}' has an unsupported keyword match type"
+                if len(text) > 80:
+                    return [], f"keyword '{text}' exceeds 80 characters"
+                if text and text.lower() not in {x["text"].lower() for x in kws}:
+                    kws.append({"text": cls._clip(text, 80), "match_type": match})
+            h = cls._unique(g.get("headlines"), 30) or shared_h
+            d = cls._unique(g.get("descriptions"), 90) or shared_d
+            if not kws:
+                return [], f"ad group '{name}' has no keywords - it would never show"
+            if len(h) < 3 or len(d) < 2:
+                return [], (f"ad group '{name}' is short of copy - Google needs 3 distinct "
+                            f"headlines (got {len(h)}) and 2 descriptions (got {len(d)})")
+            url = str(g.get("final_url") or final_url).strip()
+            if not url.startswith(("http://", "https://")):
+                return [], f"ad group '{name}' has no http(s) landing page"
+            specs.append({"name": name, "keywords": kws[:20], "headlines": h[:15],
+                          "descriptions": d[:4], "final_url": url})
+        return specs, None
+
+    @classmethod
+    def _sitelink_specs(cls, sitelinks) -> tuple[list[dict], str | None]:
+        out = []
+        if not isinstance(sitelinks or [], list) or len(sitelinks or []) > 8:
+            return [], "provide at most 8 sitelinks"
+        for s in (sitelinks or [])[:8]:
+            if not isinstance(s, dict):
+                return [], "every sitelink must include its text and URL"
+            text = " ".join(str(s.get("text") or s.get("link_text") or "").split())
+            url = str(s.get("final_url") or s.get("url") or "").strip()
+            d1 = " ".join(str(s.get("description1") or "").split())
+            d2 = " ".join(str(s.get("description2") or "").split())
+            if not text or not url.startswith(("http://", "https://")):
+                return [], "every sitelink needs link text and a real http(s) page"
+            if len(text) > 25 or len(d1) > 35 or len(d2) > 35:
+                return [], (f"sitelink '{text}' is too long - link text is 25 characters, "
+                            "each description line 35")
+            if bool(d1) != bool(d2):
+                return [], f"sitelink '{text}' has one description line - Google needs both or neither"
+            out.append({"text": text, "final_url": url, "description1": d1, "description2": d2})
+        return out, None
+
+    @classmethod
+    def _callout_specs(cls, callouts) -> tuple[list[str], str | None]:
+        out = []
+        if not isinstance(callouts or [], list) or len(callouts or []) > 10:
+            return [], "provide at most 10 callouts"
+        for c in (callouts or [])[:10]:
+            t = " ".join(str(c).split())
+            if not t:
+                continue
+            if len(t) > 25:
+                return [], f"callout '{t}' is {len(t)} characters - 25 is the limit"
+            if t.lower() not in {o.lower() for o in out}:
+                out.append(t)
+        return out, None
+
+    #: Questions a Google lead form can ask, as the founder's plan names them.
+    LEAD_FORM_FIELDS = ("FULL_NAME", "FIRST_NAME", "LAST_NAME", "EMAIL", "PHONE_NUMBER",
+                        "POSTAL_CODE", "CITY", "REGION", "COUNTRY", "WORK_EMAIL",
+                        "COMPANY_NAME", "WORK_PHONE", "JOB_TITLE")
+    LEAD_FORM_CTAS = ("LEARN_MORE", "GET_QUOTE", "APPLY_NOW", "SIGN_UP", "CONTACT_US",
+                      "SUBSCRIBE", "DOWNLOAD", "BOOK_NOW", "GET_OFFER", "REGISTER",
+                      "GET_INFO", "REQUEST_DEMO", "JOIN_NOW", "GET_STARTED")
+
+    @staticmethod
+    def lead_form_secret(company_id: str) -> str:
+        """The key Google sends with each lead, derived so nothing extra has to be stored."""
+        import hashlib
+        import hmac
+        from app.core.config import JWT_SECRET
+        return hmac.new(JWT_SECRET.encode(), f"google-lead-form:{company_id}".encode(),
+                        hashlib.sha256).hexdigest()[:40]
+
+    def _lead_form_asset(self, company_id: str, lead_form: dict, final_url: str,
+                         business_name: str, campaign_name: str) -> tuple[dict | None, str | None]:
+        """The LeadFormAsset body, or the reason it cannot be built."""
+        from urllib.parse import quote
+        from app.core.config import PUBLIC_BACKEND_URL
+        lf = lead_form or {}
+        headline = " ".join(str(lf.get("headline") or "").split())
+        desc = " ".join(str(lf.get("description") or "").split())
+        biz = " ".join(str(lf.get("business_name") or business_name or "").split())
+        privacy = str(lf.get("privacy_policy_url") or "").strip()
+        fields = []
+        unsupported = []
+        for f in (lf.get("fields") or lf.get("questions") or []):
+            key = str(f).strip().upper().replace(" ", "_")
+            if key in self.LEAD_FORM_FIELDS and key not in fields:
+                fields.append(key)
+            elif key not in self.LEAD_FORM_FIELDS:
+                unsupported.append(key)
+        cta = str(lf.get("call_to_action") or "LEARN_MORE").strip().upper().replace(" ", "_")
+        problems = []
+        if unsupported:
+            problems.append("supported questions instead of " + ", ".join(unsupported))
+        if not headline or len(headline) > 30:
+            problems.append("a headline of up to 30 characters")
+        if not desc or len(desc) > 200:
+            problems.append("a description of up to 200 characters")
+        if not biz or len(biz) > 25:
+            problems.append("a business name of up to 25 characters")
+        for key, limit in (("call_to_action_text", 30), ("thank_you_headline", 30), ("thank_you_description", 200)):
+            if len(str(lf.get(key) or "")) > limit:
+                problems.append(f"{key.replace('_', ' ')} of up to {limit} characters")
+        if not privacy.startswith(("http://", "https://")):
+            problems.append("the business's own privacy policy URL")
+        if not fields:
+            problems.append("at least one question (for example name and email)")
+        if cta not in self.LEAD_FORM_CTAS:
+            problems.append(f"a call to action Google offers ({', '.join(self.LEAD_FORM_CTAS)})")
+        if problems:
+            return None, "the lead form needs " + "; ".join(problems)
+        body = {
+            "name": self._clip(f"{campaign_name} lead form", 120),
+            "finalUrls": [final_url],
+            "leadFormAsset": {
+                "businessName": biz, "headline": headline, "description": desc,
+                "privacyPolicyUrl": privacy, "callToActionType": cta,
+                "callToActionDescription": self._clip(str(lf.get("call_to_action_text") or headline), 30),
+                "fields": [{"inputType": f} for f in fields],
+                "postSubmitHeadline": self._clip(str(lf.get("thank_you_headline") or "Thank you"), 30),
+                "postSubmitDescription": self._clip(
+                    str(lf.get("thank_you_description") or "We'll be in touch soon."), 200),
+                "postSubmitCallToActionType": "VISIT_SITE",
+                "desiredIntent": "HIGH_INTENT",
+            },
+        }
+        if PUBLIC_BACKEND_URL.startswith("https://"):
+            # Leads land in OrgOS the moment someone submits, tagged with this campaign.
+            body["leadFormAsset"]["deliveryMethods"] = [{"webhook": {
+                "advertiserWebhookUrl": (f"{PUBLIC_BACKEND_URL}/api/v1/ads/google/lead-form/"
+                                         f"{company_id}?campaign={quote(campaign_name)}"),
+                "googleSecret": self.lead_form_secret(company_id),
+                "payloadSchemaVersion": 3}}]
+        return body, None
+
+    async def lead_form_terms_accepted(self, company_id: str, cid: str) -> bool | None:
+        """Has this account accepted Google's lead form terms? None if it could not be read."""
+        st, body = await self._call(
+            company_id, "POST", f"customers/{cid}/googleAds:search",
+            {"query": "SELECT customer.customer_agreement_setting.accepted_lead_form_terms "
+                      "FROM customer"}, login_customer_id=cid)
+        if st != 200:
+            return None
+        row = (body.get("results") or [{}])[0].get("customer") or {}
+        return bool((row.get("customerAgreementSetting") or {}).get("acceptedLeadFormTerms"))
+
+    @staticmethod
+    def _extras_ops(cid: str, campaign_rn: str, sitelinks: list[dict], callouts: list[str],
+                    lead_form: dict | None, first_temp: int = -100) -> list[dict]:
+        """Sitelinks, callouts and a lead form as new assets linked to the campaign.
+
+        Temporary ids let them ride in the campaign's own atomic mutate - measured against the
+        live API, Google validates these links under validateOnly, so the dry run covers them.
+        """
+        ops, tid = [], first_temp
+        def link(asset_body: dict, field: str):
+            nonlocal tid
+            rn = f"customers/{cid}/assets/{tid}"
+            tid -= 1
+            ops.append({"assetOperation": {"create": {"resourceName": rn, **asset_body}}})
+            ops.append({"campaignAssetOperation": {"create": {
+                "campaign": campaign_rn, "asset": rn, "fieldType": field}}})
+        for s in sitelinks:
+            sl = {"linkText": s["text"]}
+            if s["description1"]:
+                sl.update(description1=s["description1"], description2=s["description2"])
+            link({"finalUrls": [s["final_url"]], "sitelinkAsset": sl}, "SITELINK")
+        for c in callouts:
+            link({"calloutAsset": {"calloutText": c}}, "CALLOUT")
+        if lead_form:
+            link(lead_form, "LEAD_FORM")
+        return ops
+
+    async def _site_images(self, company_id: str, cid: str, site_images: dict | None,
+                           have: dict, slots: tuple[str, ...], campaign_name: str) -> tuple[dict, str | None]:
+        """Fill the picture slots the account's library cannot, from the approved site images.
+
+        Runs only after approval. Each picture is cropped exactly as the card previewed it and
+        uploaded to the account's library, where it is the company's own asset from then on.
+        """
+        from app.services.analytics.site_reader import image_for_slot
+        wanted = {s: (site_images or {}).get(s) for s in slots
+                  if (site_images or {}).get(s)}
+        if not wanted:
+            return have, None
+        ops, order = [], []
+        for slot, pic in wanted.items():
+            url = pic.get("url") if isinstance(pic, dict) else str(pic)
+            got = await asyncio.to_thread(image_for_slot, url, slot)
+            if not got:
+                return have, (f"the {slot} picture approved from the website ({url}) can no "
+                              "longer be downloaded or cropped - nothing was created")
+            data, w, h = got
+            ops.append({"create": {"name": self._clip(f"{campaign_name} {slot}", 120),
+                                   "type": "IMAGE",
+                                   "imageAsset": {"data": base64.b64encode(data).decode()}}})
+            order.append((slot, w, h))
+        st, body = await self._call(company_id, "POST", f"customers/{cid}/assets:mutate",
+                                    {"operations": ops}, login_customer_id=cid)
+        if st != 200:
+            return have, f"Google refused the website pictures: {self._error_of(body)}"
+        if len(body.get("results") or []) != len(order) or any(not r.get("resourceName") for r in body.get("results") or []):
+            return have, "Google did not return all selected website images; campaign creation stopped"
+        have = {k: list(v) for k, v in have.items()}
+        for (slot, w, h), res in zip(order, body.get("results") or []):
+            item = {"rn": res.get("resourceName"), "name": f"{campaign_name} {slot}",
+                    "w": w, "h": h, "ratio": round(w / h, 2)}
+            have[slot] = [item] + list(have.get(slot) or [])
+            if slot == "logo":
+                have["logo_wide"] = []
+        return have, None
 
     # THE DEFAULTS THAT USED TO LIVE HERE INVENTED A CUSTOMER'S ADVERTISING.
     #
@@ -3688,15 +4135,23 @@ class GoogleAdsApiService:
         target_cpa=None,
         headlines: list[str] | None = None,
         descriptions: list[str] | None = None,
-        keywords: list[str] | None = None,
+        keywords: list | None = None,
+        ad_groups: list[dict] | None = None,
+        sitelinks: list[dict] | None = None,
+        callouts: list[str] | None = None,
+        lead_form: dict | None = None,
+        site_images: dict | None = None,
+        business_name: str = "",
         status: str = "PAUSED",
+        validate_only: bool = False,
     ) -> dict:
-        """Create a Search campaign + ad group + keywords + RSA in one atomic mutate.
+        """Create a Search campaign - its ad groups, keywords, ads, sitelinks, callouts and lead
+        form - in one atomic mutate.
 
         Returns success with resource names, or an honest error. Never claims live when
         Google refused the create. Default status is PAUSED so spend cannot start until
-        a human enables it in Google Ads (or a later enable call) — approval already
-        gated the plan; this builds the account objects.
+        a human enables it. With validate_only, Google checks the whole campaign and nothing
+        is written - which is how preflight gets Google's own verdict before the card.
         """
         url = (final_url or "").strip()
         if not url.startswith(("http://", "https://")):
@@ -3719,31 +4174,30 @@ class GoogleAdsApiService:
             st_status = "PAUSED"
 
         # Deduped before counting: Google requires three DISTINCT headlines, and three
-        # copies of one line passes a len() check while failing the mutate.
-        h_in, d_in = [], []
-        for h in (headlines or []):
-            h = self._clip(str(h), 30)
-            if h and h.lower() not in {x.lower() for x in h_in}:
-                h_in.append(h)
-        for d in (descriptions or []):
-            d = self._clip(str(d), 90)
-            if d and d.lower() not in {x.lower() for x in d_in}:
-                d_in.append(d)
-        if len(h_in) < 3 or len(d_in) < 2:
-            return {"success": False, "error": (
-                f"ad copy is short - Google needs 3 distinct headlines (got {len(h_in)}) "
-                f"and 2 descriptions (got {len(d_in)}). Nothing was created. Write the copy "
-                "for this business and try again.")}
-        h_in, d_in = h_in[:15], d_in[:4]
-
-        kws = []
-        for k in (keywords or []):
-            k = str(k).strip()
-            if k and k.lower() not in {x.lower() for x in kws}:
-                kws.append(k)
-        if not kws:
-            return {"success": False,
-                    "error": "no keywords for this campaign - nothing was created"}
+        # copies of one line passes a len() check while failing the mutate. A campaign with
+        # no ad_groups is one group built from the flat fields, exactly as before.
+        groups, problem = self._ad_group_specs(ad_groups, keywords, headlines, descriptions,
+                                               url, camp_name)
+        if problem:
+            return {"success": False, "error": f"{problem}. Nothing was created."}
+        links, problem = self._sitelink_specs(sitelinks)
+        if problem:
+            return {"success": False, "error": f"{problem}. Nothing was created."}
+        notes, problem = self._callout_specs(callouts)
+        if problem:
+            return {"success": False, "error": f"{problem}. Nothing was created."}
+        form_body = None
+        if lead_form:
+            if not await self.lead_form_terms_accepted(company_id, cid):
+                return {"success": False, "needs_lead_form_terms": True,
+                        "error": "this Google Ads account has not accepted Google's lead form "
+                                 "terms, so a lead form cannot be added. The account owner "
+                                 "accepts them once in Google Ads (the first time a lead form "
+                                 "is added there). Nothing was created."}
+            form_body, problem = self._lead_form_asset(company_id, lead_form, url,
+                                                       business_name, camp_name)
+            if problem:
+                return {"success": False, "error": f"{problem}. Nothing was created."}
 
         # WHERE THE ADS ACTUALLY RUN. `targeting` was accepted, carried through the
         # approval payload, and then dropped on the floor - the campaign object had no
@@ -3788,7 +4242,6 @@ class GoogleAdsApiService:
 
         budget_rn = f"customers/{cid}/campaignBudgets/-1"
         campaign_rn = f"customers/{cid}/campaigns/-2"
-        adgroup_rn = f"customers/{cid}/adGroups/-3"
 
         ops: list[dict] = [
             {"campaignBudgetOperation": {"create": {
@@ -3815,35 +4268,37 @@ class GoogleAdsApiService:
                     "targetPartnerSearchNetwork": False,
                 },
             }}},
-            {"adGroupOperation": {"create": {
+        ]
+        all_h, all_d = [], []
+        for i, g in enumerate(groups):
+            adgroup_rn = f"customers/{cid}/adGroups/-{3 + i}"
+            ops.append({"adGroupOperation": {"create": {
                 "resourceName": adgroup_rn,
-                "name": self._clip(f"{camp_name} — core", 120),
+                "name": g["name"],
                 "campaign": campaign_rn,
                 "status": "ENABLED",
                 "type": "SEARCH_STANDARD",
                 "cpcBidMicros": _billable(max(micros / 50, 100_000)),
-            }}},
-        ]
-        for i, kw in enumerate(kws[:15]):
-            ops.append({"adGroupCriterionOperation": {"create": {
+            }}})
+            for kw in g["keywords"]:
+                ops.append({"adGroupCriterionOperation": {"create": {
+                    "adGroup": adgroup_rn,
+                    "status": "ENABLED",
+                    "keyword": {"text": kw["text"], "matchType": kw["match_type"]},
+                }}})
+            ops.append({"adGroupAdOperation": {"create": {
                 "adGroup": adgroup_rn,
                 "status": "ENABLED",
-                "keyword": {
-                    "text": self._clip(kw, 80),
-                    "matchType": "BROAD" if i == 0 else "PHRASE",
+                "ad": {
+                    "responsiveSearchAd": {
+                        "headlines": [{"text": h} for h in g["headlines"]],
+                        "descriptions": [{"text": d} for d in g["descriptions"]],
+                    },
+                    "finalUrls": [g["final_url"]],
                 },
             }}})
-        ops.append({"adGroupAdOperation": {"create": {
-            "adGroup": adgroup_rn,
-            "status": "ENABLED",
-            "ad": {
-                "responsiveSearchAd": {
-                    "headlines": [{"text": h} for h in h_in[:15]],
-                    "descriptions": [{"text": d} for d in d_in[:4]],
-                },
-                "finalUrls": [url],
-            },
-        }}})
+            all_h += g["headlines"]
+            all_d += g["descriptions"]
 
         # The criteria that decide WHO sees this. They ride in the same atomic mutate as
         # everything else, so a campaign is never created without its targeting - the two
@@ -3858,12 +4313,41 @@ class GoogleAdsApiService:
                 "campaign": campaign_rn,
                 "language": {"languageConstant": f"languageConstants/{lang_id}"},
             }}})
+        ops += self._extras_ops(cid, campaign_rn, links, notes, form_body,
+                                first_temp=-(10 + len(groups)))
 
-        refused = await self._dry_run(company_id, cid, ops, h_in, d_in)
+        # Search images are campaign assets. Include the actual image data in the
+        # same validate-only/atomic request, never upload while drafting.
+        if site_images:
+            import asyncio
+            import base64
+            from app.services.analytics.site_reader import image_for_slot
+            for i, (slot, pic) in enumerate(site_images.items()):
+                if slot not in ("landscape", "square", "logo"):
+                    return {"success": False, "error": f"unknown website image shape: {slot}"}
+                image_url = pic.get("url") if isinstance(pic, dict) else str(pic)
+                image = await asyncio.to_thread(image_for_slot, image_url, slot)
+                if not image:
+                    return {"success": False, "error": f"the selected {slot} website image cannot be downloaded or cropped"}
+                resource = f"customers/{cid}/assets/-{1000 + i}"
+                ops.append({"assetOperation": {"create": {
+                    "resourceName": resource, "name": self._clip(f"{camp_name} {slot}", 120),
+                    "type": "IMAGE", "imageAsset": {"data": base64.b64encode(image[0]).decode()}}}})
+                ops.append({"campaignAssetOperation": {"create": {
+                    "campaign": campaign_rn, "asset": resource,
+                    "fieldType": "BUSINESS_LOGO" if slot == "logo" else "AD_IMAGE"}}})
+
+        refused = await self._dry_run(company_id, cid, ops, all_h, all_d)
         if refused:
             log.info(f"google_ads create_search_campaign refused before creating: "
                      f"{str(refused.get('error'))[:120]}")
             return {**refused, "customer_id": cid}
+        if validate_only:
+            return {"success": True, "validated": True, "customer_id": cid,
+                    "ad_groups": len(groups), "sitelinks": len(links), "callouts": len(notes),
+                    "lead_form": bool(form_body),
+                    "message": "Google checked the whole campaign and raised nothing. "
+                               "Nothing was created."}
 
         st, body = await self._call(
             company_id, "POST", f"customers/{cid}/googleAds:mutate",
@@ -3879,7 +4363,8 @@ class GoogleAdsApiService:
             if not isinstance(r, dict):
                 continue
             for key in ("campaignBudgetResult", "campaignResult", "adGroupResult",
-                        "adGroupCriterionResult", "adGroupAdResult"):
+                        "adGroupCriterionResult", "adGroupAdResult", "assetResult",
+                        "campaignAssetResult"):
                 chunk = r.get(key) or {}
                 rn = chunk.get("resourceName")
                 if rn:
@@ -3892,10 +4377,13 @@ class GoogleAdsApiService:
                 break
 
         log.info(f"google_ads created Search campaign '{camp_name}' "
-                 f"customer={cid} status={st_status} budget_micros={micros}")
+                 f"customer={cid} status={st_status} budget_micros={micros} "
+                 f"groups={len(groups)} sitelinks={len(links)} callouts={len(notes)} "
+                 f"lead_form={bool(form_body)}")
         check = await self._verify_campaign(
             company_id, cid, campaign_id,
-            expect={"status": st_status, "daily_budget": round(micros / 1_000_000, 2)})             if campaign_id else {"verified": False,
+            expect={"status": st_status, "daily_budget": round(micros / 1_000_000, 2)}) \
+            if campaign_id else {"verified": False,
                                  "problem": "Google returned no campaign id - do not report "
                                             "this as created until it can be read back"}
         return {
@@ -3913,7 +4401,15 @@ class GoogleAdsApiService:
             "locations": [r for r in want_places] if want_places else None,
             "targeted_everywhere": not geo_ids,
             "bidding_strategy": bid_key,
-            "keywords": kws[:15],
+            "ad_groups": [{"name": g["name"], "keywords": [k["text"] for k in g["keywords"]]}
+                          for g in groups],
+            "keywords": [k["text"] for g in groups for k in g["keywords"]],
+            "sitelinks": [s["text"] for s in links],
+            "images_used": list((site_images or {}).keys()),
+            "callouts": notes,
+            "lead_form": bool(form_body),
+            "lead_form_delivers_to_orgos": bool(
+                form_body and form_body["leadFormAsset"].get("deliveryMethods")),
             "resource_names": resource_names,
             "message": (
                 f"Search campaign '{camp_name}' created in Google Ads "

@@ -20,6 +20,32 @@ APPROVAL_TYPE_INBOUND_REPLY = "inbound_reply"
 log = get_logger(__name__)
 
 
+_ADS_DRAFT_FIELDS = (
+    "platform", "objective", "budget", "audience", "targeting", "creative_angle",
+    "landing_url", "final_url", "keywords", "headlines", "descriptions", "campaign_name",
+    "budget_period", "locations", "ad_groups", "sitelinks", "callouts", "lead_form",
+    "site_images", "long_headline", "business_name", "campaign_type", "language",
+    "bidding_strategy", "target_cpa", "conversion_goal",
+)
+
+
+def _apply_campaign_edits(payload: dict, edits: dict) -> dict:
+    """The next reviewer and executor see the same draft; currency remains account-owned."""
+    from app.utils.money import parse_money
+    out = {**payload, **{key: edits[key] for key in _ADS_DRAFT_FIELDS if key in edits}}
+    if "budget" in edits:
+        out.pop("budget_written_in", None)
+        amount, named = parse_money(out.get("budget"))
+        if amount is not None:
+            out["budget"] = amount
+            if named and named != str(out.get("budget_currency") or "").upper():
+                out["budget_written_in"] = named
+    currency = str(edits.get("budget_currency") or "").upper()
+    if currency and currency != str(out.get("budget_currency") or "").upper():
+        out["budget_written_in"] = currency
+    return out
+
+
 class ApprovalService:
 
     def __init__(self):
@@ -181,6 +207,8 @@ class ApprovalService:
             seg = (payload.get("segment") or "").strip()
             return f"Email: *{subj}*" + (f"\nSegment: {seg}" if seg else "")
         if type_ == "ads_bid_change":
+            from app.core.money import money as _money
+            currency = payload.get("currency")
             # The card has to carry the numbers. A founder approving "change 4 bids" from
             # a title alone is approving a rate of spend they have not been shown.
             rows = [c for c in (payload.get("changes") or []) if isinstance(c, dict)]
@@ -188,9 +216,9 @@ class ApprovalService:
                      f"*{payload.get('campaign_name') or 'a campaign'}*"]
             for c in rows[:4]:
                 was, now = c.get("current_bid"), c.get("new_bid")
-                money = (f"${was:g} → ${now:g}" if was else f"→ ${now:g}")
+                money = (f"{_money(was, currency)} → {_money(now, currency)}" if was else f"→ {_money(now, currency)}")
                 cost = c.get("cost")
-                spent = f" · spent ${cost:g}, {c.get('conversions') or 0:g} conv" if cost else ""
+                spent = f" · spent {_money(cost, currency)}, {c.get('conversions') or 0:g} conv" if cost else ""
                 lines.append(f"• {c.get('keyword')}: {money}{spent}")
             if len(rows) > 4:
                 lines.append(f"…and {len(rows) - 4} more")
@@ -201,8 +229,13 @@ class ApprovalService:
             data = payload.get("data") or {}
             spend = data.get("spend")
             lines = [f"Pause Google Ads campaign *{camp}*"]
+            # Labelled with the account's currency when known, bare otherwise - never "$"
+            # on an account that bills in something else.
+            from app.core.money import money as _money
+            cur = payload.get("currency") or data.get("currency") or payload.get("budget_currency")
             if spend is not None:
-                lines.append(f"Spend ${spend:g}, {data.get('conversions') or 0:g} conv "
+                lines.append(f"Spend {_money(spend, cur, decimals=0)}, "
+                             f"{data.get('conversions') or 0:g} conv "
                              f"over {data.get('days') or '?'}d")
             if reason:
                 lines.append(reason[:400])
@@ -210,8 +243,12 @@ class ApprovalService:
         if type_ == "ads_budget_change":
             camp = payload.get("campaign_name") or "a campaign"
             was, now = payload.get("was_budget"), payload.get("daily_budget")
-            money = (f"${was:g} → ${now:g}/day" if was is not None and now is not None
-                     else f"→ ${now:g}/day" if now is not None else "budget change")
+            from app.core.money import money as _money
+            cur = payload.get("currency") or payload.get("budget_currency")
+            money = (f"{_money(was, cur, decimals=0)} → {_money(now, cur, decimals=0)}/day"
+                     if was is not None and now is not None
+                     else f"→ {_money(now, cur, decimals=0)}/day" if now is not None
+                     else "budget change")
             reason = (payload.get("reason") or "").strip()
             lines = [f"Budget on *{camp}*: {money}"]
             if reason:
@@ -220,7 +257,18 @@ class ApprovalService:
         if type_ == "ads_campaign":
             plat = payload.get("platform") or "ads"
             budget = payload.get("budget")
-            return f"Launch {plat} campaign" + (f" · budget {budget}" if budget is not None else "")
+            from app.core.money import money as _money
+            per = "/month" if (payload.get("budget_period") or "") == "monthly" else "/day"
+            parts = [f"Launch {plat} campaign"]
+            if budget is not None:
+                parts.append(f"budget {_money(budget, payload.get('budget_currency'), decimals=0)}{per}")
+            if payload.get("ad_groups"):
+                parts.append(f"{len(payload['ad_groups'])} ad groups")
+            if payload.get("sitelinks"):
+                parts.append(f"{len(payload['sitelinks'])} sitelinks")
+            if payload.get("lead_form"):
+                parts.append("lead form")
+            return " · ".join(parts)
         # Generic: a summary if present, else nothing (the title already carries the gist).
         return (payload.get("summary") or "").strip()[:600]
 
@@ -331,6 +379,7 @@ class ApprovalService:
         approval = self._approvals.get_by_id(approval_id, company_id)
         if not approval:
             return None
+
         if (approval.get("status") or "").lower() != "pending":
             log.info(f"revise: approval {str(approval_id)[:8]} is "
                      f"{approval.get('status')}, not pending - refused")
@@ -419,6 +468,11 @@ class ApprovalService:
                 from app.core.exceptions import ForbiddenException
                 raise ForbiddenException("You cannot review this approval")
 
+        if approval.get("type") == "ads_campaign":
+            prior = approval.get("payload") or {}
+            if isinstance(prior.get("edited_inputs"), dict):
+                approval = {**approval, "payload": _apply_campaign_edits(prior, prior["edited_inputs"])}
+
         if (approval.get("status") or "").lower() != "pending":
             log.info(f"Approval {approval_id} already {approval.get('status')} - no-op")
             return approval
@@ -447,6 +501,8 @@ class ApprovalService:
                 # or the CEO reviews it next.
                 payload["edited_inputs"] = {**(payload.get("edited_inputs") or {}), **edited_inputs}
                 payload["inputs"] = {**(payload.get("inputs") or {}), **edited_inputs}
+                if approval.get("type") == "ads_campaign":
+                    payload = _apply_campaign_edits(payload, edited_inputs)
 
             within, reason = self._within_department_authority(company_id, approval)
             if not within:
@@ -492,15 +548,14 @@ class ApprovalService:
                     "platform", "objective", "budget", "audience", "targeting",
                     "creative_angle", "landing_url", "final_url", "keywords",
                     "headlines", "descriptions", "campaign_name", "status",
+                    "budget_period", "locations", "ad_groups", "sitelinks", "callouts",
+                    "lead_form", "site_images", "long_headline", "business_name",
+                    "campaign_type", "language", "bidding_strategy", "target_cpa", "conversion_goal",
                 ):
                     if k in edited_inputs:
                         payload[k] = edited_inputs[k]
-                if "budget" in payload:
-                    from app.utils.money import parse_usd
-                    parsed = parse_usd(payload.get("budget"))
-                    if parsed is not None:
-                        payload["budget"] = parsed
-                        payload["budget_currency"] = "USD"
+                if approval.get("type") == "ads_campaign":
+                    payload = _apply_campaign_edits(payload, edited_inputs)
                 if "inputs" in edited_inputs and isinstance(edited_inputs["inputs"], dict):
                     payload["inputs"] = {
                         **(payload.get("inputs") or {}), **edited_inputs["inputs"],
@@ -832,6 +887,10 @@ class ApprovalService:
 
         svc = GoogleAdsApiService()
         applied, failed = [], []
+        if payload.get("currency"):
+            actual = _run_async(svc.account_currency(company_id))
+            if actual != payload["currency"]:
+                return {"status": "failed", "error": "The approved bid currency could not be verified; nothing changed"}
         for c in changes:
             out = _run_async(svc.set_keyword_bid(company_id, campaign, c.get("keyword"),
                                                  c.get("new_bid")))
@@ -844,7 +903,7 @@ class ApprovalService:
 
         status = ("bids_updated" if applied and not failed
                   else "partially_applied" if applied else "failed")
-        result = {"status": status, "campaign": campaign,
+        result = {"status": status, "campaign": campaign, "currency": payload.get("currency"),
                   "applied": applied, "failed": failed,
                   "message": f"{len(applied)} of {len(changes)} bid(s) changed on "
                              f"'{campaign}'"}
@@ -918,7 +977,8 @@ class ApprovalService:
         if company_id and budget is not None:
             from app.services.company.guardrail_service import GuardrailService
             gsvc = GuardrailService()
-            verdict = gsvc.check_paid_spend(company_id, budget)
+            verdict = gsvc.check_paid_spend(company_id, budget,
+                                            currency=payload.get("budget_currency"))
             if not verdict.get("allowed"):
                 return {"status": "blocked", "error": verdict.get("reason"), "platform": platform}
             gsvc.log_paid_spend_approved(
@@ -982,11 +1042,21 @@ class ApprovalService:
 
         company_id = payload.get("company_id")
         objective = (payload.get("objective") or payload.get("goal") or "").strip()
-        from app.utils.money import parse_usd
-        budget = parse_usd(payload.get("budget"))
-        # Keep a numeric USD budget on the payload so create + guardrails see the same value.
-        if budget is not None:
-            payload = {**payload, "budget": budget, "budget_currency": "USD"}
+        from app.core.money import money
+        from app.utils.money import parse_money
+        budget, written_currency = parse_money(payload.get("budget"))
+        currency = str(payload.get("budget_currency") or "").upper()
+        period = (payload.get("budget_period") or "").lower()
+        if written_currency and written_currency != currency:
+            payload = {**payload, "budget_written_in": written_currency}
+        if payload.get("budget_written_in"):
+            return {
+                "status": "not_launched", "platform": "google_ads", "budget": payload.get("budget"),
+                "error": "budget_currency_mismatch",
+                "message": (f"The budget on the card was written in {payload['budget_written_in']}, "
+                            f"but this Google Ads account bills in {currency}. Nothing was "
+                            f"created - restate the budget in {currency} and approve again."),
+            }
         final_url = (payload.get("landing_url") or payload.get("final_url")
                      or payload.get("website") or "").strip()
         if not final_url and company_id:
@@ -1003,9 +1073,16 @@ class ApprovalService:
             return {
                 "status": "not_launched", "platform": "google_ads", "budget": payload.get("budget"),
                 "error": "missing_budget",
-                "message": ("Google Ads needs a USD budget before create. Set budget on the "
-                            "approval form (e.g. $500) and approve again."),
+                "message": ("Google Ads needs a budget before create. Set it on the approval "
+                            "card and approve again."),
             }
+        if period not in ("daily", "monthly"):
+            return {"status": "not_launched", "error": "missing_budget_period",
+                    "message": "Choose a daily or monthly budget on the card before creating."}
+        if not currency:
+            return {"status": "not_launched", "error": "missing_account_currency",
+                    "message": "Refresh the campaign draft with the account's verified currency before creating."}
+        daily = GoogleAdsApiService.daily_amount(budget, period)
 
         if not final_url:
             return {
@@ -1028,11 +1105,22 @@ class ApprovalService:
             # pictures - so the type is a fork here, not a field passed through.
             svc = GoogleAdsApiService()
             kind = (payload.get("campaign_type") or "search").lower()
+            checks = await svc.preflight(
+                company_id, name=(payload.get("campaign_name") or objective or ""),
+                daily_budget=daily, final_url=final_url, budget_currency=currency,
+                **{key: payload[key] for key in (
+                    "campaign_type", "locations", "targeting", "language", "bidding_strategy",
+                    "target_cpa", "headlines", "descriptions", "keywords", "ad_groups",
+                    "sitelinks", "callouts", "lead_form", "site_images", "long_headline",
+                    "business_name") if payload.get(key) is not None})
+            if not checks.get("ready"):
+                return {"success": False, "error": "; ".join(checks.get("errors") or ["Campaign validation could not complete"])}
             if kind == "display":
                 return await svc.create_display_campaign(
                     company_id,
                     name=(payload.get("campaign_name") or objective or "")[:120],
-                    daily_budget=budget, final_url=final_url,
+                    daily_budget=daily, final_url=final_url,
+                    site_images=payload.get("site_images") if isinstance(payload.get("site_images"), dict) else None,
                     headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
                     long_headline=(payload.get("long_headline") or ""),
                     descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
@@ -1048,7 +1136,10 @@ class ApprovalService:
                 return await svc.create_pmax_campaign(
                     company_id,
                     name=(payload.get("campaign_name") or objective or "")[:120],
-                    daily_budget=budget, final_url=final_url,
+                    daily_budget=daily, final_url=final_url,
+                    site_images=payload.get("site_images") if isinstance(payload.get("site_images"), dict) else None,
+                    sitelinks=payload.get("sitelinks") if isinstance(payload.get("sitelinks"), list) else None,
+                    callouts=payload.get("callouts") if isinstance(payload.get("callouts"), list) else None,
                     headlines=payload.get("headlines") if isinstance(payload.get("headlines"), list) else None,
                     long_headline=(payload.get("long_headline") or ""),
                     descriptions=payload.get("descriptions") if isinstance(payload.get("descriptions"), list) else None,
@@ -1065,8 +1156,14 @@ class ApprovalService:
                 # No "Zavorik Search" fallback: that name went into the CUSTOMER's account.
                 # An unnamed campaign is refused downstream, which is the right outcome.
                 name=(payload.get("campaign_name") or objective or "")[:120],
-                daily_budget=budget,
+                daily_budget=daily,
                 final_url=final_url,
+                ad_groups=payload.get("ad_groups") if isinstance(payload.get("ad_groups"), list) else None,
+                sitelinks=payload.get("sitelinks") if isinstance(payload.get("sitelinks"), list) else None,
+                callouts=payload.get("callouts") if isinstance(payload.get("callouts"), list) else None,
+                lead_form=payload.get("lead_form") if isinstance(payload.get("lead_form"), dict) else None,
+                site_images=payload.get("site_images") if isinstance(payload.get("site_images"), dict) else None,
+                business_name=(payload.get("business_name") or ""),
                 objective=objective,
                 audience=(payload.get("audience") or ""),
                 creative_angle=(payload.get("creative_angle") or ""),
@@ -1114,6 +1211,10 @@ class ApprovalService:
             existing = crepo.find_by_name(company_id, name) if company_id else None
             if existing and res.get("campaign_id"):
                 crepo.set_external_ref(existing["id"], company_id, str(res["campaign_id"]))
+                if payload.get("guardrails"):
+                    crepo.set_guardrails(existing["id"], company_id, payload["guardrails"])
+                if want_status != "ENABLED":
+                    crepo.pause(existing["id"], company_id, "Created paused in Google Ads")
             elif company_id:
                 crepo.create(
                     company_id,
@@ -1121,6 +1222,9 @@ class ApprovalService:
                     platform="google_ads",
                     objective=objective,
                     budget=budget,
+                    guardrails=payload.get("guardrails") or {},
+                    department_id=payload.get("department_id"),
+                    status="active" if want_status == "ENABLED" else "paused",
                     created_by=payload.get("requested_by") or "approval",
                     external_ref=str(res["campaign_id"]) if res.get("campaign_id") else None,
                 )
@@ -1133,10 +1237,18 @@ class ApprovalService:
             "status": "launched" if want_status == "ENABLED" else "created",
             "platform": "google_ads",
             "budget": budget,
+            "budget_currency": currency or None,
+            "budget_period": period,
+            "daily_budget": f"{money(daily, currency)}/day",
             "campaign_id": res.get("campaign_id"),
             "campaign_name": res.get("campaign_name"),
             "customer_id": res.get("customer_id"),
             "ads_status": res.get("status"),
+            "ad_groups": res.get("ad_groups"),
+            "sitelinks": res.get("sitelinks"),
+            "callouts": res.get("callouts"),
+            "lead_form": res.get("lead_form"),
+            "images_used": res.get("images_used"),
             "message": res.get("message"),
         }
 

@@ -161,7 +161,7 @@ class AdsChannelAgent(EmployeeAgent):
             #
             # Once. If they insist after being told, it goes through - the founder's own
             # call, and the approval card still shows them what it holds.
-            if (args.get("headlines") or args.get("descriptions")) \
+            if (args.get("headlines") or args.get("descriptions") or args.get("ad_groups")) \
                     and not getattr(self, "_copy_was_checked", False) \
                     and not getattr(self, "_told_to_check_copy", False):
                 self._told_to_check_copy = True
@@ -194,7 +194,7 @@ class AdsChannelAgent(EmployeeAgent):
                     {"type": "error", "tool": name, "message": "copy over length"},
                 )
 
-            copy_missing = not (args.get("headlines") or args.get("descriptions"))
+            copy_missing = not (args.get("headlines") or args.get("descriptions") or args.get("ad_groups"))
             if copy_missing and not getattr(self, "_told_to_draft_copy", False):
                 self._told_to_draft_copy = True
                 return (

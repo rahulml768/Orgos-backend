@@ -724,6 +724,8 @@ class ResearchEngine:
         evidence: list[EvidenceHit],
     ) -> dict[str, Any]:
         """Merge context defaults and minimal fallbacks when synthesis is partial."""
+        from app.agents.marketing.research_provenance import bind_sources
+        data = bind_sources(data, evidence)
         ctx = plan.context
         if not data.get("title") and plan.title:
             data["title"] = plan.title
@@ -763,19 +765,16 @@ class ResearchEngine:
         # evidence", each citing nothing. Live: a dossier rendered "8 Findings / 0 Sources
         # Cited", eight sections deep, every one of them an admission it found nothing. That
         # reads as a real report at a glance and is worse than an obvious failure. So a
-        # report where evidence was empty AND not one finding anywhere cites a source is a
-        # failed run, whatever the model padded it with - collapse it to the honest message.
+        # With no retrieved evidence, even model-supplied citations are unverified.
+        # Collapse the run to the honest message, regardless of how it was padded.
         if has_any_list_content and not evidence:
-            cited = 0
+            has_any_list_content = False
             for fname in schema_fields:
-                for item in (data.get(fname) or []):
-                    if isinstance(item, dict):
-                        cited += len(item.get("sources") or [])
-            if cited == 0:
-                has_any_list_content = False
-                for fname in schema_fields:
-                    if isinstance(data.get(fname), list):
-                        data[fname] = []
+                if isinstance(data.get(fname), list):
+                    data[fname] = []
+            if report_type == "claim_verdict":
+                data["caveats"] = ["No live evidence was retrieved for this investigation."]
+                data["summary"] = "The claim could not be verified without retrieved evidence."
         if not has_any_list_content and "findings" in schema_fields:
             if evidence:
                 note = (

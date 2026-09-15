@@ -16,9 +16,10 @@ class CampaignRepository(BaseRepository):
         objective: str | None = None, budget: float | None = None,
         guardrails: dict | None = None, department_id: str | None = None,
         created_by: str | None = None, external_ref: str | None = None,
+        status: str = "active",
     ) -> dict | None:
         record = {
-            "company_id": company_id, "name": name, "status": "active",
+            "company_id": company_id, "name": name, "status": status,
             "guardrails": guardrails or {},
         }
         for k, v in (("platform", platform), ("objective", objective), ("budget", budget),

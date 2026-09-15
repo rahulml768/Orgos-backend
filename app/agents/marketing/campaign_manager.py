@@ -18,6 +18,9 @@ Design notes:
 
 from __future__ import annotations
 
+import math
+from decimal import Decimal, InvalidOperation
+
 from app.agents.base import EmployeeAgent, tool
 from app.repositories.okr_repository import OkrRepository
 from app.repositories.campaign_repository import CampaignRepository
@@ -104,7 +107,7 @@ class CampaignManager(EmployeeAgent):
     # ── Tools ─────────────────────────────────────────────────────────────────
 
     def _extra_tools(self) -> list:
-        return [
+        tools = [
             tool("plan_campaign",
                  "Produce a structured campaign brief: objective, audience, channel mix, core "
                  "message, KPIs and timeline. Use before budgeting or launching.",
@@ -116,12 +119,13 @@ class CampaignManager(EmployeeAgent):
                  "Split a total budget across channels with rationale + projected CAC/ROAS/leads. "
                  "Publishes a budget table (Excel + CSV).",
                  {"total_budget": {"type": "string", "description": "Total budget amount as text"},
+                  "budget_currency": {"type": "string", "description": "Known ISO currency from the request or account; leave unknown currency unset."},
                   "channels": {"type": "array", "items": {"type": "string"}},
                   "objective": {"type": "string"}},
                  ["total_budget"]),
             tool("build_calendar",
                  "Build a week-by-week campaign calendar (channel, activity, asset, owner). "
-                 "Publishes a calendar table (Excel + CSV).",
+                 "Saves assigned production tasks and linked calendar drafts, plus Excel/CSV.",
                  {"campaign": {"type": "string"}, "weeks": {"type": "integer"},
                   "channels": {"type": "array", "items": {"type": "string"}}},
                  ["campaign"]),
@@ -140,7 +144,16 @@ class CampaignManager(EmployeeAgent):
                  "linkedin_ads|tiktok_ads. For google_ads pass landing_url plus optional "
                  "keywords/headlines/descriptions so approval can create the Search+RSA objects.",
                  {"platform": {"type": "string"}, "objective": {"type": "string"},
-                  "budget": {"type": "string", "description": "Budget in USD, e.g. '500' or '$500'"}, "audience": {"type": "string"},
+                  "budget": {"type": "string", "description": "Amount in the connected account's currency; never assume USD."}, "audience": {"type": "string"},
+                  "budget_period": {"type": "string", "enum": ["daily", "monthly"]},
+                  "campaign_name": {"type": "string"},
+                  "campaign_type": {"type": "string", "enum": ["search", "display", "performance_max"]},
+                  "locations": {"type": "array", "items": {"type": "string"}},
+                  "conversion_goal": {"type": "string"},
+                  "bidding_strategy": {"type": "string"},
+                  "negative_keywords": {"type": "array", "items": {"type": "string"}},
+                  "long_headline": {"type": "string"},
+                  "business_name": {"type": "string"},
                   "creative_angle": {"type": "string"},
                   "landing_url": {"type": "string", "description": "Landing page URL (needed for Google Ads create)"},
                   "keywords": {"type": "array", "items": {"type": "string"}},
@@ -242,6 +255,11 @@ class CampaignManager(EmployeeAgent):
                               "description": "Optional lifecycle stages to focus on"}},
                  []),
         ]
+        from app.agents.marketing.google_campaign_schema import campaign_fields
+        for entry in tools:
+            if entry["function"]["name"] == "launch_campaign":
+                entry["function"]["parameters"]["properties"].update(campaign_fields())
+        return tools
 
     def _execute_extra(self, name: str, args: dict):
         handlers = {
@@ -293,9 +311,13 @@ class CampaignManager(EmployeeAgent):
                 {"type": "campaign_planned", "objective": objective, "agent": self.ROLE})
 
     def _allocate_budget(self, args: dict):
-        total = self._to_float(args.get("total_budget"))
-        if total is None:
-            return self._err("allocate_budget", "total_budget required")
+        from app.utils.money import parse_money
+        total, written_currency = parse_money(args.get("total_budget"))
+        if total is None or not math.isfinite(total) or total <= 0:
+            return self._err("allocate_budget", "total_budget must be a positive finite amount")
+        currency = str(args.get("budget_currency") or written_currency or "").strip().upper()
+        if written_currency and written_currency != currency:
+            return self._err("allocate_budget", "total_budget and budget_currency disagree")
         past = self._past_performance()
         spec = self.llm_json(
             f"Allocate a {total} budget across channels for this objective. Base each projected CAC "
@@ -306,7 +328,28 @@ class CampaignManager(EmployeeAgent):
             "\"amount\":0,\"pct\":0,\"projected_cac\":\"\",\"projected_leads\":\"\",\"basis\":\"\","
             "\"rationale\":\"\"}],\"notes\":\"\"}.",
             f"Objective: {args.get('objective','')}\nChannels: {', '.join(args.get('channels') or [])}\n"
+            f"Currency: {currency or 'unknown; do not guess'}\n"
             f"Past campaigns (actuals): {past or 'none - no measured CAC for any channel yet'}")
+        allocations = spec.get("allocations") if isinstance(spec, dict) else None
+        try:
+            if not isinstance(allocations, list) or not allocations:
+                raise ValueError("no channel allocations returned")
+            amounts = [Decimal(str(a["amount"])) for a in allocations]
+            if any(not n.is_finite() or n < 0 for n in amounts):
+                raise ValueError("channel amounts must be finite and non-negative")
+            if abs(sum(amounts) - Decimal(str(total))) > Decimal("0.01"):
+                raise ValueError("channel amounts must add up to total_budget")
+            channels = [str(a.get("channel") or "").strip().casefold() for a in allocations]
+            if not all(channels) or len(set(channels)) != len(channels):
+                raise ValueError("each allocation needs a distinct channel")
+            requested = {str(c).strip().casefold() for c in args.get("channels") or []}
+            if requested and set(channels) != requested:
+                raise ValueError("allocations must cover exactly the requested channels")
+            for allocation, amount in zip(allocations, amounts):
+                allocation["pct"] = float(round(amount / Decimal(str(total)) * 100, 2))
+        except (InvalidOperation, ValueError, TypeError, KeyError) as exc:
+            return self._err("allocate_budget", f"Invalid generated budget split: {exc}. Regenerate the split.")
+        spec["currency"] = currency or None
         rows = [[a.get("channel", ""), a.get("amount", ""), a.get("pct", ""),
                  a.get("projected_cac", ""), a.get("projected_leads", ""),
                  a.get("basis", ""), a.get("rationale", "")]
@@ -324,17 +367,32 @@ class CampaignManager(EmployeeAgent):
         campaign = (args.get("campaign") or "").strip()
         if not campaign:
             return self._err("build_calendar", "campaign required")
-        weeks = min(int(args.get("weeks") or 4), 12)
+        try:
+            weeks = int(args.get("weeks", 4))
+            if not 1 <= weeks <= 12:
+                raise ValueError()
+        except (ValueError, TypeError):
+            return self._err("build_calendar", "weeks must be between 1 and 12")
+        from app.services.campaign_work import campaign_roster, save_campaign_work
+        roster = campaign_roster(self.company_id)
         spec = self.llm_json(
             f"Build a {weeks}-week calendar for the campaign. Return JSON "
             "{\"weeks\":[{\"week\":1,\"channel\":\"\",\"activity\":\"\",\"asset\":\"\",\"owner\":\"\"}]}.",
-            f"Campaign: {campaign}\nChannels: {', '.join(args.get('channels') or [])}")
+            f"Campaign: {campaign}\nChannels: {', '.join(args.get('channels') or [])}\n"
+            f"Assign owner using an exact role from this active roster: {[n.get('role') for n in roster]}")
+        slots = spec.get("weeks") if isinstance(spec, dict) else None
+        if not isinstance(slots, list) or not slots or not all(isinstance(s, dict) for s in slots):
+            return self._err("build_calendar", "No usable calendar activities were generated")
+        work = save_campaign_work(self.company_id, self._dept_id, campaign, slots,
+                                  roster=roster, author=self.node.get("name"))
         rows = [[w.get("week", ""), w.get("channel", ""), w.get("activity", ""),
                  w.get("asset", ""), w.get("owner", "")] for w in (spec.get("weeks") or [])]
         manifest = self._publish(f"Calendar - {campaign}",
                                  ["week", "channel", "activity", "asset", "owner"], rows)
-        return ({"success": True, "weeks": len(rows), "artifacts": manifest["files"] if manifest else [],
-                 "instruction": "Summarise the schedule and name the Excel file."},
+        return ({"success": not work["errors"], "weeks": weeks, "activities": len(rows), **work,
+                 "artifacts": manifest["files"] if manifest else [],
+                 "instruction": "Summarise the schedule and saved task assignments. Tasks are pending production; "
+                                "calendar entries are drafts. Report every save/owner error; do not claim failed assignments were saved."},
                 {"type": "calendar_built", "campaign": campaign, "agent": self.ROLE,
                  "files": [f["name"] for f in manifest["files"]] if manifest else []})
 
@@ -368,60 +426,17 @@ class CampaignManager(EmployeeAgent):
     # ── Launch / monitor / optimise (integration-gated) ─────────────────────────
 
     def _launch_campaign(self, args: dict):
-        from app.utils.money import parse_usd
-        platform = (args.get("platform") or "").strip().lower()
-        objective = (args.get("objective") or "").strip()
-        budget = parse_usd(args.get("budget"))
-        if not platform or not objective or budget is None:
-            return self._err("launch_campaign",
-                             "platform, objective and budget required "
-                             "(budget like 500 or $500 USD)")
-        from app.services.workflow.approval_service import ApprovalService
-        landing = args.get("landing_url") or args.get("final_url")
-        if not landing:
+        from app.services.ads_launch import launch_ads_campaign
+        website = None
+        if not (args.get("landing_url") or args.get("final_url")):
             try:
-                co = CompanyRepository().find_one(id=self.company_id) or {}
-                landing = co.get("website")
+                website = (CompanyRepository().find_one(id=self.company_id) or {}).get("website")
             except Exception:
-                landing = None
-        approval = ApprovalService().request_approval(
-            company_id=self.company_id,
-            title=f"Launch {platform} campaign: {objective} (${budget:g})",
-            type="ads_campaign",
-            payload={"platform": platform, "objective": objective, "budget": budget,
-                     "budget_currency": "USD",
-                     "audience": args.get("audience"),
-                     "creative_angle": args.get("creative_angle"),
-                     "landing_url": landing,
-                     "keywords": args.get("keywords"),
-                     "headlines": args.get("headlines"),
-                     "descriptions": args.get("descriptions"),
-                     "requested_by": self.node.get("name")},
-            department_id=self._dept_id, risk_level="high", created_by=self.node.get("name"))
-        if not approval:
-            return self._err("launch_campaign", "could not create approval")
-        # Track the campaign + its guardrails so the Guardian can protect it once live.
-        guardrails = args.get("guardrails") if isinstance(args.get("guardrails"), dict) else {}
-        self._campaigns.create(
-            self.company_id, name=objective[:80], platform=platform, objective=objective,
-            budget=budget, guardrails=guardrails, department_id=self._dept_id,
-            created_by=self.node.get("name"))
-        # Zavorik AI's auto-pause can only fire if the ad platform's API answers us. The one
-        # limit nobody can break is the daily cap set inside the ad account itself, so
-        # say that before the money moves rather than after it has gone.
-        daily_cap_note = (
-            f" Also set a daily budget cap of about ${max(int(budget / 30), 1)} inside the "
-            f"{platform.replace('_', ' ')} account itself - that limit is enforced by the ad "
-            "platform even if Zavorik AI cannot reach it to pause anything."
+                pass
+        return launch_ads_campaign(
+            company_id=self.company_id, args=args, department_id=self._dept_id,
+            created_by=self.node.get("name"), role=self.ROLE, company_website=website,
         )
-        return ({"success": True, "status": "pending_approval", "approval_id": approval["id"],
-                 "guardrails_set": bool(guardrails),
-                 "message": f"Campaign queued - needs approval before spending ${budget:g} on {platform}. "
-                            + ("Guardrails set - Guardian will auto-pause if it bleeds cash."
-                               if guardrails else "TIP: set guardrails so it can auto-pause on overspend.")
-                            + daily_cap_note},
-                {"type": "approval_requested", "approval_id": approval["id"],
-                 "title": approval.get("title"), "risk": "high", "agent": self.ROLE})
 
     def _set_guardrails(self, args: dict):
         campaign = (args.get("campaign") or "").strip()
@@ -753,8 +768,22 @@ class CampaignManager(EmployeeAgent):
             "Write a creative brief for content/brand. Return JSON {\"message\":\"\",\"tone\":\"\","
             "\"formats\":[\"\"],\"dos\":[\"\"],\"donts\":[\"\"],\"deadline\":\"\"}.",
             f"Campaign: {campaign}\nAssets needed: {', '.join(args.get('assets') or [])}")
-        return ({"success": True, "creative_brief": brief,
-                 "instruction": "Present the creative brief; it can be handed to content/brand."},
+        if not isinstance(brief, dict) or not brief.get("message"):
+            return self._err("coordinate_creative", "No usable creative brief was generated")
+        from app.services.campaign_work import campaign_roster, save_campaign_work
+        roster = campaign_roster(self.company_id)
+        assets = args.get("assets") or brief.get("formats") or ["campaign copy"]
+        # Assign copy to the writer; design assets need the company's actual designer.
+        slots = []
+        for asset in assets:
+            design = any(word in str(asset).lower() for word in ("image", "banner", "design", "visual", "logo"))
+            role = "creative_designer" if design else "content_writer"
+            slots.append({"activity": str(asset), "owner": role, "brief": brief, "week": 1})
+        work = save_campaign_work(self.company_id, self._dept_id, campaign, slots,
+                                  roster=roster, author=self.node.get("name"))
+        return ({"success": not work["errors"], "creative_brief": brief, **work,
+                 "instruction": "Present the brief and the saved pending assignments. These tasks still need production. "
+                                "Report any unavailable owner or save failure explicitly."},
                 {"type": "creative_briefed", "campaign": campaign, "agent": self.ROLE})
 
     # ── Internals ───────────────────────────────────────────────────────────────
