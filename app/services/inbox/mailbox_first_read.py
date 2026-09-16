@@ -11,9 +11,8 @@ thing that actually distinguishes it: not that it remembers what you tell it, bu
 already knows your work before you have told it anything. So this runs the whole pipeline
 immediately - read, sort, judge, ingest - and comes back with what it found, in names.
 
-WHAT IT DOES NOT DO is decide anything. No replies are drafted, nothing is sent, no approval
-is raised. A founder who has just granted mailbox access and immediately receives an outbound
-draft has been surprised in the one way that ends the trial.
+After the initial read, the durable proactive-work queue prepares useful internal drafts
+and solutions. Nothing is sent to correspondents and no live change is applied.
 
 IT SAYS WHAT IT COULD NOT DO. A mailbox with nothing in it, an account that failed to read,
 a workspace where everything turned out to be newsletters - each of those is a real outcome
@@ -51,6 +50,11 @@ def _run(company_id: str, account_ref: str = "") -> None:
             _post(company_id, summary)
     except Exception as e:
         log.warning(f"first read failed for {str(company_id)[:8]}: {e}")
+    try:
+        from app.services.company.proactive_work_service import ProactiveWorkService
+        ProactiveWorkService().run_for_company(company_id)
+    except Exception as e:
+        log.warning(f"first read: preparing work failed for {str(company_id)[:8]}: {e}")
 
 
 def read_and_summarise(company_id: str, *, account_ref: str = "") -> str:
@@ -158,8 +162,9 @@ def _summary(company_id: str, *, read: int, ingested: int) -> str:
                          f"{'s' if w['days_waiting'] != 1 else ''}"
                          + (f' - "{subject[:80]}"' if subject else ""))
         lines.append("")
-        lines.append("I haven't replied to any of them - nothing goes out without you. "
-                     "Say the word and I'll draft.")
+        lines.append("I haven't replied to any of them. I'll check for useful drafts or "
+                     "solutions I can prepare from the available context; sending still "
+                     "needs your approval.")
     elif people:
         lines.append("")
         lines.append("Nobody's waiting on a reply right now.")

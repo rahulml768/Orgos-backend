@@ -1195,6 +1195,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
             except queue.Empty:
                 pass
 
+    def _response_reminder(self, user_message: str) -> dict | None:
+        # Background callers have a response contract, not a founder chat turn.
+        # Quoted Hindi mail must not override English or a structured result format.
+        contract = getattr(self, "_response_contract", None)
+        if contract:
+            return {"role": "system", "content": contract}
+        return script_reminder(user_message)
+
     def run(
         self,
         company: dict,
@@ -2406,6 +2414,14 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
             if name == "awaiting_replies":
                 return self._awaiting_replies(args)
+            if name == "read_mailbox":
+                from app.services.inbox.mailbox_read_service import MailboxReadService
+                result = MailboxReadService().read(
+                    self.company_id, attention=args.get("attention") or "surface",
+                    query=args.get("query") or "", email_id=args.get("email_id") or "",
+                    limit=args.get("limit") or 10)
+                return result, {"type": "mailbox_read", "count": len(result["messages"]),
+                                "available": result["available"]}
             if name == "graph_lookup":
                 return self._graph_lookup(args)
 
@@ -5786,7 +5802,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
         # Still repeated later as well. That is not redundancy: by the time the reply is
         # written, this is thousands of tokens and several 'CRITICAL:' instructions back,
         # and the late copy exists precisely because distance is what made it stop working.
-        _script_early = script_reminder(user_message)
+        _script_early = self._response_reminder(user_message)
         if _script_early:
             messages.append(_script_early)
 
@@ -7190,7 +7206,7 @@ class CeoAgent(SchedulingMixin, IntegrationsMixin, MemoryMixin, DelegationMixin)
 
         # Last, so it sits next to the generation instead of thousands of tokens back,
         # behind every CRITICAL instruction appended above.
-        _script = script_reminder(user_message)
+        _script = self._response_reminder(user_message)
         if _script:
             messages.append(_script)
 

@@ -890,9 +890,12 @@ class ResearchDeliverableService:
         title: str,
         markdown: str,
         department_id: str | None = None,
+        report_id: str | None = None,
     ) -> dict:
         """Publish a prose document (e.g. a humanised blog post) as a .md file."""
-        report_id = str(uuid.uuid4())
+        # Durable background jobs reuse their UUID when retrying file registration.
+        # Validate caller-supplied IDs before using them in a filesystem path.
+        report_id = str(uuid.UUID(report_id)) if report_id else str(uuid.uuid4())
         base = _STORAGE_ROOT / company_id / report_id
         base.mkdir(parents=True, exist_ok=True)
         md_path = base / "content.md"

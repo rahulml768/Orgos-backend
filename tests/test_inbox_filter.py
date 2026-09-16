@@ -34,17 +34,14 @@ def rule(verdict_="hold", by="model", sender="priya@northwind.co.uk"):
 # messages that survive the structural tier come from TWO addresses. Judging those again
 # every week is paying repeatedly for an answer somebody already gave.
 
-def test_a_learned_rule_settles_a_sender_without_a_model_call():
+def test_a_learned_hold_requires_reading_the_new_message():
     out = FILTER.classify(row(), rules=rule("hold"))
-    assert out["attention"] == "hold"
+    assert out["attention"] == "review"
     assert out["attention_by"] == "learned"
 
 
-def test_a_learned_rule_may_surface_as_well_as_hold():
-    """The asymmetry the architecture turns on. Learning that something MATTERS is safe -
-    a wrong surface costs one notification. Only learning to make things disappear is
-    dangerous, and that is what is forbidden."""
-    assert FILTER.classify(row(), rules=rule("surface"))["attention"] == "surface"
+def test_a_learned_surface_does_not_turn_future_noise_into_alerts():
+    assert FILTER.classify(row(), rules=rule("surface"))["attention"] == "review"
 
 
 def test_nothing_learned_can_ever_drop():

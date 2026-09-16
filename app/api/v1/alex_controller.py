@@ -26,6 +26,7 @@ log = get_logger(__name__)
 #: vanishing - an unlabelled item is a display bug; a missing one is a lost message.
 KIND_LABELS = {
     "daily": "Check-in",
+    "proactive_work": "Prepared for you",
     "campaign_alert": "Campaign alert",
     "meeting_prep": "Meeting prep",
     "meeting_followup": "After meeting",

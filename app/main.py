@@ -140,6 +140,8 @@ async def _heartbeat_loop():
                             "InboxFilter")
     inbox_judge = _service("inbox judge", "app.services.inbox.inbox_judge_service",
                            "InboxJudge")
+    proactive_work = _service("proactive work", "app.services.company.proactive_work_service",
+                               "ProactiveWorkService")
     inbox_memory = _service("inbox memory", "app.services.inbox.inbox_memory_ingest",
                             "InboxMemoryIngest")
     calendar_memory = _service("calendar memory", "app.services.scheduling.calendar_memory_ingest",
@@ -336,6 +338,13 @@ async def _heartbeat_loop():
                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
             if mem.get("read"):
                 log.info(f"Inbox memory: {mem}")
+
+            # New evidence can become prepared work during the day, independently
+            # of the daily review's already-ran marker. The queue owns dedupe.
+            work = await _step("proactive work", proactive_work, "run_for_all_companies",
+                               timeout=AGENT_STEP_TIMEOUT_SECONDS) or {}
+            if any(work.values()):
+                log.info(f"Proactive work: {work}")
 
             # Meetings, on the same principle and a fraction of the cost - no model call in
             # this path at all, because who was in a room and for how long is something the

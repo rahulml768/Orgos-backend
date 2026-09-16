@@ -29,6 +29,7 @@ _EYEBROWS = {
     "daily": "Morning briefing",
     # The pass that uses tools: what Alex handled + what still needs you.
     "proactive": "Alex's update",
+    "proactive_work": "Alex prepared this for you",
     "weekly": "Weekly review",
     "meeting_prep": "Before your meeting",
     "meeting_followup": "After your meeting",
@@ -163,6 +164,7 @@ def deliver(
     chat_title: str | None = None,
     save_in_app: bool = True,
     broadcast: bool = True,
+    chat_body: str | None = None,
 ) -> dict:
     """Put one digest in front of the founder everywhere we can reach them.
 
@@ -192,7 +194,7 @@ def deliver(
     # The chat comes first so every other channel can carry its link. A notification the
     # founder cannot reply to is where a good plan goes to die.
     session_id = open_chat_thread(
-        company_id, body, title=chat_title or subject,
+        company_id, chat_body or body, title=chat_title or subject,
         ref=f"{kind}:{subject_id}" if subject_id else None)
     if session_id:
         sent["chat"] = True

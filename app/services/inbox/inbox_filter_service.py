@@ -82,8 +82,8 @@ class InboxFilter:
                                    vote.
             structural             two independent signals agreeing that a mass sender
                                    sent this. The only tier that may DROP.
-            a learned rule         a decision already made about this sender. May hold or
-                                   surface, never drop.
+            a learned rule         history about a sender, never a substitute for reading
+                                   this message. Hand it to the judge again.
 
         `review` means none of them settled it, which is the model's job and nothing here
         pretends otherwise.
@@ -118,13 +118,12 @@ class InboxFilter:
             return self._verdict(
                 "drop", f"bulk by both signals ({', '.join(bulk[:3])}, and Gmail sorted it)")
 
-        # Settled before, by a decision somebody can read and undo. This is where the work
-        # actually goes: on a real business mailbox 81 of the 87 weekly messages that get
-        # this far come from two addresses, and judging those again every week is paying
-        # repeatedly for an answer already given.
+        # A sender can deliver both routine traffic and incidents. Past agreement
+        # is context, not permission to suppress every future message unread.
+        # Explicit founder rules above still win; structural bulk stays excluded.
         if rule:
-            return self._verdict(_learned(rule.get("verdict")),
-                                 rule.get("reason") or f"a rule for {sender}",
+            return self._verdict("review",
+                                 "sender history requires a fresh message-level decision",
                                  by="learned", rule_id=rule.get("id"))
 
         if bulk:
